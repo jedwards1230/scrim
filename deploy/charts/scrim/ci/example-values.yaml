@@ -13,7 +13,6 @@ hub:
   # chmods its data dir to 0700 at startup - which it can only do to a
   # directory it owns. These two values must not be collapsed.
   dataDir: /data/hub
-  allowCidrs: "10.0.0.0/8,127.0.0.0/8,::1/128"
   envFrom:
     - secretRef:
         name: scrim-hub-extra-env

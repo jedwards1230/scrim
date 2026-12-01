@@ -60,7 +60,8 @@ hub:
   # Extra environment for the hub, as a NAME: value map (rendered into the
   # hub ConfigMap). Use envFrom for values that must come from a Secret.
   extraEnv: {}
-  # Extra envFrom sources for the hub container, e.g.
+  # Extra envFrom sources for the hub container. Rendered before the chart's
+  # own ConfigMap, so they cannot override chart-managed keys. e.g.
   #   - secretRef:
   #       name: my-hub-extra-env
   envFrom: []
