@@ -43,11 +43,12 @@ The chart references Secrets **by name** and never creates them:
 
 | Value | Default name | Keys |
 |---|---|---|
-| `secrets.tokensSecret` | `<release>-hub-tokens` (`scrim-hub-tokens` for release `scrim`) | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET` |
-| `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<release>-hub-oidc` (`scrim-hub-oidc`) | `SCRIM_OIDC_CLIENT_SECRET` |
+| `secrets.tokensSecret` | `<hub fullname>-tokens` | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET` |
+| `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<hub fullname>-oidc` | `SCRIM_OIDC_CLIENT_SECRET` |
 
-The defaults above assume the release name contains `scrim`; for any other
-release name they are `<release>-scrim-hub-tokens` and `<release>-scrim-hub-oidc`.
+The hub fullname is `<release>-hub` when the release name contains `scrim`
+(release `scrim` gives `scrim-hub-tokens` / `scrim-hub-oidc`) and
+`<release>-scrim-hub` otherwise (release `foo` gives `foo-scrim-hub-tokens`).
 Key names are configurable under `secrets.keys.*`. Both keys in the tokens
 Secret are always read, even with OIDC off.
 
