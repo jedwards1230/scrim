@@ -99,8 +99,10 @@ docker run -p 7788:7788 -v scrim-hub-data:/data ghcr.io/jedwards1230/scrim:lates
 
 (Or build it yourself from the repo's `Dockerfile`: `docker build -t scrim-hub .`)
 
-Deployment (Kubernetes manifests, ingress/Traefik routing) deliberately lives
-outside this repo — the hub itself must stay fully usable standalone.
+For Kubernetes, use the Helm chart at
+[`deploy/charts/scrim`](../deploy/charts/scrim/README.md)
+(`helm install scrim oci://ghcr.io/jedwards1230/charts/scrim`). The hub itself
+stays fully usable standalone, chart or no chart.
 
 ## Machine API reference
 

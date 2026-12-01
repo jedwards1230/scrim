@@ -118,10 +118,11 @@ one clean filesystem event, one SSE reload, never a partial-serve. A
 `ghcr.io/jedwards1230/scrim` on every release (a `semver:*` label, or a merged PR with at least one non-dev-only changed file). The Kubernetes
 deployment surface is the Helm chart at `deploy/charts/scrim` (see the
 documentation map above) -- CI-gated by the `chart-lint` job and pushed to
-`oci://ghcr.io/jedwards1230/charts` by the same release. What deliberately
-lives outside this repo is the cluster-*specific* half: app-of-apps wiring,
-per-cluster values, and the OAuth DCR facade the homelab runs alongside these
-workloads. The hub itself must stay fully usable standalone, chart or no chart.
+`oci://ghcr.io/jedwards1230/charts` by the same release. The chart stays
+generic: per-cluster values, secrets-manager resources, and GitOps wiring belong
+to the consumer (secrets are referenced by name, with `extraObjects` as the
+escape hatch). The hub itself must stay fully usable standalone, chart or no
+chart.
 
 **Hard invariant**: the default daemon path (`scrim add`/`serve`/...) gets
 zero new behavior, dependencies, or HTTP surface from hub mode --

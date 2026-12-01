@@ -1,0 +1,90 @@
+# Example production-shaped values, rendered by `helm template` in CI to prove the
+# chart renders a fully-featured configuration: OIDC on the hub, OAuth on /mcp,
+# a dataDir that is a subdirectory of the volume, ingress + TLS on both
+# workloads, explicit secret names shipped via extraObjects, and NetworkPolicy
+# peers. Hostnames are placeholders.
+
+podAnnotations:
+  reloader.stakater.com/auto: "true"
+
+hub:
+  # The volume mounts at /data but canvases live in the /data/hub SUBDIRECTORY.
+  # A dynamically-provisioned volume root is usually root-owned, and the hub
+  # chmods its data dir to 0700 at startup - which it can only do to a
+  # directory it owns. These two values must not be collapsed.
+  dataDir: /data/hub
+  envFrom:
+    - secretRef:
+        name: scrim-hub-extra-env
+        optional: true
+  persistence:
+    mountPath: /data
+    storageClass: standard
+  oidc:
+    issuer: https://sso.example.com/realms/example
+    clientId: scrim-hub
+    redirectUrl: https://scrim.example.com/auth/callback
+    postLogoutRedirectUrl: https://scrim.example.com/logged-out
+  ingress:
+    enabled: true
+    className: nginx
+    host: scrim.example.com
+    annotations:
+      cert-manager.io/cluster-issuer: example-issuer
+    tls:
+      secretName: scrim-hub-tls
+
+mcp:
+  hubPublicUrl: https://scrim.example.com
+  oauth:
+    issuer: https://sso.example.com/realms/example
+    audience: scrim-mcp
+  ingress:
+    enabled: true
+    className: nginx
+    host: scrim-mcp.example.com
+
+secrets:
+  tokensSecret: scrim-tokens
+  oidcSecret: scrim-oidc
+
+# Ships the Secrets with the release via a secrets operator. Shown with
+# External Secrets; any CR (or a plain Secret, for a throwaway install) works.
+extraObjects:
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: '{{ include "scrim.hubTokensSecret" . }}'
+    spec:
+      secretStoreRef:
+        kind: ClusterSecretStore
+        name: example-store
+      target:
+        name: '{{ include "scrim.hubTokensSecret" . }}'
+      dataFrom:
+        - extract:
+            key: scrim/tokens
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: '{{ include "scrim.hubOidcSecret" . }}'
+    spec:
+      secretStoreRef:
+        kind: ClusterSecretStore
+        name: example-store
+      target:
+        name: '{{ include "scrim.hubOidcSecret" . }}'
+      dataFrom:
+        - extract:
+            key: scrim/oidc
+
+networkPolicy:
+  enabled: true
+  hubFrom:
+    - namespace: ingress-nginx
+      podLabels:
+        app.kubernetes.io/name: ingress-nginx
+  mcpFrom:
+    - namespace: ingress-nginx
+      podLabels:
+        app.kubernetes.io/name: ingress-nginx

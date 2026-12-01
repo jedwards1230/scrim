@@ -40,24 +40,29 @@ spec:
           image: {{ include "scrim.image" . }}
           imagePullPolicy: {{ .Values.image.pullPolicy }}
           envFrom:
+            # Listed before the chart's ConfigMap so chart-managed keys win on
+            # a collision (a later envFrom source overrides an earlier one).
+            {{- with .Values.hub.envFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
             - configMapRef:
                 name: {{ include "scrim.hubFullname" . }}-config
           env:
             - name: {{ .Values.secrets.keys.pushToken }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.tokensSecret }}
+                  name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.pushToken }}
             - name: {{ .Values.secrets.keys.sessionSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.tokensSecret }}
+                  name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.sessionSecret }}
             {{- if .Values.hub.oidc.issuer }}
             - name: {{ .Values.secrets.keys.oidcClientSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.oidcSecret }}
+                  name: {{ include "scrim.hubOidcSecret" . }}
                   key: {{ .Values.secrets.keys.oidcClientSecret }}
             {{- end }}
           ports:

@@ -328,9 +328,8 @@ second half of the defense — see the
 
 ## Authentik directory (optional, and dead in practice)
 
-> **This feeder names an IdP scrim no longer uses.** As of 2026-09-05 the
-> deployed hub sets none of the three variables below, and there is no Authentik
-> instance left to pull from, so grantee autocomplete runs on the observed-principal
+> **This feeder names an IdP scrim no longer uses.** With the three variables
+> below unset, grantee autocomplete runs on the observed-principal
 > registry alone: you get people the hub has already seen, and type a full email
 > address for anyone else. The flags still work if you point them at an Authentik
 > that exists — nothing was removed — but nothing here is exercised today.

@@ -216,12 +216,14 @@ jobs:
       - name: Render default values
         run: helm template scrim deploy/charts/scrim --namespace scrim
 
-      - name: Render homelab values
+      - name: Render example values
         # A chart that lints but cannot render its own documented configuration
-        # is not green. This is the config the chart replaced.
+        # is not green. The example exercises OIDC, the mountPath/dataDir split,
+        # ingress + TLS, NetworkPolicy peers, and extraObjects.
         run: |
+          helm lint deploy/charts/scrim -f deploy/charts/scrim/ci/example-values.yaml
           helm template scrim deploy/charts/scrim --namespace scrim \
-            -f deploy/charts/scrim/ci/homelab-values.yaml
+            -f deploy/charts/scrim/ci/example-values.yaml
 
       - name: Reject a dataDir outside the mounted volume
         # dataDir and persistence.mountPath are separate on purpose. Collapsing
@@ -274,6 +276,21 @@ jobs:
           echo "$out" | grep -q "unauthenticated MCP endpoint" || {
             echo "FAIL: render failed, but not on the OAuth guard:"; echo "$out"; exit 1; }
           echo "guard fired as expected"
+
+      - name: Empty NetworkPolicy peers deny rather than allow
+        # An ingress rule with an empty `from` admits EVERY source. With no
+        # hubFrom/mcpFrom peers the mcp policy must render `ingress: []`
+        # (deny-all), never a rule with an empty `from`.
+        run: |
+          set -euo pipefail
+          got=$(helm template scrim deploy/charts/scrim --namespace scrim \
+            --set networkPolicy.enabled=true \
+            | yq -o=json -I=0 'select(.kind == "NetworkPolicy" and .metadata.name == "scrim-mcp-allow") | .spec.ingress')
+          if [ "$got" != "[]" ]; then
+            echo "FAIL: expected scrim-mcp-allow ingress to be [], got: $got"
+            exit 1
+          fi
+          echo "empty peers render deny-all"
 
   ci:
     name: CI

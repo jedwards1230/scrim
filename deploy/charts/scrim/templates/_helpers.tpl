@@ -51,3 +51,13 @@ app.kubernetes.io/component: {{ .component }}
 {{- define "scrim.mcpFullname" -}}
 {{- printf "%s-mcp" (include "scrim.fullname" .) | trunc 63 | trimSuffix "-" -}}
 {{- end -}}
+
+{{/* Name of the Secret holding the push token and OIDC session secret. */}}
+{{- define "scrim.hubTokensSecret" -}}
+{{- .Values.secrets.tokensSecret | default (printf "%s-tokens" (include "scrim.hubFullname" .)) -}}
+{{- end -}}
+
+{{/* Name of the Secret holding the OIDC client secret. */}}
+{{- define "scrim.hubOidcSecret" -}}
+{{- .Values.secrets.oidcSecret | default (printf "%s-oidc" (include "scrim.hubFullname" .)) -}}
+{{- end -}}
