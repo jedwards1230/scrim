@@ -5,7 +5,9 @@ scrim {{ .Chart.AppVersion }} installed as "{{ .Release.Name }}".
 
 {{ if and .Values.hub.enabled (not .Values.hub.oidc.issuer) -}}
 NOTE: hub.oidc.issuer is unset, so the hub runs on its CIDR browser gate rather
-than OIDC. Anyone inside hub.allowCidrs can read every canvas.
+than OIDC. Anyone inside hub.allowCidrs can read every canvas{{ if not .Values.hub.allowCidrs }}
+(unset, so the binary's loopback-only default applies - no browser outside the
+pod can read anything until you widen it){{ end }}.
 
 {{ end -}}
 {{- if and .Values.mcp.enabled (not .Values.mcp.oauth.issuer) -}}

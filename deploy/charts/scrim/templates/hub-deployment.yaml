@@ -42,22 +42,25 @@ spec:
           envFrom:
             - configMapRef:
                 name: {{ include "scrim.hubFullname" . }}-config
+            {{- with .Values.hub.envFrom }}
+            {{- toYaml . | nindent 12 }}
+            {{- end }}
           env:
             - name: {{ .Values.secrets.keys.pushToken }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.tokensSecret }}
+                  name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.pushToken }}
             - name: {{ .Values.secrets.keys.sessionSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.tokensSecret }}
+                  name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.sessionSecret }}
             {{- if .Values.hub.oidc.issuer }}
             - name: {{ .Values.secrets.keys.oidcClientSecret }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.oidcSecret }}
+                  name: {{ include "scrim.hubOidcSecret" . }}
                   key: {{ .Values.secrets.keys.oidcClientSecret }}
             {{- end }}
           ports:

@@ -54,7 +54,7 @@ const bearerPrefix = "Bearer "
 // OIDC vs CIDR is deliberately exclusive, not layered: when OIDC is on it is
 // the whole read gate -- a valid session cookie is required and the CIDR/
 // read-token path is not consulted, since OIDC proves identity regardless of
-// the caller's network position (a homelab hub reached over the LAN, over
+// the caller's network position (a self-hosted hub reached over the LAN, over
 // Tailscale, or through a proxy all authenticate the same way). With no OIDC
 // config the hub behaves EXACTLY as before -- this is the fail-closed,
 // opt-in contract from issue #32.
@@ -62,7 +62,7 @@ const bearerPrefix = "Bearer "
 // Whichever of those four a write presents, it is never LAYERED with the read
 // gate: a write is deliberately not additionally CIDR- or OIDC-checked, since
 // a legitimate push client is a machine holding a token, commonly outside any
-// human read allowlist (e.g. a developer's laptop pushing to a homelab hub it
+// human read allowlist (e.g. a developer's laptop pushing to a self-hosted hub it
 // isn't itself permitted to browse from).
 func (s *Server) withHubGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

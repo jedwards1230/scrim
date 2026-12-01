@@ -14,7 +14,9 @@ metadata:
     {{- toYaml . | nindent 4 }}
   {{- end }}
 spec:
-  ingressClassName: {{ .Values.hub.ingress.className }}
+  {{- with .Values.hub.ingress.className }}
+  ingressClassName: {{ . }}
+  {{- end }}
   {{- if .Values.hub.ingress.tls.enabled }}
   tls:
     - hosts:

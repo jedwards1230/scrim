@@ -51,11 +51,15 @@ spec:
             - --http
             - 0.0.0.0:7799
             - --allow-lan
+          {{- with .Values.mcp.envFrom }}
+          envFrom:
+            {{- toYaml . | nindent 12 }}
+          {{- end }}
           env:
             - name: {{ .Values.secrets.keys.pushToken }}
               valueFrom:
                 secretKeyRef:
-                  name: {{ .Values.secrets.tokensSecret }}
+                  name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.pushToken }}
             # Hub mode serves no local canvases, but the local-dir plumbing
             # still needs somewhere writable under a read-only root.

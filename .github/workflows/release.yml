@@ -395,11 +395,11 @@ jobs:
         run: |
           set -euo pipefail
           helm lint deploy/charts/scrim
-          # Render both the defaults and the real-world values file. A chart that
+          # Render both the defaults and the example values file. A chart that
           # lints but cannot render its own documented configuration is not green.
           helm template scrim deploy/charts/scrim --namespace scrim >/dev/null
           helm template scrim deploy/charts/scrim --namespace scrim \
-            -f deploy/charts/scrim/ci/homelab-values.yaml >/dev/null
+            -f deploy/charts/scrim/ci/example-values.yaml >/dev/null
 
       - name: Log in to GHCR
         env:

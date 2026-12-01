@@ -217,7 +217,7 @@ fully usable as a standalone binary, chart or no chart.
 | Public-internet exposure by default | **Firm, reaffirmed 2026-09-05** (§13.8). LAN/Tailscale + IdP. Anything wider is the environment's job. |
 | An anonymous `public` grant kind | **Firm** (§13.8). `everyone` means every *authenticated* principal; `link` is the widest anonymous reach and stays a bearer secret rather than an open door. A canvas readable with no credential at all makes the hub a publishing platform, which is a different product with a different threat model. |
 | Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a seven-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
-| Deployment manifests (K8s, ingress, Traefik) in this repo | **Reversed, narrowly.** A Helm chart ships at `deploy/charts/scrim` — two workloads (`hub`, `mcp`), their ingresses, a NetworkPolicy and a `OnePasswordItem` — CI-gated by `chart-lint` (§10) and published to `oci://ghcr.io/jedwards1230/charts` on every release (§9). What stays out is the cluster-*specific* wiring. The chart is optional packaging: the hub is still fully usable standalone. |
+| Deployment manifests (K8s, ingress) in this repo | **Reversed, narrowly.** A Helm chart ships at `deploy/charts/scrim` — two workloads (`hub`, `mcp`), their ingresses, and a NetworkPolicy, with Secrets referenced by name — CI-gated by `chart-lint` (§10) and published to `oci://ghcr.io/jedwards1230/charts` on every release (§9). What stays out is the cluster-*specific* wiring. The chart is optional packaging: the hub is still fully usable standalone. |
 | Generated OpenAPI / client codegen | **Firm.** The spec is hand-authored and CI-linted. |
 | Browser-driven tests of the reload script | **Firm.** Four statements of JS, already exercised end-to-end (`scripts/e2e.sh` scenarios 3 and 15 assert a real `event: reload` reaches a real client; 17 and the hub scenario assert the injection itself); a real browser would be the flakiest thing in the repo. |
 | Load-generation harness (`k6`/`vegeta`) | **Firm.** It would measure GitHub's runners, not scrim. |
@@ -336,12 +336,11 @@ never cross.
 
 `--oidc-post-logout-redirect-url` is optional and off by default. Set it only to a URL the IdP
 has registered as a valid post-logout redirect — an unregistered value is rejected by the
-provider — and with it unset the IdP simply shows its own signed-out page. The deployed hub
-points it at scrim's own `/logged-out` (§7.3).
+provider — and with it unset the IdP simply shows its own signed-out page. Pointing it at
+scrim's own `/logged-out` (§7.3) lands the user on a signed-out page instead of the IdP's.
 
-**The `--authentik-*` feeder is dead config.** It names the IdP scrim migrated off. The deployed
-hub sets none of the three, and there is no Authentik left in the cluster to pull from, so
-grantee autocomplete runs on the observed-principal registry alone: you get people the hub has
+**The `--authentik-*` feeder is dead config.** It names the IdP scrim migrated off and nothing
+exercises it, so grantee autocomplete runs on the observed-principal registry alone: you get people the hub has
 already seen, and type a full email address for anyone else. Replacing it with an IdP-neutral
 source is §13.11.
 
@@ -811,9 +810,10 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 - **The deployment surface is a chart here; the cluster wiring is elsewhere.**
   [`deploy/charts/scrim`](../deploy/charts/scrim/README.md) is one chart with two workloads — `hub`
   (stateful, browser-facing) and `mcp` (stateless, agent-facing) — plus their ingresses, a
-  NetworkPolicy, and a `OnePasswordItem`. What deliberately does *not* live here is anything true
-  of one cluster and not of the product: the homelab's app-of-apps wiring, its per-cluster values,
-  and the OAuth DCR facade it runs alongside these two workloads.
+  NetworkPolicy. Secrets are referenced by name and never created; `extraObjects` lets a consumer
+  ship its secrets-manager resource with the release. What deliberately does *not* live here is
+  anything true of one cluster and not of the product: GitOps wiring, per-cluster values, and any
+  auxiliary services a deployment runs alongside these two workloads.
 - **What an operator should be able to see** — the end state, **(not built)**, tracked by
   `jedwards1230/scrim#44`. An opt-in Prometheus endpoint on a *separate* bind (never the serving
   port, so metrics are not gated by — or exposed through — the read gate), publishing counts and
@@ -841,7 +841,7 @@ Windows cross-targets as steps of `test` and module hygiene as a step of `lint`.
 | API spec validity | `vacuum lint --fail-severity error api/openapi.yaml` |
 | Vulnerabilities | `govulncheck ./...` |
 | Build | `make build` + `./scrim --version` |
-| Helm chart | `helm lint deploy/charts/scrim`, then `helm template` against both the default values and `ci/homelab-values.yaml`; plus two guard assertions — a `dataDir` outside the mounted volume must fail to render, and so must an `/mcp` ingress with no OAuth issuer |
+| Helm chart | `helm lint deploy/charts/scrim`, then `helm template` against both the default values and `ci/example-values.yaml`; plus two guard assertions — a `dataDir` outside the mounted volume must fail to render, and so must an `/mcp` ingress with no OAuth issuer |
 
 Coverage is **computed and reported, not gated**: the `test` job prints a total to the job summary
 and no threshold fails the build. The number is a signal for a human, and §11 tracks the seams
@@ -1078,7 +1078,7 @@ reflected in the sections it touches.
 | 8 | Should there be an anonymous `public` grant? (§5) | **No — `link` is the widest anonymous reach** | A canvas readable with no credential makes the hub a publishing platform, with a threat model scrim has not written. It is also unbuildable today: the deployment's IdP is LAN-only, so widening the grant without widening the login yields a canvas people can be pointed at but not admitted to (§12). The §5 non-goal is reaffirmed rather than reversed. |
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
 | 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a seven-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
-| 11 | Fate of the Authentik grantee directory (`#132`) | **Replace it with an IdP-neutral source; keep it display-only** | It names the IdP scrim migrated off and is dead config — the deployed hub sets none of its three variables and there is no Authentik left to pull from (§7.2). Rebuilding it against Keycloak by name would repeat the mistake the "never special-case an IdP" decision in §6 already names. Rejected: deleting the feeder outright (makes the first share to a new person a typing exercise, at exactly the moment the flow should be smoothest). |
+| 11 | Fate of the Authentik grantee directory (`#132`) | **Replace it with an IdP-neutral source; keep it display-only** | It names the IdP scrim migrated off and is dead config — nothing sets its three variables (§7.2). Rebuilding it against Keycloak by name would repeat the mistake the "never special-case an IdP" decision in §6 already names. Rejected: deleting the feeder outright (makes the first share to a new person a typing exercise, at exactly the moment the flow should be smoothest). |
 | 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **One thread per canvas, each comment stamped with the version it was written against; agents read and resolve them over MCP** | The version stamp keeps "this looks wrong" interpretable after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case rather than the exception — an anchor that survives that is a research project. Agent-readability is the half that makes this scrim's own loop: comments a machine cannot see push the round trip back out to a chat window, which is the failure §2 describes. Rejected: DOM-pinned comments, and a human-only thread. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
 

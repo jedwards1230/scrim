@@ -23,6 +23,7 @@ spec:
       {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 6 }}
   policyTypes:
     - Ingress
+  {{- if or .Values.networkPolicy.hubFrom .Values.mcp.enabled }}
   ingress:
     - from:
       {{- range .Values.networkPolicy.hubFrom }}
@@ -44,6 +45,11 @@ spec:
       ports:
         - port: 7788
           protocol: TCP
+  {{- else }}
+  # No peers listed: an empty rule list denies all ingress. (A rule with an
+  # empty `from` would instead admit every source.)
+  ingress: []
+  {{- end }}
 {{- end }}
 {{- if .Values.mcp.enabled }}
 ---
@@ -59,6 +65,7 @@ spec:
       {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "mcp") | nindent 6 }}
   policyTypes:
     - Ingress
+  {{- if .Values.networkPolicy.mcpFrom }}
   ingress:
     - from:
       {{- range .Values.networkPolicy.mcpFrom }}
@@ -74,5 +81,9 @@ spec:
       ports:
         - port: 7799
           protocol: TCP
+  {{- else }}
+  # No peers listed: deny all ingress until networkPolicy.mcpFrom names one.
+  ingress: []
+  {{- end }}
 {{- end }}
 {{- end }}

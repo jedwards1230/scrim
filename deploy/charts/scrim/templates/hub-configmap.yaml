@@ -7,7 +7,9 @@ metadata:
     {{- include "scrim.labels" . | nindent 4 }}
     {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 4 }}
 data:
-  SCRIM_HUB_ALLOW: {{ .Values.hub.allowCidrs | quote }}
+  {{- with .Values.hub.allowCidrs }}
+  SCRIM_HUB_ALLOW: {{ . | quote }}
+  {{- end }}
   SCRIM_HUB_DATA: {{ .Values.hub.dataDir | quote }}
   {{- with .Values.hub.oidc.issuer }}
   SCRIM_OIDC_ISSUER: {{ . | quote }}

@@ -39,20 +39,36 @@ Use the release name `scrim` to get object names `scrim-hub` / `scrim-mcp`.
 
 ## Secrets
 
-Portable by default: the chart references Secrets **by name** and never creates
-them. Provide `secrets.tokensSecret` (keys `SCRIM_PUSH_TOKEN`,
-`SCRIM_OIDC_SESSION_SECRET`) and, when OIDC is on, `secrets.oidcSecret` (key
-`SCRIM_OIDC_CLIENT_SECRET`).
+The chart references Secrets **by name** and never creates them:
 
-Set `onePassword.enabled=true` to additionally render `OnePasswordItem` CRDs that
-materialize those Secrets. Off by default so the chart doesn't depend on the
-1Password operator.
+| Value | Default name | Keys |
+|---|---|---|
+| `secrets.tokensSecret` | `<release>-hub-tokens` (`scrim-hub-tokens` for release `scrim`) | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET` |
+| `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<release>-hub-oidc` (`scrim-hub-oidc`) | `SCRIM_OIDC_CLIENT_SECRET` |
+
+The defaults above assume the release name contains `scrim`; otherwise the
+prefix is `<release>-scrim-hub`. Key names are configurable under
+`secrets.keys.*`.
+
+Create them with whatever manages secrets in your cluster:
+
+```bash
+kubectl create secret generic scrim-hub-tokens -n scrim \
+  --from-literal=SCRIM_PUSH_TOKEN="$(openssl rand -hex 32)" \
+  --from-literal=SCRIM_OIDC_SESSION_SECRET="$(openssl rand -hex 32)"
+```
+
+To ship a secrets-operator resource (External Secrets, Sealed Secrets, a
+1Password operator item, ...) with the release, put it in `extraObjects`. Each
+entry is rendered through `tpl`, so it can name the Secret with
+`{{ include "scrim.hubTokensSecret" . }}` / `{{ include "scrim.hubOidcSecret" . }}`.
+[`ci/example-values.yaml`](ci/example-values.yaml) shows the External Secrets form.
 
 ## Storage
 
 `hub.persistence.storageClass` is **empty by default**, which omits the field from
 the PVC entirely so the cluster's default StorageClass provisions it. Set a name
-only to pin a specific class (the homelab pins `longhorn`).
+only to pin a specific class.
 
 Empty here is not the same as a literal `storageClassName: ""` on a PVC — that
 would disable dynamic provisioning. The template omits the key instead.
@@ -99,40 +115,36 @@ The chart refuses to render rather than ship an open door:
 are legitimate configurations for a private network but neither should be a
 surprise.
 
-## ⚠️ Migrating from raw manifests
+## Optional integrations
 
-A Deployment's `spec.selector` is **immutable**. If you are replacing hand-written
-manifests whose selector differs from this chart's, the first apply fails with a
-field-immutable error.
+Everything that depends on another controller is off or empty by default:
 
-The homelab manifests this chart replaces used:
+- **Ingress** — `hub.ingress` / `mcp.ingress` are disabled. `className` is empty,
+  which omits `ingressClassName` so the cluster's default IngressClass applies;
+  controller- or cert-manager-specific settings go in `annotations`.
+- **NetworkPolicy** — `networkPolicy.enabled` renders a namespace default-deny
+  plus allows. `hubFrom` / `mcpFrom` name the peers let in (usually your ingress
+  controller) and are empty by default: the hub then admits only the `mcp`
+  workload, and `mcp` admits nothing until a peer is listed.
+- **Browser CIDR gate** — `hub.allowCidrs` is empty, so the hub's own default
+  (loopback only) applies until you widen it. It is ignored once OIDC is on.
+- **Pod annotations** — `podAnnotations` is empty. Add e.g.
+  `reloader.stakater.com/auto: "true"` if you run Stakater Reloader and want
+  secret rotations to restart the pods.
 
-```yaml
-app.kubernetes.io/name: scrim-hub
-app.kubernetes.io/instance: scrim-hub-prod
-```
+## Migrating from raw manifests
 
-The chart uses `name` + `instance` + `component`. So the cutover needs a one-time
-delete of the two Deployments before the first Helm apply:
-
-```bash
-kubectl delete deployment scrim-hub scrim-mcp -n scrim
-```
-
-**This does not touch the PVC** — canvases live on `scrim-hub-data`, a separate
-object, and are unaffected. Downtime is the pod restart.
-
-Verify the claim name matches before deleting anything:
-
-```bash
-kubectl get pvc -n scrim
-```
-
-If it differs from `<release>-hub-data`, set `hub.persistence.existingClaim` so
-the chart binds the existing volume instead of provisioning a new one.
+A Deployment's `spec.selector` is **immutable**. If you are replacing
+hand-written manifests whose selector differs from this chart's
+(`app.kubernetes.io/name` + `instance` + `component`), the first apply fails
+with a field-immutable error. Delete the old Deployments once before the first
+Helm apply; that does not touch the PVC, so canvases survive. If the existing
+claim is not named `<hub fullname>-data`, set `hub.persistence.existingClaim` so
+the chart binds it instead of provisioning a new one.
 
 ## Values
 
-See [`values.yaml`](values.yaml) — every key is commented. The configuration this
-chart replaced is kept as a rendering test at
-[`ci/homelab-values.yaml`](ci/homelab-values.yaml).
+See [`values.yaml`](values.yaml) — every key is commented.
+[`ci/example-values.yaml`](ci/example-values.yaml) is a fully-featured example
+(OIDC, OAuth on `/mcp`, ingress + TLS, NetworkPolicy peers, secrets via
+`extraObjects`) that CI renders on every change.

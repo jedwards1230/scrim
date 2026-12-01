@@ -24,10 +24,10 @@ image:
 
 imagePullSecrets: []
 
-# Applied to every pod. Used here for Stakater Reloader, so a rotated secret
-# restarts the pods that consume it.
-podAnnotations:
-  reloader.stakater.com/auto: "true"
+# Applied to every pod. Empty by default. Example: with Stakater Reloader
+# installed, `reloader.stakater.com/auto: "true"` restarts the pods when a
+# Secret or ConfigMap they consume changes.
+podAnnotations: {}
 
 # ---------------------------------------------------------------------------
 # hub - the canvas server
@@ -36,9 +36,12 @@ hub:
   enabled: true
   replicaCount: 1
 
-  # CIDRs allowed through the browser gate. Ignored once OIDC is configured -
-  # the two gates are exclusive, not layered.
-  allowCidrs: "192.168.8.0/24,10.42.0.0/16,10.43.0.0/16,100.64.0.0/10,127.0.0.0/8,::1/128"
+  # Comma-separated CIDRs allowed through the browser gate (SCRIM_HUB_ALLOW).
+  # Empty leaves the variable unset, so the binary's own default applies:
+  # loopback only (127.0.0.0/8,::1/128). Widen it deliberately, e.g.
+  # "10.0.0.0/8,127.0.0.0/8,::1/128". Ignored once OIDC is configured - the
+  # two gates are exclusive, not layered.
+  allowCidrs: ""
 
   # Where the hub keeps canvases (SCRIM_HUB_DATA). This is NOT necessarily the
   # volume's mount point — see persistence.mountPath below.
@@ -50,11 +53,17 @@ hub:
     clientId: scrim-hub
     redirectUrl: ""
     # Optional RP-initiated logout return target. The value MUST be registered
-    # on the IdP client first (Keycloak: post.logout.redirect.uris) - sending an
+    # on the IdP client first (e.g. Keycloak: post.logout.redirect.uris) - sending an
     # unregistered URI yields an error page, not a redirect.
     postLogoutRedirectUrl: ""
 
+  # Extra environment for the hub, as a NAME: value map (rendered into the
+  # hub ConfigMap). Use envFrom for values that must come from a Secret.
   extraEnv: {}
+  # Extra envFrom sources for the hub container, e.g.
+  #   - secretRef:
+  #       name: my-hub-extra-env
+  envFrom: []
 
   persistence:
     enabled: true
@@ -92,7 +101,8 @@ hub:
 
   ingress:
     enabled: false
-    className: traefik
+    # Empty omits ingressClassName, so the cluster's default IngressClass applies.
+    className: ""
     host: ""
     annotations: {}
     tls:
@@ -132,7 +142,10 @@ mcp:
     issuer: ""
     audience: scrim-mcp
 
+  # Extra environment for the mcp container, as a NAME: value map.
   extraEnv: {}
+  # Extra envFrom sources for the mcp container (same shape as hub.envFrom).
+  envFrom: []
 
   service:
     type: ClusterIP
@@ -140,7 +153,8 @@ mcp:
 
   ingress:
     enabled: false
-    className: traefik
+    # Empty omits ingressClassName, so the cluster's default IngressClass applies.
+    className: ""
     host: ""
     path: /mcp
     annotations: {}
@@ -163,40 +177,54 @@ mcp:
 # ---------------------------------------------------------------------------
 # secrets
 # ---------------------------------------------------------------------------
-# Portable path: reference Secrets that already exist, by name. Both workloads
-# read the push token from `tokensSecret`; the hub additionally reads the OIDC
-# client secret from `oidcSecret`.
+# The chart never creates Secrets; it references existing ones by name. Create
+# them however you manage secrets (kubectl create secret, External Secrets,
+# Sealed Secrets, SOPS, a 1Password operator, ...) - extraObjects below can ship
+# the CR for any of those with the release.
+#
+# Both workloads read the push token from `tokensSecret`; the hub additionally
+# reads the OIDC client secret from `oidcSecret` when hub.oidc.issuer is set.
 secrets:
-  tokensSecret: scrim-hub-tokens
-  oidcSecret: scrim-hub-oidc
+  # Empty means "<hub fullname>-tokens" (release `scrim` -> scrim-hub-tokens).
+  # Keys: pushToken + sessionSecret below.
+  tokensSecret: ""
+  # Empty means "<hub fullname>-oidc" (release `scrim` -> scrim-hub-oidc).
+  # Key: oidcClientSecret below. Only read when hub.oidc.issuer is set.
+  oidcSecret: ""
   keys:
     pushToken: SCRIM_PUSH_TOKEN
     sessionSecret: SCRIM_OIDC_SESSION_SECRET
     oidcClientSecret: SCRIM_OIDC_CLIENT_SECRET
 
-# Homelab-specific: render OnePasswordItem CRDs that materialize the Secrets
-# above. Off by default so the chart does not depend on the 1Password operator.
-onePassword:
-  enabled: false
-  vault: homelab
-  tokensItem: k8s-scrim-scrim-hub-tokens
-  oidcItem: k8s-scrim-scrim-hub-oidc
+# Extra manifests rendered with the release, each passed through `tpl` (so
+# values and helpers such as {{ include "scrim.hubTokensSecret" . }} work).
+# Typical use: the secrets-manager CR that materializes the Secrets above, e.g.
+#   extraObjects:
+#     - apiVersion: external-secrets.io/v1
+#       kind: ExternalSecret
+#       metadata:
+#         name: '{{ include "scrim.hubTokensSecret" . }}'
+#       spec: { ... }
+extraObjects: []
 
 # ---------------------------------------------------------------------------
 # network policy
 # ---------------------------------------------------------------------------
 # Default-deny ingress for the namespace plus explicit allows. `mcp` is the
 # internet-reachable workload, so its sources are named rather than inherited.
+#
+# hubFrom / mcpFrom list the peers allowed in - typically your ingress
+# controller. Each entry is a namespace name plus optional pod labels, e.g.
+#   hubFrom:
+#     - namespace: ingress-nginx
+#       podLabels:
+#         app.kubernetes.io/name: ingress-nginx
+# Empty means no external peer: the hub then admits only the mcp workload, and
+# mcp admits nothing (deny-all) until a peer is listed.
 networkPolicy:
   enabled: false
-  hubFrom:
-    - namespace: kube-system
-      podLabels:
-        app.kubernetes.io/name: traefik
-  mcpFrom:
-    - namespace: kube-system
-      podLabels:
-        app.kubernetes.io/name: traefik
+  hubFrom: []
+  mcpFrom: []
 
 securityContext:
   runAsNonRoot: true
