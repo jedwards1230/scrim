@@ -60,8 +60,11 @@ hub:
   # Extra environment for the hub, as a NAME: value map (rendered into the
   # hub ConfigMap). Use envFrom for values that must come from a Secret.
   extraEnv: {}
-  # Extra envFrom sources for the hub container. Rendered before the chart's
-  # own ConfigMap, so they cannot override chart-managed keys. e.g.
+  # Extra envFrom sources for the hub container. Treat them as trusted operator
+  # input: they are rendered before the chart's ConfigMap, so a key the chart
+  # renders wins a collision, but any key the chart OMITS (SCRIM_HUB_ALLOW when
+  # allowCidrs is empty, the SCRIM_OIDC_* keys when no issuer is set) is taken
+  # from here as-is. e.g.
   #   - secretRef:
   #       name: my-hub-extra-env
   envFrom: []
@@ -145,7 +148,8 @@ mcp:
 
   # Extra environment for the mcp container, as a NAME: value map.
   extraEnv: {}
-  # Extra envFrom sources for the mcp container (same shape as hub.envFrom).
+  # Extra envFrom sources for the mcp container (same shape as hub.envFrom, and
+  # equally trusted: it can set SCRIM_MCP_OAUTH_* when mcp.oauth.issuer is unset).
   envFrom: []
 
   service:
