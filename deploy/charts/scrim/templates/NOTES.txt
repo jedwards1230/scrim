@@ -12,6 +12,6 @@ pod can read anything until you widen it){{ end }}.
 {{ end -}}
 {{- if and .Values.mcp.enabled (not .Values.mcp.oauth.issuer) -}}
 NOTE: mcp.oauth.issuer is unset, so /mcp is NOT authenticated. Reachability is
-then the only boundary - keep networkPolicy.enabled true and do not expose it.
+then the only boundary - set networkPolicy.enabled=true and do not expose it.
 
 {{ end -}}

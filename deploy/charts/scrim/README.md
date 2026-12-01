@@ -46,9 +46,10 @@ The chart references Secrets **by name** and never creates them:
 | `secrets.tokensSecret` | `<release>-hub-tokens` (`scrim-hub-tokens` for release `scrim`) | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET` |
 | `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<release>-hub-oidc` (`scrim-hub-oidc`) | `SCRIM_OIDC_CLIENT_SECRET` |
 
-The defaults above assume the release name contains `scrim`; otherwise the
-prefix is `<release>-scrim-hub`. Key names are configurable under
-`secrets.keys.*`.
+The defaults above assume the release name contains `scrim`; for any other
+release name they are `<release>-scrim-hub-tokens` and `<release>-scrim-hub-oidc`.
+Key names are configurable under `secrets.keys.*`. Both keys in the tokens
+Secret are always read, even with OIDC off.
 
 Create them with whatever manages secrets in your cluster:
 
