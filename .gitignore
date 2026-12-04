@@ -3,3 +3,6 @@
 dist/
 coverage.out
 .claude/settings.json.tmp
+
+# Plugin eval results
+plugins/*/evals/results/

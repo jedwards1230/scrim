@@ -1,6 +1,19 @@
 ---
 name: scrim
-description: Use when you need to show the user something visual — a live HTML/CSS/JS preview, a canvas, a diagram, a mockup, or any rendered page — and there's no existing app to preview it in. scrim gives you a projection surface at a local URL that live-reloads as you write files, so the user can watch it update in their browser. Before authoring canvas content, check for and load the artifact-design skill (and dataviz for charts/graphs) if available in the session. Triggers on "show me a preview", "render this as HTML", "live preview", "canvas", "projection surface", "scrim".
+description: >-
+  This skill should be used whenever Claude is about to build a standalone
+  visual thing for the user to open and look at in a browser, with no existing
+  app or project to host it: an HTML/CSS/JS page, a mockup or wireframe, a
+  diagram or animation, a chart or data view made from a file or numbers, a
+  small interactive toy, game or demo, or any one-off rendered page. It also
+  covers a delegated task to produce such a page and hand back a link to view
+  it. scrim serves the files at a local URL that live-reloads as they are
+  written, so the user can watch it change while iterating. Load it before
+  writing the first file, and also load the artifact-design skill (and dataviz
+  for charts) if available. Short triggers: "show me a preview", "render this
+  as HTML", "live preview", "canvas", "scrim". Not for working on an existing
+  web app or site that has its own dev server, bundler or build scripts;
+  use that project's tooling instead.
 ---
 
 # scrim
