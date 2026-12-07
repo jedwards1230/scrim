@@ -3,17 +3,17 @@ module github.com/jedwards1230/scrim
 go 1.26.11
 
 require (
-	github.com/coreos/go-oidc/v3 v3.21.0
+	github.com/coreos/go-oidc/v3 v3.22.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/hashicorp/mdns v1.0.7
-	github.com/modelcontextprotocol/go-sdk v1.8.0
-	github.com/yuin/goldmark v1.8.6
-	golang.org/x/oauth2 v0.37.0
-	golang.org/x/sys v0.48.0
+	github.com/modelcontextprotocol/go-sdk v1.9.0
+	github.com/yuin/goldmark v1.8.7
+	golang.org/x/oauth2 v0.38.0
+	golang.org/x/sys v0.50.0
 )
 
 require (
-	github.com/go-jose/go-jose/v4 v4.1.4 // indirect
+	github.com/go-jose/go-jose/v4 v4.1.8 // indirect
 	github.com/google/jsonschema-go v0.4.3 // indirect
 	github.com/miekg/dns v1.1.72 // indirect
 	github.com/segmentio/asm v1.1.3 // indirect
