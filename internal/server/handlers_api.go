@@ -10,6 +10,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/usertoken"
 	"github.com/jedwards1230/scrim/internal/version"
@@ -142,7 +143,7 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 	if !s.cfg.NoAuth {
 		url += "?t=" + s.token
 	}
-	return apiclient.CanvasResponse{
+	resp := apiclient.CanvasResponse{
 		ID:          info.ID,
 		Title:       info.Title,
 		Description: info.Description,
@@ -155,6 +156,55 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 		Owner:       info.Owner,
 		Grants:      publicGrants(info.Grants),
 	}
+	// Visibility is a hub concept: the default daemon's response stays
+	// byte-for-byte what it was (hub_test.go invariant).
+	if s.isHub() {
+		v := s.canvasVisibility(info.Owner, info.Grants)
+		resp.Visibility = &v
+	}
+	return resp
+}
+
+// visibilityEnforced reports whether this hub enforces private-by-default
+// canvas visibility, which it does exactly when OIDC sign-in is configured
+// (serveOIDCRead). Without OIDC the CIDR/read-token gate is the whole read
+// security and every canvas is visible to anyone who passes it.
+func (s *Server) visibilityEnforced() bool {
+	return s.isHub() && s.oidcAuth != nil
+}
+
+// canvasVisibility summarizes who can see a canvas with the given stored owner
+// and grants, for the create/push/copy responses. Descriptive only: no
+// authorization decision reads it.
+func (s *Server) canvasVisibility(owner string, grants []canvas.Grant) apiclient.Visibility {
+	return apiclient.NewVisibility(s.visibilityEnforced(), ownerOrAdmin(owner), publicGrants(grants))
+}
+
+// ownershipResponse is the owner + visibility pair the push and copy
+// responses carry (the canvas CRUD routes carry the same two fields on
+// apiclient.CanvasResponse). Additive to each route's existing JSON.
+type ownershipResponse struct {
+	Owner      string               `json:"owner"`
+	Visibility apiclient.Visibility `json:"visibility"`
+}
+
+// ownershipOf reads canvas id's stored owner and grants back and summarizes
+// them for the caller holding claims c. Best-effort: a metadata read failure
+// yields ok=false and the caller simply omits the fields, since the write it is
+// reporting on already succeeded.
+//
+// The fields are also withheld (ok=false) unless c may WRITE the canvas as it
+// now stands. The gate authorized this request before the handler took its
+// per-id lock, so in a race another principal can own the canvas by the time
+// it is read back; reporting it then would hand this caller an owner email and
+// grant targets it could not otherwise read. This only narrows what the
+// response says -- the authorization decision itself is untouched.
+func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, bool) {
+	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	if err != nil || !identity.CanWrite(ownerOrAdmin(owner), c) {
+		return ownershipResponse{}, false
+	}
+	return ownershipResponse{Owner: ownerOrAdmin(owner), Visibility: s.canvasVisibility(owner, grants)}, true
 }
 
 // applyAutoShare adds a resolving user token's auto-share grants to a

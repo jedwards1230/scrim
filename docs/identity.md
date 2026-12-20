@@ -15,8 +15,9 @@ from anywhere with a login, not just the allowlisted network). It's **opt-in and
 fail-closed**: with no `--oidc-issuer` the hub behaves as documented in
 [hub.md](hub.md); with it set the hub performs OIDC discovery at startup and
 **refuses to start** if the issuer is unreachable or a required field is
-missing, so there's no half-configured state. Writes stay push-token only,
-unaffected.
+missing, so there's no half-configured state. Writes are unaffected: they still
+need a bearer token (the admin push token or a [user token](#ownership-sharing--tokens)),
+apart from the few session-plane writes listed below.
 
 The flow is a standard authorization-code login with state, nonce, and PKCE; the
 ID token is verified (signature via JWKS, issuer, audience, nonce) before a
@@ -25,6 +26,15 @@ browser to `/auth/login` and return `401` to non-browser clients (the SSE stream
 authenticates with the same cookie). Any user the IdP authenticates is accepted
 on first login — identity keys on the standard `sub` claim, there's no user list
 to pre-seed.
+
+A signed-in viewer who opens a canvas they may not see gets a `404` either way.
+A browser navigation (`Accept: text/html`) gets it as a page that names the
+account they are signed in as, says the canvas doesn't exist or hasn't been
+shared with that account, and offers the gallery and a **Switch account**
+(logout) button. The page carries nothing about the canvas itself, so it is
+byte-identical for a canvas that doesn't exist and one that isn't shared, which
+keeps a `404` from revealing that a canvas exists. Every other caller (the API,
+SSE, curl) keeps the bare `text/plain` `404`.
 
 ```bash
 scrim hub \
@@ -237,9 +247,23 @@ provider to emit `email_verified: true`.)
 
 ## Ownership, sharing & tokens
 
-Every canvas has an **owner** (a principal's email, or `admin` for the push
+Every canvas has an **owner** (a principal's email, or `admin` for the admin push
 token and legacy canvases) and a **grant list** — private by default, visible
-only to the owner, admin, and explicit grantees until shared.
+only to the owner, the admin push token, and explicit grantees until shared.
+`admin` is a pseudo-principal, not a person: nobody can sign in as it, so on an
+OIDC hub an admin-owned canvas that isn't shared is visible to **no signed-in
+person at all**. The create, push, and copy responses report `owner` and a
+`visibility` summary for exactly this reason, and `scrim push` and the MCP tools
+turn that case into a warning (see [hub.md](hub.md#push)).
+
+**Which token should an agent use?** A user token, minted by the person the
+work is for on the "Devices & access" page (`/tokens`). Whatever the agent
+creates with it is theirs, so they can see it, and its `auto_share` grants can
+widen that to anyone else. The admin push token is for the operator, CI, and
+recovery. An agent that publishes with it makes canvases nobody can open, and
+every step still reports success. A re-push keeps a canvas's existing owner,
+so switching tokens afterwards does not fix an admin-owned canvas: remove it
+and push again, or use a new id.
 
 - **Migration & claim.** On every hub startup, any canvas whose metadata
   predates ownership is stamped `owner: admin`. A logged-in principal reclaims

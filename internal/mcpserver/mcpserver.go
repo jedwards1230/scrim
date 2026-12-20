@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -75,6 +76,12 @@ type server struct {
 	// Empty disables identity trust: every call is anonymous and the hub
 	// attributes it to the admin push token alone.
 	identitySecret string
+	// hubLinkBase is the browser-facing hub base (hub mode only; empty in
+	// local mode), used to point an ownership warning at the hub's /tokens
+	// page. hubAPIBase is the --hub API base it corresponds to, so the push
+	// tool can tell whether its `to` names this same hub.
+	hubLinkBase string
+	hubAPIBase  string
 }
 
 // resolveDaemon returns an apiclient plus the daemon state for cfg. When
@@ -158,11 +165,15 @@ func toolAnnotations(name, title string, destructive, idempotent bool) *mcp.Tool
 // is self-describing.
 func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server {
 	s := &server{backend: b, cfg: cfg, ver: ver, local: local, identitySecret: identitySecretFromEnv()}
+	if hb, ok := b.(*hubBackend); ok {
+		s.hubLinkBase = hb.linkBase()
+		s.hubAPIBase = hb.baseURL
+	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "scrim", Version: ver}, nil)
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "add",
-		Description: "Register a canvas. Returns its view URL. In local mode self-starts the scrim daemon; in hub mode creates it on the remote hub.",
+		Description: "Register a canvas. Returns its view URL. In local mode self-starts the scrim daemon; in hub mode creates it on the remote hub and reports its owner and who can see it -- the hub token this server holds decides the owner, and a canvas owned by the hub admin token is invisible to every signed-in person (the result then carries a warning to relay to the human).",
 		Annotations: toolAnnotations("add", "Add canvas", false, true),
 	}, s.handleAdd)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -227,7 +238,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleEditFile)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "share_canvas",
-		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Grants are view-only. In hub mode the hub enforces ownership and any allowance bound to the calling token; it surfaces an actionable rejection when a target is not permitted.",
+		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Grants are view-only. In hub mode the hub enforces ownership and any allowance bound to the calling token; it surfaces an actionable rejection when a target is not permitted. In local mode user/group/everyone grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared; link grants are refused outright and nothing is recorded.",
 		Annotations: toolAnnotations("share_canvas", "Share canvas", false, true),
 	}, s.handleShareCanvas)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -285,6 +296,35 @@ type addOutput struct {
 	ID  string `json:"id"`
 	Dir string `json:"dir"`
 	URL string `json:"url"`
+	ownershipOutput
+}
+
+// ownershipOutput is the owner + visibility a hub reports for a canvas a tool
+// just created (add, copy_canvas, push). Every field is omitted in local mode
+// and against a hub that predates ownership reporting.
+type ownershipOutput struct {
+	Owner      string                `json:"owner,omitempty"`
+	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
+	// Warning is set when no signed-in person can see the canvas: it is owned
+	// by the hub admin token on a hub that enforces visibility, and shared with
+	// nobody. An agent should relay it to the human.
+	Warning string `json:"warning,omitempty"`
+}
+
+// ownership builds the ownershipOutput for a hub-reported owner + visibility,
+// and the text to append to the tool's human-readable result. base is the
+// browser-facing hub base the warning's /tokens link is built from.
+func ownership(owner string, v *apiclient.Visibility, base string) (ownershipOutput, string) {
+	if owner == "" || v == nil {
+		return ownershipOutput{}, ""
+	}
+	out := ownershipOutput{Owner: owner, Visibility: v}
+	text := "\nowner: " + owner + "\nvisible to: " + v.Summary
+	if v.Unreachable() {
+		out.Warning = apiclient.AdminOwnedWarning(base)
+		text += "\nwarning: " + out.Warning
+	}
+	return out, text
 }
 
 func (s *server) handleAdd(ctx context.Context, req *mcp.CallToolRequest, in addInput) (*mcp.CallToolResult, addOutput, error) {
@@ -296,8 +336,9 @@ func (s *server) handleAdd(ctx context.Context, req *mcp.CallToolRequest, in add
 	if err != nil {
 		return errorResult(err.Error()), addOutput{}, nil
 	}
-	out := addOutput{ID: info.ID, Dir: info.Dir, URL: info.URL}
-	return textResult(fmt.Sprintf("created canvas %s", info.ID)), out, nil
+	own, note := ownership(info.Owner, info.Visibility, s.hubLinkBase)
+	out := addOutput{ID: info.ID, Dir: info.Dir, URL: info.URL, ownershipOutput: own}
+	return textResult(fmt.Sprintf("created canvas %s", info.ID) + note), out, nil
 }
 
 // ── tool: list ────────────────────────────────────────────────────────────--
@@ -313,6 +354,9 @@ type canvasSummary struct {
 	Color      string    `json:"color"`
 	ModifiedAt time.Time `json:"modified_at"`
 	SSEClients int       `json:"sse_clients"`
+	// Owner and Visibility are reported by a hub (omitted in local mode).
+	Owner      string                `json:"owner,omitempty"`
+	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
 }
 
 type listOutput struct {
@@ -508,6 +552,7 @@ type copyCanvasOutput struct {
 	From string `json:"from"`
 	To   string `json:"to"`
 	URL  string `json:"url,omitempty"`
+	ownershipOutput
 }
 
 func (s *server) handleCopyCanvas(ctx context.Context, req *mcp.CallToolRequest, in copyCanvasInput) (*mcp.CallToolResult, copyCanvasOutput, error) {
@@ -522,10 +567,11 @@ func (s *server) handleCopyCanvas(ctx context.Context, req *mcp.CallToolRequest,
 	if err != nil {
 		return errorResult(err.Error()), copyCanvasOutput{}, nil
 	}
-	// copyCanvasOutput is CopyInfo's wire shape -- identical fields, JSON tags
-	// added -- so a direct conversion is exact.
-	return textResult(fmt.Sprintf("copied %s to %s", info.From, info.To)),
-		copyCanvasOutput(info), nil
+	// The copy inherits the source's owner and grants, so an admin-owned
+	// source yields an equally invisible copy -- report it the same way add does.
+	own, note := ownership(info.Owner, info.Visibility, s.hubLinkBase)
+	out := copyCanvasOutput{From: info.From, To: info.To, URL: info.URL, ownershipOutput: own}
+	return textResult(fmt.Sprintf("copied %s to %s", info.From, info.To) + note), out, nil
 }
 
 // ── tool: status ─────────────────────────────────────────────────────────--
@@ -818,9 +864,22 @@ type shareCanvasOutput struct {
 	Target string `json:"target,omitempty"`
 	LinkID string `json:"link_id,omitempty"`
 	// LinkSecret is the raw share-link secret, returned ONCE for a link grant
-	// (append it to the canvas URL as ?k=<secret>). Empty for every other kind.
+	// (append it to the canvas URL as ?k=<secret>). Empty for every other kind,
+	// and never set in local mode, which refuses link grants.
 	LinkSecret string `json:"link_secret,omitempty"`
+	// NotEnforced is true in local mode: the grant is recorded but the local
+	// daemon never consults grants, so it shares the canvas with nobody.
+	NotEnforced bool `json:"not_enforced,omitempty"`
+	// Note explains, in plain words, why a local-mode grant does nothing.
+	Note string `json:"note,omitempty"`
 }
+
+// localShareNote is share_canvas's local-mode explanation. The local daemon
+// admits a viewer by its own capability token and never reads grants, so a
+// recorded grant changes who can see the canvas not at all -- and a share link
+// would answer 401 to anyone who opened it.
+const localShareNote = "local mode does not enforce sharing: the grant is recorded, but the local scrim daemon admits viewers by its own capability token and never reads grants, so this shares the canvas with nobody. " +
+	"To share it with someone, push it to a hub that has sign-in and share it there."
 
 func (s *server) handleShareCanvas(ctx context.Context, req *mcp.CallToolRequest, in shareCanvasInput) (*mcp.CallToolResult, shareCanvasOutput, error) {
 	ctx = s.actorContext(ctx, req)
@@ -840,6 +899,18 @@ func (s *server) handleShareCanvas(ctx context.Context, req *mcp.CallToolRequest
 	grant, err := s.backend.ShareCanvas(ctx, in.ID, in.TargetKind, in.Target)
 	if err != nil {
 		return errorResult(err.Error()), shareCanvasOutput{}, nil
+	}
+	if s.local {
+		// Say plainly that nothing was shared. (A link grant never gets here:
+		// localBackend refuses it before writing anything, since a ?k= URL
+		// against the local daemon is a 401 for everyone else.)
+		out := shareCanvasOutput{ID: in.ID, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, NotEnforced: true, Note: localShareNote}
+		what := grant.Kind
+		if grant.Target != "" {
+			what += " " + grant.Target
+		}
+		summary := fmt.Sprintf("recorded a %s grant on %s, but it is NOT enforced: %s", what, in.ID, localShareNote)
+		return textResult(summary), out, nil
 	}
 	out := shareCanvasOutput{ID: in.ID, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, LinkSecret: grant.LinkSecret}
 	summary := fmt.Sprintf("shared %s with %s", in.ID, grant.Kind)
@@ -893,11 +964,12 @@ func (s *server) handleListGrants(ctx context.Context, req *mcp.CallToolRequest,
 type pushInput struct {
 	ID    string `json:"id" jsonschema:"local canvas id to push (required)"`
 	To    string `json:"to" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788 (required)"`
-	Token string `json:"token" jsonschema:"hub push token (required)"`
+	Token string `json:"token" jsonschema:"hub bearer token (required). It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
 }
 
 type pushOutput struct {
 	URL string `json:"url"`
+	ownershipOutput
 }
 
 func (s *server) handlePush(ctx context.Context, _ *mcp.CallToolRequest, in pushInput) (*mcp.CallToolResult, pushOutput, error) {
@@ -923,11 +995,24 @@ func (s *server) handlePush(ctx context.Context, _ *mcp.CallToolRequest, in push
 	if err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
 	}
-	hubURL, err := pushclient.Push(ctx, in.To, in.ID, in.Token, info.Title, info.Description, info.Icon, data)
+	res, err := pushclient.Push(ctx, in.To, in.ID, in.Token, info.Title, info.Description, info.Icon, data)
 	if err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
 	}
-	return textResult(hubURL), pushOutput{URL: hubURL}, nil
+	own, note := ownership(res.Owner, res.Visibility, s.pushLinkBase(in.To))
+	return textResult(res.URL + note), pushOutput{URL: res.URL, ownershipOutput: own}, nil
+}
+
+// pushLinkBase picks the browser-facing base for a push warning's /tokens
+// link. When `to` is this server's own --hub (commonly an in-cluster address a
+// browser can't reach), the configured public base wins, exactly as it does
+// for add and copy_canvas. Any other `to` -- a different hub, or local mode --
+// is the only base known for it, so it is used as given.
+func (s *server) pushLinkBase(to string) string {
+	if s.hubAPIBase != "" && strings.TrimRight(to, "/") == s.hubAPIBase {
+		return s.hubLinkBase
+	}
+	return to
 }
 
 // ── result helpers ──────────────────────────────────────────────────────────

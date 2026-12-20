@@ -102,10 +102,12 @@ token, rejecting a target that isn't permitted, and honors a link secret
 presented as `?k=`. Nothing else consults the secret. Local mode is
 single-user: a grant is recorded on the canvas but nothing enforces it, and the
 local daemon never reads `?k=` at all — its gate is the capability token
-(`?t=`/cookie), so handing someone a local `?k=` URL just gets them a 401. A
-hub with no OIDC configured ignores `?k=` exactly the same way; there its reads
-are decided by the CIDR allowlist plus the optional read token. Share a local
-canvas by pushing it to a hub, or by handing over the `link` URL as-is.
+(`?t=`/cookie). So in local mode a `user`/`group`/`everyone` `share_canvas`
+returns `not_enforced: true` and a note saying nothing was shared, and a
+`link` grant is refused outright with nothing recorded. A hub with no OIDC
+configured ignores `?k=` exactly the same way; there its reads are decided by
+the CIDR allowlist plus the optional read token. Share a local canvas by
+pushing it to a hub, or by handing over the `link` URL as-is.
 
 The tools honor every rule below unchanged: there is **no** `open` tool and
 no browser-launch anywhere — the `link` tool only ever returns the URL, which
@@ -196,6 +198,35 @@ network-reachable central store — durable, shared, browsable by others):
   Pushing is explicit per-canvas publishing — don't auto-push.
 - `scrim hub` (running the server itself) stays out of agent scope — that's
   a human/CI/deployment concern.
+
+#### Which hub token to use: the token decides who owns the canvas
+
+On a hub that requires login, a canvas is private to its **owner** and
+whoever it is shared with — and the owner is whoever the token you push with
+belongs to:
+
+- **Use a user token.** The human mints it on the hub's Devices & access page
+  (`<hub>/tokens`) while signed in; anything pushed or created with it is
+  theirs, so they can see it. If you don't have one, ask the human to mint one
+  and give it to you — don't fall back to another credential.
+- **Never use the hub's admin push token** (the `--push-token` the hub itself
+  was started with). It owns canvases as the pseudo-principal `admin`, which
+  no person can sign in as: the human is told the canvas isn't available to
+  them, on a canvas you made for them, and every step looked like it
+  succeeded. A re-push keeps the existing owner, so pushing again with the
+  right token does not fix an admin-owned canvas — it has to be removed or
+  given a new id.
+- A hub-mode MCP server (`scrim mcp --hub`) pushes with whatever token its
+  operator configured; you can't pick it per call. If its results carry the
+  warning below, tell the human the server needs a user token.
+
+**Check the result every time.** `scrim push` prints the URL on stdout, then
+`owner: …` and `visible to: …` on stderr; the MCP `add`, `copy_canvas`, and
+`push` tools return the same `owner` and `visibility` (and a text line for
+each). If the output carries a `warning:` line (MCP: a `warning` field) saying
+the canvas is owned by the hub admin token, **tell the human in plain words**:
+nobody signed in can see it yet, and it needs a user token or a share. Don't
+hand over the URL as if it works.
 
 Local file-saves keep live-reloading the local tab regardless; a hub copy
 only updates when pushed again.

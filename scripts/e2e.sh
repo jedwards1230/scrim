@@ -1331,11 +1331,25 @@ else
   bad "hub scenario: hub 1 started"
 fi
 
-PUSH_OUT=$("$BIN" push hub-push-test --to "http://127.0.0.1:$HUB1_PORT" --token "$HUB_PUSH_TOKEN" --dir "$DIR_PUSH_SRC" 2>&1)
-if echo "$PUSH_OUT" | grep -q "^http://127.0.0.1:$HUB1_PORT/c/hub-push-test/"; then
-  ok "hub scenario: push reports the hub canvas URL"
+# stdout and stderr are captured apart: scripts substitute `$(scrim push ...)`,
+# so stdout must stay EXACTLY the URL line, with the ownership report on stderr.
+PUSH_ERR_FILE="$WORKDIR/push.stderr"
+PUSH_OUT=$("$BIN" push hub-push-test --to "http://127.0.0.1:$HUB1_PORT" --token "$HUB_PUSH_TOKEN" --dir "$DIR_PUSH_SRC" 2>"$PUSH_ERR_FILE")
+PUSH_ERR=$(cat "$PUSH_ERR_FILE")
+if [ "$PUSH_OUT" = "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" ]; then
+  ok "hub scenario: push stdout is exactly the hub canvas URL"
 else
-  bad "hub scenario: push reports the hub canvas URL (got: $PUSH_OUT)"
+  bad "hub scenario: push stdout is exactly the hub canvas URL (got: $PUSH_OUT)"
+fi
+# An admin-token push to a hub with no OIDC: owned by admin, visible to anyone
+# past the read gate, and no "nobody can see this" warning (visibility is not
+# enforced here, so it would be false).
+if echo "$PUSH_ERR" | grep -q "^owner: admin$" &&
+  echo "$PUSH_ERR" | grep -q "^visible to: anyone allowed to browse this hub" &&
+  ! echo "$PUSH_ERR" | grep -q "^warning:"; then
+  ok "hub scenario: push reports owner + visibility on stderr, no warning without OIDC"
+else
+  bad "hub scenario: push reports owner + visibility on stderr, no warning without OIDC (got: $PUSH_ERR)"
 fi
 
 HUB_SHELL=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" || true)
