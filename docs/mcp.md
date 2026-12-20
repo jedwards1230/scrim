@@ -143,8 +143,9 @@ a bearer JWT that's validated (signature/issuer/audience/expiry, via the
 issuer's JWKS) before it's served. A `tools/call` additionally needs the tool's
 required scope — `scrim:read` for lookups, `scrim:write` for everything else (a
 write-scoped token also satisfies a read requirement). A missing/invalid token
-is `401`, and so is a valid token with no `sub` or no `email` claim: the hub
-attributes calls by those, so such a token is refused rather than forwarded. An
+is `401`, and so is a valid token with no `sub` claim, or no `email` claim or
+one padded with whitespace: the hub attributes calls by those exact values, so
+such a token is refused rather than forwarded. An
 insufficient scope is `403`; both carry a `WWW-Authenticate`
 challenge pointing at the metadata document. stdio is unaffected — it carries no
 inbound HTTP request for this layer to check.
