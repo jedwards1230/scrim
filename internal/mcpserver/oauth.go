@@ -351,8 +351,10 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 		Email string `json:"email"`
 	}
 	if idt.Claims(&ec) == nil {
-		// Canonicalized once, here, so the middleware's emptiness check,
-		// hubBackend, and the hub all see the same value.
+		// Canonicalized once, here, so on the OAuth plane the middleware's
+		// emptiness check, hubBackend, and the hub all see the same value. The
+		// HMAC plane forwards the gateway-signed email verbatim; hubBackend's
+		// blankness check covers it, and the gateway is trusted for its value.
 		a.Email = strings.TrimSpace(ec.Email)
 	}
 	a.Groups = tokenGroupsClaim(idt)
