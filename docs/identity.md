@@ -248,7 +248,12 @@ only to the owner, admin, and explicit grantees until shared.
   the canvas); a visible canvas already owned by someone else is `409`, claiming
   your own is an idempotent `200`. A canvas the caller cannot view answers
   exactly as a missing one (`404`, same body), so claim reveals nothing about
-  private canvases; share a legacy canvas first to make it claimable.
+  private canvases; share a legacy canvas first to make it claimable. Sharing
+  is therefore what decides who may claim: any `user`, `group`, or `everyone`
+  grantee of an admin-owned canvas can claim it and become its owner (and so
+  write, delete, and reshare it). scrim does not record who created a legacy
+  canvas, so it cannot restrict the claim to the creator. A `link` grant never
+  makes a canvas claimable, even with `?k=` on the claim.
 - **User tokens** (the "Devices & access" page at `/tokens`; `POST`/`GET /api/tokens`,
   `DELETE /api/tokens/{id}`) — a logged-in session mints a named bearer token
   that acts AS its owner on the Direct plane: canvases it creates or writes (via

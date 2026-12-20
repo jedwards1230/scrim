@@ -196,3 +196,65 @@ func TestClaimRequiresView(t *testing.T) {
 		t.Errorf("claim of visible canvas owned by another = %d, want 409", rec.Code)
 	}
 }
+
+// TestClaimLinkAndGroupGrants pins the two grant kinds TestClaimRequiresView
+// does not cover. A share link is never a basis for claiming: a canvas whose
+// only grant is a link stays unclaimable even with ?k=<secret> on the claim, and
+// it answers exactly as a missing canvas. A group grant, like any view grant,
+// does make an admin-owned canvas claimable by a member of that group.
+func TestClaimLinkAndGroupGrants(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+
+	linkID, secret, err := canvas.NewLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedCanvas(t, s, "linked", "admin")
+	if err := canvas.AddGrant(s.metaDir, "linked", canvas.Grant{
+		Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	ownedCanvas(t, s, "team", "admin")
+	if err := canvas.AddGrant(s.metaDir, "team", canvas.Grant{Kind: canvas.GrantGroup, Target: "eng"}); err != nil {
+		t.Fatal(err)
+	}
+
+	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	claim := func(path string) *httptest.ResponseRecorder {
+		r := httptest.NewRequest(http.MethodPost, path, nil)
+		r.Header.Set("Authorization", "Bearer "+aliceTok)
+		return do(t, s, r)
+	}
+
+	ghost := claim("/api/canvases/ghost/claim?k=" + secret)
+	rec := claim("/api/canvases/linked/claim?k=" + secret)
+	if want := strings.Replace(ghost.Body.String(), "ghost", "linked", 1); rec.Code != ghost.Code || rec.Code != http.StatusNotFound || rec.Body.String() != want {
+		t.Errorf("link-only claim with ?k= = %d %q, want the missing-canvas response 404 %q", rec.Code, rec.Body.String(), want)
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "linked"); owner != "admin" {
+		t.Errorf("link-only canvas owner after refused claim = %q, want admin", owner)
+	}
+
+	// A group member (here a forwarded actor carrying groups) may claim; a
+	// principal outside the group gets the missing-canvas response.
+	byActor := func(email, groups string) *httptest.ResponseRecorder {
+		r := adminReq(http.MethodPost, "/api/canvases/team/claim", nil)
+		r.Header.Set(actorHeaderID, "sub-"+email)
+		r.Header.Set(actorHeaderEmail, email)
+		r.Header.Set(actorHeaderGroups, groups)
+		return do(t, s, r)
+	}
+	if rec := byActor("dave@example.com", "ops"); rec.Code != http.StatusNotFound {
+		t.Errorf("non-member claim of group-shared canvas = %d, want 404", rec.Code)
+	}
+	if rec := byActor("erin@example.com", "eng,ops"); rec.Code != http.StatusOK {
+		t.Fatalf("group-member claim = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "team"); owner != "erin@example.com" {
+		t.Errorf("group-shared canvas owner after claim = %q, want erin@example.com", owner)
+	}
+}
