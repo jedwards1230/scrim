@@ -112,14 +112,15 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
-		// A forwarded actor with no email is refused outright. The admin bearer
-		// carrying ANY X-Scrim-Actor-* header is scrim mcp asserting "this call
-		// is someone else's", and an actor with no email can own nothing and
-		// match no grant -- before this check it fell through resolveClaims to
-		// the admin superuser. Only the BARE admin bearer (no actor headers at
+		// A forwarded actor with no email or no subject is refused outright. The
+		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
+		// "this call is someone else's"; an actor with no email can own nothing
+		// and match no grant -- before this check it fell through resolveClaims
+		// to the admin superuser -- and one with no subject is an agent
+		// connection that can never be recorded or revoked. Only the BARE admin bearer (no actor headers at
 		// all) is the machine/recovery credential, and it is unaffected.
 		if s.hasValidPushToken(r) && partialForwardedActor(r) {
-			http.Error(w, "forbidden: forwarded actor has no email", http.StatusForbidden)
+			http.Error(w, "forbidden: forwarded actor has no email or subject", http.StatusForbidden)
 			return
 		}
 
@@ -244,10 +245,14 @@ func hasActorHeaders(r *http.Request) bool {
 }
 
 // partialForwardedActor reports whether r carries X-Scrim-Actor-* headers but no
-// usable actor email: a forwarded actor that cannot be attributed, and so must
-// be refused rather than treated as the bare admin bearer.
+// usable actor email or subject: a forwarded actor that cannot be attributed
+// (no email to own or match grants by) or cannot be revoked (agentconn keys on
+// the subject, and admits an empty one without recording it), and so must be
+// refused rather than treated as the bare admin bearer or let through.
 func partialForwardedActor(r *http.Request) bool {
-	return hasActorHeaders(r) && strings.TrimSpace(r.Header.Get(actorHeaderEmail)) == ""
+	return hasActorHeaders(r) &&
+		(strings.TrimSpace(r.Header.Get(actorHeaderEmail)) == "" ||
+			strings.TrimSpace(r.Header.Get(actorHeaderID)) == "")
 }
 
 // resolveClaims determines the identity a hub request carries, in precedence

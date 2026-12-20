@@ -322,11 +322,12 @@ header, and the hub reads that absence fail-closed rather than as consent.
 
 The hub trusts the re-emitted `X-Scrim-Actor-*` headers ONLY when they ride a
 valid admin push token; a spoofed header on any other request is ignored by
-construction. A forwarded actor must carry an email: an admin-bearer request
-with any `X-Scrim-Actor-*` header but an empty `X-Scrim-Actor-Email` is refused
-with `403`, never treated as the bare admin push token. scrim mcp likewise
-refuses to forward a verified identity with no email, whether it came from an
-OAuth token or a signed gateway header. A network policy pinning the hub's ingress to scrim-mcp is the
+construction. A forwarded actor must carry an email and a subject: an
+admin-bearer request with any `X-Scrim-Actor-*` header but an empty
+`X-Scrim-Actor-Email` or `X-Scrim-Actor-Id` is refused with `403`, never treated
+as the bare admin push token. scrim mcp likewise refuses to forward a verified
+identity missing either, whether it came from an OAuth token or a signed
+gateway header. A network policy pinning the hub's ingress to scrim-mcp is the
 second half of the defense — see the
 [threat model](threat-model.md#cidr-checked-on-remoteaddr).
 

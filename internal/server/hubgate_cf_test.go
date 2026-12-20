@@ -66,6 +66,7 @@ func TestCFActorCannotWriteOthersCanvas(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/api/canvases/alices/files/x.html", bytes.NewReader([]byte("nope")))
 	req.Header.Set("Authorization", "Bearer test-push-token")
 	req.Header.Set("X-Scrim-Actor-Email", "bob@example.com")
+	req.Header.Set("X-Scrim-Actor-Id", "sub-bob")
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
@@ -87,6 +88,7 @@ func TestCFActorReadVisibility(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/canvases", nil)
 		req.Header.Set("Authorization", "Bearer test-push-token")
 		req.Header.Set("X-Scrim-Actor-Email", actorEmail)
+		req.Header.Set("X-Scrim-Actor-Id", "sub-"+actorEmail)
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -112,8 +114,9 @@ func TestCFActorReadVisibility(t *testing.T) {
 }
 
 // TestPartialForwardedActorIsRefused proves an admin bearer carrying ANY
-// X-Scrim-Actor-* header but no actor email is refused (403) rather than
-// falling through to the admin superuser, for reads and writes alike, and that
+// X-Scrim-Actor-* header but no actor email (or no actor id) is refused (403)
+// rather than falling through to the admin superuser or slipping past
+// agent-connection revocation, for reads and writes alike, and that
 // the bare admin bearer (no actor headers) keeps working as the machine and
 // recovery credential.
 func TestPartialForwardedActorIsRefused(t *testing.T) {
@@ -129,6 +132,8 @@ func TestPartialForwardedActorIsRefused(t *testing.T) {
 		{"groups only", map[string]string{actorHeaderGroups: "eng"}},
 		{"client id only", map[string]string{actorHeaderClientID: "claude-desktop"}},
 		{"issued-at only", map[string]string{actorHeaderIssuedAt: "1700000000"}},
+		{"email but no id", map[string]string{actorHeaderEmail: "alice@example.com"}},
+		{"email and blank id", map[string]string{actorHeaderEmail: "alice@example.com", actorHeaderID: "  "}},
 	}
 	for _, p := range partials {
 		t.Run(p.name, func(t *testing.T) {
