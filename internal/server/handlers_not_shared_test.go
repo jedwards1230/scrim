@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/oidc"
 )
 
@@ -166,5 +167,31 @@ func TestDenyReadPermittedViewerUnaffected(t *testing.T) {
 	}
 	if strings.Contains(rec.Body.String(), "isn&rsquo;t available to you") {
 		t.Error("owner was served the not-shared page")
+	}
+}
+
+// TestNotSharedPageWho pins which identity the page names: the email, else the
+// display name, else the IdP subject -- never an empty "signed in as".
+func TestNotSharedPageWho(t *testing.T) {
+	tests := []struct {
+		name string
+		c    identity.Claims
+		want string
+	}{
+		{name: "email wins", c: identity.Claims{Subject: "s1", Email: "a@example.com", Name: "Alice"}, want: "a@example.com"},
+		{name: "name when no email", c: identity.Claims{Subject: "s1", Name: "Alice"}, want: "Alice"},
+		{name: "subject when neither", c: identity.Claims{Subject: "sub-123"}, want: "sub-123"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			rec := httptest.NewRecorder()
+			writeNotSharedPage(rec, tt.c)
+			if rec.Code != http.StatusNotFound {
+				t.Fatalf("status = %d, want 404", rec.Code)
+			}
+			if want := "signed in as <strong>" + tt.want + "</strong>"; !strings.Contains(rec.Body.String(), want) {
+				t.Errorf("page does not contain %q", want)
+			}
+		})
 	}
 }

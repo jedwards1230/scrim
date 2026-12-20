@@ -173,7 +173,7 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// them: a copy of an admin-owned canvas is just as invisible as the
 	// original. Additive: from/to/url are unchanged.
 	resp := copyResponse{From: from, To: to, URL: "/c/" + to + "/"}
-	if o, ok := s.ownershipOf(to); ok {
+	if o, ok := s.ownershipOf(to, claimsFrom(r.Context())); ok {
 		resp.Owner = o.Owner
 		resp.Visibility = &o.Visibility
 	}
@@ -181,8 +181,8 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 }
 
 // copyResponse is POST /api/canvases/{id}/copy's body. Owner and Visibility
-// describe the COPY and are additive, omitted only if its metadata could not be
-// read back.
+// describe the COPY and are additive, omitted when ownershipOf withholds them
+// (see there).
 type copyResponse struct {
 	From       string                `json:"from"`
 	To         string                `json:"to"`

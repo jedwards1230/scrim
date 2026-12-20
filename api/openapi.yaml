@@ -342,8 +342,10 @@ paths:
                     description: >-
                       The canvas's owning principal after the push: the pushing token's principal for
                       a new canvas, or the existing owner on a re-push (a push never changes an
-                      owner). `admin` for the admin push token. Additive; omitted only if the
-                      canvas's metadata could not be read back.
+                      owner). `admin` for the admin push token. Additive. Omitted, with
+                      `visibility`, when the metadata could not be read back or when the caller may not
+                      write the canvas as it stands after the push (another principal won a race for the
+                      id), so the response never reports an owner the caller could not otherwise read.
                   visibility:
                     $ref: '#/components/schemas/Visibility'
                 required: [id, url]
@@ -589,8 +591,9 @@ paths:
                   owner:
                     type: string
                     description: >-
-                      The copy's owning principal (carried over from the source). Additive; omitted
-                      only if the copy's metadata could not be read back.
+                      The copy's owning principal (carried over from the source). Additive. Omitted,
+                      with `visibility`, when the copy's metadata could not be read back or the caller
+                      may not write the copy as it stands.
                   visibility:
                     $ref: '#/components/schemas/Visibility'
                 required: [from, to, url]

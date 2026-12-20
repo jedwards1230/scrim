@@ -12,6 +12,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/identity"
 )
 
 // bearerDo sends method+path with a bearer token and an optional body through
@@ -213,5 +214,43 @@ func TestDefaultDaemonCreateHasNoVisibility(t *testing.T) {
 	}
 	if !canvas.Exists(s.canvasesDir, "local") {
 		t.Error("canvas was not created")
+	}
+}
+
+// TestOwnershipOfWithheldFromNonWriter pins the read-back's disclosure bound:
+// the gate authorizes a push/copy before the handler's per-id lock, so in a
+// race the canvas can belong to someone else by the time it is read back. The
+// owner and visibility are reported only to a caller that may write the canvas
+// as it now stands.
+func TestOwnershipOfWithheldFromNonWriter(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "alices", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "alices", canvas.Grant{Kind: canvas.GrantUser, Target: "carol@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name   string
+		claims identity.Claims
+		wantOK bool
+	}{
+		{name: "owner sees it", claims: identity.Claims{Email: "alice@example.com"}, wantOK: true},
+		{name: "admin sees it", claims: identity.Claims{Admin: true}, wantOK: true},
+		{name: "another principal does not", claims: identity.Claims{Email: "bob@example.com"}, wantOK: false},
+		{name: "a view-only grantee does not", claims: identity.Claims{Email: "carol@example.com"}, wantOK: false},
+		{name: "anonymous does not", claims: identity.Claims{}, wantOK: false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			o, ok := s.ownershipOf("alices", tt.claims)
+			if ok != tt.wantOK {
+				t.Fatalf("ownershipOf ok = %v, want %v", ok, tt.wantOK)
+			}
+			if !ok && (o.Owner != "" || o.Visibility.Summary != "") {
+				t.Errorf("withheld result still carries data: %+v", o)
+			}
+			if ok && o.Owner != "alice@example.com" {
+				t.Errorf("owner = %q, want alice@example.com", o.Owner)
+			}
+		})
 	}
 }

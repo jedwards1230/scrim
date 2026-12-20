@@ -10,6 +10,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/usertoken"
 	"github.com/jedwards1230/scrim/internal/version"
@@ -188,12 +189,19 @@ type ownershipResponse struct {
 }
 
 // ownershipOf reads canvas id's stored owner and grants back and summarizes
-// them. Best-effort: a metadata read failure yields ok=false and the caller
-// simply omits the fields, since the write it is reporting on already
-// succeeded.
-func (s *Server) ownershipOf(id string) (ownershipResponse, bool) {
+// them for the caller holding claims c. Best-effort: a metadata read failure
+// yields ok=false and the caller simply omits the fields, since the write it is
+// reporting on already succeeded.
+//
+// The fields are also withheld (ok=false) unless c may WRITE the canvas as it
+// now stands. The gate authorized this request before the handler took its
+// per-id lock, so in a race another principal can own the canvas by the time
+// it is read back; reporting it then would hand this caller an owner email and
+// grant targets it could not otherwise read. This only narrows what the
+// response says -- the authorization decision itself is untouched.
+func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, bool) {
 	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
-	if err != nil {
+	if err != nil || !identity.CanWrite(ownerOrAdmin(owner), c) {
 		return ownershipResponse{}, false
 	}
 	return ownershipResponse{Owner: ownerOrAdmin(owner), Visibility: s.canvasVisibility(owner, grants)}, true

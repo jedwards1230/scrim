@@ -204,7 +204,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// at once when (say) an admin-token push landed somewhere no signed-in
 	// person can read. Additive: id/url are unchanged.
 	resp := pushResponse{ID: id, URL: "/c/" + id + "/"}
-	if o, ok := s.ownershipOf(id); ok {
+	if o, ok := s.ownershipOf(id, claimsFrom(r.Context())); ok {
 		resp.Owner = o.Owner
 		resp.Visibility = &o.Visibility
 	}
@@ -212,7 +212,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 }
 
 // pushResponse is POST /api/push/{id}'s body. Owner and Visibility are
-// additive and omitted only if the metadata could not be read back.
+// additive, and omitted when ownershipOf withholds them (see there).
 type pushResponse struct {
 	ID         string                `json:"id"`
 	URL        string                `json:"url"`

@@ -26,8 +26,8 @@ var notSharedTemplate = mustPageTemplate("not-shared", notSharedTemplateSrc)
 // (pinned by TestDenyReadNotSharedPageIsExistenceBlind).
 type notSharedPageData struct {
 	// Who is the identity the viewer is signed in as -- the email, falling
-	// back to the display name, so the page can say exactly which account the
-	// sender needs to share with.
+	// back to the display name and then the IdP subject, so the page can say
+	// exactly which account the sender needs to share with.
 	Who         string
 	Account     accountData
 	GalleryPath string
@@ -45,6 +45,10 @@ func writeNotSharedPage(w http.ResponseWriter, c identity.Claims) {
 	who := c.Email
 	if who == "" {
 		who = c.Name
+	}
+	if who == "" {
+		// Still the viewer's own identity, so the page stays existence-blind.
+		who = c.Subject
 	}
 	data := notSharedPageData{
 		Who:         who,
