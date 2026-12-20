@@ -205,7 +205,10 @@ paths:
       summary: Create an empty canvas.
       description: >-
         Registers a new, empty canvas directory. The client typically calls this before writing
-        files into it (PUT/PATCH return 404 for a canvas that does not exist).
+        files into it (PUT/PATCH return 404 for a canvas that does not exist). The bearer decides the
+        owner: a user token's principal, or `admin` for the admin push token. On a hub the response
+        carries `owner` and a `visibility` summary so the caller can see at once who the new canvas
+        is visible to.
       requestBody:
         required: true
         content:
@@ -334,6 +337,17 @@ paths:
                   url:
                     type: string
                     description: Canvas-relative URL, e.g. "/c/<id>/".
+                  owner:
+                    type: string
+                    description: >-
+                      The canvas's owning principal after the push: the pushing token's principal for
+                      a new canvas, or the existing owner on a re-push (a push never changes an
+                      owner). `admin` for the admin push token. Additive. Omitted, with
+                      `visibility`, when the metadata could not be read back or when the caller may not
+                      write the canvas as it stands after the push (another principal won a race for the
+                      id), so the response never reports an owner the caller could not otherwise read.
+                  visibility:
+                    $ref: '#/components/schemas/Visibility'
                 required: [id, url]
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -574,6 +588,14 @@ paths:
                   url:
                     type: string
                     description: Canvas-relative URL of the copy, e.g. "/c/<to>/".
+                  owner:
+                    type: string
+                    description: >-
+                      The copy's owning principal (carried over from the source). Additive. Omitted,
+                      with `visibility`, when the copy's metadata could not be read back or the caller
+                      may not write the copy as it stands.
+                  visibility:
+                    $ref: '#/components/schemas/Visibility'
                 required: [from, to, url]
         '400':
           $ref: '#/components/responses/BadRequest'
@@ -1334,7 +1356,10 @@ components:
       description: >-
         Canvas or file not found. Handler-level: `application/json`. Under OIDC the read gate also
         answers `404` — deliberately, so a canvas the caller may not see is indistinguishable from
-        one that does not exist — and that one is `text/plain`.
+        one that does not exist — and that one is `text/plain`. (A signed-in BROWSER navigation,
+        `Accept: text/html`, instead gets a `text/html` page naming the account it is signed in as,
+        byte-identical for a missing canvas and an unshared one; that page is outside this machine
+        contract.)
       content:
         application/json:
           schema:
@@ -1474,6 +1499,8 @@ components:
             never serialized here, only its public id + kind. Additive; omitted when empty.
           items:
             $ref: '#/components/schemas/Grant'
+        visibility:
+          $ref: '#/components/schemas/Visibility'
       required:
         - id
         - icon
@@ -1482,6 +1509,39 @@ components:
         - url
         - modified_at
         - sse_clients
+
+    Visibility:
+      type: object
+      description: >-
+        Who can see a canvas, summarized for the client that just created, pushed, or copied it
+        (hub only; the local daemon omits it). Descriptive only — no authorization decision reads
+        it. The case worth acting on is `enforced && admin_owned && owner_only`: a canvas owned by
+        the admin push token's pseudo-principal, on a hub that enforces visibility, shared with
+        nobody, which no signed-in person can see. `scrim push` and the MCP tools warn on it.
+        Additive.
+      properties:
+        enforced:
+          type: boolean
+          description: >-
+            True when the hub has OIDC sign-in configured, which makes canvases private to their
+            owner and grantees. False means every canvas is visible to anyone who passes the hub's
+            CIDR allowlist / read token.
+        owner_only:
+          type: boolean
+          description: True when the canvas has no sharing grants.
+        grant_kinds:
+          type: array
+          description: The distinct grant kinds present, sorted; omitted when there are none.
+          items:
+            type: string
+            enum: [user, group, everyone, link]
+        admin_owned:
+          type: boolean
+          description: True when the owner is `admin`, the admin push token's pseudo-principal, which no person can sign in as.
+        summary:
+          type: string
+          description: A one-line, human-readable "visible to" description.
+      required: [enforced, owner_only, admin_owned, summary]
 
     Grant:
       type: object

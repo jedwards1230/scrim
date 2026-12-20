@@ -20,6 +20,11 @@ directory has no remote meaning).
 - `copy_canvas` duplicates a canvas server-side.
 - `share_canvas`/`list_grants` manage a canvas's view-only sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
+  In local mode `user`/`group`/`everyone` grants are recorded but **not
+  enforced** (the local daemon never reads them), so `share_canvas` there says
+  so outright — `not_enforced: true` and a note. A `link` grant is refused with
+  an error and nothing is recorded, since a `?k=` URL against the local daemon
+  opens for nobody else and its stored hash could never be redeemed.
 
 Each maps to the same code path as the matching verb, so the same safety
 invariants hold: `link` returns a URL as data and **never** launches a browser,
@@ -45,11 +50,10 @@ instead.
   call goes there. Since there's no shared disk, authoring is done entirely
   through `write_file`/`read_file` (inline content, ~2 MiB cap); `path` is absent
   (a server-local path is meaningless remotely). A bearer token authenticates
-  every call — from `SCRIM_PUSH_TOKEN` (the admin credential) or
-  `--hub-token-file PATH` — and can be either the admin push token or a [user
-  token](identity.md#ownership-sharing--tokens); `scrim mcp --hub` fails closed
-  with no token. A user token attributes everything it creates/writes to its
-  owner instead of the shared admin credential.
+  every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN` —
+  and can be a [user token](identity.md#ownership-sharing--tokens) or the hub's
+  admin push token; `scrim mcp --hub` fails closed with no token. **The token
+  decides who owns what the server creates** (see below).
 
 ```jsonc
 // hub mode — SCRIM_PUSH_TOKEN in the environment
@@ -75,6 +79,24 @@ if you pass the flag anyway).
 
 The tradeoff is disk vs token: local mode trusts the shared filesystem; hub
 mode trusts the bearer token and moves bytes over HTTP.
+
+### Which token should an agent use
+
+A **user token** minted on the hub's Devices & access page (`<hub>/tokens`) by
+the person the canvases are for. Everything the server creates is then owned by
+that person, so they can open it. The hub's admin push token makes every canvas
+owned by the pseudo-principal `admin`, which no person can sign in as: on a hub
+with OIDC, such a canvas is invisible to every signed-in person until it is
+shared. (With OAuth resource mode or a trusted gateway, a verified per-request
+actor rides the admin token and owns the canvas instead — see
+[identity.md](identity.md#the-forwarded-identity-plane).)
+
+So the outcome is never silent, `add`, `copy_canvas`, and `push` in hub mode
+report it: the structured result carries `owner` and a `visibility` summary
+(also listed per canvas by `list`), the text result adds `owner:` and
+`visible to:` lines, and when no signed-in person can see the canvas both carry a
+`warning` naming the hub's `/tokens` page. Agents should relay that warning to
+the human rather than hand over a URL that will not open.
 
 ## Streamable HTTP transport
 

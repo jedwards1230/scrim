@@ -9,6 +9,7 @@ import (
 	"os/signal"
 	"syscall"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/pushclient"
@@ -27,7 +28,9 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("push", stderr)
 	dirFlag := fs.String("dir", config.FromEnv().Dir, "directory for the LOCAL canvas being pushed (env SCRIM_DIR)")
 	to := fs.String("to", "", "REQUIRED: the hub's base URL, e.g. http://127.0.0.1:7788")
-	token := fs.String("token", os.Getenv("SCRIM_PUSH_TOKEN"), "REQUIRED: push token (env SCRIM_PUSH_TOKEN)")
+	token := fs.String("token", os.Getenv("SCRIM_PUSH_TOKEN"), "REQUIRED: hub bearer token (env SCRIM_PUSH_TOKEN). The token decides who OWNS the pushed canvas: "+
+		"use a user token minted on the hub's Devices & access page (<hub>/tokens) so the canvas belongs to that person. "+
+		"The hub's admin push token makes the canvas owned by \"admin\", which on a hub with sign-in no signed-in person can see")
 	watch := fs.Bool("watch", false, "watch the local canvas directory and re-push on every change, until interrupted")
 
 	if err := parseArgs(fs, args); err != nil {
@@ -69,16 +72,22 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
 
+	// reported is the last ownership report printed, so --watch repeats it
+	// only when it changes rather than on every re-push.
+	var reported string
 	pushOnce := func(ctx context.Context) error {
 		data, err := pushclient.Pack(canvasDir)
 		if err != nil {
 			return err
 		}
-		hubURL, err := pushclient.Push(ctx, *to, id, *token, info.Title, info.Description, info.Icon, data)
+		res, err := pushclient.Push(ctx, *to, id, *token, info.Title, info.Description, info.Icon, data)
 		if err != nil {
 			return err
 		}
-		outln(stdout, hubURL)
+		// stdout stays exactly the URL line, so `url=$(scrim push ...)` keeps
+		// working; who owns the canvas and who can see it go to stderr.
+		outln(stdout, res.URL)
+		reported = reportOwnership(stderr, *to, res, reported)
 		return nil
 	}
 
@@ -99,4 +108,25 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	return 0
+}
+
+// reportOwnership writes who owns a just-pushed canvas and who can see it to
+// stderr, plus a warning when no signed-in person can see it at all (an
+// admin-token push to a hub that enforces visibility). It returns the report it
+// printed; given the same report as last, it prints nothing, so a --watch loop
+// does not repeat itself on every re-push. A hub that predates ownership
+// reporting sends neither field, and nothing is printed.
+func reportOwnership(stderr io.Writer, hubURL string, res pushclient.Result, last string) string {
+	if res.Owner == "" || res.Visibility == nil {
+		return last
+	}
+	report := "owner: " + res.Owner + "\nvisible to: " + res.Visibility.Summary + "\n"
+	if res.Visibility.Unreachable() {
+		report += "warning: " + apiclient.AdminOwnedWarning(hubURL) + "\n"
+	}
+	if report == last {
+		return last
+	}
+	outf(stderr, "%s", report)
+	return report
 }

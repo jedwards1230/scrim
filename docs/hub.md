@@ -68,7 +68,10 @@ the only bridge between the two, and it's explicit per-canvas.
 
 The push token is **read+write, not write-only**, and is the hub's
 admin/bootstrap credential — see the [threat model](threat-model.md#push-token-is-admin-readwrite)
-for what that means and how to size its trust.
+for what that means and how to size its trust. It is for the operator, CI, and
+recovery, **not** for agents publishing canvases to people: everything it creates
+is owned by the pseudo-principal `admin`, which no person can sign in as (see
+[Which token should an agent use](#which-token-should-an-agent-use)).
 
 For OIDC login, per-user tokens, ownership, and sharing, see
 [identity.md](identity.md).
@@ -82,10 +85,44 @@ URL on success. The hub extracts it into a staged temp dir (outside the
 servable canvases tree) and atomically swaps it into place — one clean
 filesystem event, one SSE reload, never a partial-serve.
 
-`TOKEN` is the admin push token or a [user token](identity.md#ownership-sharing--tokens) —
-either way the pushed canvas is owned by whichever principal the token resolves
-to. `--watch` re-pushes on every local change (200ms debounce) until
-interrupted. `push` never launches a browser.
+`TOKEN` is a [user token](identity.md#ownership-sharing--tokens) or the admin
+push token, and **it decides who owns the canvas**: a new canvas is owned by the
+principal the token resolves to (a re-push keeps the existing owner). `--watch`
+re-pushes on every local change (200ms debounce) until interrupted. `push` never
+launches a browser.
+
+stdout carries exactly the canvas URL, so `url=$(scrim push …)` is safe. The
+hub's answer about ownership goes to stderr: who owns the canvas, who can see
+it, and a warning when nobody signed in can.
+
+```console
+$ scrim push report --to https://scrim.example --token "$USER_TOKEN"
+https://scrim.example/c/report/
+owner: alice@example.com
+visible to: only alice@example.com
+
+$ scrim push report --to https://scrim.example --token "$ADMIN_PUSH_TOKEN"
+https://scrim.example/c/report/
+owner: admin
+visible to: no signed-in person (owned by the hub admin token and not shared)
+warning: owned by the hub admin token: no signed-in person can see this canvas, including whoever you made it for. Push with a user token from https://scrim.example/tokens so a person owns it, or share it (share_canvas). A re-push keeps the existing owner, so remove the canvas first or use a new id.
+```
+
+The same `owner` and `visibility` fields come back on the push, create, and
+copy responses of the [machine API](#machine-api-reference). The warning
+appears only on a hub with OIDC: without it, visibility is not enforced and every
+canvas is visible to anyone past the CIDR/read-token gate, whoever owns it.
+
+### Which token should an agent use
+
+A **user token**, minted by the person the canvas is for on the hub's Devices &
+access page (`<hub>/tokens`) while signed in. Canvases it creates are that
+person's, so they can open them, and it can carry `auto_share` grants for
+everyone else who should see them. The admin push token is the wrong credential
+for this: on a hub with OIDC, an admin-owned canvas that isn't shared is
+invisible to every signed-in person, including the one who asked for it, while
+every step of the push reports success. Keep the admin token for the operator,
+CI, and recovery.
 
 ## Container image
 
