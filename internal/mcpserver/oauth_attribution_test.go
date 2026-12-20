@@ -345,53 +345,37 @@ func TestOAuthAttributionEndToEnd(t *testing.T) {
 	}
 }
 
-// TestOAuthEmptySubDoesNotShadowHMAC proves the sub-guard: a valid token whose
-// `sub` is empty must NOT stash an (empty-ID) OAuth actor, since precedence is
-// absolute and doing so would shadow a valid HMAC actor with blank
-// X-Scrim-Actor-* headers -- an attribution downgrade. With a sub-less token
-// present AND valid HMAC headers, the HMAC actor must win.
-func TestOAuthEmptySubDoesNotShadowHMAC(t *testing.T) {
+// TestOAuthUnattributableTokenIsRefused pins that a validated token missing its
+// subject or its email is refused at the bearer gate (401 invalid_token, no
+// handler reached), with or without a validly signed HMAC X-Forwarded-User-*
+// identity alongside it. Either gap used to end in the admin superuser: an
+// emailless actor fell through the hub's gate to Admin, and a subjectless token
+// was never stashed, so the call went out on the bare admin bearer (or, with
+// HMAC headers present, as the HMAC identity instead of the bearer's owner).
+func TestOAuthUnattributableTokenIsRefused(t *testing.T) {
 	const hmacSecret = "integration-hmac-secret"
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 
-	// A valid token (sig/iss/aud/exp all check out) but with NO subject. It
-	// carries an email, since a token without one is refused outright (see
-	// TestOAuthMiddleware); this test is about the subject guard alone.
-	token := as.mint(t, mintOpts{aud: testAudience, sub: "", scope: scopeRead, extra: map[string]any{"email": "jwt@example.com"}})
-	hmac := signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret)
-
-	got := runListOverHTTP(t, as, v, hmacSecret, token, hmac)
-
-	if got.id != "hmac-user" || got.email != "hmac@example.com" {
-		t.Fatalf("actor = {id:%q email:%q}, want the HMAC actor (empty-sub OAuth token must not shadow it)", got.id, got.email)
+	cases := []struct {
+		name     string
+		sub      string
+		email    string
+		withHMAC bool
+	}{
+		{"no sub, email, no HMAC", "", "jwt@example.com", false},
+		{"no sub, email, HMAC present", "", "jwt@example.com", true},
+		{"no sub, no email, HMAC present", "", "", true},
+		{"sub, no email, no HMAC", "u-1", "", false},
+		{"sub, no email, HMAC present", "u-1", "", true},
 	}
-	if got.groups != "hmac-group" {
-		t.Errorf("X-Scrim-Actor-Groups = %q, want hmac-group", got.groups)
-	}
-	// The HMAC plane has no JWT, so it asserts neither half of the
-	// agent-connection pair. Sending an EMPTY client id header would be an
-	// assertion ("this connection has no client") rather than an absence; the
-	// hub reads absence as fail-closed, so the headers must simply not be set.
-	if got.clientID != "" || got.issuedAt != "" {
-		t.Errorf("HMAC-plane actor forwarded client=%q iat=%q, want both absent", got.clientID, got.issuedAt)
-	}
-}
-
-// TestOAuthEmaillessTokenIsRefusedEvenWithHMAC pins that a validated token with
-// no email claim is refused at the bearer gate even when the request also
-// carries a validly signed HMAC X-Forwarded-User-* identity. Before the email
-// rule, a sub-less token fell through to that HMAC identity; now the bearer
-// that authenticates the connection must itself be attributable, so the
-// request never reaches a handler and so never consults the HMAC plane.
-func TestOAuthEmaillessTokenIsRefusedEvenWithHMAC(t *testing.T) {
-	const hmacSecret = "integration-hmac-secret"
-	as := newFakeAS(t)
-	v := newTestValidator(t, as, "https://scrim-mcp.example")
-
-	for _, sub := range []string{"", "u-1"} {
-		t.Run("sub="+sub, func(t *testing.T) {
-			token := as.mint(t, mintOpts{aud: testAudience, sub: sub, scope: scopeRead})
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			var extra map[string]any
+			if tc.email != "" {
+				extra = map[string]any{"email": tc.email}
+			}
+			token := as.mint(t, mintOpts{aud: testAudience, sub: tc.sub, scope: scopeRead, extra: extra})
 			var reached bool
 			h := v.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 				reached = true
@@ -399,8 +383,10 @@ func TestOAuthEmaillessTokenIsRefusedEvenWithHMAC(t *testing.T) {
 			}))
 			req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, strings.NewReader(rpcBody("list")))
 			req.Header.Set("Authorization", "Bearer "+token)
-			for k, vs := range signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret) {
-				req.Header[k] = vs
+			if tc.withHMAC {
+				for k, vs := range signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret) {
+					req.Header[k] = vs
+				}
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)

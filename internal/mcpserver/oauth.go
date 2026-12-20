@@ -245,35 +245,33 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// to the final actor the hub is attributed to.
 		a := actorFromToken(idt)
 
-		// A token with no email claim is refused here, at authentication, before
-		// any other identity source is consulted. The hub keys ownership and
-		// grants on email, and an actor forwarded without one used to fall
-		// through the hub's gate to the admin superuser. Being validly signed
-		// does not make such a token usable: reject it rather than forward it as
-		// anonymous (which is also admin) or as a partial actor. This holds even
-		// when the request also carries a valid HMAC X-Forwarded-User-* identity:
-		// the bearer is what authenticates the connection, and a bearer that
-		// cannot be attributed is not one this endpoint accepts.
+		// A token that cannot be attributed -- no subject or no email -- is
+		// refused here, at authentication, before any other identity source is
+		// consulted. The hub keys ownership and grants on email and agent
+		// connections on the subject, and a token missing either used to end up
+		// as the admin superuser: an emailless actor fell through the hub's gate
+		// to Admin, and a subjectless one was never stashed, so the call went out
+		// on the bare admin bearer. Being validly signed does not make such a
+		// token usable. coreoidc verifies sig/iss/aud/exp but enforces neither
+		// claim, so this check is the only thing that does. It holds even when
+		// the request also carries a valid HMAC X-Forwarded-User-* identity: the
+		// bearer is what authenticates the connection, and a bearer that cannot
+		// be attributed is not one this endpoint accepts.
+		if a.ID == "" {
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no subject claim; scrim requires one to attribute the call")
+			return
+		}
 		if a.Email == "" {
 			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no email claim; scrim requires one to attribute the call")
 			return
 		}
-		// Guard on a non-empty subject: coreoidc verifies sig/iss/aud/exp but does
-		// NOT enforce `sub` presence, so a valid-but-sub-less token (one that does
-		// carry an email, or it was refused above) yields an actor with an empty
-		// ID. Since OAuth precedence is absolute, stashing that actor would SHADOW
-		// a valid HMAC actor -- an attribution downgrade, not a fallback. Only
-		// stashing when a subject is present keeps "OAuth wins" strictly an
-		// UPGRADE: such a token falls through to the HMAC plane (or anonymous).
-		if a.ID != "" {
-			r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
-			// Register the connection at CONNECT time (this runs on every
-			// request, `initialize` included) so a client that has authorized
-			// but not yet called a tool is already listed -- and revocable --
-			// on the hub's devices page. Fire-and-forget by construction: it
-			// returns immediately and a hub failure never touches this request.
-			o.registrar.Register(a)
-		}
+		r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
+		// Register the connection at CONNECT time (this runs on every request,
+		// `initialize` included) so a client that has authorized but not yet
+		// called a tool is already listed -- and revocable -- on the hub's
+		// devices page. Fire-and-forget by construction: it returns immediately
+		// and a hub failure never touches this request.
+		o.registrar.Register(a)
 
 		// Scope gate: derive the single scope this request requires -- the
 		// most-privileged across every tools/call in the (possibly batched)
