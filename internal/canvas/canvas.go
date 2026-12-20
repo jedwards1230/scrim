@@ -455,6 +455,37 @@ func CopyMeta(metaDir, from, to string) error {
 	return nil
 }
 
+// CopyMetaKeepOwner is CopyMeta for an overwrite that must not transfer the
+// target: canvas from's metadata is carried onto to exactly as CopyMeta
+// carries it, except that to's owner is set to owner. It is ONE atomic write
+// under to's metadata lock, so there is never a moment when to is recorded
+// with from's owner, and a failure leaves to's previous metadata in place. A
+// source metadata file that exists but cannot be parsed is an error rather
+// than a silent reset to defaults.
+func CopyMetaKeepOwner(metaDir, from, to, owner string) error {
+	if err := ValidateID(from); err != nil {
+		return err
+	}
+	if err := ValidateID(to); err != nil {
+		return err
+	}
+	var m meta
+	data, err := os.ReadFile(metaPath(metaDir, from))
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &m); err != nil {
+			return fmt.Errorf("parsing canvas metadata %s: %w", from, err)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Source carries no metadata: the target keeps only its owner.
+	default:
+		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
+	}
+	m.Owner = owner
+	defer metaLocks.lock(to)()
+	return writeMeta(metaDir, to, m)
+}
+
 type meta struct {
 	Title       string `json:"title,omitempty"`
 	Description string `json:"description,omitempty"`

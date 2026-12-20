@@ -184,17 +184,16 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// overwrite. The content swap is already committed here, so
 	// a metadata failure returns 500 with the files already copied; metadata is
 	// non-critical and the overwrite path already snapshotted the old target.
-	if err := canvas.CopyMeta(s.metaDir, from, to); err != nil {
+	// An overwrite replaces content, never ownership: the source's metadata
+	// comes across with the TARGET's owner, in one atomic locked write, so the
+	// target is never recorded with the source's owner even for a moment.
+	copyMeta := func() error { return canvas.CopyMeta(s.metaDir, from, to) }
+	if targetExists {
+		copyMeta = func() error { return canvas.CopyMetaKeepOwner(s.metaDir, from, to, targetOwner) }
+	}
+	if err := copyMeta(); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
 		return
-	}
-	// An overwrite replaces content, never ownership: CopyMeta carried the
-	// SOURCE's owner across, so put the target's own owner back.
-	if targetExists {
-		if err := canvas.SetOwner(s.metaDir, to, targetOwner); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "restoring target canvas owner failed")
-			return
-		}
 	}
 
 	writeJSON(w, http.StatusOK, map[string]string{
