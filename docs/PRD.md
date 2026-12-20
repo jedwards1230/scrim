@@ -443,7 +443,7 @@ leave local mode at 17.
 | `read_file` | read | One file inline (≤2 MiB UTF-8), or `gzip+base64` |
 | `write_file` | write | Write one file (plain or `gzip+base64`) |
 | `edit_file` | write | Exact-string replacement; single or transactional `edits` batch |
-| `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode the grant is recorded but not enforced, the result says so, and no secret is returned |
+| `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode a user/group/everyone grant is recorded but not enforced and the result says so; a link grant is refused and nothing is recorded |
 | `list_grants` | read | Owner + current grants, no secrets |
 | `push` | write | Pack from the MCP process's own disk and push once to a hub |
 | `list_comments` | read | Open threads on a canvas, each with the version it was written against. **(Not built)** — hub only, `#129` |

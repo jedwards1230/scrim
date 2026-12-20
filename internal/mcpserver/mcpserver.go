@@ -238,7 +238,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleEditFile)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "share_canvas",
-		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Grants are view-only. In hub mode the hub enforces ownership and any allowance bound to the calling token; it surfaces an actionable rejection when a target is not permitted. In local mode grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared and no link secret is returned.",
+		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Grants are view-only. In hub mode the hub enforces ownership and any allowance bound to the calling token; it surfaces an actionable rejection when a target is not permitted. In local mode user/group/everyone grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared; link grants are refused outright and nothing is recorded.",
 		Annotations: toolAnnotations("share_canvas", "Share canvas", false, true),
 	}, s.handleShareCanvas)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -865,7 +865,7 @@ type shareCanvasOutput struct {
 	LinkID string `json:"link_id,omitempty"`
 	// LinkSecret is the raw share-link secret, returned ONCE for a link grant
 	// (append it to the canvas URL as ?k=<secret>). Empty for every other kind,
-	// and always empty in local mode, where a share link cannot work.
+	// and never set in local mode, which refuses link grants.
 	LinkSecret string `json:"link_secret,omitempty"`
 	// NotEnforced is true in local mode: the grant is recorded but the local
 	// daemon never consults grants, so it shares the canvas with nobody.
@@ -901,18 +901,15 @@ func (s *server) handleShareCanvas(ctx context.Context, req *mcp.CallToolRequest
 		return errorResult(err.Error()), shareCanvasOutput{}, nil
 	}
 	if s.local {
-		// Say plainly that nothing was shared, and never hand back a link
-		// secret: a ?k= URL against the local daemon is a 401 for everyone but
-		// the person already holding its capability token.
+		// Say plainly that nothing was shared. (A link grant never gets here:
+		// localBackend refuses it before writing anything, since a ?k= URL
+		// against the local daemon is a 401 for everyone else.)
 		out := shareCanvasOutput{ID: in.ID, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, NotEnforced: true, Note: localShareNote}
 		what := grant.Kind
 		if grant.Target != "" {
 			what += " " + grant.Target
 		}
 		summary := fmt.Sprintf("recorded a %s grant on %s, but it is NOT enforced: %s", what, in.ID, localShareNote)
-		if grant.Kind == canvas.GrantLink {
-			summary += " No share-link secret is returned, because a share link against the local daemon would not open for anyone else."
-		}
 		return textResult(summary), out, nil
 	}
 	out := shareCanvasOutput{ID: in.ID, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, LinkSecret: grant.LinkSecret}

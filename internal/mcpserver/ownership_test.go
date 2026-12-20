@@ -120,19 +120,23 @@ func TestHubModeToolsReportOwnership(t *testing.T) {
 	}
 }
 
-// TestLocalShareCanvasSaysNotEnforced pins share_canvas's local-mode honesty:
-// the grant is recorded, but the result says outright that nothing was shared,
-// and a link grant hands back no secret (a ?k= URL against the local daemon is
-// a 401 for anyone else).
+// TestLocalShareCanvasSaysNotEnforced pins share_canvas's local-mode honesty.
+// user/group/everyone grants are recorded (a readable statement of intent that
+// list_grants reports) but the result says outright that nothing was shared. A
+// link grant is refused before anything is written: the local daemon never
+// reads ?k=, so its secret could never be redeemed, and a hash nobody can use
+// would be dead state on disk.
 func TestLocalShareCanvasSaysNotEnforced(t *testing.T) {
 	tests := []struct {
-		name   string
-		args   map[string]any
-		isLink bool
+		name       string
+		args       map[string]any
+		wantRefuse bool
+		wantGrants int
 	}{
-		{name: "user grant", args: map[string]any{"id": "c1", "target_kind": "user", "target": "bob@example.com"}},
-		{name: "everyone grant", args: map[string]any{"id": "c1", "target_kind": "everyone"}},
-		{name: "link grant", args: map[string]any{"id": "c1", "target_kind": "link"}, isLink: true},
+		{name: "user grant is recorded, not enforced", args: map[string]any{"id": "c1", "target_kind": "user", "target": "bob@example.com"}, wantGrants: 1},
+		{name: "group grant is recorded, not enforced", args: map[string]any{"id": "c1", "target_kind": "group", "target": "eng"}, wantGrants: 1},
+		{name: "everyone grant is recorded, not enforced", args: map[string]any{"id": "c1", "target_kind": "everyone"}, wantGrants: 1},
+		{name: "link grant is refused and writes nothing", args: map[string]any{"id": "c1", "target_kind": "link"}, wantRefuse: true, wantGrants: 0},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -141,26 +145,41 @@ func TestLocalShareCanvasSaysNotEnforced(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := connectInMemory(t, NewServer(cfg, "test", nil))
-			text, sc := callTool(t, session, "share_canvas", tt.args)
-			if sc["not_enforced"] != true {
-				t.Errorf("not_enforced = %v, want true", sc["not_enforced"])
+			if tt.wantRefuse {
+				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "share_canvas", Arguments: tt.args})
+				if err != nil {
+					t.Fatalf("CallTool: %v", err)
+				}
+				if !res.IsError {
+					t.Fatalf("local link grant succeeded, want a tool error: %s", mustText(t, res))
+				}
+				text := mustText(t, res)
+				if !strings.Contains(text, "not available in local mode") || !strings.Contains(text, "Nothing was recorded") {
+					t.Errorf("refusal does not explain itself: %q", text)
+				}
+			} else {
+				text, sc := callTool(t, session, "share_canvas", tt.args)
+				if sc["not_enforced"] != true {
+					t.Errorf("not_enforced = %v, want true", sc["not_enforced"])
+				}
+				if _, ok := sc["link_secret"]; ok {
+					t.Errorf("local share returned a link_secret: %v", sc)
+				}
+				if !strings.Contains(text, "NOT enforced") || !strings.Contains(text, "shares the canvas with nobody") {
+					t.Errorf("text does not say the grant is unenforced: %q", text)
+				}
 			}
-			if _, ok := sc["link_secret"]; ok {
-				t.Errorf("local share returned a link_secret: %v", sc)
-			}
-			if !strings.Contains(text, "NOT enforced") || !strings.Contains(text, "shares the canvas with nobody") {
-				t.Errorf("text does not say the grant is unenforced: %q", text)
-			}
-			if strings.Contains(text, "?k=") {
-				t.Errorf("text still offers a ?k= link: %q", text)
-			}
-			if tt.isLink && !strings.Contains(text, "No share-link secret is returned") {
-				t.Errorf("link text does not explain the missing secret: %q", text)
-			}
-			// The grant itself is still recorded (behavior unchanged).
 			_, grants, err := canvas.GetOwnerGrants(cfg.MetaDir(), "c1")
-			if err != nil || len(grants) != 1 {
-				t.Errorf("recorded grants = %v (err %v), want exactly one", grants, err)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(grants) != tt.wantGrants {
+				t.Errorf("recorded grants = %+v, want %d", grants, tt.wantGrants)
+			}
+			for _, g := range grants {
+				if g.LinkSecretHash != "" {
+					t.Errorf("a link secret hash was written in local mode: %+v", g)
+				}
 			}
 		})
 	}

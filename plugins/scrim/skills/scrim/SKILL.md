@@ -102,8 +102,9 @@ token, rejecting a target that isn't permitted, and honors a link secret
 presented as `?k=`. Nothing else consults the secret. Local mode is
 single-user: a grant is recorded on the canvas but nothing enforces it, and the
 local daemon never reads `?k=` at all — its gate is the capability token
-(`?t=`/cookie). So in local mode `share_canvas` returns `not_enforced: true`,
-a note saying nothing was shared, and **no** link secret. A hub with no OIDC
+(`?t=`/cookie). So in local mode a `user`/`group`/`everyone` `share_canvas`
+returns `not_enforced: true` and a note saying nothing was shared, and a
+`link` grant is refused outright with nothing recorded. A hub with no OIDC
 configured ignores `?k=` exactly the same way; there its reads are decided by
 the CIDR allowlist plus the optional read token. Share a local canvas by
 pushing it to a hub, or by handing over the `link` URL as-is.

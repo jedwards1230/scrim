@@ -20,10 +20,11 @@ directory has no remote meaning).
 - `copy_canvas` duplicates a canvas server-side.
 - `share_canvas`/`list_grants` manage a canvas's view-only sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
-  In local mode grants are recorded but **not enforced** (the local daemon never
-  reads them), so `share_canvas` there says so outright — `not_enforced: true`
-  and a note — and never returns a link secret, since a `?k=` URL against the
-  local daemon opens for nobody else.
+  In local mode `user`/`group`/`everyone` grants are recorded but **not
+  enforced** (the local daemon never reads them), so `share_canvas` there says
+  so outright — `not_enforced: true` and a note. A `link` grant is refused with
+  an error and nothing is recorded, since a `?k=` URL against the local daemon
+  opens for nobody else and its stored hash could never be redeemed.
 
 Each maps to the same code path as the matching verb, so the same safety
 invariants hold: `link` returns a URL as data and **never** launches a browser,
