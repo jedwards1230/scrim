@@ -241,9 +241,9 @@ cookies but does **not** redirect to the IdP, so scrim can't be used as an open
 
 **Authentik gotcha:** Authentik's default scope mapping returns
 `email_verified: false` unless you fix it per-application. scrim does **not**
-gate on `email_verified` — access keys on `sub` alone — so this locks nobody out
-and needs no workaround. (If you rely on `email` elsewhere, set Authentik's
-provider to emit `email_verified: true`.)
+gate on `email_verified`, so this locks nobody out and needs no workaround. Note
+that ownership and `user` grants match the `email` claim (not `sub`), and the
+value is trusted as the IdP issues it, verified or not.
 
 ## Ownership, sharing & tokens
 
@@ -268,8 +268,16 @@ and push again, or use a new id.
 - **Migration & claim.** On every hub startup, any canvas whose metadata
   predates ownership is stamped `owner: admin`. A logged-in principal reclaims
   one it actually created via the gallery's Claim button
-  (`POST /api/canvases/{id}/claim`, any authenticated caller); a canvas already
-  owned by someone else is `409`, claiming your own is an idempotent `200`.
+  (`POST /api/canvases/{id}/claim`, any authenticated caller that can **view**
+  the canvas); a visible canvas already owned by someone else is `409`, claiming
+  your own is an idempotent `200`. A canvas the caller cannot view answers
+  exactly as a missing one (`404`, same body), so claim reveals nothing about
+  private canvases; share a legacy canvas first to make it claimable. Sharing
+  is therefore what decides who may claim: any `user`, `group`, or `everyone`
+  grantee of an admin-owned canvas can claim it and become its owner (and so
+  write, delete, and reshare it). scrim does not record who created a legacy
+  canvas, so it cannot restrict the claim to the creator. A `link` grant never
+  makes a canvas claimable, even with `?k=` on the claim.
 - **User tokens** (the "Devices & access" page at `/tokens`; `POST`/`GET /api/tokens`,
   `DELETE /api/tokens/{id}`) — a logged-in session mints a named bearer token
   that acts AS its owner on the Direct plane: canvases it creates or writes (via

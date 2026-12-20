@@ -88,7 +88,9 @@ func CanView(owner string, grants []canvas.Grant, c Claims, presentedLinkSecret 
 }
 
 // CanWrite reports whether claims may mutate a canvas with the given owner.
-// Grants are view-only, so only admin and the owner may write.
+// Grants give view access only, so only admin and the owner may write. (On a
+// hub, a grantee of an ADMIN-owned canvas can claim it and so become its owner;
+// that is a transfer through the claim endpoint, not write access via a grant.)
 func CanWrite(owner string, c Claims) bool {
 	return c.Admin || (owner != "" && owner == c.Email)
 }
