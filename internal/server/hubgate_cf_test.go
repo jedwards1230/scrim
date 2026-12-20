@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
@@ -65,6 +66,7 @@ func TestCFActorCannotWriteOthersCanvas(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPut, "/api/canvases/alices/files/x.html", bytes.NewReader([]byte("nope")))
 	req.Header.Set("Authorization", "Bearer test-push-token")
 	req.Header.Set("X-Scrim-Actor-Email", "bob@example.com")
+	req.Header.Set("X-Scrim-Actor-Id", "sub-bob")
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, req)
 	if rec.Code != http.StatusForbidden {
@@ -86,6 +88,7 @@ func TestCFActorReadVisibility(t *testing.T) {
 		req := httptest.NewRequest(http.MethodGet, "/api/canvases", nil)
 		req.Header.Set("Authorization", "Bearer test-push-token")
 		req.Header.Set("X-Scrim-Actor-Email", actorEmail)
+		req.Header.Set("X-Scrim-Actor-Id", "sub-"+actorEmail)
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {
@@ -107,5 +110,67 @@ func TestCFActorReadVisibility(t *testing.T) {
 	}
 	if ids := listAs("bob@example.com"); len(ids) != 0 {
 		t.Errorf("bob actor gallery = %v, want empty (private by default)", ids)
+	}
+}
+
+// TestPartialForwardedActorIsRefused proves an admin bearer carrying ANY
+// X-Scrim-Actor-* header but no actor email (or no actor id) is refused (403)
+// rather than falling through to the admin superuser or slipping past
+// agent-connection revocation, for reads and writes alike, and that
+// the bare admin bearer (no actor headers) keeps working as the machine and
+// recovery credential.
+func TestPartialForwardedActorIsRefused(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+
+	partials := []struct {
+		name    string
+		headers map[string]string
+	}{
+		{"id only", map[string]string{actorHeaderID: "sub-alice"}},
+		{"empty email header", map[string]string{actorHeaderID: "sub-alice", actorHeaderEmail: ""}},
+		{"whitespace email", map[string]string{actorHeaderID: "sub-alice", actorHeaderEmail: "  "}},
+		{"groups only", map[string]string{actorHeaderGroups: "eng"}},
+		{"client id only", map[string]string{actorHeaderClientID: "claude-desktop"}},
+		{"issued-at only", map[string]string{actorHeaderIssuedAt: "1700000000"}},
+		{"email but no id", map[string]string{actorHeaderEmail: "alice@example.com"}},
+		{"email and blank id", map[string]string{actorHeaderEmail: "alice@example.com", actorHeaderID: "  "}},
+	}
+	for _, p := range partials {
+		t.Run(p.name, func(t *testing.T) {
+			for _, method := range []string{http.MethodPost, http.MethodGet} {
+				id := "partial-" + strings.ReplaceAll(p.name, " ", "-")
+				var body *bytes.Reader
+				if method == http.MethodPost {
+					body = bytes.NewReader([]byte(`{"id":"` + id + `"}`))
+				} else {
+					body = bytes.NewReader(nil)
+				}
+				req := httptest.NewRequest(method, "/api/canvases", body)
+				req.Header.Set("Content-Type", "application/json")
+				req.Header.Set("Authorization", "Bearer test-push-token")
+				for k, v := range p.headers {
+					req.Header[http.CanonicalHeaderKey(k)] = []string{v}
+				}
+				rec := httptest.NewRecorder()
+				s.routes().ServeHTTP(rec, req)
+				if rec.Code != http.StatusForbidden {
+					t.Errorf("%s with partial actor = %d, want 403 (body: %q)", method, rec.Code, rec.Body.String())
+				}
+				if strings.Contains(rec.Body.String(), "/api/") {
+					t.Errorf("refusal body %q must not echo a path", rec.Body.String())
+				}
+				if canvas.Exists(s.canvasesDir, id) {
+					t.Errorf("a partial actor created canvas %q", id)
+				}
+			}
+		})
+	}
+
+	// The bare admin bearer, no actor headers at all: still the superuser.
+	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"bare-admin"}`))); rec.Code != http.StatusCreated {
+		t.Fatalf("bare admin create = %d, want 201", rec.Code)
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "bare-admin"); owner != "admin" {
+		t.Errorf("bare admin canvas owner = %q, want admin", owner)
 	}
 }

@@ -243,23 +243,38 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// (signature/issuer/audience/expiry), this actor is AUTHORITATIVE over the
 		// separate HMAC X-Forwarded-User-* header plane -- actorContext promotes it
 		// to the final actor the hub is attributed to.
-		//
-		// Guard on a non-empty subject: coreoidc verifies sig/iss/aud/exp but does
-		// NOT enforce `sub` presence, so a valid-but-sub-less token yields an actor
-		// with an empty ID. Since OAuth precedence is absolute, stashing that empty
-		// actor would SHADOW a valid HMAC actor and emit blank X-Scrim-Actor-*
-		// headers -- an attribution downgrade, not a fallback. Only stashing when a
-		// subject is present keeps "OAuth wins" strictly an UPGRADE: a sub-less
-		// token falls through to the HMAC plane (or anonymous), fail-closed.
-		if a := actorFromToken(idt); a.ID != "" {
-			r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
-			// Register the connection at CONNECT time (this runs on every
-			// request, `initialize` included) so a client that has authorized
-			// but not yet called a tool is already listed -- and revocable --
-			// on the hub's devices page. Fire-and-forget by construction: it
-			// returns immediately and a hub failure never touches this request.
-			o.registrar.Register(a)
+		a := actorFromToken(idt)
+
+		// A token that cannot be attributed -- no subject or no email -- is
+		// refused here, at authentication, before any other identity source is
+		// consulted. The hub keys ownership and grants on email and agent
+		// connections on the subject, and a token missing either used to end up
+		// as the admin superuser: an emailless actor fell through the hub's gate
+		// to Admin, and a subjectless one was never stashed, so the call went out
+		// on the bare admin bearer. Being validly signed does not make such a
+		// token usable. coreoidc verifies sig/iss/aud/exp but enforces neither
+		// claim, so this check is the only thing that does. It holds even when
+		// the request also carries a valid HMAC X-Forwarded-User-* identity: the
+		// bearer is what authenticates the connection, and a bearer that cannot
+		// be attributed is not one this endpoint accepts.
+		// The subject is an opaque identifier, so it is checked for blankness
+		// rather than rewritten: a whitespace-only `sub` is as unattributable as
+		// a missing one.
+		if strings.TrimSpace(a.ID) == "" {
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no subject claim; scrim requires one to attribute the call")
+			return
 		}
+		if a.Email == "" {
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no email claim; scrim requires one to attribute the call")
+			return
+		}
+		r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
+		// Register the connection at CONNECT time (this runs on every request,
+		// `initialize` included) so a client that has authorized but not yet
+		// called a tool is already listed -- and revocable -- on the hub's
+		// devices page. Fire-and-forget by construction: it returns immediately
+		// and a hub failure never touches this request.
+		o.registrar.Register(a)
 
 		// Scope gate: derive the single scope this request requires -- the
 		// most-privileged across every tools/call in the (possibly batched)
@@ -322,11 +337,12 @@ func tokenScopeClaim(idt *coreoidc.IDToken) []string {
 // actorFromToken derives the attribution actor from an ALREADY-VALIDATED OAuth
 // token. The subject (`sub`) claim is the stable principal identifier and is
 // read directly from the verified IDToken's exported Subject field (never
-// re-decoded). Email and groups are a best-effort enrichment decoded from the
-// remaining claims and each yielded INDEPENDENTLY: a decode failure on one never
-// costs the other, and never fails the request -- the token has already
-// validated -- so at worst the actor is keyed by subject with an empty email
-// and nil groups.
+// re-decoded). Email and groups are decoded from the remaining claims, each
+// INDEPENDENTLY: a decode failure on one never costs the other. Groups are a
+// best-effort enrichment (at worst nil). Email is not optional: this function
+// leaves it empty when the claim is missing, not a string, or padded with
+// whitespace, and the middleware then refuses the token, since such an actor
+// cannot be attributed.
 func actorFromToken(idt *coreoidc.IDToken) actor {
 	a := actor{ID: idt.Subject}
 	// Decode email on its own single-field struct so an exotic `groups` shape
@@ -336,6 +352,13 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 		Email string `json:"email"`
 	}
 	if idt.Claims(&ec) == nil {
+		// Refused, not rewritten: an address the IdP issued with surrounding
+		// whitespace is not the string the hub (and the browser OIDC plane,
+		// which keeps the raw claim) matches owners and grants by. Leaving it
+		// empty makes the middleware reject the token.
+		if ec.Email != strings.TrimSpace(ec.Email) {
+			ec.Email = ""
+		}
 		a.Email = ec.Email
 	}
 	a.Groups = tokenGroupsClaim(idt)
