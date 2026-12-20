@@ -251,7 +251,17 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// headers -- an attribution downgrade, not a fallback. Only stashing when a
 		// subject is present keeps "OAuth wins" strictly an UPGRADE: a sub-less
 		// token falls through to the HMAC plane (or anonymous), fail-closed.
-		if a := actorFromToken(idt); a.ID != "" {
+		a := actorFromToken(idt)
+		// A token with no email claim is refused here, at authentication. The
+		// hub keys ownership and grants on email, and an actor forwarded without
+		// one used to fall through the hub's gate to the admin superuser. Being
+		// validly signed does not make such a token usable: reject it rather than
+		// forward it as anonymous (which is also admin) or as a partial actor.
+		if a.Email == "" {
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no email claim; scrim requires one to attribute the call")
+			return
+		}
+		if a.ID != "" {
 			r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
 			// Register the connection at CONNECT time (this runs on every
 			// request, `initialize` included) so a client that has authorized
@@ -322,11 +332,11 @@ func tokenScopeClaim(idt *coreoidc.IDToken) []string {
 // actorFromToken derives the attribution actor from an ALREADY-VALIDATED OAuth
 // token. The subject (`sub`) claim is the stable principal identifier and is
 // read directly from the verified IDToken's exported Subject field (never
-// re-decoded). Email and groups are a best-effort enrichment decoded from the
-// remaining claims and each yielded INDEPENDENTLY: a decode failure on one never
-// costs the other, and never fails the request -- the token has already
-// validated -- so at worst the actor is keyed by subject with an empty email
-// and nil groups.
+// re-decoded). Email and groups are decoded from the remaining claims, each
+// INDEPENDENTLY: a decode failure on one never costs the other. Groups are a
+// best-effort enrichment (at worst nil). Email is not optional: this function
+// leaves it empty when the claim is missing or not a string, and the middleware
+// then refuses the token, since an emailless actor cannot be attributed.
 func actorFromToken(idt *coreoidc.IDToken) actor {
 	a := actor{ID: idt.Subject}
 	// Decode email on its own single-field struct so an exotic `groups` shape

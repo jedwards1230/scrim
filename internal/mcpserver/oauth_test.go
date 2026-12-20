@@ -238,7 +238,31 @@ func TestOAuthMiddleware(t *testing.T) {
 	wantMeta := "https://scrim-mcp.example" + protectedResourceMetadataPath
 
 	valid := func(scope string) string {
-		return as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scope})
+		return as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scope, extra: map[string]any{"email": "u-1@example.com"}})
+	}
+
+	// A validated token with no email claim would be forwarded to the hub as an
+	// actor with no email -- which the hub used to read as the admin superuser.
+	// It must be refused at authentication, before any handler or scope check.
+	for _, tc := range []struct {
+		name  string
+		extra map[string]any
+	}{
+		{"absent", nil},
+		{"empty string", map[string]any{"email": ""}},
+		{"not a string", map[string]any{"email": 42}},
+	} {
+		t.Run("token whose email claim is "+tc.name+" is 401 invalid_token", func(t *testing.T) {
+			tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeWrite, extra: tc.extra})
+			rec, reached := callMCP(t, v, tok, rpcBody("list"))
+			if reached || rec.Code != http.StatusUnauthorized {
+				t.Fatalf("code = %d reached = %v, want 401 and not reached", rec.Code, reached)
+			}
+			assertChallenge(t, rec, "invalid_token", "", wantMeta)
+			if !strings.Contains(rec.Body.String(), "email") {
+				t.Errorf("body = %q, want it to name the missing email claim", rec.Body.String())
+			}
+		})
 	}
 
 	t.Run("read scope allows a read tool", func(t *testing.T) {

@@ -347,8 +347,10 @@ func TestOAuthEmptySubDoesNotShadowHMAC(t *testing.T) {
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 
-	// A valid token (sig/iss/aud/exp all check out) but with NO subject.
-	token := as.mint(t, mintOpts{aud: testAudience, sub: "", scope: scopeRead})
+	// A valid token (sig/iss/aud/exp all check out) but with NO subject. It
+	// carries an email, since a token without one is refused outright (see
+	// TestOAuthMiddleware); this test is about the subject guard alone.
+	token := as.mint(t, mintOpts{aud: testAudience, sub: "", scope: scopeRead, extra: map[string]any{"email": "jwt@example.com"}})
 	hmac := signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret)
 
 	got := runListOverHTTP(t, as, v, hmacSecret, token, hmac)

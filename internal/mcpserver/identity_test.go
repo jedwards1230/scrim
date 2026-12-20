@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -154,4 +155,45 @@ func TestHubBackendAttachesActorHeaders(t *testing.T) {
 			t.Errorf("actor headers leaked without an actor: email=%q groups=%q", gotActorEmail, gotActorGroups)
 		}
 	})
+}
+
+// TestHubBackendRefusesActorWithoutEmail proves a verified actor with no email
+// is never forwarded: the hub used to read an actor-headered request with an
+// empty email as the bare admin bearer, so the call would run as the admin
+// superuser. Both planes are covered -- an OAuth-shaped actor in ctx, and a
+// validly HMAC-signed forwarded identity whose email is empty -- and in neither
+// case may a request reach the hub.
+func TestHubBackendRefusesActorWithoutEmail(t *testing.T) {
+	const secret = "s3cr3t"
+	var hits int
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ts.Close()
+	b := newHubBackend(ts.URL, "", "admin-token")
+	s := &server{identitySecret: secret}
+
+	cases := map[string]context.Context{
+		"actor with subject but no email": ctxWithActor(context.Background(), actor{ID: "u-1", Groups: []string{"eng"}}),
+		"signed forwarded identity with empty email": s.actorContext(context.Background(), &mcp.CallToolRequest{
+			Extra: &mcp.RequestExtra{Header: signedHeaders("u-1", "", "eng", secret)},
+		}),
+	}
+	for name, ctx := range cases {
+		t.Run(name, func(t *testing.T) {
+			hits = 0
+			_, err := b.List(ctx)
+			if err == nil {
+				t.Fatal("List succeeded, want an error refusing the emailless actor")
+			}
+			if !strings.Contains(err.Error(), "email") {
+				t.Errorf("error = %q, want it to name the missing email", err)
+			}
+			if hits != 0 {
+				t.Errorf("hub received %d request(s), want none", hits)
+			}
+		})
+	}
 }
