@@ -166,6 +166,16 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		aside = tmp
 	}
 
+	// Belt and braces: the target was absent when authorized above, and every
+	// creator of a canvas dir (create, push, copy, revert) holds this same
+	// lock, but a rename onto an empty directory succeeds on Linux -- so never
+	// let a copy that was authorized as a NEW target land on one that exists.
+	if !targetExists {
+		if _, err := os.Stat(targetDir); err == nil {
+			writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
+			return
+		}
+	}
 	if err := os.Rename(staging, targetDir); err != nil {
 		if aside != "" {
 			_ = os.Rename(aside, targetDir) // best-effort restore

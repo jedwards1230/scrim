@@ -594,7 +594,10 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 // it); the daemon-lifecycle stop is admin-only; every other write -- a create
 // on an id that already exists included -- targets a canvas the principal must
 // be able to CanWrite (a not-yet-existing target is allowed -- it's a create,
-// or the handler will 404).
+// or the handler 404s: file writes/edits and snapshot create/revert all refuse
+// a missing canvas). Handlers that create a canvas (create, push, copy) re-check
+// under the canvas's push lock, since the id may be created between here and
+// there.
 func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	// Stopping the hub is an admin-only lifecycle operation.
 	if r.URL.Path == "/api/stop" {

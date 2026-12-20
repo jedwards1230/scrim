@@ -2,11 +2,13 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/usertoken"
@@ -181,5 +183,109 @@ func TestSessionCopyOverwriteCannotTakeOverTarget(t *testing.T) {
 	}
 	if got := readIndex(t, s, "alices"); got != "<!doctype html><title>alices</title>hi" {
 		t.Errorf("target content = %q, want alice's", got)
+	}
+}
+
+// TestCreateRechecksTargetUnderLock pins the create/copy race. The gate
+// authorizes a create on an id that does not exist yet; if another principal
+// creates that id before the handler runs, the create must be refused, not
+// write over it. The test holds the canvas's lock (as a concurrent push/copy/
+// create would), lets bob's create pass the gate and block, creates alice's
+// canvas meanwhile, then releases: bob must get the forbidden-write 403 and
+// alice must keep her canvas.
+func TestCreateRechecksTargetUnderLock(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	bob := takeoverCallers(t, s)[0]
+
+	unlock := s.hubCfg.pushLocks.lock("contested")
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, bob.req(http.MethodPost, "/api/canvases", []byte(`{"id":"contested","title":"bob's"}`)))
+		done <- rec
+	}()
+	select {
+	case rec := <-done:
+		unlock()
+		t.Fatalf("create returned %d while the canvas's lock was held; it must serialize with push/copy/revert", rec.Code)
+	case <-time.After(200 * time.Millisecond):
+	}
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "contested", "Alice's", "", "", "alice@example.com"); err != nil {
+		unlock()
+		t.Fatal(err)
+	}
+	unlock()
+
+	rec := <-done
+	if rec.Code != http.StatusForbidden || rec.Body.String() != "forbidden: your token does not own this canvas\n" {
+		t.Errorf("bob's racing create = %d %q, want the forbidden-write 403", rec.Code, rec.Body.String())
+	}
+	info, err := canvas.Get(s.canvasesDir, s.metaDir, "contested")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner != "alice@example.com" || info.Title != "Alice's" {
+		t.Errorf("contested canvas = owner %q title %q, want alice / Alice's", info.Owner, info.Title)
+	}
+}
+
+// TestCopyRechecksTargetUnderLock is the copy half of the same race: a copy to
+// a target that did not exist at the gate, created by another principal while
+// the copy waits on the target's lock, is refused rather than renamed onto it.
+func TestCopyRechecksTargetUnderLock(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	ownedCanvas(t, s, "bobs", "bob@example.com")
+	bob := takeoverCallers(t, s)[0]
+
+	unlock := s.hubCfg.pushLocks.lock("contested")
+	done := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, bob.req(http.MethodPost, "/api/canvases/bobs/copy", []byte(`{"to":"contested"}`)))
+		done <- rec
+	}()
+	time.Sleep(100 * time.Millisecond)
+	ownedCanvas(t, s, "contested", "alice@example.com")
+	unlock()
+
+	rec := <-done
+	if rec.Code != http.StatusForbidden {
+		t.Errorf("bob's racing copy = %d %q, want 403", rec.Code, rec.Body.String())
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "contested"); owner != "alice@example.com" {
+		t.Errorf("contested owner = %q, want alice@example.com", owner)
+	}
+	if got := readIndex(t, s, "contested"); got != "<!doctype html><title>contested</title>hi" {
+		t.Errorf("contested content = %q, want alice's", got)
+	}
+}
+
+// TestRevertOfMissingCanvasIs404 proves a revert cannot resurrect a deleted
+// canvas: it would come back with no metadata, ownerless, which reads as
+// admin-owned and so claimable by anyone.
+func TestRevertOfMissingCanvasIs404(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	ownedCanvas(t, s, "gone", "alice@example.com")
+	snap := do(t, s, adminReq(http.MethodPost, "/api/canvases/gone/snapshots", []byte(`{"label":"keep"}`)))
+	if snap.Code != http.StatusCreated {
+		t.Fatalf("snapshot = %d (body %q)", snap.Code, snap.Body.String())
+	}
+	var created struct {
+		Name string `json:"name"`
+	}
+	if err := json.Unmarshal(snap.Body.Bytes(), &created); err != nil {
+		t.Fatal(err)
+	}
+	if rec := do(t, s, adminReq(http.MethodDelete, "/api/canvases/gone", nil)); rec.Code != http.StatusNoContent {
+		t.Fatalf("delete = %d", rec.Code)
+	}
+
+	bob := takeoverCallers(t, s)[0]
+	rec := do(t, s, bob.req(http.MethodPost, "/api/canvases/gone/snapshots/"+created.Name+"/revert", nil))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("revert of a deleted canvas = %d %q, want 404", rec.Code, rec.Body.String())
+	}
+	if canvas.Exists(s.canvasesDir, "gone") {
+		t.Error("revert recreated a deleted canvas")
 	}
 }
