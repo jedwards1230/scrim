@@ -1,0 +1,124 @@
+package cli
+
+import (
+	"bytes"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/apiclient"
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/oidc"
+	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
+	"github.com/jedwards1230/scrim/internal/pushclient"
+	"github.com/jedwards1230/scrim/internal/server"
+)
+
+// TestCmdPushReportsOwnership pushes a real local canvas to a real in-process
+// hub with the admin token and checks the contract scripts and humans each
+// rely on: stdout is EXACTLY the URL line, and stderr names the owner, says who
+// can see it, and -- only on a hub that enforces visibility -- warns that no
+// signed-in person can.
+func TestCmdPushReportsOwnership(t *testing.T) {
+	tests := []struct {
+		name        string
+		oidc        bool
+		wantVisible string
+		wantWarning bool
+	}{
+		{name: "OIDC hub warns", oidc: true, wantVisible: "visible to: no signed-in person", wantWarning: true},
+		{name: "non-OIDC hub does not warn", oidc: false, wantVisible: "visible to: anyone allowed to browse this hub"},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			const token = "cli-push-token"
+			opts := server.HubOptions{PushToken: token}
+			if tt.oidc {
+				idp := oidctest.New(t)
+				opts.OIDC = &oidc.Config{
+					IssuerURL: idp.Issuer(), ClientID: idp.ClientID(), ClientSecret: idp.ClientSecret(),
+					RedirectURL:   "https://hub.test/auth/callback",
+					SessionSecret: []byte("cli-ownership-test-session-secret"),
+				}
+			}
+			hub, err := server.NewHub(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}, opts)
+			if err != nil {
+				t.Fatalf("NewHub: %v", err)
+			}
+			ts := httptest.NewServer(hub.Handler())
+			t.Cleanup(ts.Close)
+
+			src := config.Config{Dir: t.TempDir()}
+			if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "report", "", "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+
+			var stdout, stderr bytes.Buffer
+			args := []string{"report", "--dir", src.Dir, "--to", ts.URL, "--token", token}
+			if code := cmdPush(args, &stdout, &stderr); code != 0 {
+				t.Fatalf("cmdPush = %d, want 0 (stderr: %s)", code, stderr.String())
+			}
+			if want := ts.URL + "/c/report/\n"; stdout.String() != want {
+				t.Errorf("stdout = %q, want exactly the URL line %q", stdout.String(), want)
+			}
+			errText := stderr.String()
+			for _, want := range []string{"owner: admin\n", tt.wantVisible} {
+				if !strings.Contains(errText, want) {
+					t.Errorf("stderr %q missing %q", errText, want)
+				}
+			}
+			hasWarning := strings.Contains(errText, "warning: owned by the hub admin token")
+			if hasWarning != tt.wantWarning {
+				t.Errorf("stderr warning present = %v, want %v:\n%s", hasWarning, tt.wantWarning, errText)
+			}
+			if tt.wantWarning && !strings.Contains(errText, ts.URL+"/tokens") {
+				t.Errorf("warning does not point at the hub's /tokens page:\n%s", errText)
+			}
+		})
+	}
+}
+
+func TestReportOwnership(t *testing.T) {
+	userOwned := apiclient.NewVisibility(true, "alice@example.com", nil)
+	adminOwned := apiclient.NewVisibility(true, "admin", nil)
+	tests := []struct {
+		name        string
+		res         pushclient.Result
+		last        string
+		wantOut     string
+		wantWarning bool
+	}{
+		{
+			name:    "user-owned",
+			res:     pushclient.Result{Owner: "alice@example.com", Visibility: &userOwned},
+			wantOut: "owner: alice@example.com\nvisible to: only alice@example.com\n",
+		},
+		{
+			name:        "admin-owned on an enforcing hub",
+			res:         pushclient.Result{Owner: "admin", Visibility: &adminOwned},
+			wantOut:     "owner: admin\nvisible to: no signed-in person (owned by the hub admin token and not shared)\n",
+			wantWarning: true,
+		},
+		{name: "legacy hub reports nothing", res: pushclient.Result{URL: "u"}},
+		{
+			name: "unchanged report is not repeated",
+			res:  pushclient.Result{Owner: "alice@example.com", Visibility: &userOwned},
+			last: "owner: alice@example.com\nvisible to: only alice@example.com\n",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var buf bytes.Buffer
+			reportOwnership(&buf, "https://hub.example", tt.res, tt.last)
+			got := buf.String()
+			if !strings.HasPrefix(got, tt.wantOut) || (tt.wantOut == "" && got != "") {
+				t.Errorf("output = %q, want prefix %q", got, tt.wantOut)
+			}
+			if has := strings.Contains(got, "warning: "); has != tt.wantWarning {
+				t.Errorf("warning present = %v, want %v: %q", has, tt.wantWarning, got)
+			}
+		})
+	}
+}

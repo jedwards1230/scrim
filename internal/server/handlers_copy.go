@@ -8,6 +8,7 @@ import (
 	"os"
 	"path/filepath"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/dircopy"
 	"github.com/jedwards1230/scrim/internal/snapshot"
@@ -168,9 +169,24 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"from": from,
-		"to":   to,
-		"url":  "/c/" + to + "/",
-	})
+	// The copy carries the source's owner and grants (CopyMeta), so report
+	// them: a copy of an admin-owned canvas is just as invisible as the
+	// original. Additive: from/to/url are unchanged.
+	resp := copyResponse{From: from, To: to, URL: "/c/" + to + "/"}
+	if o, ok := s.ownershipOf(to); ok {
+		resp.Owner = o.Owner
+		resp.Visibility = &o.Visibility
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// copyResponse is POST /api/canvases/{id}/copy's body. Owner and Visibility
+// describe the COPY and are additive, omitted only if its metadata could not be
+// read back.
+type copyResponse struct {
+	From       string                `json:"from"`
+	To         string                `json:"to"`
+	URL        string                `json:"url"`
+	Owner      string                `json:"owner,omitempty"`
+	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
 }

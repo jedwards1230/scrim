@@ -304,7 +304,7 @@ The complete intended contract. This is the lookup section.
 | `stop` | Stop the daemon (waits ≤5s for exit); canvases persist | no |
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
-| `push <id> --to URL --token T [--watch]` | Tar a local canvas and push it to a hub | no (never touches the local daemon) |
+| `push <id> --to URL --token T [--watch]` | Tar a local canvas and push it to a hub. `T` decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
 | `mcp [--http ADDR]` | Run the MCP server (§7.4) | lazily, in local mode |
 
 ### 7.2 Flags & environment
@@ -443,7 +443,7 @@ leave local mode at 17.
 | `read_file` | read | One file inline (≤2 MiB UTF-8), or `gzip+base64` |
 | `write_file` | write | Write one file (plain or `gzip+base64`) |
 | `edit_file` | write | Exact-string replacement; single or transactional `edits` batch |
-| `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret |
+| `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode the grant is recorded but not enforced, the result says so, and no secret is returned |
 | `list_grants` | read | Owner + current grants, no secrets |
 | `push` | write | Pack from the MCP process's own disk and push once to a hub |
 | `list_comments` | read | Open threads on a canvas, each with the version it was written against. **(Not built)** — hub only, `#129` |

@@ -8,6 +8,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/fileedit"
 )
 
@@ -118,6 +119,11 @@ type CanvasInfo struct {
 	Color      string
 	ModifiedAt time.Time
 	SSEClients int
+	// Owner and Visibility are what a hub reports about the canvas's ownership
+	// and who can see it (hub mode only; empty/nil in local mode, which has no
+	// owners). Descriptive -- the hub, not this field, enforces visibility.
+	Owner      string
+	Visibility *apiclient.Visibility
 }
 
 // FileEntry is one file in a canvas as returned by ListFiles: a
@@ -174,6 +180,9 @@ type CopyInfo struct {
 	From string
 	To   string
 	URL  string
+	// Owner and Visibility describe the COPY (hub mode only; see CanvasInfo).
+	Owner      string
+	Visibility *apiclient.Visibility
 }
 
 // safeJoinLocal resolves name (a caller-supplied relative file path) against

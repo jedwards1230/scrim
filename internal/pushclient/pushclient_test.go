@@ -149,12 +149,17 @@ func TestPushSuccessReturnsHubURL(t *testing.T) {
 	defer ts.Close()
 
 	data := []byte("fake tar bytes")
-	url, err := Push(t.Context(), ts.URL, "report", "sekret", "My Title", "", "", data)
+	res, err := Push(t.Context(), ts.URL, "report", "sekret", "My Title", "", "", data)
 	if err != nil {
 		t.Fatalf("Push() error = %v", err)
 	}
-	if want := ts.URL + "/c/report/"; url != want {
-		t.Errorf("Push() = %q, want %q", url, want)
+	if want := ts.URL + "/c/report/"; res.URL != want {
+		t.Errorf("Push().URL = %q, want %q", res.URL, want)
+	}
+	// A hub that predates ownership reporting sends neither field; that must
+	// read as "unknown", not as an error.
+	if res.Owner != "" || res.Visibility != nil {
+		t.Errorf("Push() owner/visibility = %q/%v, want empty for a legacy hub response", res.Owner, res.Visibility)
 	}
 	if gotMethod != http.MethodPost {
 		t.Errorf("request method = %q, want POST", gotMethod)
@@ -185,5 +190,54 @@ func TestPushNon2xxReturnsErrorWithBody(t *testing.T) {
 	}
 	if !bytes.Contains([]byte(err.Error()), []byte("missing or invalid push token")) {
 		t.Errorf("Push() error = %v, want it to include the response body", err)
+	}
+}
+
+func TestPushDecodesOwnership(t *testing.T) {
+	tests := []struct {
+		name            string
+		body            string
+		wantOwner       string
+		wantSummary     string
+		wantUnreachable bool
+	}{
+		{
+			name:        "user-owned",
+			body:        `{"id":"r","url":"/c/r/","owner":"alice@example.com","visibility":{"enforced":true,"owner_only":true,"admin_owned":false,"summary":"only alice@example.com"}}`,
+			wantOwner:   "alice@example.com",
+			wantSummary: "only alice@example.com",
+		},
+		{
+			name:            "admin-owned on an enforcing hub",
+			body:            `{"id":"r","url":"/c/r/","owner":"admin","visibility":{"enforced":true,"owner_only":true,"admin_owned":true,"summary":"no signed-in person"}}`,
+			wantOwner:       "admin",
+			wantSummary:     "no signed-in person",
+			wantUnreachable: true,
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = io.WriteString(w, tt.body)
+			}))
+			defer ts.Close()
+			res, err := Push(t.Context(), ts.URL, "r", "tok", "", "", "", []byte("x"))
+			if err != nil {
+				t.Fatalf("Push() error = %v", err)
+			}
+			if res.Owner != tt.wantOwner {
+				t.Errorf("Owner = %q, want %q", res.Owner, tt.wantOwner)
+			}
+			if res.Visibility == nil {
+				t.Fatal("Visibility = nil, want decoded")
+			}
+			if res.Visibility.Summary != tt.wantSummary {
+				t.Errorf("Summary = %q, want %q", res.Visibility.Summary, tt.wantSummary)
+			}
+			if res.Visibility.Unreachable() != tt.wantUnreachable {
+				t.Errorf("Unreachable() = %v, want %v", res.Visibility.Unreachable(), tt.wantUnreachable)
+			}
+		})
 	}
 }

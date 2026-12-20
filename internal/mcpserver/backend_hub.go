@@ -13,6 +13,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/fileedit"
 	"github.com/jedwards1230/scrim/internal/gzipx"
 )
@@ -86,6 +87,10 @@ type canvasWire struct {
 	URL         string    `json:"url"`
 	ModifiedAt  time.Time `json:"modified_at"`
 	SSEClients  int       `json:"sse_clients"`
+	// Owner and Visibility are additive hub fields; a hub that predates them
+	// leaves both empty.
+	Owner      string                `json:"owner"`
+	Visibility *apiclient.Visibility `json:"visibility"`
 }
 
 func (c canvasWire) toInfo(linkBase string) CanvasInfo {
@@ -101,6 +106,8 @@ func (c canvasWire) toInfo(linkBase string) CanvasInfo {
 		Color:      c.Color,
 		ModifiedAt: c.ModifiedAt,
 		SSEClients: c.SSEClients,
+		Owner:      c.Owner,
+		Visibility: c.Visibility,
 	}
 }
 
@@ -262,14 +269,19 @@ func (b *hubBackend) CopyCanvas(ctx context.Context, from, to string, overwrite 
 	// overwrite) surfaces via doJSON's hubStatusError.
 	body := map[string]any{"to": to, "overwrite": overwrite}
 	var resp struct {
-		From string `json:"from"`
-		To   string `json:"to"`
+		From       string                `json:"from"`
+		To         string                `json:"to"`
+		Owner      string                `json:"owner"`
+		Visibility *apiclient.Visibility `json:"visibility"`
 	}
 	if err := b.doJSON(ctx, http.MethodPost, "/api/canvases/"+url.PathEscape(from)+"/copy", body, &resp); err != nil {
 		return CopyInfo{}, err
 	}
 	// Present the view URL built from the configured link base (see linkURL).
-	return CopyInfo{From: resp.From, To: resp.To, URL: linkURL(b.linkBase(), resp.To)}, nil
+	return CopyInfo{
+		From: resp.From, To: resp.To, URL: linkURL(b.linkBase(), resp.To),
+		Owner: resp.Owner, Visibility: resp.Visibility,
+	}, nil
 }
 
 func (b *hubBackend) ShareCanvas(ctx context.Context, id, kind, target string) (GrantResult, error) {

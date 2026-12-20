@@ -19,6 +19,8 @@ import (
 	"path/filepath"
 	"strings"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/apiclient"
 )
 
 // pushTimeout bounds a single push request -- these are local-network calls
@@ -95,20 +97,36 @@ func packFile(tw *tar.Writer, path, rel string, info os.FileInfo) error {
 
 // pushResponse mirrors the hub's POST /api/push/<id> JSON body.
 type pushResponse struct {
-	ID  string `json:"id"`
-	URL string `json:"url"`
+	ID         string                `json:"id"`
+	URL        string                `json:"url"`
+	Owner      string                `json:"owner"`
+	Visibility *apiclient.Visibility `json:"visibility"`
+}
+
+// Result is the outcome of a successful Push.
+type Result struct {
+	// URL is the canvas's full URL on the hub.
+	URL string
+	// Owner is the principal the hub recorded as the canvas's owner -- decided
+	// by the token the push carried. Empty when the hub predates ownership
+	// reporting.
+	Owner string
+	// Visibility summarizes who can see the canvas; nil when the hub predates
+	// ownership reporting.
+	Visibility *apiclient.Visibility
 }
 
 // Push POSTs the tar archive in data to hubURL's push endpoint for id,
 // authenticated with token as a bearer credential ("Authorization: Bearer
 // <token>"); title/description/icon ride along as URL query parameters (an
-// empty one is simply omitted). It returns the canvas's full URL on the
-// hub, or an error including the response body for a non-2xx status.
-func Push(ctx context.Context, hubURL, id, token, title, description, icon string, data []byte) (string, error) {
+// empty one is simply omitted). It returns the canvas's full URL on the hub
+// plus the owner and visibility the hub reported, or an error including the
+// response body for a non-2xx status.
+func Push(ctx context.Context, hubURL, id, token, title, description, icon string, data []byte) (Result, error) {
 	base := strings.TrimRight(hubURL, "/")
 	u, err := url.Parse(base + "/api/push/" + url.PathEscape(id))
 	if err != nil {
-		return "", fmt.Errorf("building push URL: %w", err)
+		return Result{}, fmt.Errorf("building push URL: %w", err)
 	}
 	q := u.Query()
 	if title != "" {
@@ -127,28 +145,28 @@ func Push(ctx context.Context, hubURL, id, token, title, description, icon strin
 
 	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), bytes.NewReader(data))
 	if err != nil {
-		return "", fmt.Errorf("building push request: %w", err)
+		return Result{}, fmt.Errorf("building push request: %w", err)
 	}
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+token)
 
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return "", fmt.Errorf("pushing to %s: %w", hubURL, err)
+		return Result{}, fmt.Errorf("pushing to %s: %w", hubURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	body, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return "", fmt.Errorf("reading push response: %w", err)
+		return Result{}, fmt.Errorf("reading push response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return "", fmt.Errorf("push to %s failed (%d): %s", hubURL, resp.StatusCode, bytes.TrimSpace(body))
+		return Result{}, fmt.Errorf("push to %s failed (%d): %s", hubURL, resp.StatusCode, bytes.TrimSpace(body))
 	}
 
 	var parsed pushResponse
 	if err := json.Unmarshal(body, &parsed); err != nil {
-		return "", fmt.Errorf("decoding push response: %w", err)
+		return Result{}, fmt.Errorf("decoding push response: %w", err)
 	}
-	return base + parsed.URL, nil
+	return Result{URL: base + parsed.URL, Owner: parsed.Owner, Visibility: parsed.Visibility}, nil
 }

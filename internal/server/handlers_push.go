@@ -10,6 +10,7 @@ import (
 	"path/filepath"
 	"strings"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
@@ -199,10 +200,24 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		s.applyAutoShare(id, tokenFrom(r.Context()))
 	}
 
-	writeJSON(w, http.StatusOK, map[string]string{
-		"id":  id,
-		"url": "/c/" + id + "/",
-	})
+	// Report who now owns the canvas and who can see it, so the pusher learns
+	// at once when (say) an admin-token push landed somewhere no signed-in
+	// person can read. Additive: id/url are unchanged.
+	resp := pushResponse{ID: id, URL: "/c/" + id + "/"}
+	if o, ok := s.ownershipOf(id); ok {
+		resp.Owner = o.Owner
+		resp.Visibility = &o.Visibility
+	}
+	writeJSON(w, http.StatusOK, resp)
+}
+
+// pushResponse is POST /api/push/{id}'s body. Owner and Visibility are
+// additive and omitted only if the metadata could not be read back.
+type pushResponse struct {
+	ID         string                `json:"id"`
+	URL        string                `json:"url"`
+	Owner      string                `json:"owner,omitempty"`
+	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
 }
 
 // extractTar reads an uncompressed tar archive from r and extracts it into

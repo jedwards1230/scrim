@@ -50,8 +50,12 @@ Verbs:
                           --help"). Foreground only, like serve.
   push <id> --to URL --token TOKEN [--watch]
                           Tar a LOCAL canvas and POST it to a hub's push
-                          endpoint (see "scrim push --help"). Never
-                          self-starts or talks to a local daemon.
+                          endpoint (see "scrim push --help"). TOKEN decides
+                          who owns the canvas: use a user token from the
+                          hub's /tokens page, not its admin push token.
+                          Prints the URL on stdout, then the owner and who
+                          can see it on stderr. Never self-starts or talks
+                          to a local daemon.
   mcp [--http ADDR] [--allow-lan] [--hub URL] [--hub-public-url URL]
       [--hub-token-file PATH] [--oauth-issuer URL] [--oauth-audience AUD]
       [--oauth-resource URL]
