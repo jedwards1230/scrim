@@ -340,8 +340,9 @@ func tokenScopeClaim(idt *coreoidc.IDToken) []string {
 // re-decoded). Email and groups are decoded from the remaining claims, each
 // INDEPENDENTLY: a decode failure on one never costs the other. Groups are a
 // best-effort enrichment (at worst nil). Email is not optional: this function
-// leaves it empty when the claim is missing or not a string, and the middleware
-// then refuses the token, since an emailless actor cannot be attributed.
+// leaves it empty when the claim is missing, not a string, or padded with
+// whitespace, and the middleware then refuses the token, since such an actor
+// cannot be attributed.
 func actorFromToken(idt *coreoidc.IDToken) actor {
 	a := actor{ID: idt.Subject}
 	// Decode email on its own single-field struct so an exotic `groups` shape
@@ -351,11 +352,14 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 		Email string `json:"email"`
 	}
 	if idt.Claims(&ec) == nil {
-		// Canonicalized once, here, so on the OAuth plane the middleware's
-		// emptiness check, hubBackend, and the hub all see the same value. The
-		// HMAC plane forwards the gateway-signed email verbatim; hubBackend's
-		// blankness check covers it, and the gateway is trusted for its value.
-		a.Email = strings.TrimSpace(ec.Email)
+		// Refused, not rewritten: an address the IdP issued with surrounding
+		// whitespace is not the string the hub (and the browser OIDC plane,
+		// which keeps the raw claim) matches owners and grants by. Leaving it
+		// empty makes the middleware reject the token.
+		if ec.Email != strings.TrimSpace(ec.Email) {
+			ec.Email = ""
+		}
+		a.Email = ec.Email
 	}
 	a.Groups = tokenGroupsClaim(idt)
 	a.ClientID = tokenClientIDClaim(idt)

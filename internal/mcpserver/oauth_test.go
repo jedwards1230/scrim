@@ -251,6 +251,7 @@ func TestOAuthMiddleware(t *testing.T) {
 		{"absent", nil},
 		{"empty string", map[string]any{"email": ""}},
 		{"not a string", map[string]any{"email": 42}},
+		{"padded with whitespace", map[string]any{"email": " victim@example.com"}},
 	} {
 		t.Run("token whose email claim is "+tc.name+" is 401 invalid_token", func(t *testing.T) {
 			tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeWrite, extra: tc.extra})

@@ -85,11 +85,11 @@ func TestActorFromToken(t *testing.T) {
 			want: actor{ID: "u-6", Email: "erin@example.com"}, // email recovered, groups nil
 		},
 		{
-			name: "email is canonicalized once by trimming surrounding whitespace",
+			name: "padded email is dropped, not trimmed (the middleware then refuses it)",
 			opts: mintOpts{aud: testAudience, sub: "u-10", extra: map[string]any{
-				"email": "  padded@example.com ",
+				"email": "victim@example.com ",
 			}},
-			want: actor{ID: "u-10", Email: "padded@example.com"},
+			want: actor{ID: "u-10"},
 		},
 		{
 			name: "azp names the OAuth client the connection is listed as",
