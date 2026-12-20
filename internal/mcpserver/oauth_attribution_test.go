@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strconv"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -82,6 +83,13 @@ func TestActorFromToken(t *testing.T) {
 				"groups": []int{1, 2}, // neither a string array nor a string
 			}},
 			want: actor{ID: "u-6", Email: "erin@example.com"}, // email recovered, groups nil
+		},
+		{
+			name: "email is canonicalized once by trimming surrounding whitespace",
+			opts: mintOpts{aud: testAudience, sub: "u-10", extra: map[string]any{
+				"email": "  padded@example.com ",
+			}},
+			want: actor{ID: "u-10", Email: "padded@example.com"},
 		},
 		{
 			name: "azp names the OAuth client the connection is listed as",
@@ -367,5 +375,39 @@ func TestOAuthEmptySubDoesNotShadowHMAC(t *testing.T) {
 	// hub reads absence as fail-closed, so the headers must simply not be set.
 	if got.clientID != "" || got.issuedAt != "" {
 		t.Errorf("HMAC-plane actor forwarded client=%q iat=%q, want both absent", got.clientID, got.issuedAt)
+	}
+}
+
+// TestOAuthEmaillessTokenIsRefusedEvenWithHMAC pins that a validated token with
+// no email claim is refused at the bearer gate even when the request also
+// carries a validly signed HMAC X-Forwarded-User-* identity. Before the email
+// rule, a sub-less token fell through to that HMAC identity; now the bearer
+// that authenticates the connection must itself be attributable, so the
+// request never reaches a handler and so never consults the HMAC plane.
+func TestOAuthEmaillessTokenIsRefusedEvenWithHMAC(t *testing.T) {
+	const hmacSecret = "integration-hmac-secret"
+	as := newFakeAS(t)
+	v := newTestValidator(t, as, "https://scrim-mcp.example")
+
+	for _, sub := range []string{"", "u-1"} {
+		t.Run("sub="+sub, func(t *testing.T) {
+			token := as.mint(t, mintOpts{aud: testAudience, sub: sub, scope: scopeRead})
+			var reached bool
+			h := v.middleware(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				reached = true
+				w.WriteHeader(http.StatusOK)
+			}))
+			req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, strings.NewReader(rpcBody("list")))
+			req.Header.Set("Authorization", "Bearer "+token)
+			for k, vs := range signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret) {
+				req.Header[k] = vs
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			if reached || rec.Code != http.StatusUnauthorized {
+				t.Fatalf("code = %d reached = %v, want 401 and not reached", rec.Code, reached)
+			}
+			assertChallenge(t, rec, "invalid_token", "", "https://scrim-mcp.example"+protectedResourceMetadataPath)
+		})
 	}
 }

@@ -266,7 +266,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Tok
 		// actor (Admin:false) rather than as the raw admin superuser. This is the
 		// ONLY branch that honors those headers -- their trust derives entirely
 		// from the accompanying valid admin bearer.
-		if email := strings.TrimSpace(r.Header.Get(actorHeaderEmail)); email != "" {
+		if email := r.Header.Get(actorHeaderEmail); email != "" {
 			c := identity.Claims{
 				Subject: r.Header.Get(actorHeaderID),
 				Email:   email,
