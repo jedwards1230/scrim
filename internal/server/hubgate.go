@@ -831,9 +831,16 @@ func (s *Server) serveOIDCRead(w http.ResponseWriter, r *http.Request, next http
 // navigation, or given a plain 401 it can act on otherwise (an SSE EventSource,
 // curl, an API client). An authenticated-but-not-permitted caller gets a 404 --
 // never a 403 -- so the response never reveals that a canvas it can't see even
-// exists.
+// exists. A browser navigation gets that 404 as a page saying who it is signed
+// in as and what to do next (writeNotSharedPage); every other caller keeps the
+// bare text 404. Either way the response is identical for a missing canvas and
+// a not-shared one.
 func (s *Server) denyRead(w http.ResponseWriter, r *http.Request, c identity.Claims) {
 	if c.Authenticated() {
+		if wantsHTML(r) {
+			writeNotSharedPage(w, c)
+			return
+		}
 		http.NotFound(w, r)
 		return
 	}

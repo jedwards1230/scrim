@@ -1,0 +1,94 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrim &mdash; canvas not found</title>
+<style>
+{{template "theme-css"}}
+{{template "menu-css"}}
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, sans-serif;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    min-height: 100vh;
+    display: flex;
+    flex-direction: column;
+  }
+  header {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 1rem 1.5rem;
+  }
+  header a.home { color: var(--fg); text-decoration: none; font-weight: 600; }
+  .chip {
+    border: 1px solid var(--border);
+    background: var(--card-bg);
+    border-radius: 999px;
+    padding: 0.3rem 0.75rem;
+    max-width: 16rem;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+  main {
+    flex: 1;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+  }
+  .card {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2rem 2.25rem;
+    max-width: 30rem;
+  }
+  h1 { font-size: 1.25rem; margin: 0 0 .75rem; letter-spacing: -.01em; }
+  p { color: var(--muted); font-size: .9rem; line-height: 1.55; margin: 0 0 1rem; }
+  p strong { color: var(--fg); font-weight: 600; overflow-wrap: anywhere; }
+  .actions { display: flex; flex-wrap: wrap; gap: .6rem; margin-top: 1.5rem; }
+  .actions form { margin: 0; }
+  .btn {
+    display: inline-block;
+    border: 1px solid var(--border);
+    background: var(--bg);
+    color: var(--fg);
+    text-decoration: none;
+    font: inherit;
+    font-size: .9rem;
+    padding: .5rem 1rem;
+    border-radius: 4px;
+    cursor: pointer;
+  }
+  .btn:hover { border-color: var(--muted); }
+  .btn:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; }
+  .ver { margin-top: 1.5rem; font-size: .7rem; color: var(--muted); }
+</style>
+</head>
+<body>
+  <header>
+    <a class="home" href="{{ .GalleryPath }}">scrim</a>
+    {{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}
+  </header>
+  <main>
+    <section class="card">
+      <h1>This canvas isn&rsquo;t available to you</h1>
+      <p>You&rsquo;re signed in as <strong>{{ .Who }}</strong>. This canvas doesn&rsquo;t exist, or it hasn&rsquo;t been shared with that account.</p>
+      <p>If someone sent you this link, ask them to share the canvas with <strong>{{ .Who }}</strong>. If you meant to use a different account, switch accounts and open the link again.</p>
+      <div class="actions">
+        <a class="btn" href="{{ .GalleryPath }}">Go to your canvases</a>
+        <form method="POST" action="{{ .LogoutPath }}"><button class="btn" type="submit">Switch account</button></form>
+      </div>
+      <div class="ver">scrim {{ .Version }}</div>
+    </section>
+  </main>
+  <script>
+{{template "menu-js"}}
+  </script>
+</body>
+</html>

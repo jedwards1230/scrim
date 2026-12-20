@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"testing"
@@ -260,8 +261,9 @@ func TestLocalBackendCopyCanvas(t *testing.T) {
 }
 
 // TestLocalBackendShareAndListGrants exercises share_canvas/list_grants against
-// the on-disk canvas store: user/everyone/link grants are added and listed
-// (never leaking a link secret hash), and a link grant returns its secret once.
+// the on-disk canvas store: user/everyone grants are added and listed, and a
+// link grant is refused before anything is written (the local daemon never
+// reads share links, so its secret could never be redeemed).
 func TestLocalBackendShareAndListGrants(t *testing.T) {
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
 	b := newLocalBackend(cfg)
@@ -277,25 +279,20 @@ func TestLocalBackendShareAndListGrants(t *testing.T) {
 	if _, err := b.ShareCanvas(ctx, "c1", "everyone", ""); err != nil {
 		t.Fatalf("ShareCanvas everyone: %v", err)
 	}
-	link, err := b.ShareCanvas(ctx, "c1", "link", "")
-	if err != nil {
-		t.Fatalf("ShareCanvas link: %v", err)
-	}
-	if link.LinkSecret == "" || link.LinkID == "" {
-		t.Errorf("link grant missing secret/id: %+v", link)
+	if _, err := b.ShareCanvas(ctx, "c1", "link", ""); !errors.Is(err, errLocalLinkGrant) {
+		t.Fatalf("ShareCanvas link: err = %v, want errLocalLinkGrant", err)
 	}
 
 	res, err := b.ListGrants(ctx, "c1")
 	if err != nil {
 		t.Fatalf("ListGrants: %v", err)
 	}
-	if len(res.Grants) != 3 {
-		t.Fatalf("listed %d grants, want 3: %+v", len(res.Grants), res.Grants)
+	if len(res.Grants) != 2 {
+		t.Fatalf("listed %d grants, want 2 (the refused link grant must not be recorded): %+v", len(res.Grants), res.Grants)
 	}
-	// No grant entry ever carries a secret field (GrantEntry has none by design).
 	for _, g := range res.Grants {
-		if g.Kind == "link" && g.LinkID == "" {
-			t.Errorf("link grant listed without a public link id: %+v", g)
+		if g.Kind == "link" {
+			t.Errorf("a refused link grant was recorded: %+v", g)
 		}
 	}
 

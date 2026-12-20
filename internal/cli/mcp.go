@@ -60,9 +60,12 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	cf := registerCommonFlags(fs)
 	httpAddr := fs.String("http", "", "serve streamable-HTTP MCP on this addr (e.g. 127.0.0.1:7799); default empty = stdio")
 	allowLAN := fs.Bool("allow-lan", false, "allow a non-loopback --http bind despite the endpoint being unauthenticated (not needed when OAuth is configured)")
-	hubURL := fs.String("hub", "", "drive a remote scrim hub's machine API over HTTP instead of the local daemon (e.g. https://scrim-hub.example); default empty = local mode")
+	hubURL := fs.String("hub", "", "drive a remote scrim hub's machine API over HTTP instead of the local daemon (e.g. https://scrim-hub.example); default empty = local mode. "+
+		"The hub token (SCRIM_PUSH_TOKEN or --hub-token-file) decides who OWNS every canvas this server creates")
 	hubPublicURL := fs.String("hub-public-url", "", "browser-reachable base URL used to build the canvas links returned to callers, when --hub is not itself reachable from a browser (e.g. an in-cluster address); only meaningful with --hub (or set "+hubPublicURLEnv+")")
-	hubTokenFile := fs.String("hub-token-file", "", "read the hub push token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub")
+	hubTokenFile := fs.String("hub-token-file", "", "read the hub bearer token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub. "+
+		"The token decides who owns the canvases this server creates: a user token minted on the hub's Devices & access page (<hub>/tokens) makes them that person's; "+
+		"the hub's admin push token makes them owned by \"admin\", which on a hub with sign-in no signed-in person can see")
 	oauthIssuer := fs.String("oauth-issuer", "", "OIDC/OAuth authorization server issuer URL; setting it makes --http an RFC 9728 protected resource (or set "+oauthIssuerEnv+")")
 	oauthAudience := fs.String("oauth-audience", "", "expected token audience (the scrim MCP resource id); required with --oauth-issuer (or set "+oauthAudienceEnv+")")
 	oauthResource := fs.String("oauth-resource", "", "canonical resource URL advertised in protected-resource metadata; default derived from the request (or set "+oauthResourceEnv+")")
@@ -121,7 +124,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	// is not verified and every call is attributed to the hub's admin push token
 	// alone -- a deliberately fail-closed default worth a one-line diagnostic.
 	if plan.http && hub != nil && os.Getenv(mcpserver.IdentitySecretEnv) == "" {
-		outf(stderr, "scrim mcp: note: %s is unset — forwarded-user identity is not verified; all calls are attributed to the hub admin token\n", mcpserver.IdentitySecretEnv)
+		outf(stderr, "scrim mcp: note: %s is unset — forwarded-user identity headers are not verified; a call with no OAuth-validated user is attributed to whoever the hub token belongs to (\"admin\" for the hub admin push token)\n", mcpserver.IdentitySecretEnv)
 	}
 
 	cfg := cf.toConfig()
