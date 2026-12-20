@@ -241,9 +241,9 @@ cookies but does **not** redirect to the IdP, so scrim can't be used as an open
 
 **Authentik gotcha:** Authentik's default scope mapping returns
 `email_verified: false` unless you fix it per-application. scrim does **not**
-gate on `email_verified` — access keys on `sub` alone — so this locks nobody out
-and needs no workaround. (If you rely on `email` elsewhere, set Authentik's
-provider to emit `email_verified: true`.)
+gate on `email_verified`, so this locks nobody out and needs no workaround. Note
+that ownership and `user` grants match the `email` claim (not `sub`), and the
+value is trusted as the IdP issues it, verified or not.
 
 ## Ownership, sharing & tokens
 

@@ -264,7 +264,19 @@ func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (
 		return "", false, err
 	}
 	defer metaLocks.lock(id)()
-	m := readMeta(metaDir, id)
+	// Read strictly: readMeta's zero value on ANY failure would present an
+	// unreadable or corrupt file as "no owner", and an ownership decision must
+	// not be made on that. Only a missing file is genuinely ownerless.
+	var m meta
+	data, err := os.ReadFile(metaPath(metaDir, id))
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &m); err != nil {
+			return "", false, fmt.Errorf("parsing canvas metadata %s: %w", id, err)
+		}
+	case !errors.Is(err, os.ErrNotExist):
+		return "", false, fmt.Errorf("reading canvas metadata %s: %w", id, err)
+	}
 	if !allow(m.Owner) {
 		return m.Owner, false, nil
 	}
