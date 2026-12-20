@@ -46,7 +46,7 @@ const bearerPrefix = "Bearer "
 // session. serveWrite dispatches by PATH before credential, so the bound each
 // one carries varies: claim is open to ANY authenticated caller (session, user
 // token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself; /api/tokens* is session-only (a user token or the
+// handler enforces itself along with visibility; /api/tokens* is session-only (a user token or the
 // machine plane gets 403); grant mutation, canvas duplication, and
 // whole-canvas deletion each need a session that OWNS the canvas;
 // and every other write needs a bearer, bounded by userTokenMayWrite.
@@ -429,7 +429,8 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// Claiming ownership of a legacy (admin-owned) canvas is the one write the
 	// browser plane permits: it's how a logged-in principal takes ownership, so
 	// any authenticated caller (session, user token, or forwarded actor) may
-	// reach the claim handler, which enforces the admin-owned/409 rules itself.
+	// reach the claim handler, which enforces visibility (an unseen canvas is
+	// answered as a missing one) and the admin-owned/409 rules itself.
 	if isClaimPath(r.URL.Path) {
 		if c.Authenticated() {
 			next.ServeHTTP(w, r)

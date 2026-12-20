@@ -1525,7 +1525,7 @@ esac
 # --- Legacy migration + claim (#55) ---
 # A canvas created via the admin push token is admin-owned (the legacy/bootstrap
 # state the startup sweep guarantees). A logged-in principal (dave's token)
-# claims it and becomes the owner.
+# that can see it claims it and becomes the owner.
 curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"id":"legacy-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" >/dev/null 2>&1 || true
 LEGACY_GRANTS=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/grants" || true)
@@ -1535,6 +1535,20 @@ else
   bad "claim scenario: admin-pushed canvas is admin-owned (got: $LEGACY_GRANTS)"
 fi
 
+# Claim requires visibility (PRD §7.6): while the canvas is private (admin-owned,
+# no grants) dave's claim is answered exactly as a missing canvas's -- same
+# status, same body -- so claim is no existence oracle. Sharing it with everyone
+# makes it claimable.
+CLAIM_PRIVATE=$(curl -s -w ' %{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/claim" || true)
+CLAIM_GHOST=$(curl -s -w ' %{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" "http://127.0.0.1:$HUB1_PORT/api/canvases/no-such-canvas/claim" || true)
+if [ "$CLAIM_PRIVATE" = "${CLAIM_GHOST//no-such-canvas/legacy-canvas}" ] && echo "$CLAIM_PRIVATE" | grep -q ' 404$'; then
+  ok "claim scenario: claiming a canvas the caller cannot see is indistinguishable from a missing one"
+else
+  bad "claim scenario: invisible-canvas claim matches missing-canvas claim (got: $CLAIM_PRIVATE vs $CLAIM_GHOST)"
+fi
+curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
+  -d '{"kind":"everyone"}' "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/grants" >/dev/null 2>&1 || true
+
 CLAIM_RESP=$(curl -fsS -X POST -H "Authorization: Bearer $DAVE_TOK" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/claim" || true)
 if echo "$CLAIM_RESP" | grep -q '"owner":"dave@example.com"'; then
   ok "claim scenario: a logged-in principal claims an admin-owned canvas and becomes owner"
@@ -1542,7 +1556,7 @@ else
   bad "claim scenario: claim transfers ownership to the claimant (got: $CLAIM_RESP)"
 fi
 
-# Erin's token cannot claim a canvas dave now owns → 409.
+# Erin's token can see (everyone grant) but cannot claim a canvas dave now owns → 409.
 ERIN_TOK=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"erin-laptop","owner_email":"erin@example.com"}' \
   "http://127.0.0.1:$HUB1_PORT/api/tokens" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)

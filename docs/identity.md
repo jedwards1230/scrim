@@ -244,8 +244,11 @@ only to the owner, admin, and explicit grantees until shared.
 - **Migration & claim.** On every hub startup, any canvas whose metadata
   predates ownership is stamped `owner: admin`. A logged-in principal reclaims
   one it actually created via the gallery's Claim button
-  (`POST /api/canvases/{id}/claim`, any authenticated caller); a canvas already
-  owned by someone else is `409`, claiming your own is an idempotent `200`.
+  (`POST /api/canvases/{id}/claim`, any authenticated caller that can **view**
+  the canvas); a visible canvas already owned by someone else is `409`, claiming
+  your own is an idempotent `200`. A canvas the caller cannot view answers
+  exactly as a missing one (`404`, same body), so claim reveals nothing about
+  private canvases; share a legacy canvas first to make it claimable.
 - **User tokens** (the "Devices & access" page at `/tokens`; `POST`/`GET /api/tokens`,
   `DELETE /api/tokens/{id}`) — a logged-in session mints a named bearer token
   that acts AS its owner on the Direct plane: canvases it creates or writes (via

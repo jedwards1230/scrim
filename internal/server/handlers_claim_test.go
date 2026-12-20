@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 
@@ -22,6 +23,11 @@ func TestClaimTransfersOwnership(t *testing.T) {
 	// Admin creates a legacy canvas (owner=admin).
 	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"legacy"}`))); rec.Code != http.StatusCreated {
 		t.Fatalf("admin create = %d", rec.Code)
+	}
+	// Shared with everyone, so both principals can see it: claim requires
+	// visibility (TestClaimRequiresView covers the private case).
+	if err := canvas.AddGrant(s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
 	}
 
 	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
@@ -99,5 +105,94 @@ func TestStartupMigratesLegacyOwners(t *testing.T) {
 	}
 	if owner != "admin" {
 		t.Errorf("legacy owner after migration = %q, want admin", owner)
+	}
+}
+
+// TestClaimRequiresView proves a principal may claim only an admin-owned canvas
+// it can SEE (PRD §7.6), and that a canvas it cannot see answers a claim exactly
+// as a missing one does -- same status, same body -- so the claim endpoint is
+// not an existence oracle for private canvases.
+func TestClaimRequiresView(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+
+	ownedCanvas(t, s, "private", "admin") // admin-owned, no grants: invisible to alice
+	ownedCanvas(t, s, "shared", "admin")  // admin-owned, shared with everyone
+	if err := canvas.AddGrant(s.metaDir, "shared", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	ownedCanvas(t, s, "carols", "carol@example.com") // someone else's, private
+
+	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	byToken := func(id string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "/api/canvases/"+id+"/claim", nil)
+		r.Header.Set("Authorization", "Bearer "+aliceTok)
+		return r
+	}
+	// The same principal arriving as a forwarded actor on the machine plane.
+	byActor := func(id string) *http.Request {
+		r := adminReq(http.MethodPost, "/api/canvases/"+id+"/claim", nil)
+		r.Header.Set(actorHeaderID, "sub-alice")
+		r.Header.Set(actorHeaderEmail, "alice@example.com")
+		return r
+	}
+
+	for _, tc := range []struct {
+		name string
+		req  func(id string) *http.Request
+	}{
+		{"user token", byToken},
+		{"forwarded actor", byActor},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ghost := do(t, s, tc.req("ghost"))
+			if ghost.Code != http.StatusNotFound {
+				t.Fatalf("claim missing canvas = %d, want 404", ghost.Code)
+			}
+			wantBody := func(id string) string {
+				// The missing-canvas body for this id, recorded rather than
+				// hard-coded so the test pins "identical", not a wording.
+				return strings.Replace(ghost.Body.String(), "ghost", id, 1)
+			}
+
+			for _, id := range []string{"private", "carols"} {
+				rec := do(t, s, tc.req(id))
+				if rec.Code != ghost.Code || rec.Body.String() != wantBody(id) {
+					t.Errorf("claim of invisible %q = %d %q, want the missing-canvas response %d %q",
+						id, rec.Code, rec.Body.String(), ghost.Code, wantBody(id))
+				}
+			}
+			if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "private"); owner != "admin" {
+				t.Errorf("private canvas owner after refused claim = %q, want admin", owner)
+			}
+			if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "carols"); owner != "carol@example.com" {
+				t.Errorf("carol's canvas owner after refused claim = %q, want carol", owner)
+			}
+		})
+	}
+
+	// A visible admin-owned canvas is still claimable, and re-claiming is the
+	// idempotent 200.
+	for i := 0; i < 2; i++ {
+		if rec := do(t, s, byToken("shared")); rec.Code != http.StatusOK {
+			t.Fatalf("claim of visible admin-owned canvas (attempt %d) = %d, want 200", i+1, rec.Code)
+		}
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "shared"); owner != "alice@example.com" {
+		t.Errorf("shared canvas owner after claim = %q, want alice", owner)
+	}
+
+	// A canvas the caller can see but someone else owns keeps its 409.
+	bobTok, _, err := s.tokens.Mint("bob", "bob@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := httptest.NewRequest(http.MethodPost, "/api/canvases/shared/claim", nil)
+	r.Header.Set("Authorization", "Bearer "+bobTok)
+	if rec := do(t, s, r); rec.Code != http.StatusConflict {
+		t.Errorf("claim of visible canvas owned by another = %d, want 409", rec.Code)
 	}
 }
