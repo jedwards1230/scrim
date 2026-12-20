@@ -364,6 +364,7 @@ func TestOAuthUnattributableTokenIsRefused(t *testing.T) {
 		withHMAC bool
 	}{
 		{"no sub, email, no HMAC", "", "jwt@example.com", false},
+		{"whitespace sub, email, no HMAC", "  ", "jwt@example.com", false},
 		{"no sub, email, HMAC present", "", "jwt@example.com", true},
 		{"no sub, no email, HMAC present", "", "", true},
 		{"sub, no email, no HMAC", "u-1", "", false},
@@ -394,6 +395,11 @@ func TestOAuthUnattributableTokenIsRefused(t *testing.T) {
 				t.Fatalf("code = %d reached = %v, want 401 and not reached", rec.Code, reached)
 			}
 			assertChallenge(t, rec, "invalid_token", "", "https://scrim-mcp.example"+protectedResourceMetadataPath)
+			// Refused by the attribution check, not by signature/claims
+			// verification failing for some other reason.
+			if !strings.Contains(rec.Body.String(), "claim; scrim requires one") {
+				t.Errorf("body = %q, want the missing-claim refusal", rec.Body.String())
+			}
 		})
 	}
 }

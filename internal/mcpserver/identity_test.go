@@ -6,6 +6,7 @@ import (
 	"net/http/httptest"
 	"reflect"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
@@ -158,16 +159,19 @@ func TestHubBackendAttachesActorHeaders(t *testing.T) {
 }
 
 // TestHubBackendRefusesActorWithoutEmail proves a verified actor with no email
-// is never forwarded: the hub used to read an actor-headered request with an
-// empty email as the bare admin bearer, so the call would run as the admin
-// superuser. Both planes are covered -- an OAuth-shaped actor in ctx, and a
-// validly HMAC-signed forwarded identity whose email is empty -- and in neither
-// case may a request reach the hub.
+// (or no subject) is never forwarded: the hub used to read an actor-headered
+// request with an empty email as the bare admin bearer, so the call would run
+// as the admin superuser, and an actor with no subject is a connection the hub
+// can never revoke. Both planes are covered -- an OAuth-shaped actor in ctx,
+// and a validly HMAC-signed forwarded identity -- and in no case may a request
+// reach the hub.
 func TestHubBackendRefusesActorWithoutEmail(t *testing.T) {
 	const secret = "s3cr3t"
-	var hits int
+	// Atomic: the handler runs on the server's goroutine, so a regression
+	// that DOES reach the hub must fail the test, not race it.
+	var hits atomic.Int32
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		hits++
+		hits.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`[]`))
 	}))
@@ -175,24 +179,35 @@ func TestHubBackendRefusesActorWithoutEmail(t *testing.T) {
 	b := newHubBackend(ts.URL, "", "admin-token")
 	s := &server{identitySecret: secret}
 
-	cases := map[string]context.Context{
-		"actor with subject but no email": ctxWithActor(context.Background(), actor{ID: "u-1", Groups: []string{"eng"}}),
-		"signed forwarded identity with empty email": s.actorContext(context.Background(), &mcp.CallToolRequest{
-			Extra: &mcp.RequestExtra{Header: signedHeaders("u-1", "", "eng", secret)},
-		}),
+	signed := func(id, email string) context.Context {
+		return s.actorContext(context.Background(), &mcp.CallToolRequest{
+			Extra: &mcp.RequestExtra{Header: signedHeaders(id, email, "eng", secret)},
+		})
 	}
-	for name, ctx := range cases {
-		t.Run(name, func(t *testing.T) {
-			hits = 0
-			_, err := b.List(ctx)
+	cases := []struct {
+		name    string
+		ctx     context.Context
+		missing string
+	}{
+		{"actor with subject but no email", ctxWithActor(context.Background(), actor{ID: "u-1", Groups: []string{"eng"}}), "email"},
+		{"signed forwarded identity with empty email", signed("u-1", ""), "email"},
+		{"signed forwarded identity with whitespace email", signed("u-1", "  "), "email"},
+		{"actor with email but no subject", ctxWithActor(context.Background(), actor{Email: "alice@example.com"}), "subject"},
+		{"signed forwarded identity with empty id", signed("", "alice@example.com"), "subject"},
+		{"signed forwarded identity with whitespace id", signed("  ", "alice@example.com"), "subject"},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			hits.Store(0)
+			_, err := b.List(tc.ctx)
 			if err == nil {
-				t.Fatal("List succeeded, want an error refusing the emailless actor")
+				t.Fatal("List succeeded, want an error refusing the partial actor")
 			}
-			if !strings.Contains(err.Error(), "email") {
-				t.Errorf("error = %q, want it to name the missing email", err)
+			if !strings.Contains(err.Error(), tc.missing) {
+				t.Errorf("error = %q, want it to name the missing %s", err, tc.missing)
 			}
-			if hits != 0 {
-				t.Errorf("hub received %d request(s), want none", hits)
+			if n := hits.Load(); n != 0 {
+				t.Errorf("hub received %d request(s), want none", n)
 			}
 		})
 	}

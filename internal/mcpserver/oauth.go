@@ -257,7 +257,10 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// the request also carries a valid HMAC X-Forwarded-User-* identity: the
 		// bearer is what authenticates the connection, and a bearer that cannot
 		// be attributed is not one this endpoint accepts.
-		if a.ID == "" {
+		// The subject is an opaque identifier, so it is checked for blankness
+		// rather than rewritten: a whitespace-only `sub` is as unattributable as
+		// a missing one.
+		if strings.TrimSpace(a.ID) == "" {
 			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no subject claim; scrim requires one to attribute the call")
 			return
 		}
