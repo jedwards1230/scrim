@@ -2,6 +2,7 @@ package mcpserver
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -280,28 +281,32 @@ func (b *localBackend) editFile(id, path string, apply func([]byte) ([]byte, int
 	return EditInfo{Path: path, Replacements: replacements}, nil
 }
 
+// errLocalLinkGrant refuses a link grant in local mode. The local daemon admits
+// viewers by its own capability token and never reads `?k=`, so a share link
+// could open for nobody; and since share_canvas withholds the secret in local
+// mode, recording one would leave a hash on disk that nothing can ever redeem.
+var errLocalLinkGrant = errors.New("link grants are not available in local mode: the local scrim daemon never reads share links, so one would open for nobody else. " +
+	"Nothing was recorded. To share by link, push the canvas to a hub that has sign-in and share it there")
+
 func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target string) (GrantResult, error) {
 	// Local mode is single-user: there is no owner enforcement and no token
-	// allowance to bound sharing, so a grant is applied directly. A link grant
-	// mints its secret here (only the hash is stored) and returns it once.
+	// allowance to bound sharing, and the local daemon never consults grants.
+	// user/group/everyone grants are still recorded -- they are a readable
+	// statement of intent that list_grants reports, and share_canvas tells the
+	// caller they are not enforced -- but a link grant is refused before
+	// anything is written: its only product is a secret, and a secret that
+	// cannot be redeemed (and is not returned) is dead state.
 	if err := canvas.ValidateID(id); err != nil {
 		return GrantResult{}, err
+	}
+	if kind == canvas.GrantLink {
+		return GrantResult{}, errLocalLinkGrant
 	}
 	if fi, err := os.Stat(canvas.Dir(b.cfg.CanvasesDir(), id)); err != nil || !fi.IsDir() {
 		return GrantResult{}, fmt.Errorf("canvas %q not found", id)
 	}
 	g := canvas.Grant{Kind: kind, Target: target, CreatedAt: time.Now()}
 	res := GrantResult{Kind: kind, Target: target}
-	if kind == canvas.GrantLink {
-		linkID, secret, err := canvas.NewLink()
-		if err != nil {
-			return GrantResult{}, err
-		}
-		g.LinkID = linkID
-		g.LinkSecretHash = canvas.HashLinkSecret(secret)
-		res.LinkID = linkID
-		res.LinkSecret = secret
-	}
 	if err := canvas.AddGrant(b.cfg.MetaDir(), id, g); err != nil {
 		return GrantResult{}, err
 	}

@@ -86,6 +86,9 @@ type CanvasResponse struct {
 	// server never populates a link grant's secret hash into this response.
 	Owner  string        `json:"owner,omitempty"`
 	Grants []CanvasGrant `json:"grants,omitempty"`
+	// Visibility summarizes who can see the canvas (hub mode only; nil and
+	// omitted on the default daemon). Additive, descriptive only.
+	Visibility *Visibility `json:"visibility,omitempty"`
 }
 
 // CanvasGrant is one sharing entry in a CanvasResponse, so a hub UI can render
