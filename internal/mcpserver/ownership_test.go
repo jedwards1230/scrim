@@ -185,3 +185,60 @@ func TestHubShareCanvasUnchanged(t *testing.T) {
 		t.Errorf("hub share text claims non-enforcement: %q", text)
 	}
 }
+
+// TestPushWarningUsesPublicBase pins where the push tool's warning sends the
+// human: to the configured --hub-public-url when `to` is this server's own
+// (possibly in-cluster) --hub, and to `to` itself for any other hub.
+func TestPushWarningUsesPublicBase(t *testing.T) {
+	hubURL, token := startRealHub(t, true)
+	const public = "https://scrim.example"
+	tests := []struct {
+		name      string
+		target    *HubTarget
+		to        string
+		wantLink  string
+		avoidLink string
+	}{
+		{
+			name:     "same hub with a public base: public base wins",
+			target:   &HubTarget{BaseURL: hubURL, PublicBaseURL: public, Token: token},
+			to:       hubURL,
+			wantLink: public + "/tokens", avoidLink: hubURL + "/tokens",
+		},
+		{
+			name:     "same hub, trailing slash on to: still the public base",
+			target:   &HubTarget{BaseURL: hubURL, PublicBaseURL: public, Token: token},
+			to:       hubURL + "/",
+			wantLink: public + "/tokens", avoidLink: hubURL + "/tokens",
+		},
+		{
+			name:     "different hub: its own base",
+			target:   &HubTarget{BaseURL: "http://other-hub.invalid:7788", PublicBaseURL: public, Token: token},
+			to:       hubURL,
+			wantLink: hubURL + "/tokens", avoidLink: public + "/tokens",
+		},
+		{
+			name:     "local mode: the to base",
+			target:   nil,
+			to:       hubURL,
+			wantLink: hubURL + "/tokens", avoidLink: public + "/tokens",
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0}
+			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "pushed", "", "", "", ""); err != nil {
+				t.Fatal(err)
+			}
+			session := connectInMemory(t, NewServer(cfg, "test", tt.target))
+			text, sc := callTool(t, session, "push", map[string]any{"id": "pushed", "to": tt.to, "token": token})
+			warning, _ := sc["warning"].(string)
+			if !strings.Contains(warning, tt.wantLink) || strings.Contains(warning, tt.avoidLink) {
+				t.Errorf("warning = %q, want it to link %q and not %q", warning, tt.wantLink, tt.avoidLink)
+			}
+			if !strings.Contains(text, tt.wantLink) {
+				t.Errorf("text %q does not carry the warning link %q", text, tt.wantLink)
+			}
+		})
+	}
+}

@@ -31,6 +31,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"strings"
 	"time"
 	"unicode/utf8"
 
@@ -77,8 +78,10 @@ type server struct {
 	identitySecret string
 	// hubLinkBase is the browser-facing hub base (hub mode only; empty in
 	// local mode), used to point an ownership warning at the hub's /tokens
-	// page.
+	// page. hubAPIBase is the --hub API base it corresponds to, so the push
+	// tool can tell whether its `to` names this same hub.
 	hubLinkBase string
+	hubAPIBase  string
 }
 
 // resolveDaemon returns an apiclient plus the daemon state for cfg. When
@@ -164,6 +167,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	s := &server{backend: b, cfg: cfg, ver: ver, local: local, identitySecret: identitySecretFromEnv()}
 	if hb, ok := b.(*hubBackend); ok {
 		s.hubLinkBase = hb.linkBase()
+		s.hubAPIBase = hb.baseURL
 	}
 	srv := mcp.NewServer(&mcp.Implementation{Name: "scrim", Version: ver}, nil)
 
@@ -998,8 +1002,20 @@ func (s *server) handlePush(ctx context.Context, _ *mcp.CallToolRequest, in push
 	if err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
 	}
-	own, note := ownership(res.Owner, res.Visibility, in.To)
+	own, note := ownership(res.Owner, res.Visibility, s.pushLinkBase(in.To))
 	return textResult(res.URL + note), pushOutput{URL: res.URL, ownershipOutput: own}, nil
+}
+
+// pushLinkBase picks the browser-facing base for a push warning's /tokens
+// link. When `to` is this server's own --hub (commonly an in-cluster address a
+// browser can't reach), the configured public base wins, exactly as it does
+// for add and copy_canvas. Any other `to` -- a different hub, or local mode --
+// is the only base known for it, so it is used as given.
+func (s *server) pushLinkBase(to string) string {
+	if s.hubAPIBase != "" && strings.TrimRight(to, "/") == s.hubAPIBase {
+		return s.hubLinkBase
+	}
+	return to
 }
 
 // ── result helpers ──────────────────────────────────────────────────────────
