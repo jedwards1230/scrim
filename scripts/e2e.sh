@@ -1483,6 +1483,17 @@ else
   bad "actor scenario: spoofed actor header without admin bearer ignored (got $STATUS)"
 fi
 
+# Actor headers on the admin bearer but with NO actor email are refused (403),
+# never read as the bare admin superuser.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" \
+  -H "X-Scrim-Actor-Id: sub-carol" -H "Content-Type: application/json" \
+  -d '{"id":"emailless-actor"}' "http://127.0.0.1:$HUB1_PORT/api/canvases")
+if [ "$STATUS" = "403" ]; then
+  ok "actor scenario: admin bearer + actor headers without an email is refused (403)"
+else
+  bad "actor scenario: emailless forwarded actor refused (got $STATUS)"
+fi
+
 # --- Share grants + allowance (#52) ---
 # Mint a user token for dave, allowed to share only to erin@example.com. His
 # token creates a canvas he owns, then an in-allowance grant succeeds (201) and

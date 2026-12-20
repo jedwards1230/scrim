@@ -487,6 +487,20 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 	// call with no verified actor sends the admin bearer alone and is attributed
 	// to admin. localBackend, having no remote hub, ignores the actor entirely.
 	if a, ok := actorFromContext(ctx); ok {
+		// An actor with no email can own nothing and match no grant, and the
+		// hub refuses an actor-headered request without one. An actor with no
+		// subject is an agent connection the hub cannot revoke (agentconn keys
+		// on it). Refuse either here, before anything is sent, rather than
+		// forward a partial actor. This is the one choke point both identity
+		// planes pass through: the OAuth middleware already rejects such a
+		// token, but a validly HMAC-signed forwarded identity can still carry
+		// an empty id or email.
+		if strings.TrimSpace(a.Email) == "" {
+			return nil, errors.New("forwarded identity has no email; refusing to act on the hub without one")
+		}
+		if strings.TrimSpace(a.ID) == "" {
+			return nil, errors.New("forwarded identity has no subject; refusing to act on the hub without one")
+		}
 		req.Header.Set(hdrActorID, a.ID)
 		req.Header.Set(hdrActorEmail, a.Email)
 		req.Header.Set(hdrActorGroups, strings.Join(a.Groups, ","))
