@@ -1,7 +1,10 @@
 package server
 
 import (
+	"bytes"
+	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -585,29 +588,59 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	next.ServeHTTP(w, r)
 }
 
-// userTokenMayWrite reports whether a user-token principal may perform this
+// userTokenMayWrite reports whether a user-token principal (or a forwarded
+// actor, which serveWrite authorizes through the same check) may perform this
 // write. Creating a brand-new canvas is always allowed (the principal will own
-// it); the daemon-lifecycle stop is admin-only; every other write targets a
-// canvas the principal must be able to CanWrite (a not-yet-existing target is
-// allowed -- it's a create, or the handler will 404).
+// it); the daemon-lifecycle stop is admin-only; every other write -- a create
+// on an id that already exists included -- targets a canvas the principal must
+// be able to CanWrite (a not-yet-existing target is allowed -- it's a create,
+// or the handler will 404).
 func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	// Stopping the hub is an admin-only lifecycle operation.
 	if r.URL.Path == "/api/stop" {
 		return false
 	}
-	// Creating a brand-new canvas: allowed, the principal owns it.
+	// POST /api/canvases names its canvas in the BODY, not the path. Creating a
+	// brand-new canvas is allowed (the principal will own it); a create on an
+	// id that already exists is a write to that canvas, authorized exactly like
+	// one -- otherwise it would rewrite another principal's metadata.
 	if r.Method == http.MethodPost && r.URL.Path == "/api/canvases" {
-		return true
+		id, ok := peekCreateID(r)
+		if !ok {
+			return false
+		}
+		return s.mayWriteIfExists(id, c)
 	}
 	id, ok := writeTargetCanvasID(r.URL.Path)
 	if !ok {
 		// An unrecognized write target -- fail closed.
 		return false
 	}
-	if !canvas.Exists(s.canvasesDir, id) {
-		// A not-yet-existing canvas: a first push creates it (owned by the
-		// principal); a file write/edit will 404 at the handler. Either way the
-		// principal isn't writing over someone else's canvas.
+	return s.mayWriteIfExists(id, c)
+}
+
+// denyWrite answers a write the caller may not make to a canvas that exists,
+// with the 403 the gate gives that credential's plane for any forbidden write.
+// It is shared with handlers that authorize a canvas named outside the path
+// (the copy TARGET), so a refusal there is indistinguishable from one here.
+func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) {
+	switch {
+	case tok != nil:
+		http.Error(w, "forbidden: your token does not own this canvas", http.StatusForbidden)
+	case c.Authenticated() && s.hasValidPushToken(r):
+		http.Error(w, "forbidden: your identity does not own this canvas", http.StatusForbidden)
+	default:
+		http.Error(w, "forbidden: you do not own this canvas", http.StatusForbidden)
+	}
+}
+
+// mayWriteIfExists reports whether c may write canvas id: true for an id that
+// doesn't exist yet (a first push or create makes it the principal's own; a
+// file write/edit will 404 at the handler -- either way nobody else's canvas is
+// touched), otherwise identity.CanWrite against its stored owner. An invalid id
+// is left to the handler, which rejects it with 400 before touching anything.
+func (s *Server) mayWriteIfExists(id string, c identity.Claims) bool {
+	if canvas.ValidateID(id) != nil || !canvas.Exists(s.canvasesDir, id) {
 		return true
 	}
 	owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
@@ -615,6 +648,36 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 		return false
 	}
 	return identity.CanWrite(ownerOrAdmin(owner), c)
+}
+
+// maxCreateBodyBytes bounds how much of a POST /api/canvases body the gate
+// buffers to learn the target id. A create body is a few short strings.
+const maxCreateBodyBytes = 64 << 10
+
+// peekCreateID reads the target id from a POST /api/canvases body and restores
+// the body so the handler decodes the very same bytes. ok=false means the body
+// could not be read or exceeds maxCreateBodyBytes, and the gate fails closed.
+// A body that is not valid JSON yields ("", true): the handler rejects the same
+// bytes with 400, so nothing is created.
+func peekCreateID(r *http.Request) (string, bool) {
+	if r.Body == nil {
+		return "", true
+	}
+	buf, err := io.ReadAll(io.LimitReader(r.Body, maxCreateBodyBytes+1))
+	if err != nil || len(buf) > maxCreateBodyBytes {
+		return "", false
+	}
+	r.Body = struct {
+		io.Reader
+		io.Closer
+	}{bytes.NewReader(buf), r.Body}
+	var body struct {
+		ID string `json:"id"`
+	}
+	if json.NewDecoder(bytes.NewReader(buf)).Decode(&body) != nil {
+		return "", true
+	}
+	return body.ID, true
 }
 
 // isTokenPath reports whether path addresses the token-management endpoints.

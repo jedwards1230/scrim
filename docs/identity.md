@@ -246,6 +246,9 @@ only to the owner, admin, and explicit grantees until shared.
   one it actually created via the gallery's Claim button
   (`POST /api/canvases/{id}/claim`, any authenticated caller); a canvas already
   owned by someone else is `409`, claiming your own is an idempotent `200`.
+  Claim is the only way ownership moves: re-creating an existing canvas
+  (`POST /api/canvases`) or copying over one (`.../copy` with `overwrite`) is a
+  write to it, refused unless you may write it, and never changes its owner.
 - **User tokens** (the "Devices & access" page at `/tokens`; `POST`/`GET /api/tokens`,
   `DELETE /api/tokens/{id}`) — a logged-in session mints a named bearer token
   that acts AS its owner on the Direct plane: canvases it creates or writes (via

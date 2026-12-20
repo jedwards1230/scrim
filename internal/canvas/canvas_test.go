@@ -519,6 +519,29 @@ func TestCreatePersistsAndPreservesOwnerAndGrants(t *testing.T) {
 	if len(info.Grants) != 1 || info.Grants[0].Target != "bob@example.com" {
 		t.Errorf("grants = %+v, want the single bob grant preserved", info.Grants)
 	}
+
+	// Re-Create naming a DIFFERENT owner: a recorded owner is never replaced,
+	// so a repeat create cannot transfer the canvas.
+	for _, other := range []string{"bob@example.com", "admin"} {
+		if _, err := Create(canvasesDir, metaDir, "c", "New Title", "", "", other); err != nil {
+			t.Fatal(err)
+		}
+		if owner, _, _ := GetOwnerGrants(metaDir, "c"); owner != "alice@example.com" {
+			t.Errorf("owner after Create(owner=%q) = %q, want alice@example.com kept", other, owner)
+		}
+	}
+
+	// An existing canvas with no recorded owner (pre-ownership meta) does take
+	// the owner a Create names.
+	if _, err := Create(canvasesDir, metaDir, "legacy", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(canvasesDir, metaDir, "legacy", "", "", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, _ := GetOwnerGrants(metaDir, "legacy"); owner != "admin" {
+		t.Errorf("ownerless canvas owner after Create = %q, want admin", owner)
+	}
 }
 
 func TestSetOwnerPreservesOtherFields(t *testing.T) {

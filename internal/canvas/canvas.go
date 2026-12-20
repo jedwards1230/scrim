@@ -191,10 +191,12 @@ func Dir(canvasesDir, id string) string {
 // the canvas's directory.
 //
 // owner is the canvas's owning principal id (email, or "admin" for
-// bootstrap/legacy). An empty owner leaves any existing owner in place rather
-// than clearing it, so re-recording title/description on a push never orphans
-// an already-owned canvas. Existing grants are always preserved -- Create
-// never drops a canvas's sharing state.
+// bootstrap/legacy). It is recorded only when the canvas has no owner yet:
+// Create never replaces or clears a recorded owner, so neither a repeat create
+// nor a re-push can transfer a canvas (ownership moves only through SetOwner,
+// i.e. a claim). The check runs under the same per-id metadata lock as the
+// write, so two racing creates of a new id cannot both take it. Existing grants
+// are always preserved -- Create never drops a canvas's sharing state.
 func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (string, error) {
 	if err := ValidateID(id); err != nil {
 		return "", err
@@ -214,7 +216,7 @@ func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (s
 		Owner:       owner,
 		Grants:      existing.Grants,
 	}
-	if owner == "" {
+	if existing.Owner != "" {
 		m.Owner = existing.Owner
 	}
 	// Nothing worth persisting (a bare canvas with no metadata, no owner, no

@@ -1554,6 +1554,32 @@ else
   bad "claim scenario: claiming an already-owned canvas is 409 (got $STATUS)"
 fi
 
+# --- Create/copy never take over an existing canvas ---
+# POST /api/canvases on an id that already exists is a write to that canvas:
+# erin's token cannot re-create dave's canvas (403), and dave stays the owner.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ERIN_TOK" \
+  -H "Content-Type: application/json" -d '{"id":"dave-canvas","title":"taken"}' \
+  "http://127.0.0.1:$HUB1_PORT/api/canvases")
+DAVE_OWNER=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
+if [ "$STATUS" = "403" ] && echo "$DAVE_OWNER" | grep -q '"owner":"dave@example.com"'; then
+  ok "takeover scenario: creating an existing canvas you cannot write is refused (403), owner unchanged"
+else
+  bad "takeover scenario: create over another's canvas refused (got $STATUS, $DAVE_OWNER)"
+fi
+
+# Nor can erin copy a canvas of hers OVER dave's (the copy target is authorized).
+curl -fsS -X POST -H "Authorization: Bearer $ERIN_TOK" -H "Content-Type: application/json" \
+  -d '{"id":"erin-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" >/dev/null 2>&1 || true
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ERIN_TOK" \
+  -H "Content-Type: application/json" -d '{"to":"dave-canvas","overwrite":true}' \
+  "http://127.0.0.1:$HUB1_PORT/api/canvases/erin-canvas/copy")
+DAVE_OWNER=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
+if [ "$STATUS" = "403" ] && echo "$DAVE_OWNER" | grep -q '"owner":"dave@example.com"'; then
+  ok "takeover scenario: copying over a canvas you cannot write is refused (403), owner unchanged"
+else
+  bad "takeover scenario: copy over another's canvas refused (got $STATUS, $DAVE_OWNER)"
+fi
+
 # NOTE: the OIDC-dependent read halves -- #49 private-by-default (unauth
 # API/SSE 401, browser 302 login), owner-only visibility, each share-grant
 # kind's VIEW enforcement (user/group/everyone/link via ?k=), the #50 "second

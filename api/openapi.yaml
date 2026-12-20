@@ -205,7 +205,10 @@ paths:
       summary: Create an empty canvas.
       description: >-
         Registers a new, empty canvas directory. The client typically calls this before writing
-        files into it (PUT/PATCH return 404 for a canvas that does not exist).
+        files into it (PUT/PATCH return 404 for a canvas that does not exist). On a hub, a create
+        naming an id that already exists is a write to that canvas: a caller who may not write it
+        gets the same `403` as any other forbidden write, and a create never changes an existing
+        canvas's owner.
       requestBody:
         required: true
         content:
@@ -223,6 +226,8 @@ paths:
           $ref: '#/components/responses/BadRequest'
         '401':
           $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -544,10 +549,12 @@ paths:
         copy is staged outside the servable tree and atomically swapped in — one clean SSE reload.
         Source and target must differ (`400` otherwise). A target that already exists is `409`
         UNLESS `overwrite: true`, in which case the existing target is snapshotted first (so the
-        overwrite is itself undoable via revert) and then replaced. The source's metadata file is
-        duplicated verbatim onto the copy, so every field it records comes across — authored
-        title/description/icon, and the recorded `owner` and `grants` along with them (a derived
-        default icon stays derived from the target's own id). A source exceeding the copy size or
+        overwrite is itself undoable via revert) and then replaced. An existing target is
+        authorized like any write to it, so a caller who may not write it gets `403` (before the
+        `409`). The source's metadata file is duplicated verbatim onto the copy, so every field it
+        records comes across — authored title/description/icon, and the recorded `owner` and
+        `grants` along with them (a derived default icon stays derived from the target's own id) —
+        except that an overwritten target keeps its own `owner`. A source exceeding the copy size or
         file-count limit is `413`. Besides the bearer credentials every machine-API write takes,
         this endpoint also accepts a browser session that may write the SOURCE canvas — that is
         what the canvas shell's Duplicate menu item uses; it never sends `overwrite`.
