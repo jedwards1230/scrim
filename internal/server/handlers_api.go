@@ -75,12 +75,31 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 	// visibility-filtered), so it alone stamps an owner -- keeping the default
 	// daemon's on-disk behavior byte-for-byte unchanged (hub_test.go invariant).
 	owner := ""
+	if s.isHub() {
+		// Serialize with push, copy, and revert on the same id: the gate
+		// authorized this create before the lock, so a canvas another
+		// principal created in between must not be written over (a copy
+		// renaming onto a just-created empty dir would otherwise take it).
+		unlock := s.hubCfg.pushLocks.lock(body.ID)
+		defer unlock()
+		c := claimsFrom(r.Context())
+		owner = ownerFromClaims(c)
+		// Re-check under the lock: a create on an existing id is a write to it.
+		if canvas.Exists(s.canvasesDir, body.ID) {
+			cur, _, err := canvas.GetOwnerGrants(s.metaDir, body.ID)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+				return
+			}
+			if !identity.CanWrite(ownerOrAdmin(cur), c) {
+				s.denyWrite(w, r, c, tokenFrom(r.Context()))
+				return
+			}
+		}
+	}
 	// A create is idempotent, so apply auto-share only for a genuinely new
 	// canvas (checked before Create), never on a repeat POST for an existing id.
 	isNew := !canvas.Exists(s.canvasesDir, body.ID)
-	if s.isHub() {
-		owner = ownerFromClaims(claimsFrom(r.Context()))
-	}
 	if _, err := canvas.Create(s.canvasesDir, s.metaDir, body.ID, body.Title, body.Description, body.Icon, owner); err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: writing canvas failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to create canvas")

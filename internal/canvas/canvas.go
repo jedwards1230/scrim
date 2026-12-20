@@ -191,10 +191,12 @@ func Dir(canvasesDir, id string) string {
 // the canvas's directory.
 //
 // owner is the canvas's owning principal id (email, or "admin" for
-// bootstrap/legacy). An empty owner leaves any existing owner in place rather
-// than clearing it, so re-recording title/description on a push never orphans
-// an already-owned canvas. Existing grants are always preserved -- Create
-// never drops a canvas's sharing state.
+// bootstrap/legacy). It is recorded only when the canvas has no owner yet:
+// Create never replaces or clears a recorded owner, so neither a repeat create
+// nor a re-push can transfer a canvas (ownership moves only through SetOwner,
+// i.e. a claim). The check runs under the same per-id metadata lock as the
+// write, so two racing creates of a new id cannot both take it. Existing grants
+// are always preserved -- Create never drops a canvas's sharing state.
 func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (string, error) {
 	if err := ValidateID(id); err != nil {
 		return "", err
@@ -214,7 +216,7 @@ func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (s
 		Owner:       owner,
 		Grants:      existing.Grants,
 	}
-	if owner == "" {
+	if existing.Owner != "" {
 		m.Owner = existing.Owner
 	}
 	// Nothing worth persisting (a bare canvas with no metadata, no owner, no
@@ -486,6 +488,37 @@ func CopyMeta(metaDir, from, to string) error {
 		return fmt.Errorf("writing canvas metadata %s: %w", to, err)
 	}
 	return nil
+}
+
+// CopyMetaKeepOwner is CopyMeta for an overwrite that must not transfer the
+// target: canvas from's metadata is carried onto to exactly as CopyMeta
+// carries it, except that to's owner is set to owner. It is ONE atomic write
+// under to's metadata lock, so there is never a moment when to is recorded
+// with from's owner, and a failure leaves to's previous metadata in place. A
+// source metadata file that exists but cannot be parsed is an error rather
+// than a silent reset to defaults.
+func CopyMetaKeepOwner(metaDir, from, to, owner string) error {
+	if err := ValidateID(from); err != nil {
+		return err
+	}
+	if err := ValidateID(to); err != nil {
+		return err
+	}
+	var m meta
+	data, err := os.ReadFile(metaPath(metaDir, from))
+	switch {
+	case err == nil:
+		if err := json.Unmarshal(data, &m); err != nil {
+			return fmt.Errorf("parsing canvas metadata %s: %w", from, err)
+		}
+	case errors.Is(err, os.ErrNotExist):
+		// Source carries no metadata: the target keeps only its owner.
+	default:
+		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
+	}
+	m.Owner = owner
+	defer metaLocks.lock(to)()
+	return writeMeta(metaDir, to, m)
 }
 
 type meta struct {

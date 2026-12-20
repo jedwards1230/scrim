@@ -11,6 +11,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/dircopy"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -73,6 +74,26 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	targetExists := false
 	if fi, err := os.Stat(targetDir); err == nil && fi.IsDir() {
 		targetExists = true
+	}
+	// The gate authorized the SOURCE (the path id); the target comes from the
+	// body, so it is authorized here, under the same locks as the copy. A copy
+	// over an existing canvas replaces its content and metadata, so it needs
+	// the same CanWrite any other write to that canvas needs (#135). Checked
+	// before the 409 so a canvas the caller cannot write answers exactly as
+	// any other forbidden write to it would.
+	c := claimsFrom(r.Context())
+	var targetOwner string
+	if targetExists {
+		owner, _, err := canvas.GetOwnerGrants(s.metaDir, to)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to read target canvas owner")
+			return
+		}
+		targetOwner = ownerOrAdmin(owner)
+		if !identity.CanWrite(targetOwner, c) {
+			s.denyWrite(w, r, c, tokenFrom(r.Context()))
+			return
+		}
 	}
 	if targetExists && !body.Overwrite {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
@@ -145,6 +166,16 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		aside = tmp
 	}
 
+	// Belt and braces: the target was absent when authorized above, and every
+	// creator of a canvas dir (create, push, copy, revert) holds this same
+	// lock, but a rename onto an empty directory succeeds on Linux -- so never
+	// let a copy that was authorized as a NEW target land on one that exists.
+	if !targetExists {
+		if _, err := os.Stat(targetDir); err == nil {
+			writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
+			return
+		}
+	}
 	if err := os.Rename(staging, targetDir); err != nil {
 		if aside != "" {
 			_ = os.Rename(aside, targetDir) // best-effort restore
@@ -164,7 +195,14 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// overwrite. The content swap is already committed here, so
 	// a metadata failure returns 500 with the files already copied; metadata is
 	// non-critical and the overwrite path already snapshotted the old target.
-	if err := canvas.CopyMeta(s.metaDir, from, to); err != nil {
+	// An overwrite replaces content, never ownership: the source's metadata
+	// comes across with the TARGET's owner, in one atomic locked write, so the
+	// target is never recorded with the source's owner even for a moment.
+	copyMeta := func() error { return canvas.CopyMeta(s.metaDir, from, to) }
+	if targetExists {
+		copyMeta = func() error { return canvas.CopyMetaKeepOwner(s.metaDir, from, to, targetOwner) }
+	}
+	if err := copyMeta(); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
 		return
 	}

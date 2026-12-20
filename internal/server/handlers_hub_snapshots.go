@@ -119,6 +119,15 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	unlock := s.hubCfg.pushLocks.lock(id)
 	defer unlock()
 
+	// A revert restores content, not a canvas: reverting an id whose canvas is
+	// gone would recreate it without metadata -- ownerless, which reads as
+	// admin-owned and so claimable by anyone. The gate lets a write to a
+	// missing id through on the promise that the handler 404s; keep it.
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return
+	}
+
 	entry, err := snapshot.RevertWithSafety(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, name)
 	if err != nil {
 		// A missing snapshot is the client's error (404); everything else --

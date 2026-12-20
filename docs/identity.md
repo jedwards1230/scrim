@@ -277,7 +277,10 @@ and push again, or use a new id.
   grantee of an admin-owned canvas can claim it and become its owner (and so
   write, delete, and reshare it). scrim does not record who created a legacy
   canvas, so it cannot restrict the claim to the creator. A `link` grant never
-  makes a canvas claimable, even with `?k=` on the claim.
+  makes a canvas claimable, even with `?k=` on the claim. Claim is the only way
+  ownership moves: re-creating an existing canvas (`POST /api/canvases`) or
+  copying over one (`.../copy` with `overwrite`) is a write to it, refused
+  unless you may write it, and never changes its owner.
 - **User tokens** (the "Devices & access" page at `/tokens`; `POST`/`GET /api/tokens`,
   `DELETE /api/tokens/{id}`) — a logged-in session mints a named bearer token
   that acts AS its owner on the Direct plane: canvases it creates or writes (via

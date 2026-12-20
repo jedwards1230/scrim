@@ -519,6 +519,29 @@ func TestCreatePersistsAndPreservesOwnerAndGrants(t *testing.T) {
 	if len(info.Grants) != 1 || info.Grants[0].Target != "bob@example.com" {
 		t.Errorf("grants = %+v, want the single bob grant preserved", info.Grants)
 	}
+
+	// Re-Create naming a DIFFERENT owner: a recorded owner is never replaced,
+	// so a repeat create cannot transfer the canvas.
+	for _, other := range []string{"bob@example.com", "admin"} {
+		if _, err := Create(canvasesDir, metaDir, "c", "New Title", "", "", other); err != nil {
+			t.Fatal(err)
+		}
+		if owner, _, _ := GetOwnerGrants(metaDir, "c"); owner != "alice@example.com" {
+			t.Errorf("owner after Create(owner=%q) = %q, want alice@example.com kept", other, owner)
+		}
+	}
+
+	// An existing canvas with no recorded owner (pre-ownership meta) does take
+	// the owner a Create names.
+	if _, err := Create(canvasesDir, metaDir, "legacy", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(canvasesDir, metaDir, "legacy", "", "", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if owner, _, _ := GetOwnerGrants(metaDir, "legacy"); owner != "admin" {
+		t.Errorf("ownerless canvas owner after Create = %q, want admin", owner)
+	}
 }
 
 func TestSetOwnerPreservesOtherFields(t *testing.T) {
@@ -682,6 +705,54 @@ func TestGrantRMWSerializedUnderConcurrency(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestCopyMetaKeepOwner pins the overwrite-copy metadata write: the source's
+// fields come across but the target keeps the owner it is given, a source with
+// no metadata leaves only that owner, and a corrupt source fails rather than
+// resetting the target to defaults.
+func TestCopyMetaKeepOwner(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "from", "Src", "d", "", "bob@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGrant(metaDir, "from", Grant{Kind: GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(canvasesDir, metaDir, "to", "Dst", "", "", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+
+	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	info, err := Get(canvasesDir, metaDir, "to")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner != "alice@example.com" || info.Title != "Src" || len(info.Grants) != 1 {
+		t.Errorf("to = owner %q title %q grants %v, want alice / Src / the source's grant", info.Owner, info.Title, info.Grants)
+	}
+
+	if _, err := Create(canvasesDir, metaDir, "bare", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyMetaKeepOwner(metaDir, "bare", "to", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := Get(canvasesDir, metaDir, "to"); info.Owner != "alice@example.com" || info.Title != "" {
+		t.Errorf("to after bare copy = owner %q title %q, want alice and no title", info.Owner, info.Title)
+	}
+
+	if err := os.WriteFile(filepath.Join(metaDir, "from.json"), []byte("{not json"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com"); err == nil {
+		t.Error("CopyMetaKeepOwner with a corrupt source = nil error, want an error")
+	}
+	if owner, _, _ := GetOwnerGrants(metaDir, "to"); owner != "alice@example.com" {
+		t.Errorf("to owner after failed copy = %q, want alice kept", owner)
 	}
 }
 
