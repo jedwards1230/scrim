@@ -56,21 +56,25 @@ func (s *Server) handleClaimCanvas(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	current := ownerOrAdmin(owner)
-	if current == c.Email {
-		// Idempotent: already the caller's.
-		writeJSON(w, http.StatusOK, map[string]string{"id": id, "owner": current})
-		return
-	}
-	if current != "admin" {
-		// Owned by a different real principal -- not claimable.
-		writeJSONError(w, http.StatusConflict, "canvas is already owned")
-		return
-	}
-
-	if err := canvas.SetOwner(s.metaDir, id, c.Email); err != nil {
+	// Check-and-write in ONE locked step: only a canvas still admin-owned at
+	// the moment of the write is transferred, so two concurrent claims cannot
+	// both read "admin" and both be told they won.
+	prev, swapped, err := canvas.SetOwnerIf(s.metaDir, id, c.Email, func(cur string) bool {
+		return ownerOrAdmin(cur) == "admin"
+	})
+	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("claim canvas: recording new owner failed"))
 		writeJSONError(w, http.StatusInternalServerError, "recording new owner failed")
+		return
+	}
+	if !swapped {
+		if prev == c.Email {
+			// Idempotent: already the caller's.
+			writeJSON(w, http.StatusOK, map[string]string{"id": id, "owner": prev})
+			return
+		}
+		// Owned by a different real principal -- not claimable.
+		writeJSONError(w, http.StatusConflict, "canvas is already owned")
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "owner": c.Email})

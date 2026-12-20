@@ -5,7 +5,9 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,5 +258,67 @@ func TestClaimLinkAndGroupGrants(t *testing.T) {
 	}
 	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "team"); owner != "erin@example.com" {
 		t.Errorf("group-shared canvas owner after claim = %q, want erin@example.com", owner)
+	}
+}
+
+// TestConcurrentClaimsHaveOneWinner proves the claim's owner check and write
+// are one atomic step: two principals claiming the same admin-owned canvas at
+// once get exactly one 200 and one 409, and the stored owner is the winner.
+// With an unlocked read-then-write both could read "admin" and both get 200.
+func TestConcurrentClaimsHaveOneWinner(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	h := s.routes()
+	toks := map[string]string{}
+	for _, who := range []string{"alice", "bob"} {
+		raw, _, err := s.tokens.Mint(who, who+"@example.com", nil, usertoken.Allowance{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		toks[who+"@example.com"] = raw
+	}
+
+	for i := 0; i < 50; i++ {
+		id := "race-" + strconv.Itoa(i)
+		ownedCanvas(t, s, id, "admin")
+		if err := canvas.AddGrant(s.metaDir, id, canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+			t.Fatal(err)
+		}
+		codes := map[string]int{}
+		var mu sync.Mutex
+		var wg sync.WaitGroup
+		start := make(chan struct{})
+		for email, raw := range toks {
+			wg.Add(1)
+			go func(email, raw string) {
+				defer wg.Done()
+				r := httptest.NewRequest(http.MethodPost, "/api/canvases/"+id+"/claim", nil)
+				r.Header.Set("Authorization", "Bearer "+raw)
+				rec := httptest.NewRecorder()
+				<-start
+				h.ServeHTTP(rec, r)
+				mu.Lock()
+				codes[email] = rec.Code
+				mu.Unlock()
+			}(email, raw)
+		}
+		close(start)
+		wg.Wait()
+
+		var winners []string
+		for email, code := range codes {
+			switch code {
+			case http.StatusOK:
+				winners = append(winners, email)
+			case http.StatusConflict:
+			default:
+				t.Fatalf("%s: claim by %s = %d, want 200 or 409", id, email, code)
+			}
+		}
+		if len(winners) != 1 {
+			t.Fatalf("%s: %d claims got 200 (%v), want exactly one winner", id, len(winners), winners)
+		}
+		if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, id); owner != winners[0] {
+			t.Fatalf("%s: owner = %q, want the winner %q", id, owner, winners[0])
+		}
 	}
 }

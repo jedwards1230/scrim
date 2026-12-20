@@ -253,6 +253,29 @@ func SetOwner(metaDir, id, owner string) error {
 	return writeMeta(metaDir, id, m)
 }
 
+// SetOwnerIf is a compare-and-set on canvas id's owner: under id's metadata
+// lock it reads the recorded owner, and writes newOwner only when allow
+// reports true for it. It returns the owner recorded BEFORE the call and
+// whether the write happened, so a caller can tell "already mine" from "taken
+// by someone else" without a second, racing read. Every other metadata field
+// is preserved, and the write is atomic.
+func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (previous string, swapped bool, err error) {
+	if err := ValidateID(id); err != nil {
+		return "", false, err
+	}
+	defer metaLocks.lock(id)()
+	m := readMeta(metaDir, id)
+	if !allow(m.Owner) {
+		return m.Owner, false, nil
+	}
+	prev := m.Owner
+	m.Owner = newOwner
+	if err := writeMeta(metaDir, id, m); err != nil {
+		return prev, false, err
+	}
+	return prev, true, nil
+}
+
 // AddGrant appends g to canvas id's grants, preserving every other metadata
 // field. It does no de-duplication -- the caller (a grant endpoint, #52) is
 // responsible for rejecting a duplicate before calling. The write is atomic.
