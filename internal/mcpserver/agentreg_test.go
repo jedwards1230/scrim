@@ -257,7 +257,7 @@ func connect(t *testing.T, ts *httptest.Server, token string) *mcp.ClientSession
 
 func mintFor(t *testing.T, as *fakeAS, sub, client string, iat time.Time) string {
 	t.Helper()
-	extra := map[string]any{"azp": client}
+	extra := map[string]any{"azp": client, "email": sub + "@example.com"}
 	if !iat.IsZero() {
 		extra["iat"] = iat.Unix()
 	}

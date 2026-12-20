@@ -49,7 +49,7 @@ const bearerPrefix = "Bearer "
 // session. serveWrite dispatches by PATH before credential, so the bound each
 // one carries varies: claim is open to ANY authenticated caller (session, user
 // token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself; /api/tokens* is session-only (a user token or the
+// handler enforces itself along with visibility; /api/tokens* is session-only (a user token or the
 // machine plane gets 403); grant mutation, canvas duplication, and
 // whole-canvas deletion each need a session that OWNS the canvas;
 // and every other write needs a bearer, bounded by userTokenMayWrite.
@@ -112,6 +112,18 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		// registered at all).
 		if s.oidcAuth != nil && r.URL.Path == loggedOutPath {
 			next.ServeHTTP(w, r)
+			return
+		}
+
+		// A forwarded actor with no email or no subject is refused outright. The
+		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
+		// "this call is someone else's"; an actor with no email can own nothing
+		// and match no grant -- before this check it fell through resolveClaims
+		// to the admin superuser -- and one with no subject is an agent
+		// connection that can never be recorded or revoked. Only the BARE admin bearer (no actor headers at
+		// all) is the machine/recovery credential, and it is unaffected.
+		if s.hasValidPushToken(r) && partialForwardedActor(r) {
+			http.Error(w, "forbidden: forwarded actor has no email or subject", http.StatusForbidden)
 			return
 		}
 
@@ -220,6 +232,32 @@ const (
 	actorHeaderIssuedAt = "X-Scrim-Actor-Token-Issued-At"
 )
 
+// actorHeaders lists every X-Scrim-Actor-* header. The presence of any one of
+// them on an admin-bearer request means scrim mcp is forwarding an actor.
+var actorHeaders = []string{actorHeaderID, actorHeaderEmail, actorHeaderGroups, actorHeaderClientID, actorHeaderIssuedAt}
+
+// hasActorHeaders reports whether r carries any X-Scrim-Actor-* header at all,
+// including one present with an empty value.
+func hasActorHeaders(r *http.Request) bool {
+	for _, h := range actorHeaders {
+		if len(r.Header.Values(h)) > 0 {
+			return true
+		}
+	}
+	return false
+}
+
+// partialForwardedActor reports whether r carries X-Scrim-Actor-* headers but no
+// usable actor email or subject: a forwarded actor that cannot be attributed
+// (no email to own or match grants by) or cannot be revoked (agentconn keys on
+// the subject, and admits an empty one without recording it), and so must be
+// refused rather than treated as the bare admin bearer or let through.
+func partialForwardedActor(r *http.Request) bool {
+	return hasActorHeaders(r) &&
+		(strings.TrimSpace(r.Header.Get(actorHeaderEmail)) == "" ||
+			strings.TrimSpace(r.Header.Get(actorHeaderID)) == "")
+}
+
 // resolveClaims determines the identity a hub request carries, in precedence
 // order, returning the resolving user token too (nil unless a user bearer token
 // matched) and the browser session that resolved it (nil unless branch 3
@@ -244,6 +282,12 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Tok
 			}
 			s.observeCFActor(c)
 			return c, nil, nil
+		}
+		// Actor headers without an email never become Admin. withHubGate
+		// refuses such a request before it gets here; this keeps resolveClaims
+		// fail-closed on its own (anonymous, not superuser) all the same.
+		if hasActorHeaders(r) {
+			return identity.Claims{}, nil, nil
 		}
 		return identity.Claims{Admin: true}, nil, nil
 	}
@@ -432,7 +476,8 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// Claiming ownership of a legacy (admin-owned) canvas is the one write the
 	// browser plane permits: it's how a logged-in principal takes ownership, so
 	// any authenticated caller (session, user token, or forwarded actor) may
-	// reach the claim handler, which enforces the admin-owned/409 rules itself.
+	// reach the claim handler, which enforces visibility (an unseen canvas is
+	// answered as a missing one) and the admin-owned/409 rules itself.
 	if isClaimPath(r.URL.Path) {
 		if c.Authenticated() {
 			next.ServeHTTP(w, r)

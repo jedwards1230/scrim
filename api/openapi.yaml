@@ -742,9 +742,13 @@ paths:
       summary: Claim ownership of a legacy (admin-owned) canvas.
       description: >-
         Lets a logged-in session or user-token principal take ownership of a canvas currently owned
-        by `admin` (a legacy/bootstrap canvas). Only admin-owned canvases are claimable: a canvas
-        already owned by a different principal is `409`, and claiming one the caller already owns is a
-        `200` no-op. A canvas that doesn't exist is `404`; an anonymous caller is `401`.
+        by `admin` (a legacy/bootstrap canvas) and that the caller can view. Only admin-owned canvases
+        are claimable: a visible canvas already owned by a different principal is `409`, and claiming
+        one the caller already owns is a `200` no-op. A canvas that doesn't exist is `404`, and a
+        canvas the caller cannot view gets the identical `404` response; an anonymous caller is `401`.
+        Visibility comes from the canvas's `user`/`group`/`everyone` grants, so sharing an admin-owned
+        canvas makes it claimable by every grantee (there is no creator record to restrict it to). A
+        `link` grant never counts, even with `?k=` on the request.
       security:
         - pushToken: []
         - sessionCookie: []

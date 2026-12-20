@@ -755,3 +755,28 @@ func TestCopyMetaKeepOwner(t *testing.T) {
 		t.Errorf("to owner after failed copy = %q, want alice kept", owner)
 	}
 }
+
+// TestSetOwnerIfFailsClosedOnUnreadableMeta proves the compare-and-set never
+// decides on a metadata file it could not parse: a corrupt file is an error
+// and nothing is written, rather than reading as "no owner" and letting the
+// write replace a real owner's metadata.
+func TestSetOwnerIfFailsClosedOnUnreadableMeta(t *testing.T) {
+	metaDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(metaDir, "c.json"), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	called := false
+	_, swapped, err := SetOwnerIf(metaDir, "c", "bob@example.com", func(string) bool { called = true; return true })
+	if err == nil || swapped || called {
+		t.Fatalf("SetOwnerIf on corrupt meta = swapped %v err %v allow-called %v, want an error and no decision", swapped, err, called)
+	}
+	if b, _ := os.ReadFile(filepath.Join(metaDir, "c.json")); string(b) != "{corrupt" {
+		t.Errorf("meta file rewritten to %q, want it untouched", b)
+	}
+
+	// A missing file is genuinely ownerless and may be claimed.
+	prev, swapped, err := SetOwnerIf(metaDir, "fresh", "bob@example.com", func(cur string) bool { return cur == "" })
+	if err != nil || !swapped || prev != "" {
+		t.Fatalf("SetOwnerIf on missing meta = prev %q swapped %v err %v, want \"\", true, nil", prev, swapped, err)
+	}
+}
