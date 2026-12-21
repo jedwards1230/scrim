@@ -17,6 +17,7 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"math"
 )
 
 // ErrOldStringEmpty reports a missing old_string -- an empty needle would
@@ -121,7 +122,9 @@ func ApplyBatch(content []byte, edits []Edit, maxBytes int) ([]byte, int, error)
 // oldStr must occur EXACTLY once (zero is ErrNotFound, more is
 // *MultipleMatchesError); with replaceAll, every occurrence is replaced. An
 // edited result larger than maxBytes is *TooLargeError -- the edit is refused
-// before any caller writes a byte.
+// before any caller writes a byte, and before the result is built: the size is
+// computed from the occurrence count first, so an over-cap edit never
+// allocates its result.
 func Apply(content []byte, oldStr, newStr string, replaceAll bool, maxBytes int) ([]byte, int, error) {
 	if oldStr == "" {
 		return nil, 0, ErrOldStringEmpty
@@ -136,9 +139,26 @@ func Apply(content []byte, oldStr, newStr string, replaceAll bool, maxBytes int)
 	if count > 1 && !replaceAll {
 		return nil, 0, &MultipleMatchesError{Count: count}
 	}
-	edited := bytes.ReplaceAll(content, []byte(oldStr), []byte(newStr))
-	if len(edited) > maxBytes {
-		return nil, 0, &TooLargeError{Size: len(edited), Max: maxBytes}
+	if size, ok := editedSize(len(content), count, len(oldStr), len(newStr), maxBytes); !ok {
+		return nil, 0, &TooLargeError{Size: size, Max: maxBytes}
 	}
-	return edited, count, nil
+	return bytes.ReplaceAll(content, []byte(oldStr), []byte(newStr)), count, nil
+}
+
+// editedSize reports the length of content after count replacements of an
+// oldLen-byte string with a newLen-byte one, and whether it fits in maxBytes.
+// It never builds the result and never overflows: a size past math.MaxInt is
+// reported as math.MaxInt (still over any cap). count is at most
+// contentLen/oldLen, so a shrinking or same-size edit cannot underflow.
+func editedSize(contentLen, count, oldLen, newLen, maxBytes int) (int, bool) {
+	if newLen <= oldLen {
+		size := contentLen - count*(oldLen-newLen)
+		return size, size <= maxBytes
+	}
+	growth := newLen - oldLen
+	if count > (math.MaxInt-contentLen)/growth {
+		return math.MaxInt, false
+	}
+	size := contentLen + count*growth
+	return size, size <= maxBytes
 }

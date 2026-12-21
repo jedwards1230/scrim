@@ -2,6 +2,8 @@ package fileedit
 
 import (
 	"errors"
+	"math"
+	"runtime"
 	"strings"
 	"testing"
 )
@@ -20,6 +22,7 @@ func TestApply(t *testing.T) {
 		wantErr    error // sentinel matched via errors.Is; nil = success
 		wantMulti  int   // >0: expect *MultipleMatchesError with this count
 		wantLarge  bool  // expect *TooLargeError
+		wantSize   int   // with wantLarge: the would-be size it reports
 	}{
 		{
 			name:    "unique hit replaced",
@@ -59,7 +62,22 @@ func TestApply(t *testing.T) {
 		{
 			name:    "result over cap rejected",
 			content: "pad", oldStr: "pad", newStr: strings.Repeat("x", maxBytes+1),
-			wantLarge: true,
+			wantLarge: true, wantSize: maxBytes + 1,
+		},
+		{
+			name:    "replace_all growing past the cap rejected",
+			content: strings.Repeat("a", 32), oldStr: "a", newStr: "bbb", replaceAll: true,
+			wantLarge: true, wantSize: 96,
+		},
+		{
+			name:    "result exactly at the cap accepted",
+			content: strings.Repeat("a", 32), oldStr: "a", newStr: "bb", replaceAll: true,
+			want: strings.Repeat("b", maxBytes), wantCount: 32,
+		},
+		{
+			name:    "shrinking edit of an over-cap file accepted once it fits",
+			content: strings.Repeat("a", maxBytes) + "<drop me>", oldStr: "<drop me>", newStr: "",
+			want: strings.Repeat("a", maxBytes), wantCount: 1,
 		},
 	}
 
@@ -88,6 +106,9 @@ func TestApply(t *testing.T) {
 				if large.Max != maxBytes {
 					t.Errorf("TooLargeError.Max = %d, want %d", large.Max, maxBytes)
 				}
+				if large.Size != tc.wantSize {
+					t.Errorf("TooLargeError.Size = %d, want %d", large.Size, tc.wantSize)
+				}
 			default:
 				if err != nil {
 					t.Fatalf("Apply: %v", err)
@@ -98,6 +119,62 @@ func TestApply(t *testing.T) {
 				if n != tc.wantCount {
 					t.Errorf("replacements = %d, want %d", n, tc.wantCount)
 				}
+			}
+		})
+	}
+}
+
+// TestApplyRefusesOversizeWithoutBuildingIt pins that the size cap is checked
+// BEFORE the replacement runs: an over-cap replace_all must come back as
+// *TooLargeError having allocated next to nothing, not after materialising a
+// result many times the cap. The unguarded result here would be 64 MiB; the
+// test allows a small fraction of that, so building it -- at any scale -- fails.
+func TestApplyRefusesOversizeWithoutBuildingIt(t *testing.T) {
+	const (
+		maxBytes   = 2 << 20 // the hub's per-file cap
+		contentLen = 2 << 20
+		growth     = 32
+	)
+	content := []byte(strings.Repeat("a", contentLen))
+	newStr := strings.Repeat("b", growth)
+
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	_, _, err := Apply(content, "a", newStr, true, maxBytes)
+	runtime.ReadMemStats(&after)
+
+	var large *TooLargeError
+	if !errors.As(err, &large) {
+		t.Fatalf("Apply error = %v, want *TooLargeError", err)
+	}
+	if want := contentLen * growth; large.Size != want {
+		t.Errorf("TooLargeError.Size = %d, want %d", large.Size, want)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 1<<20 {
+		t.Errorf("Apply allocated %d bytes refusing an over-cap edit; the result must not be built", allocated)
+	}
+}
+
+func TestEditedSize(t *testing.T) {
+	tests := []struct {
+		name                                     string
+		contentLen, count, oldLen, newLen, limit int
+		wantSize                                 int
+		wantOK                                   bool
+	}{
+		{name: "same size", contentLen: 10, count: 2, oldLen: 3, newLen: 3, limit: 10, wantSize: 10, wantOK: true},
+		{name: "shrink", contentLen: 10, count: 2, oldLen: 3, newLen: 1, limit: 10, wantSize: 6, wantOK: true},
+		{name: "grow to the cap", contentLen: 10, count: 2, oldLen: 1, newLen: 3, limit: 14, wantSize: 14, wantOK: true},
+		{name: "grow past the cap", contentLen: 10, count: 2, oldLen: 1, newLen: 3, limit: 13, wantSize: 14, wantOK: false},
+		{name: "product overflows int", contentLen: 1 << 21, count: 1 << 21, oldLen: 1, newLen: math.MaxInt / 2, limit: 2 << 20, wantSize: math.MaxInt, wantOK: false},
+		{name: "sum overflows int", contentLen: math.MaxInt - 1, count: 1, oldLen: 1, newLen: 3, limit: 2 << 20, wantSize: math.MaxInt, wantOK: false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			size, ok := editedSize(tc.contentLen, tc.count, tc.oldLen, tc.newLen, tc.limit)
+			if size != tc.wantSize || ok != tc.wantOK {
+				t.Errorf("editedSize = (%d, %v), want (%d, %v)", size, ok, tc.wantSize, tc.wantOK)
 			}
 		})
 	}
