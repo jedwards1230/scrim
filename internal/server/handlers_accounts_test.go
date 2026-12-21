@@ -428,9 +428,12 @@ func mintViaSession(t *testing.T, s *Server, idp *oidctest.IdP, cookie *http.Coo
 // TestSessionMintedTokenIsPinnedToItsAccount: a token minted from a session is
 // pinned to the minting account's sub, so disabling an unverified claimant of
 // someone else's bound address refuses the claimant's token -- and leaves the
-// real holder's pinned token working.
+// real holder's pinned token working. The holder's email-only token and her
+// forwarded agent are decided by the account her address is bound to, so the
+// claimant's state never reaches them either.
 func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
+	withAttestor(t, s)
 	holder := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
 	claimant := hubLogin(t, s, idp, "sub-mallory", "alice@example.com", false, nil)
 
@@ -465,8 +468,14 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	if code := read(holderToken); code != http.StatusOK {
 		t.Errorf("bound holder's pinned token while the claimant is disabled = %d, want 200", code)
 	}
-	if code := read(legacyToken); code != http.StatusForbidden {
-		t.Errorf("email-only token for an address a disabled account asserted = %d, want 403 (errs toward refusing)", code)
+	if code := read(legacyToken); code != http.StatusOK {
+		t.Errorf("email-only token for the holder's bound address while the claimant is disabled = %d, want 200", code)
+	}
+	agent := func() int {
+		return attestorRequest(t, s, http.MethodGet, "/api/canvases", actorOf("sub-alice", "alice@example.com"), "").Code
+	}
+	if code := agent(); code != http.StatusOK {
+		t.Errorf("bound holder's forwarded agent while the claimant is disabled = %d, want 200", code)
 	}
 	if code := apiRequest(t, s, http.MethodGet, "/api/canvases", apiCreds{cookie: holder}, "").Code; code != http.StatusOK {
 		t.Errorf("bound holder's session while the claimant is disabled = %d, want 200", code)
@@ -476,6 +485,12 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	setDisabled(t, s, "sub-alice", true)
 	if code := read(holderToken); code != http.StatusForbidden {
 		t.Errorf("disabled holder's pinned token = %d, want 403", code)
+	}
+	if code := read(legacyToken); code != http.StatusForbidden {
+		t.Errorf("email-only token for a disabled holder's bound address = %d, want 403", code)
+	}
+	if code := agent(); code != http.StatusForbidden {
+		t.Errorf("disabled holder's forwarded agent = %d, want 403", code)
 	}
 	if code := read(claimantToken); code != http.StatusOK {
 		t.Errorf("enabled claimant's pinned token while the holder is disabled = %d, want 200", code)
