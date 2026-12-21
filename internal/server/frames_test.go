@@ -191,6 +191,45 @@ func TestFrameStoreFullEvictsFromTheHeaviestPrincipal(t *testing.T) {
 	}
 }
 
+// TestFrameStoreFullBreaksTiesByRecency fills the store with principals that
+// hold one entry each, all tied for heaviest, and proves each mint at the cap
+// evicts the stalest of them: a viewer whose token is in use survives every
+// round, and the entries go oldest first.
+func TestFrameStoreFullBreaksTiesByRecency(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	toks := make([]string, 0, frameStoreCap)
+	for i := range frameStoreCap - 1 {
+		tok, err := fs.mint(frameGrant{canvasID: "c", sessionID: "single-" + strconv.Itoa(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		toks = append(toks, tok)
+		clk.t = clk.t.Add(time.Millisecond)
+	}
+	victim, err := fs.mint(frameGrant{canvasID: "v", sessionID: "victim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 8 {
+		clk.t = clk.t.Add(time.Second)
+		if _, ok := fs.lookup(victim, "v"); !ok {
+			t.Fatalf("round %d: the in-use viewer's token was evicted", round)
+		}
+		if _, err := fs.mint(frameGrant{canvasID: "c", sessionID: "new-" + strconv.Itoa(round)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fs.grants[toks[round]]; ok {
+			t.Fatalf("round %d: the stalest entry survived a mint at the cap", round)
+		}
+		if _, ok := fs.grants[toks[round+1]]; !ok {
+			t.Fatalf("round %d: a fresher entry was evicted before the stalest", round)
+		}
+	}
+	if _, ok := fs.lookup(victim, "v"); !ok {
+		t.Error("the in-use viewer's token was evicted")
+	}
+}
+
 // TestFrameStoreOnePrincipalCannotEvictAnother spreads one signed-in
 // principal over more canvases than the store holds, one token each, and
 // proves another principal's recently used tokens -- several on one canvas --

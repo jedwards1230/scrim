@@ -65,9 +65,10 @@ const (
 	// (viewer, canvas) pairs, not with page loads. Every field of that pair
 	// comes from an authenticated credential or one of the canvas's own link
 	// grants -- never from a caller-chosen value such as an unmatched `?k=`.
-	// A store at the cap evicts the least-recently-used entry of whichever
-	// principal (see frameGrant.principal) holds the most, so whoever fills
-	// it pays for it, not a lighter viewer. Evicted tabs recover through the
+	// A store at the cap evicts the least-recently-used entry among the
+	// principals (see frameGrant.principal) holding the most -- the stalest
+	// of them when several tie -- so whoever fills it pays for it, not a
+	// lighter viewer. Evicted tabs recover through the
 	// same shell reload a restart triggers.
 	frameStoreCap = 4096
 	// framePrincipalCap is one principal's share of the store: a principal at
@@ -224,7 +225,7 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	case fs.counts[g.principalKey] >= framePrincipalCap:
 		fs.evictLRULocked(g.principalKey)
 	case len(fs.grants) >= frameStoreCap:
-		fs.evictLRULocked(fs.heaviestPrincipalLocked())
+		fs.evictHeaviestLocked()
 	}
 
 	buf := make([]byte, frameTokenBytes)
@@ -284,15 +285,28 @@ func (fs *frameStore) pruneLocked(now time.Time) {
 	}
 }
 
-// heaviestPrincipalLocked returns the principal holding the most entries.
-func (fs *frameStore) heaviestPrincipalLocked() string {
-	var heaviest string
-	for id, n := range fs.counts {
-		if heaviest == "" || n > fs.counts[heaviest] {
-			heaviest = id
+// evictHeaviestLocked removes the least-recently-used entry among the
+// principals holding the most entries. When several tie -- every principal
+// holding one entry, say -- the stalest of their entries goes, never one
+// picked by map order, so a light viewer's fresh token outlives stale ones.
+func (fs *frameStore) evictHeaviestLocked() {
+	most := 0
+	for _, n := range fs.counts {
+		most = max(most, n)
+	}
+	var oldest string
+	var oldestAt time.Time
+	for tok, g := range fs.grants {
+		if fs.counts[g.principalKey] != most {
+			continue
+		}
+		if oldest == "" || g.lastUsed.Before(oldestAt) {
+			oldest, oldestAt = tok, g.lastUsed
 		}
 	}
-	return heaviest
+	if oldest != "" {
+		fs.removeLocked(oldest)
+	}
 }
 
 // evictLRULocked removes principal's least-recently-used entry.
