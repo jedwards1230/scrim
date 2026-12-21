@@ -47,6 +47,14 @@ hub:
   # volume's mount point — see persistence.mountPath below.
   dataDir: /data/hub
 
+  # Hub mode (SCRIM_HUB_MODE). The mode follows hub.oidc.issuer: set means
+  # "accounts" (OIDC sign-in, per-person ownership), empty means "open" (no
+  # accounts; allowCidrs + read token gate reads, the push token is the only
+  # write credential). Leave this empty to follow the issuer, or set "open" /
+  # "accounts" to pin it: a pinned mode that contradicts the issuer makes the
+  # hub refuse to start, so a lost issuer can't silently open an Accounts hub.
+  mode: ""
+
   # Leave issuer empty to run the hub on the CIDR browser gate instead.
   oidc:
     issuer: ""

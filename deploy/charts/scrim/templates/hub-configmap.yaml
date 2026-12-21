@@ -11,6 +11,9 @@ data:
   SCRIM_HUB_ALLOW: {{ . | quote }}
   {{- end }}
   SCRIM_HUB_DATA: {{ .Values.hub.dataDir | quote }}
+  {{- with .Values.hub.mode }}
+  SCRIM_HUB_MODE: {{ . | quote }}
+  {{- end }}
   {{- with .Values.hub.oidc.issuer }}
   SCRIM_OIDC_ISSUER: {{ . | quote }}
   SCRIM_OIDC_CLIENT_ID: {{ $.Values.hub.oidc.clientId | quote }}

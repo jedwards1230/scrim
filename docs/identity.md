@@ -9,7 +9,8 @@ Design rationale: [#48](https://github.com/jedwards1230/scrim/issues/48).
 
 ## OIDC login for reads
 
-Setting `--oidc-issuer` turns on native OpenID Connect login for hub **reads**,
+Setting `--oidc-issuer` puts the hub in [Accounts mode](hub.md#hub-modes) and
+turns on native OpenID Connect login for hub **reads**,
 replacing the CIDR/read-token gate with proven identity (so people can browse
 from anywhere with a login, not just the allowlisted network). It's **opt-in and
 fail-closed**: with no `--oidc-issuer` the hub behaves as documented in
