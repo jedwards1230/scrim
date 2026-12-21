@@ -139,9 +139,9 @@ pushToken
 
 {{/*
 GOMEMLIMIT for a container, read from its own memory limit through the
-downward API (a plain byte count, which the Go runtime accepts). It makes the
-garbage collector work harder as the heap nears the limit instead of letting
-the kernel OOM-kill the pod. Rendered only when the container has a memory
+downward API (a plain byte count, which the Go runtime accepts). It is a soft
+target: the garbage collector runs more often as the heap nears it, but it
+neither caps container memory nor prevents an OOM kill (README: Memory limits). Rendered only when the container has a memory
 limit, and not when the operator set GOMEMLIMIT through extraEnv.
 Usage: include "scrim.goMemLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv)
 */}}

@@ -201,11 +201,18 @@ surprise.
 ## Memory limits
 
 Both containers get `GOMEMLIMIT` from their own `resources.limits.memory`
-through the downward API, so the Go garbage collector works harder as the heap
-nears the limit instead of the pod being OOM-killed. It is rendered only when a
-memory limit is set, and not when you set `GOMEMLIMIT` yourself in
-`hub.extraEnv` or `mcp.extraEnv`. The value is the whole limit; to leave
-headroom, set a smaller `GOMEMLIMIT` through `extraEnv`.
+through the downward API. It is rendered only when a memory limit is set, and
+not when you set `GOMEMLIMIT` yourself in `hub.extraEnv` or `mcp.extraEnv`.
+
+`GOMEMLIMIT` is a soft target for Go-managed memory. It makes the garbage
+collector run more often as the heap nears the limit. It does not prevent an
+OOM kill when live memory exceeds the limit, and it does not cap total
+container memory.
+
+The rendered value is the whole limit, which leaves no headroom for memory
+outside the Go heap. To keep some, set about 90% of the limit through
+`extraEnv`, for example `mcp.extraEnv.GOMEMLIMIT: 115MiB` for the default
+128Mi limit.
 
 ## Optional integrations
 
