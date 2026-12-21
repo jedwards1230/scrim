@@ -253,6 +253,37 @@ func TestRestoreThatCannotBeSavedAdmitsNothing(t *testing.T) {
 	}
 }
 
+// TestRevokeThatCannotBeSavedCanBeRetried: a revocation the store could not
+// save is reported as failed and left undone, so the owner's retry finds the
+// connection live and persists it, rather than getting a miss for a block that
+// would not survive a restart.
+func TestRevokeThatCannotBeSavedCanBeRetried(t *testing.T) {
+	s, _ := newStore(t)
+	admit(t, s, "sub-alice", "claude")
+	recs, _ := s.List("sub-alice")
+	dir := filepath.Dir(s.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if ok, err := s.Revoke(recs[0].ID, "sub-alice"); ok || err == nil {
+		t.Fatalf("Revoke into an unwritable dir = (%v, %v), want an error", ok, err)
+	}
+	if got, _ := s.List("sub-alice"); got[0].Revoked() {
+		t.Error("a revocation that was not saved is still in effect in memory")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Revoke(recs[0].ID, "sub-alice"); !ok || err != nil {
+		t.Fatalf("retried Revoke = (%v, %v), want (true, nil)", ok, err)
+	}
+	reloaded := New(dir)
+	if ok, err := reloaded.Admit("sub-alice", "claude", "sub-alice@example.com"); ok || err != nil {
+		t.Errorf("after a restart the retried revocation admits = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
 // TestAdmitWithoutSubjectRecordsNothing: with no principal there is no row to
 // key, so the call is admitted and nothing is stored. (The hub only reaches
 // Admit for an authenticated actor, so this is the degenerate case where the

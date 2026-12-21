@@ -246,6 +246,12 @@ func (s *Store) List(subject string) ([]Record, error) {
 // reports whether a matching LIVE connection was found; an unknown id, another
 // principal's, or one already revoked is a miss, so the caller answers 404
 // without revealing whether the id exists elsewhere.
+//
+// A revocation that cannot be saved is undone in memory, as Restore does: the
+// caller is told it failed, and a retry must find the connection live and get
+// a chance to persist it. Keeping it blocked in memory only would turn that
+// retry into a 404 the page reads as done, and the next restart would admit
+// the client again.
 func (s *Store) Revoke(id, subject string) (bool, error) {
 	if id == "" || subject == "" {
 		return false, nil
@@ -261,9 +267,11 @@ func (s *Store) Revoke(id, subject string) (bool, error) {
 	if !ok || rec.Subject != subject || rec.Revoked() {
 		return false, nil
 	}
+	prev := rec
 	rec.RevokedAt = s.now()
 	s.records[id] = rec
 	if err := s.save(); err != nil {
+		s.records[id] = prev
 		return false, err
 	}
 	return true, nil
