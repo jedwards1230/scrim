@@ -126,7 +126,7 @@ func TestIsGrantMutationPath(t *testing.T) {
 		{"delete grant by ref", http.MethodDelete, "/api/canvases/c1/grants/bob@example.com", true},
 		{"delete everyone", http.MethodDelete, "/api/canvases/c1/grants/everyone", true},
 		{"get grants is not a mutation", http.MethodGet, "/api/canvases/c1/grants", false},
-		{"post without grants suffix", http.MethodPost, "/api/canvases/c1/claim", false},
+		{"post without grants suffix", http.MethodPost, "/api/canvases/c1/transfer", false},
 		{"delete grants with no ref", http.MethodDelete, "/api/canvases/c1/grants", false},
 		{"delete grants trailing slash only", http.MethodDelete, "/api/canvases/c1/grants/", false},
 		{"post grant on wrong prefix", http.MethodPost, "/api/tokens", false},

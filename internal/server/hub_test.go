@@ -56,7 +56,7 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 	// read-file, copy, snapshot, and spec routes -- are absent in default mode
 	// too, hub-only exactly like push. A 404 (not a gate rejection) proves the
 	// routes themselves are unregistered. It is a sample, not the full hub-only
-	// set: grants, claim, and /api/tokens* have no absence assertion here.
+	// set: grants and /api/tokens* have no absence assertion here.
 	for _, mr := range []struct {
 		method, path string
 	}{
@@ -85,6 +85,9 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodGet, "/cli/login"},
 		{http.MethodPost, "/cli/login"},
 		{http.MethodPost, "/cli/token"},
+		// The operator's ownership moves (#192): transfer and the migration.
+		{http.MethodPost, "/api/canvases/foo/transfer"},
+		{http.MethodPost, operatorMigrationPath},
 	} {
 		req := httptest.NewRequest(mr.method, mr.path, nil)
 		rec := httptest.NewRecorder()

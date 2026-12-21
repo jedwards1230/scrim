@@ -82,9 +82,10 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
 		return
 	}
-	// A new target must not inherit stored data left under its id; an
+	// A new target is a create, which the admin token may not make on an
+	// Accounts hub, and must not inherit stored data left under its id; an
 	// overwritten one has its data purged once the copy lands (below).
-	if !targetExists && !s.clearStorageForCreate(w, to) {
+	if !targetExists && (s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, to)) {
 		return
 	}
 
@@ -171,14 +172,16 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 // overwriteCopy swaps the staged copy of canvas from over the existing canvas
 // to, all under to's data lock (withStorageHeld), and reports whether it
 // succeeded; on failure it has written the response. An overwrite replaces the
-// target's content -- its script -- and its grants, so the data its viewers
+// target's content -- its script -- and, from a canvas with the same owner,
+// its grants (from another owner's, the target keeps its own; see
+// CopyMetaKeepOwner), so the data its viewers
 // stored goes too (#200): the new script must not read what they gave the old
 // one. Never the source's data: a copy does not carry stored data.
 //
 // The order makes every failure leave the target as it was, data included:
-//  1. the owner is read under the lock, so a claim racing the copy (which
-//     takes the same lock) is either wholly before it -- and its owner kept --
-//     or waits for it;
+//  1. the owner is read under the lock, so an ownership change racing the
+//     copy (a transfer takes the same locks) is either wholly before it --
+//     and its owner kept -- or waits for it;
 //  2. the old target is snapshotted, so the overwrite is undoable;
 //  3. the target is moved aside and the copy renamed into place;
 //  4. only then is the data purged. A purge that fails swaps the old target
@@ -193,7 +196,9 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, stagingRoot string, stagingOwned *bool, metaErr *error) bool {
 	targetDir := canvas.Dir(s.canvasesDir, to)
 	err := s.withStorageHeld(to, func(d heldData) error {
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, to)
+		// Strict: a target owner that cannot be read must fail the copy, not
+		// read as "" and be recorded as admin.
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, to)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to read target canvas owner")
 			return errResponded
@@ -243,7 +248,16 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		}
 		*stagingOwned = false
 		_ = os.RemoveAll(aside)
-		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner))
+		// On a hub, copying over someone else's canvas keeps the target's own
+		// grants: the source owner's links and shares are not carried onto a
+		// canvas they do not own (see CopyMetaKeepOwner).
+		var keepTargetGrants func(string) bool
+		if s.isHub() {
+			keepTargetGrants = func(sourceOwner string) bool {
+				return ownerOrAdmin(sourceOwner) != ownerOrAdmin(owner)
+			}
+		}
+		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner), keepTargetGrants)
 		return nil
 	})
 	switch {

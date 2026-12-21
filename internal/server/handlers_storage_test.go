@@ -962,10 +962,14 @@ func TestStorageLinkViewerKeptWhileTheirLinkLives(t *testing.T) {
 	}
 }
 
-// TestStorageClaimWipesData proves a canvas that changes hands starts with no
-// stored data: the new owner's script must not inherit what viewers gave the
-// old one (M2).
-func TestStorageClaimWipesData(t *testing.T) {
+// transferTo is the admin's transfer of canvas id to the account bound to
+// email, as the request body the endpoint takes.
+func transferTo(email string) string { return `{"to":"` + email + `"}` }
+
+// TestStorageTransferWipesData proves a canvas that changes hands starts with
+// no stored data: the new owner's script must not inherit what viewers gave
+// the old one (M2).
+func TestStorageTransferWipesData(t *testing.T) {
 	f := newStorageFixture(t)
 	ownedCanvas(t, f.s, "legacy", "admin")
 	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
@@ -976,18 +980,19 @@ func TestStorageClaimWipesData(t *testing.T) {
 	}
 	mustStatus(t, "admin seeds shared", f.admin.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/shared/s", `1`), 204)
 	mustStatus(t, "dave stores", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"dave's"`), 204)
-	mustStatus(t, "claim", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 200)
+	mustStatus(t, "transfer", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", transferTo("bob@example.com")), 200)
 	if viewerHas(t, f.s, "legacy", "sub-dave", "v") {
 		t.Error("another viewer's data survived the canvas changing hands")
 	}
 	if _, ok, _ := f.s.canvasData.Get("legacy", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
 		t.Error("shared data survived the canvas changing hands")
 	}
-	// An idempotent re-claim changes nothing and wipes nothing.
+	// A transfer to the account that already owns it changes nothing and
+	// wipes nothing.
 	mustStatus(t, "bob stores", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `1`), 204)
-	mustStatus(t, "re-claim", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 200)
+	mustStatus(t, "re-transfer", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", transferTo("bob@example.com")), 200)
 	if !viewerHas(t, f.s, "legacy", "sub-bob", "v") {
-		t.Error("a no-op re-claim wiped data")
+		t.Error("a no-op re-transfer wiped data")
 	}
 }
 
@@ -1013,7 +1018,7 @@ func TestStorageNewCanvasNeverInheritsData(t *testing.T) {
 			return f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"`+id+`"}`)
 		},
 		"push": func(id string) *httptest.ResponseRecorder {
-			return f.admin.do(t, f.s, http.MethodPost, "/api/push/"+id, tarBody)
+			return f.ownerToken.do(t, f.s, http.MethodPost, "/api/push/"+id, tarBody)
 		},
 		"copy": func(id string) *httptest.ResponseRecorder {
 			return f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"`+id+`"}`)
@@ -1545,8 +1550,6 @@ func TestSessionPlaneWritesNeedSameOrigin(t *testing.T) {
 		want         int // for the same-origin request
 		unchanged    func() bool
 	}{
-		{"claim", f.grantee, http.MethodPost, "/api/canvases/legacy/claim", "", nil, 200,
-			func() bool { o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); return o == "admin" }},
 		{"grant delete", f.owner, http.MethodDelete, "/api/canvases/notes/grants/bob@example.com", "", nil, 204,
 			func() bool { return viewerHas(t, f.s, "notes", "sub-bob", "v") }},
 		{"grant create", f.owner, http.MethodPost, "/api/canvases/other/grants", `{"kind":"user","target":"erin@example.com"}`, nil, 201,
@@ -1699,11 +1702,11 @@ func TestStoragePurgeCredentials(t *testing.T) {
 	})
 }
 
-// TestStorageClaimRacingViewerWrite proves a claim and a viewer's write in
-// flight serialize on the canvas's data lock: the claim waits for the write,
-// then purges it with everything else; a write after the claim re-checks
-// against the new owner and lands.
-func TestStorageClaimRacingViewerWrite(t *testing.T) {
+// TestStorageTransferRacingViewerWrite proves a transfer and a viewer's write
+// in flight serialize on the canvas's data lock: the transfer waits for the
+// write, then purges it with everything else; a write after the transfer
+// re-checks against the new owner and lands.
+func TestStorageTransferRacingViewerWrite(t *testing.T) {
 	f := newStorageFixture(t)
 	ownedCanvas(t, f.s, "legacy", "admin")
 	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
@@ -1720,22 +1723,24 @@ func TestStorageClaimRacingViewerWrite(t *testing.T) {
 		})
 	}()
 	<-inWrite
-	claimed := make(chan *httptest.ResponseRecorder, 1)
-	go func() { claimed <- f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", "") }()
+	transferred := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		transferred <- f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", transferTo("bob@example.com"))
+	}()
 	select {
-	case rec := <-claimed:
-		t.Fatalf("claim finished (%d) while a write held the data lock", rec.Code)
+	case rec := <-transferred:
+		t.Fatalf("transfer finished (%d) while a write held the data lock", rec.Code)
 	case <-time.After(150 * time.Millisecond):
 	}
 	close(release)
 	if err := <-writeDone; err != nil {
 		t.Fatal(err)
 	}
-	mustStatus(t, "claim", <-claimed, 200)
+	mustStatus(t, "transfer", <-transferred, 200)
 	if _, ok, _ := f.s.canvasData.Get("legacy", dave, "v"); ok {
-		t.Error("a write that landed just before the claim survived it")
+		t.Error("a write that landed just before the transfer survived it")
 	}
-	mustStatus(t, "dave writes after the claim", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"after"`), 204)
+	mustStatus(t, "dave writes after the transfer", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"after"`), 204)
 	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
 		t.Errorf("owner = %q, want bob", o)
 	}
@@ -1763,11 +1768,11 @@ func holdDataLock(t *testing.T, s *Server, id string, b canvasdata.Bucket, key, 
 	}
 }
 
-// TestStorageLosingClaimPurgesNothing: a claim that passes its first check
-// while the canvas is still admin-owned, but reaches the data lock after
-// another claim has taken it, purges nothing -- the winner's data stays --
-// and is told the canvas is already owned (#202 review).
-func TestStorageLosingClaimPurgesNothing(t *testing.T) {
+// TestStorageLosingTransferPurgesNothing: a transfer conditioned on the canvas
+// still being admin-owned ("from"), which reaches the data lock after the
+// owner has changed, purges nothing -- the new owner's data stays -- and is
+// told who owns the canvas now (#202 review, carried from Claim to transfer).
+func TestStorageLosingTransferPurgesNothing(t *testing.T) {
 	f := newStorageFixture(t)
 	ownedCanvas(t, f.s, "legacy", "admin")
 	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
@@ -1776,32 +1781,34 @@ func TestStorageLosingClaimPurgesNothing(t *testing.T) {
 	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
 	// The winner's write holds the data lock as it lands.
 	release := holdDataLock(t, f.s, "legacy", shared, "k", `"alice's"`)
-	claimed := make(chan *httptest.ResponseRecorder, 1)
-	go func() { claimed <- f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", "") }()
+	transferred := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		transferred <- f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", `{"to":"bob@example.com","from":"admin"}`)
+	}()
 	select {
-	case rec := <-claimed:
-		t.Fatalf("claim finished (%d) while a write held the data lock", rec.Code)
+	case rec := <-transferred:
+		t.Fatalf("transfer finished (%d) while a write held the data lock", rec.Code)
 	case <-time.After(150 * time.Millisecond):
 	}
-	// bob's claim has read "admin" and waits on the lock; alice's claim lands
-	// first.
+	// The transfer holds the write lock and waits on the data lock; the owner
+	// changes to alice before it gets there.
 	if err := canvas.SetOwner(f.s.metaDir, "legacy", "alice@example.com"); err != nil {
 		t.Fatal(err)
 	}
 	release()
-	mustStatus(t, "the losing claim", <-claimed, 409)
+	mustStatus(t, "the losing transfer", <-transferred, 409)
 	if v, ok, _ := f.s.canvasData.Get("legacy", shared, "k"); !ok || string(v) != `"alice's"` {
-		t.Errorf("the winner's data after a losing claim = %s, %v; want it kept", v, ok)
+		t.Errorf("the new owner's data after a losing transfer = %s, %v; want it kept", v, ok)
 	}
 	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "alice@example.com" {
 		t.Errorf("owner = %q, want alice", o)
 	}
 }
 
-// TestStorageOverwriteCopyKeepsARacingClaim: an admin overwrite copy reads the
-// target's owner under the data lock, so a claim that lands while the copy
-// waits for it is kept, not written back to admin (#202 review).
-func TestStorageOverwriteCopyKeepsARacingClaim(t *testing.T) {
+// TestStorageOverwriteCopyKeepsARacingOwnerChange: an admin overwrite copy
+// reads the target's owner under the data lock, so an owner change that lands
+// while the copy waits for it is kept, not written back to admin (#202 review).
+func TestStorageOverwriteCopyKeepsARacingOwnerChange(t *testing.T) {
 	f := newStorageFixture(t)
 	ownedCanvas(t, f.s, "legacy", "admin")
 	release := holdDataLock(t, f.s, "legacy", canvasdata.Bucket{Scope: canvasdata.Shared}, "k", `1`)
@@ -1820,7 +1827,7 @@ func TestStorageOverwriteCopyKeepsARacingClaim(t *testing.T) {
 	release()
 	mustStatus(t, "overwrite copy", <-copied, 200)
 	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
-		t.Errorf("owner after the copy = %q, want the claim's bob", o)
+		t.Errorf("owner after the copy = %q, want the new owner bob", o)
 	}
 }
 
@@ -1849,7 +1856,7 @@ func TestStorageOverwriteCopyFailingEarlyKeepsData(t *testing.T) {
 	mustStatus(t, "dave still reads his data", f.groupMember.do(t, f.s, http.MethodGet, "/api/canvases/legacy/data/viewer/v", ""), 200)
 }
 
-// TestStorageChangeOfAuthorAbortsWhenPurgeFails proves a claim and an
+// TestStorageChangeOfAuthorAbortsWhenPurgeFails proves a transfer and an
 // overwrite-copy whose purge fails change nothing -- not the owner, not the
 // content -- and that what is on disk afterwards (read by a fresh store, as
 // after a restart) is the old data under the old owner, never the old data
@@ -1887,9 +1894,9 @@ func TestStorageChangeOfAuthorAbortsWhenPurgeFails(t *testing.T) {
 		return ok
 	}
 
-	mustStatus(t, "claim over unpurgeable data", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 500)
+	mustStatus(t, "transfer over unpurgeable data", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", transferTo("bob@example.com")), 500)
 	if o, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "legacy"); o != "admin" {
-		t.Errorf("owner after an aborted claim = %q, want admin", o)
+		t.Errorf("owner after an aborted transfer = %q, want admin", o)
 	}
 	mustStatus(t, "admin overwrite copy over unpurgeable data", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"legacy","overwrite":true}`), 500)
 	if after, _ := os.ReadFile(filepath.Join(f.s.canvasesDir, "legacy", "index.html")); string(after) != string(before) {
@@ -1903,12 +1910,12 @@ func TestStorageChangeOfAuthorAbortsWhenPurgeFails(t *testing.T) {
 	}
 	mustStatus(t, "dave still reads his data", f.groupMember.do(t, f.s, http.MethodGet, "/api/canvases/legacy/data/viewer/v", ""), 200)
 
-	// Once the data can go, the claim goes through and, across a restart, the
-	// data stays gone.
+	// Once the data can go, the transfer goes through and, across a restart,
+	// the data stays gone.
 	_ = os.Chmod(dataDir, 0o700)
-	mustStatus(t, "claim", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 200)
+	mustStatus(t, "transfer", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", transferTo("bob@example.com")), 200)
 	if onDisk(t) {
-		t.Error("data survived a claim, read after a restart")
+		t.Error("data survived a transfer, read after a restart")
 	}
 }
 
@@ -2010,5 +2017,64 @@ func TestStorageViewerSubjectAnyCharacters(t *testing.T) {
 	mustStatus(t, "revoke uma", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/uma@example.com", ""), 204)
 	if viewerHas(t, f.s, "notes", sub, "v") {
 		t.Error("revoking uma's grant kept her data")
+	}
+}
+
+// TestStorageTransferStampFailurePurgesNothing: a legacy canvas (no owner on
+// record) is stamped "admin" BEFORE its data is purged, so a stamp that fails
+// aborts the transfer with the data still there -- not purged for a move that
+// never happened.
+func TestStorageTransferStampFailurePurgesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "bare", "")
+	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
+	if err := f.s.canvasData.Set("bare", shared, "k", []byte(`1`), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Writing <meta>/bare.json needs write on the meta dir; the data file
+	// lives in a subdirectory, which stays writable.
+	if err := os.Chmod(f.s.metaDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o755) })
+	if rec := f.admin.do(t, f.s, http.MethodPost, "/api/canvases/bare/transfer", transferTo("bob@example.com")); rec.Code != http.StatusInternalServerError {
+		t.Errorf("transfer whose stamp fails = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if err := os.Chmod(f.s.metaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := f.s.canvasData.Get("bare", shared, "k"); err != nil || !ok {
+		t.Errorf("shared data after a transfer that failed to stamp: ok=%v err=%v, want it kept", ok, err)
+	}
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "bare"); o != "" {
+		t.Errorf("owner = %q, want none recorded", o)
+	}
+}
+
+// TestStorageReconcileIgnoresForeignEmail: reconciling viewer data after a
+// grant change matches an account by its address only when that address is
+// bound to it. An account that asserts an address bound to another account
+// (the #208 stopgap) loses data it kept only through a grant to that address.
+func TestStorageReconcileIgnoresForeignEmail(t *testing.T) {
+	f := newStorageFixture(t)
+	// bob's address is bound to sub-bob; mallory signed in asserting it,
+	// unverified.
+	hubLogin(t, f.s, f.idp, "sub-bob", "bob@example.com", true, nil)
+	hubLogin(t, f.s, f.idp, "sub-mallory", "bob@example.com", false, nil)
+	for _, sub := range []string{"sub-bob", "sub-mallory"} {
+		if err := f.s.canvasData.Set("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}, "v", []byte(`1`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Any grant DELETE reconciles, even one that matches nothing (404).
+	f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/nobody@example.com", "")
+	if !viewerHas(t, f.s, "notes", "sub-bob", "v") {
+		t.Error("the bound holder's data was dropped")
+	}
+	if viewerHas(t, f.s, "notes", "sub-mallory", "v") {
+		t.Error("an account kept data through a grant to an address bound to another account")
 	}
 }

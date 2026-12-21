@@ -79,10 +79,9 @@ func TestCFActorCannotWriteOthersCanvas(t *testing.T) {
 // actor's.
 func TestCFActorReadVisibility(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
-
-	if rec := createWithActor(t, s, "alices", "alice@example.com"); rec.Code != http.StatusCreated {
-		t.Fatalf("alice create = %d, want 201", rec.Code)
-	}
+	// On an Accounts hub the admin bearer creates nothing, even for an actor
+	// (#192), so alice's canvas is seeded.
+	ownedCanvas(t, s, "alices", "alice@example.com")
 
 	listAs := func(actorEmail string) []string {
 		req := httptest.NewRequest(http.MethodGet, "/api/canvases", nil)

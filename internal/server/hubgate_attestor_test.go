@@ -127,9 +127,9 @@ func TestAttestorReadsAreTheActorsReads(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
 
-	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"admins"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("admin create = %d", rec.Code)
-	}
+	// A legacy admin-owned canvas (no stored owner). The admin token cannot
+	// create one on an Accounts hub any more, so it is seeded on disk.
+	ownedCanvas(t, s, "admins", "")
 	if rec := attestorRequest(t, s, http.MethodPost, "/api/canvases", actorOf("sub-bob", "bob@example.com"), `{"id":"bobs"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("bob create = %d", rec.Code)
 	}
@@ -224,9 +224,9 @@ func TestAttestorIsNeverAdmin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"admins"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("admin create = %d", rec.Code)
-	}
+	// A legacy admin-owned canvas (no stored owner). The admin token cannot
+	// create one on an Accounts hub any more, so it is seeded on disk.
+	ownedCanvas(t, s, "admins", "")
 	alice := actorOf("sub-alice", "alice@example.com")
 
 	cases := []struct {
@@ -340,8 +340,9 @@ func TestAttestorAgentConnectionsAreRecordedAndRevocable(t *testing.T) {
 
 // TestAdminTokenUnchangedByAttestor: configuring an attestor changes nothing
 // about the admin push token -- bare, it is still the superuser; with actor
-// headers it still speaks for the actor; partial actor headers are still
-// refused -- and the two credentials never stand in for each other.
+// headers it still speaks for the actor, and on an Accounts hub creates
+// nothing even then (#192); partial actor headers are still refused -- and
+// the two credentials never stand in for each other.
 func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
@@ -355,10 +356,11 @@ func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 		want   int
 	}{
 		{"bare admin lists accounts", apiCreds{bearer: "test-push-token"}, http.MethodGet, accountsPath, "", http.StatusOK},
-		{"bare admin mints", apiCreds{bearer: "test-push-token"}, http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`, http.StatusCreated},
+		{"bare admin does not mint on an Accounts hub", apiCreds{bearer: "test-push-token"}, http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`, http.StatusForbidden},
 		{"admin+actor is not admin", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodGet, accountsPath, "", http.StatusForbidden},
 		{"admin+partial actor refused", apiCreds{bearer: "test-push-token", actorEmail: "alice@example.com"}, http.MethodGet, "/api/status", "", http.StatusForbidden},
-		{"admin+actor creates", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusCreated},
+		{"admin+actor does not create on an Accounts hub", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusForbidden},
+		{"attestor+actor creates", apiCreds{bearer: testAttestorToken, actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-attestor"}`, http.StatusCreated},
 		{"attestor-plus-admin-suffix is nothing", apiCreds{bearer: testAttestorToken + "test-push-token"}, http.MethodGet, "/api/status", "", http.StatusUnauthorized},
 	}
 	for _, c := range cases {
@@ -368,8 +370,11 @@ func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 			}
 		})
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-admin"); owner != "alice@example.com" {
-		t.Errorf("admin+actor canvas owner = %q, want alice@example.com", owner)
+	if canvas.Exists(s.canvasesDir, "via-admin") {
+		t.Error("admin+actor created a canvas on an Accounts hub")
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-attestor"); owner != "alice@example.com" {
+		t.Errorf("attestor+actor canvas owner = %q, want alice@example.com", owner)
 	}
 }
 
@@ -429,9 +434,9 @@ func TestNewHubValidatesAttestor(t *testing.T) {
 func TestAttestorCannotAssertTheAdminOwner(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
-	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"legacy"}`); rec.Code != http.StatusCreated {
-		t.Fatalf("admin create = %d", rec.Code)
-	}
+	// A legacy admin-owned canvas (no stored owner). The admin token cannot
+	// create one on an Accounts hub any more, so it is seeded on disk.
+	ownedCanvas(t, s, "legacy", "")
 	owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "legacy")
 	if ownerOrAdmin(owner) != "admin" {
 		t.Fatalf("legacy canvas owner = %q, want it to resolve to admin", owner)

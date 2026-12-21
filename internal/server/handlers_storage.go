@@ -66,7 +66,7 @@ import (
 //
 // A viewer's scope lives exactly as long as their access. Removing a grant
 // drops the scope of every viewer it leaves unable to view the canvas
-// (reconcileViewerStorage), and a canvas that changes hands (claim) or has
+// (reconcileViewerStorage), and a canvas that changes hands (transfer) or has
 // its content replaced by an overwrite-copy starts with no stored data at all:
 // a new author's script must not inherit data viewers gave the old one.
 //
@@ -597,7 +597,14 @@ func (s *Server) reconcileViewerStorage(id string) error {
 		if err != nil || !found {
 			return false
 		}
-		return identity.CanView(owner, grants, identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, "")
+		// The same stopgap the gate applies (claimsWithoutForeignEmail): an
+		// account whose current address is bound to another account is not
+		// matched by it.
+		c := identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}
+		if s.emailBoundElsewhere(rec.Subject, rec.Email) {
+			c.Email = ""
+		}
+		return identity.CanView(owner, grants, c, "")
 	})
 }
 
@@ -641,7 +648,7 @@ func (noData) FailClosed()  {}
 
 // withStorageHeld runs fn -- a canvas changing hands or content -- with canvas
 // id's data lock held throughout (#200). Every change of an existing canvas's
-// owner (a claim, an overwrite copy) runs under it, so fn decides on state no
+// owner or content (a transfer, an overwrite copy) runs under it, so fn decides on state no
 // other such change can move, and purges only once it knows its change goes
 // ahead: a change that loses its race purges nothing. A storage request racing
 // fn waits, then re-checks against the result. A purge that fails leaves the

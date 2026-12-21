@@ -32,10 +32,13 @@
 // all while disabled.
 //
 // Today's request-time enforcement (internal/identity's CanView/CanWrite) still
-// matches owners and user grants on the request's email string, verified or
-// not, so until the migration (#192) moves enforcement onto `sub` and onto these
-// bindings, an unverified claimant of an address still matches grants to it.
-// This package records the decision; it does not re-key enforcement.
+// matches owners and user grants on the request's email string; moving it onto
+// `sub` and onto these bindings is #208. Until then the hub gate applies one
+// stopgap on an Accounts hub: a credential whose subject is not the account an
+// address is bound to is not matched by that address (see the server
+// package's claimsWithoutForeignEmail). An unverified claimant of an address
+// bound to nobody still matches grants to it. This package records the
+// decision; it does not re-key enforcement.
 //
 // # Storage
 //

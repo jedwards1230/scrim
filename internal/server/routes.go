@@ -108,14 +108,19 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("POST /api/canvases/{id}/grants", s.handleCreateGrant)
 		mux.HandleFunc("DELETE /api/canvases/{id}/grants/{grantRef}", s.handleDeleteGrant)
 
-		// Legacy-canvas ownership claim (#55). A write, but authorized for any
-		// authenticated principal in withHubGate (serveWrite's claim branch): it
-		// is how a logged-in principal takes ownership of an admin-owned canvas.
-		mux.HandleFunc("POST /api/canvases/{id}/claim", s.handleClaimCanvas)
+		// Ownership recovery (#192): the admin moves one canvas to an account
+		// (transfer), or every admin-owned canvas to the configured operator
+		// account (the operator migration). Bare admin push token only: the
+		// gate refuses every other credential (serveWrite) and the handlers
+		// check again.
+		mux.HandleFunc("POST /api/canvases/{id}/transfer", s.handleTransferCanvas)
+		mux.HandleFunc("POST "+operatorMigrationPath, s.handleOperatorMigration)
 
-		// User-token management (#50). Hub-only. POST/DELETE are authorized in
-		// withHubGate for a browser session (or admin); GET lists the caller's
-		// own tokens. Raw secrets are returned only once, by POST.
+		// User-token management (#50). Hub-only. DELETE is authorized in
+		// withHubGate for a browser session (or admin); POST is the admin's
+		// mint, refused on an Accounts hub (#192: devices come from the person);
+		// GET lists the caller's own tokens. Raw secrets are returned only
+		// once, by POST.
 		mux.HandleFunc("POST /api/tokens", s.handleCreateToken)
 		mux.HandleFunc("GET /api/tokens", s.handleListTokens)
 		mux.HandleFunc("DELETE /api/tokens/{id}", s.handleRevokeToken)

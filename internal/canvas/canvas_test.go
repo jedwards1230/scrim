@@ -725,7 +725,7 @@ func TestCopyMetaKeepOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com"); err != nil {
+	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com", nil); err != nil {
 		t.Fatal(err)
 	}
 	info, err := Get(canvasesDir, metaDir, "to")
@@ -739,7 +739,7 @@ func TestCopyMetaKeepOwner(t *testing.T) {
 	if _, err := Create(canvasesDir, metaDir, "bare", "", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyMetaKeepOwner(metaDir, "bare", "to", "alice@example.com"); err != nil {
+	if err := CopyMetaKeepOwner(metaDir, "bare", "to", "alice@example.com", nil); err != nil {
 		t.Fatal(err)
 	}
 	if info, _ := Get(canvasesDir, metaDir, "to"); info.Owner != "alice@example.com" || info.Title != "" {
@@ -749,7 +749,7 @@ func TestCopyMetaKeepOwner(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(metaDir, "from.json"), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
-	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com"); err == nil {
+	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com", nil); err == nil {
 		t.Error("CopyMetaKeepOwner with a corrupt source = nil error, want an error")
 	}
 	if owner, _, _ := GetOwnerGrants(metaDir, "to"); owner != "alice@example.com" {
@@ -802,9 +802,238 @@ func TestSetOwnerIfFailsClosedOnUnreadableMeta(t *testing.T) {
 		t.Errorf("meta file rewritten to %q, want it untouched", b)
 	}
 
-	// A missing file is genuinely ownerless and may be claimed.
+	// A missing file is genuinely ownerless and may be given an owner.
 	prev, swapped, err := SetOwnerIf(metaDir, "fresh", "bob@example.com", func(cur string) bool { return cur == "" })
 	if err != nil || !swapped || prev != "" {
 		t.Fatalf("SetOwnerIf on missing meta = prev %q swapped %v err %v, want \"\", true, nil", prev, swapped, err)
+	}
+}
+
+// TestSetOwnerIfRecordsPreviousOwner proves an owner change records the owner
+// it replaced, keeps the grants, and that a no-op write (same owner) leaves the
+// recorded previous owner alone. An overwrite copy keeps the TARGET's previous
+// owner rather than carrying the source's.
+func TestSetOwnerIfRecordsPreviousOwner(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "c", "T", "", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGrant(metaDir, "c", Grant{Kind: GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	prev, swapped, err := SetOwnerIf(metaDir, "c", "alice@example.com", func(cur string) bool { return cur == "admin" })
+	if err != nil || !swapped || prev != "admin" {
+		t.Fatalf("SetOwnerIf = %q, %v, %v; want admin, true, nil", prev, swapped, err)
+	}
+	info, err := Get(canvasesDir, metaDir, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner != "alice@example.com" || info.PreviousOwner != "admin" || info.Title != "T" {
+		t.Errorf("after change: owner %q previous %q title %q; want alice, admin, T", info.Owner, info.PreviousOwner, info.Title)
+	}
+	if len(info.Grants) != 1 || info.Grants[0].Target != "bob@example.com" {
+		t.Errorf("grants after change = %+v, want bob's kept", info.Grants)
+	}
+	if _, swapped, err := SetOwnerIf(metaDir, "c", "alice@example.com", func(string) bool { return true }); err != nil || !swapped {
+		t.Fatalf("same-owner SetOwnerIf = %v, %v", swapped, err)
+	}
+	if info, _ := Get(canvasesDir, metaDir, "c"); info.PreviousOwner != "admin" {
+		t.Errorf("previous owner after a same-owner write = %q, want admin kept", info.PreviousOwner)
+	}
+
+	if _, err := Create(canvasesDir, metaDir, "src", "", "", "", "carol@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetOwnerIf(metaDir, "src", "dave@example.com", func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyMetaKeepOwner(metaDir, "src", "c", "alice@example.com", nil); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := Get(canvasesDir, metaDir, "c"); info.Owner != "alice@example.com" || info.PreviousOwner != "admin" {
+		t.Errorf("after an overwrite copy: owner %q previous %q; want alice and the target's own admin", info.Owner, info.PreviousOwner)
+	}
+}
+
+// TestPreviousOwnerIsTheCanvasesOwnHistory: a re-create (a re-push, or a create
+// on an existing id) keeps the recorded previous owner, and a copy onto another
+// canvas does not carry the source's -- that move happened to the source.
+func TestPreviousOwnerIsTheCanvasesOwnHistory(t *testing.T) {
+	for name, create := range map[string]func(canvasesDir, metaDir, id, title, description, icon, owner string) (string, error){
+		"Create": Create, "CreateStrict": CreateStrict,
+	} {
+		t.Run(name, func(t *testing.T) {
+			canvasesDir, metaDir := t.TempDir(), t.TempDir()
+			if _, err := create(canvasesDir, metaDir, "c", "", "", "", "admin"); err != nil {
+				t.Fatal(err)
+			}
+			if _, _, err := SetOwnerIf(metaDir, "c", "alice@example.com", func(string) bool { return true }); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := create(canvasesDir, metaDir, "c", "New title", "", "", "bob@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			info, err := Get(canvasesDir, metaDir, "c")
+			if err != nil {
+				t.Fatal(err)
+			}
+			if info.Owner != "alice@example.com" || info.PreviousOwner != "admin" || info.Title != "New title" {
+				t.Errorf("after a re-create: owner %q previous %q title %q; want alice, admin, New title", info.Owner, info.PreviousOwner, info.Title)
+			}
+		})
+	}
+
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "src", "Src", "", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetOwnerIf(metaDir, "src", "alice@example.com", func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyMeta(metaDir, "src", "dst"); err != nil {
+		t.Fatal(err)
+	}
+	m, err := readMetaStrict(metaDir, "dst")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if m.Owner != "alice@example.com" || m.Title != "Src" || m.PreviousOwner != "" {
+		t.Errorf("copy: owner %q title %q previous %q; want alice, Src and no previous owner", m.Owner, m.Title, m.PreviousOwner)
+	}
+}
+
+// TestCreateStrictRefusesUnreadableMeta: CreateStrict never reads a corrupt
+// metadata file as "no owner yet" -- it errors and leaves the file as it was.
+// Create keeps its lenient read (the local daemon's behavior).
+func TestCreateStrictRefusesUnreadableMeta(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	path := filepath.Join(metaDir, "c.json")
+	if err := os.WriteFile(path, []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := CreateStrict(canvasesDir, metaDir, "c", "", "", "", "alice@example.com"); !errors.Is(err, ErrMetaUnreadable) {
+		t.Errorf("CreateStrict over corrupt metadata = %v, want ErrMetaUnreadable", err)
+	}
+	if got, _ := os.ReadFile(path); string(got) != "{corrupt" {
+		t.Errorf("metadata after a refused CreateStrict = %q, want it untouched", got)
+	}
+	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", "alice@example.com"); err != nil {
+		t.Errorf("Create over corrupt metadata = %v, want the lenient read to proceed", err)
+	}
+}
+
+// TestTransferOwnerIfDropsLinks: a change of author drops the canvas's share
+// links in the same write and keeps every other grant; a refused swap writes
+// nothing.
+func TestTransferOwnerIfDropsLinks(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []Grant{{Kind: GrantUser, Target: "bob@example.com"}, {Kind: GrantLink, LinkID: "l"}, {Kind: GrantGroup, Target: "team"}, {Kind: GrantEveryone}} {
+		if err := AddGrant(metaDir, "c", g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	grants, swapped, err := TransferOwnerIf(metaDir, "c", "alice@example.com", func(cur string) bool { return cur == "nobody" })
+	if err != nil || swapped || len(grants) != 4 {
+		t.Fatalf("refused TransferOwnerIf = %d grants, %v, %v; want all 4, false, nil", len(grants), swapped, err)
+	}
+	grants, swapped, err = TransferOwnerIf(metaDir, "c", "alice@example.com", func(cur string) bool { return cur == "admin" })
+	if err != nil || !swapped {
+		t.Fatalf("TransferOwnerIf = %v, %v", swapped, err)
+	}
+	_, stored, _ := GetOwnerGrants(metaDir, "c")
+	for _, gs := range [][]Grant{grants, stored} {
+		if len(gs) != 3 {
+			t.Errorf("grants = %+v, want user, group and everyone", gs)
+		}
+		for _, g := range gs {
+			if g.Kind == GrantLink {
+				t.Errorf("link grant survived the transfer: %+v", g)
+			}
+		}
+	}
+}
+
+// TestMetaWritesRefuseUnreadableMeta: a grant or owner write over metadata
+// that cannot be parsed fails and leaves the file as it is. Read leniently,
+// the file would come back empty and the write would erase the owner it
+// records.
+func TestMetaWritesRefuseUnreadableMeta(t *testing.T) {
+	writes := map[string]func(metaDir string) error{
+		"AddGrant": func(metaDir string) error { return AddGrant(metaDir, "c", Grant{Kind: GrantEveryone}) },
+		"RemoveGrant": func(metaDir string) error {
+			_, err := RemoveGrant(metaDir, "c", func(Grant) bool { return true })
+			return err
+		},
+		"SetOwner": func(metaDir string) error { return SetOwner(metaDir, "c", "admin") },
+		"CopyMetaKeepOwner onto it": func(metaDir string) error {
+			return CopyMetaKeepOwner(metaDir, "src", "c", "alice@example.com", nil)
+		},
+	}
+	for name, write := range writes {
+		t.Run(name, func(t *testing.T) {
+			canvasesDir, metaDir := t.TempDir(), t.TempDir()
+			if _, err := Create(canvasesDir, metaDir, "src", "", "", "", "alice@example.com"); err != nil {
+				t.Fatal(err)
+			}
+			path := filepath.Join(metaDir, "c.json")
+			if err := os.WriteFile(path, []byte("{corrupt"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+			if err := write(metaDir); !errors.Is(err, ErrMetaUnreadable) {
+				t.Errorf("%s over corrupt metadata = %v, want ErrMetaUnreadable", name, err)
+			}
+			if got, _ := os.ReadFile(path); string(got) != "{corrupt" {
+				t.Errorf("metadata after a refused %s = %q, want it untouched", name, got)
+			}
+		})
+	}
+}
+
+// TestCopyMetaKeepOwnerKeepsTargetGrants: with keepTargetGrants reporting
+// true for the source's owner, the target keeps its own grants (links
+// included) and none of the source's; reporting false, or nil, carries the
+// source's as before. The callback is asked about the source's recorded owner.
+func TestCopyMetaKeepOwnerKeepsTargetGrants(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "from", "Src", "", "", "bob@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	for _, g := range []Grant{{Kind: GrantLink, LinkID: "bob-link"}, {Kind: GrantEveryone}} {
+		if err := AddGrant(metaDir, "from", g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, err := Create(canvasesDir, metaDir, "to", "", "", "", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGrant(metaDir, "to", Grant{Kind: GrantLink, LinkID: "alice-link"}); err != nil {
+		t.Fatal(err)
+	}
+	var asked string
+	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com", func(src string) bool {
+		asked = src
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := Get(canvasesDir, metaDir, "to")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if asked != "bob@example.com" {
+		t.Errorf("keepTargetGrants asked about %q, want the source's owner bob@example.com", asked)
+	}
+	if info.Owner != "alice@example.com" || info.Title != "Src" || len(info.Grants) != 1 || info.Grants[0].LinkID != "alice-link" {
+		t.Errorf("to = owner %q title %q grants %+v, want alice / Src / only alice's own link", info.Owner, info.Title, info.Grants)
+	}
+	if err := CopyMetaKeepOwner(metaDir, "from", "to", "alice@example.com", func(string) bool { return false }); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := Get(canvasesDir, metaDir, "to"); len(info.Grants) != 2 {
+		t.Errorf("to grants when told not to keep its own = %+v, want the source's two", info.Grants)
 	}
 }

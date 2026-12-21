@@ -64,21 +64,26 @@ func TestSessionOwnerMayCopyCanvas(t *testing.T) {
 }
 
 // TestCopyBearerPathsUnchanged proves the session branch left the two
-// pre-existing machine-plane paths exactly as they were: the admin push token
-// still copies anything, and a user token still copies only what its owner
-// owns.
+// pre-existing machine-plane paths as they were: the admin push token still
+// copies over any existing canvas (on an Accounts hub it is recovery-only, so
+// a copy to a NEW id is refused -- TestAccountsHubAdminTokenIsRecoveryOnly
+// covers that), and a user token still copies only what its owner owns.
 func TestCopyBearerPathsUnchanged(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "alices", "alice@example.com")
 	ownedCanvas(t, s, "carols", "carol@example.com")
+	ownedCanvas(t, s, "dans", "dan@example.com")
 
-	// Admin bearer: unrestricted.
+	// Admin bearer: any source, onto any existing target.
 	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/alices/copy",
-		[]byte(`{"to":"admin-copy"}`))); rec.Code != http.StatusOK {
-		t.Fatalf("admin POST copy = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+		[]byte(`{"to":"dans","overwrite":true}`))); rec.Code != http.StatusOK {
+		t.Fatalf("admin POST copy over an existing canvas = %d, want 200 (body %q)", rec.Code, rec.Body.String())
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "dans"); owner != "dan@example.com" {
+		t.Errorf("overwritten canvas owner = %q, want it kept as dan@example.com", owner)
 	}
 
-	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
+	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "sub-alice")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}

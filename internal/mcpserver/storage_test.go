@@ -10,6 +10,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -19,6 +21,7 @@ import (
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/oidc"
@@ -34,15 +37,30 @@ type storageHub struct {
 	url      string
 	push     string
 	attestor string
+	cfg      config.Config
 	hits     atomic.Int32
+}
+
+// seed puts canvas id, owned by owner, straight onto the hub's disk -- for a
+// test whose actor cannot create through the hub (on an Accounts hub the push
+// token creates nothing, even for an actor).
+func (h *storageHub) seed(t *testing.T, id, owner string) {
+	t.Helper()
+	dir, err := canvas.Create(h.cfg.CanvasesDir(), h.cfg.MetaDir(), id, "", "", "", owner)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("<h1>"+id+"</h1>"), 0o644); err != nil {
+		t.Fatal(err)
+	}
 }
 
 // startStorageHub runs it as an Accounts hub (OIDC) when withOIDC -- the mode
 // the attestor plane is deployed in -- else as an Open hub.
 func startStorageHub(t *testing.T, withOIDC bool) *storageHub {
 	t.Helper()
-	h := &storageHub{push: "storage-push-token", attestor: "storage-attestor-token"}
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0, IdleTimeout: time.Hour, NoAuth: true}
+	h := &storageHub{push: "storage-push-token", attestor: "storage-attestor-token", cfg: cfg}
 	opts := scrimserver.HubOptions{PushToken: h.push, AttestorToken: h.attestor}
 	if withOIDC {
 		idp := oidctest.New(t)
@@ -516,10 +534,9 @@ func TestCanvasDataActsForTheOAuthCaller(t *testing.T) {
 	}
 	alice, bob := connect("alice"), connect("bob")
 
-	_, sc := callTool(t, alice, "add", map[string]any{"id": "alices"})
-	if sc["owner"] != "alice@example.com" {
-		t.Fatalf("canvas owner = %v, want alice@example.com (the actor, not the push token)", sc["owner"])
-	}
+	// The push token creates nothing on an Accounts hub, even for an actor
+	// (#192), so alice's canvas is seeded.
+	h.seed(t, "alices", "alice@example.com")
 	callTool(t, alice, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `42`})
 	if text, _ := callTool(t, alice, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}); text != "42" {
 		t.Fatalf("alice's get = %q, want 42", text)

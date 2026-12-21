@@ -48,14 +48,20 @@ const bearerPrefix = "Bearer "
 // 1) and so deliberately does NOT take that bypass -- it writes as the
 // forwarded actor; a user bearer token acting as its owner; and a browser
 // session. serveWrite dispatches by PATH before credential, so the bound each
-// one carries varies: claim is open to ANY authenticated caller (session, user
-// token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself along with visibility; /api/tokens* lists and revokes
-// for a session only (a user token or the machine plane gets 403), while
-// POST /api/tokens mints for the admin push token only -- a session mints by
-// starting the OIDC step-up at /tokens/mint, also session-only; grant mutation, canvas duplication, and
-// whole-canvas deletion each need a session that OWNS the canvas;
-// and every other write needs a bearer, bounded by userTokenMayWrite.
+// one carries varies: transfer and the operator migration are the bare admin
+// push token's alone (every other credential gets 403); /api/tokens* lists and
+// revokes for a session only (a user token or the machine plane gets 403),
+// while POST /api/tokens mints for the admin push token only, and only on an
+// Open hub -- a session mints by starting the OIDC step-up at /tokens/mint,
+// also session-only; grant mutation, canvas duplication, and whole-canvas
+// deletion each need a session that OWNS the canvas; and every other write
+// needs a bearer, bounded by userTokenMayWrite.
+//
+// On an Accounts hub the admin push token is recovery-only (#192): it reads,
+// fixes, transfers and migrates, but creates nothing -- no canvas, no device
+// (recoveryOnlyRefusal) -- and neither does it with an actor riding it, nor
+// does a credential that would record what it creates as admin-owned. A
+// canvas or a device belongs to the person who makes it.
 //
 // OIDC vs CIDR is deliberately exclusive, not layered: when OIDC is on it is
 // the whole read gate -- a valid session cookie is required and the CIDR/
@@ -237,6 +243,19 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// On an Accounts hub the admin push token -- bare, or carrying a
+		// forwarded actor -- creates nothing, and neither does a credential that
+		// would record what it creates as admin-owned (recoveryOnly). Refused
+		// here, before any handler runs, so a refused push never uploads; the
+		// creating handlers decide again under the canvas lock
+		// (refuseRecoveryCreate).
+		if s.recoveryOnly(r, c, tok) {
+			if msg, refused := s.recoveryOnlyRefusal(r); refused {
+				writeNeedsLogin(w, http.StatusForbidden, msg)
+				return
+			}
+		}
+
 		// The admin push token is the machine/bootstrap credential: it
 		// authorizes ANY method, reads included, and is a visibility superuser
 		// (see identity.CanView). It is distinct from the browser read gate
@@ -368,7 +387,7 @@ func partialForwardedActor(r *http.Request) bool {
 // has that address, so it is refused like a missing email.
 func completeForwardedActor(r *http.Request) bool {
 	email := strings.TrimSpace(r.Header.Get(actorHeaderEmail))
-	return email != "" && !strings.EqualFold(email, ownerOrAdmin("")) &&
+	return email != "" && !isAdminOwner(email) &&
 		strings.TrimSpace(r.Header.Get(actorHeaderID)) != ""
 }
 
@@ -403,7 +422,8 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		// 1a's, so both forwarded-actor paths agree on what a usable actor is
 		// without relying on withHubGate having refused the rest first.
 		if completeForwardedActor(r) {
-			c := forwardedActorClaims(r)
+			fc := forwardedActorClaims(r)
+			c := s.claimsWithoutForeignEmail(fc, fc.Subject, true)
 			s.observeCFActor(c)
 			return c, nil, nil
 		}
@@ -424,7 +444,8 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		if !completeForwardedActor(r) {
 			return identity.Claims{}, nil, nil
 		}
-		c := forwardedActorClaims(r)
+		fc := forwardedActorClaims(r)
+		c := s.claimsWithoutForeignEmail(fc, fc.Subject, true)
 		s.observeCFActor(c)
 		return c, nil, nil
 	}
@@ -436,7 +457,15 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// already answered such a request 503, see deviceStoreFailed).
 	if raw, ok := bearerToken(r); ok && s.devices != nil {
 		if d, ok, err := s.devices.Authenticate(raw); err == nil && ok {
-			return identity.Claims{Email: d.OwnerEmail}, &d, nil
+			c := identity.Claims{Email: d.OwnerEmail}
+			if d.OwnerSubject != "" {
+				// Minted from a person's session: it carries their address, which
+				// is never the admin principal's (see withoutAdminEmail). A device
+				// the admin token minted for "admin" has no subject and stays the
+				// admin-owned device it was minted as.
+				c = withoutAdminEmail(c, d.OwnerSubject)
+			}
+			return s.claimsWithoutForeignEmail(c, d.OwnerSubject, false), &d, nil
 		}
 	}
 
@@ -447,17 +476,90 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// left and authenticates nothing).
 	if s.oidcAuth != nil {
 		if sess, ok := s.oidcAuth.SessionFromRequest(r); ok && s.sessionLive(sess.ID) {
-			return identity.Claims{
+			return s.claimsWithoutForeignEmail(withoutAdminEmail(identity.Claims{
 				Subject: sess.Subject,
 				Email:   sess.Email,
 				Name:    sess.Name,
 				Groups:  sess.Groups,
-			}, nil, &sess
+			}, sess.Subject), sess.Subject, false), nil, &sess
 		}
 	}
 
 	// 4. Anonymous.
 	return identity.Claims{}, nil, nil
+}
+
+// withoutAdminEmail returns c without its email when that email is the admin
+// principal's name ("admin", trimmed and case-folded; see isAdminOwner). Owners
+// are matched on the email string and "admin" is the owner recorded for what
+// the admin token made, so an IdP account whose email claim is literally
+// "admin" -- or a device minted from its session -- would otherwise own every
+// admin-owned canvas. It is the session and device counterpart of
+// completeForwardedActor's refusal of such an actor. c keeps subject (as its
+// Subject when it had none), so it is still an authenticated principal, one
+// that matches no owner and no user grant; on an Accounts hub it is
+// recovery-only and creates nothing (see recoveryOnly).
+func withoutAdminEmail(c identity.Claims, subject string) identity.Claims {
+	if !isAdminOwner(c.Email) {
+		return c
+	}
+	c.Email = ""
+	if c.Subject == "" {
+		c.Subject = subject
+	}
+	return c
+}
+
+// claimsWithoutForeignEmail is a stopgap for #208 on an Accounts hub: owners
+// and user grants are still matched on the email string, and an identity
+// provider can let a second account assert someone else's address
+// (email_verified=false). When c's email is BOUND, in the account store, to an
+// account other than subject -- the IdP subject of a session, the account a
+// device was minted from, or a forwarded actor's id -- c is returned without
+// its email, so it is matched by no owner and no user grant through that
+// address. Its subject, groups and name are kept (a device gets the subject it
+// was minted under): group and everyone grants still apply. With no subject to compare (a device the admin token minted for
+// an address) nothing changes. A store that cannot be read drops the email
+// too: it fails closed, and admitAccount answers such a request 503 anyway.
+//
+// knownOnly is set for a forwarded actor, whose id is a person's IdP subject
+// on the OAuth plane but a gateway's own user id on the HMAC plane: there the
+// email is withheld only when the id is itself a different account on this
+// hub, so an HMAC gateway's users keep their email. The account off switch
+// still sees the asserted email (admitAccount).
+//
+// The warning is a constant string: the addresses involved are not logged.
+func (s *Server) claimsWithoutForeignEmail(c identity.Claims, subject string, knownOnly bool) identity.Claims {
+	if !s.emailBoundElsewhere(subject, c.Email) {
+		return c
+	}
+	if knownOnly {
+		if _, known, err := s.accounts.Lookup(subject); err == nil && !known {
+			return c
+		}
+	}
+	logging.Error(logging.CategoryAuth, errors.New("identity: a credential asserted an email address bound to another account; it is not matched by that address"))
+	c.Email = ""
+	// A device's claims carry only its email; it keeps the subject it was
+	// minted under instead, so it is still an authenticated principal (one
+	// that matches no owner and no user grant).
+	if c.Subject == "" {
+		c.Subject = subject
+	}
+	return c
+}
+
+// emailBoundElsewhere reports whether email is bound to an account whose
+// subject is not subject (see claimsWithoutForeignEmail). Accounts hubs only.
+func (s *Server) emailBoundElsewhere(subject, email string) bool {
+	if s.HubMode() != HubModeAccounts || s.accounts == nil || subject == "" || email == "" {
+		return false
+	}
+	rec, bound, err := s.accounts.ResolveEmail(email)
+	if err != nil {
+		return true
+	}
+	return bound && rec.Subject != subject
 }
 
 // deviceStoreFailed reports whether r presents a bearer that is not a
@@ -582,7 +684,14 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // must not resolve to "let them in", and the bare admin token remains the way
 // out of it.
 func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device, sess *oidc.Session) bool {
-	disabled, err := s.accountDisabled(c, tok, sess != nil, sess == nil && tok == nil && s.hasForwardingBearer(r))
+	forwarded := sess == nil && tok == nil && s.hasForwardingBearer(r)
+	if forwarded && c.Authenticated() {
+		// The off switch checks the email the actor ASSERTED, even when
+		// resolveClaims withheld it (claimsWithoutForeignEmail): naming a
+		// disabled person's address is refused, as it always was.
+		c.Email = forwardedActorClaims(r).Email
+	}
+	disabled, err := s.accountDisabled(c, tok, sess != nil, forwarded)
 	if err != nil {
 		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
 		return false
@@ -605,7 +714,10 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 // the gate and the frame can't disagree about who is switched off. An error is
 // the store's fail-closed state; callers treat it as a refusal.
 func (s *Server) accountDisabled(c identity.Claims, tok *device.Device, session, forwarded bool) (bool, error) {
-	if s.accounts == nil || c.Admin || !c.Authenticated() {
+	// A device is checked even when its claims carry nothing (its email was
+	// withheld, see claimsWithoutForeignEmail): the account it was minted from
+	// can still be switched off.
+	if s.accounts == nil || c.Admin || (!c.Authenticated() && tok == nil) {
 		return false, nil
 	}
 	switch {
@@ -729,7 +841,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// of the valid admin bearer, so recompute it once here.
 	machineActor := tok == nil && c.Authenticated() && s.hasForwardingBearer(r)
 
-	// Every write a browser session can make -- claim, grants, copy, delete,
+	// Every write a browser session can make -- grants, copy, delete,
 	// tokens, sessions, agent connections, the mint step-up, storage -- must
 	// prove it came from this hub's own pages, failing closed. SameSite=Lax
 	// keeps a cross-SITE page's cookie out but not a same-site page on another
@@ -747,17 +859,17 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
-	// Claiming ownership of a legacy (admin-owned) canvas is the one write the
-	// browser plane permits: it's how a logged-in principal takes ownership, so
-	// any authenticated caller (session, user token, or forwarded actor) may
-	// reach the claim handler, which enforces visibility (an unseen canvas is
-	// answered as a missing one) and the admin-owned/409 rules itself.
-	if isClaimPath(r.URL.Path) {
+	// Moving ownership is the operator's recovery power, and the bare admin
+	// push token (served before serveWrite) is the only credential that has
+	// it. A device, a session, the attestor and a forwarded actor riding the
+	// admin token are all refused here, before any ownership rule could admit
+	// a device writing its own canvas; the handlers check Admin again.
+	if isOwnershipAdminPath(r.URL.Path) {
 		if c.Authenticated() {
-			next.ServeHTTP(w, r)
+			http.Error(w, "forbidden: moving canvas ownership requires the admin push token", http.StatusForbidden)
 			return
 		}
-		http.Error(w, "unauthorized: login required to claim a canvas", http.StatusUnauthorized)
+		http.Error(w, "unauthorized: the admin push token is required", http.StatusUnauthorized)
 		return
 	}
 
@@ -861,7 +973,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
 			return
 		}
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			http.Error(w, "forbidden: cannot determine canvas ownership", http.StatusForbidden)
 			return
@@ -901,7 +1013,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
 			return
 		}
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			http.Error(w, "forbidden: cannot determine canvas ownership", http.StatusForbidden)
 			return
@@ -966,7 +1078,7 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	// id that already exists is a write to that canvas, authorized exactly like
 	// one -- otherwise it would rewrite another principal's metadata.
 	if r.Method == http.MethodPost && r.URL.Path == "/api/canvases" {
-		id, ok := peekCreateID(r)
+		id, ok := peekBodyString(r, "id")
 		if !ok {
 			return false
 		}
@@ -1008,12 +1120,14 @@ func (s *Server) mayWriteIfExists(id string, c identity.Claims) bool {
 // buffers to learn the target id. A create body is a few short strings.
 const maxCreateBodyBytes = 64 << 10
 
-// peekCreateID reads the target id from a POST /api/canvases body and restores
-// the body so the handler decodes the very same bytes. ok=false means the body
-// could not be read or exceeds maxCreateBodyBytes, and the gate fails closed.
-// A body that is not valid JSON yields ("", true): the handler rejects the same
-// bytes with 400, so nothing is created.
-func peekCreateID(r *http.Request) (string, bool) {
+// peekBodyString reads one top-level string field -- "id" (the target of a POST
+// /api/canvases body) or "to" (a copy's target) -- from a JSON request body and
+// restores the body so the handler decodes the very same bytes. ok=false means
+// the body could not be read or exceeds maxCreateBodyBytes, and the gate fails
+// closed. A body that is not valid JSON, or whose field is not a string, yields
+// ("", true): the handler rejects the same bytes with 400, so nothing is
+// created.
+func peekBodyString(r *http.Request, field string) (string, bool) {
 	if r.Body == nil {
 		return "", true
 	}
@@ -1025,11 +1139,17 @@ func peekCreateID(r *http.Request) (string, bool) {
 		io.Reader
 		io.Closer
 	}{bytes.NewReader(buf), r.Body}
+	// Decoded into a struct, exactly as the handlers decode it, so the key
+	// matching (encoding/json accepts any letter case) is theirs too.
 	var body struct {
 		ID string `json:"id"`
+		To string `json:"to"`
 	}
 	if json.NewDecoder(bytes.NewReader(buf)).Decode(&body) != nil {
 		return "", true
+	}
+	if field == "to" {
+		return body.To, true
 	}
 	return body.ID, true
 }
@@ -1083,11 +1203,15 @@ func isAgentConnPath(path string) bool {
 	return path == agentConnsPath || strings.HasPrefix(path, agentConnsPath+"/")
 }
 
-// isClaimPath reports whether path is a canvas-claim request
-// (POST /api/canvases/{id}/claim), which any authenticated principal may reach.
-func isClaimPath(path string) bool {
+// isOwnershipAdminPath reports whether path is one of the two routes that move
+// canvas ownership -- a transfer (POST /api/canvases/{id}/transfer) or the
+// operator migration -- which only the bare admin push token may reach.
+func isOwnershipAdminPath(path string) bool {
+	if path == operatorMigrationPath {
+		return true
+	}
 	rest, ok := strings.CutPrefix(path, "/api/canvases/")
-	return ok && strings.HasSuffix(rest, "/claim") && !strings.Contains(strings.TrimSuffix(rest, "/claim"), "/")
+	return ok && strings.HasSuffix(rest, "/transfer") && !strings.Contains(strings.TrimSuffix(rest, "/transfer"), "/")
 }
 
 // isGrantMutationPath reports whether method+path addresses a per-canvas
@@ -1192,8 +1316,10 @@ func bearerToken(r *http.Request) (string, bool) {
 // authenticated principal and privacy-filtered by the handler.
 func (s *Server) serveOIDCRead(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims) {
 	if id, ok := canvasIDFromURLPath(r.URL.Path); ok {
-		owner, grants, _ := canvas.GetOwnerGrants(s.metaDir, id)
-		if identity.CanView(ownerOrAdmin(owner), grants, c, linkSecretFrom(r)) {
+		// Strict: unreadable metadata must not read as admin-owned (and so as
+		// visible to whatever acts as admin); it is a denial.
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err == nil && identity.CanView(ownerOrAdmin(owner), grants, c, linkSecretFrom(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1248,9 +1374,9 @@ const loginHint = "run `scrim login --hub <this hub's URL>` to sign this machine
 
 // writeNeedsLogin refuses a write a person should be making, telling the
 // client how to become that person's device. It is the one place that text is
-// attached, so every refusal of that kind -- today a bearer-less machine
-// write; with jedwards1230/scrim#192 an admin-token create on an Accounts hub
-// -- points old clients at `scrim login` the same way.
+// attached, so every refusal of that kind -- a bearer-less machine write, and
+// an admin-token create or device mint on an Accounts hub (#192) -- points old
+// clients at `scrim login` the same way.
 func writeNeedsLogin(w http.ResponseWriter, status int, msg string) {
 	http.Error(w, msg+" -- "+loginHint, status)
 }

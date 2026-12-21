@@ -32,7 +32,7 @@ func whoami(t *testing.T, s *Server, bearer, remoteAddr string) (*httptest.Respo
 // is named as such; anything else is a 401.
 func TestWhoami(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
-	tok := mintTokenAsAdmin(t, s, `{"name":"ci laptop","owner_email":"alice@example.com"}`)
+	tok := mintDevice(t, s, "ci laptop", "alice@example.com")
 
 	rec, got := whoami(t, s, tok, "")
 	if rec.Code != http.StatusOK {
@@ -73,7 +73,7 @@ func TestWhoami(t *testing.T) {
 // as its writes are.
 func TestWhoamiOnOpenHubIgnoresTheCIDRGate(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"10.0.0.0/8"}, "")
-	tok := mintTokenAsAdmin(t, s, `{"name":"ci","owner_email":"bob@example.com"}`)
+	tok := mintDevice(t, s, "ci", "bob@example.com")
 	rec, got := whoami(t, s, tok, "203.0.113.9:5555")
 	if rec.Code != http.StatusOK || got.Kind != "device" || got.HubMode != HubModeOpen || got.Account.Email != "bob@example.com" {
 		t.Fatalf("whoami(device) on an Open hub from outside --allow = %d %+v (body %q)", rec.Code, got, rec.Body.String())
@@ -99,9 +99,9 @@ func deviceLogout(t *testing.T, s *Server, bearer string) *httptest.ResponseReco
 // not even one of the same person's.
 func TestDeviceLogoutRevokesOnlyItself(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
-	mine := mintTokenAsAdmin(t, s, `{"name":"laptop","owner_email":"alice@example.com"}`)
-	sibling := mintTokenAsAdmin(t, s, `{"name":"desktop","owner_email":"alice@example.com"}`)
-	other := mintTokenAsAdmin(t, s, `{"name":"bobs","owner_email":"bob@example.com"}`)
+	mine := mintDevice(t, s, "laptop", "alice@example.com")
+	sibling := mintDevice(t, s, "desktop", "alice@example.com")
+	other := mintDevice(t, s, "bobs", "bob@example.com")
 	_, siblingInfo := whoami(t, s, sibling, "")
 	_, otherInfo := whoami(t, s, other, "")
 

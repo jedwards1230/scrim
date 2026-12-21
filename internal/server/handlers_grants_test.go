@@ -110,9 +110,9 @@ func TestGrantRoutesRoundTrip(t *testing.T) {
 func TestListGrantsRedactedFromLinkOnlyViewer(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 
-	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"c1"}`))); rec.Code != http.StatusCreated {
-		t.Fatalf("create = %d", rec.Code)
-	}
+	// A legacy admin-owned canvas: the admin token no longer creates on an
+	// Accounts hub, but it still manages an existing canvas's grants.
+	ownedCanvas(t, s, "c1", "admin")
 	// A user grantee plus a share link: the ACL now names a real grantee we can
 	// assert never leaks to the link-only viewer.
 	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/c1/grants", []byte(`{"kind":"user","target":"bob@example.com"}`))); rec.Code != http.StatusCreated {

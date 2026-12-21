@@ -280,6 +280,9 @@ func TestCorruptSessionStoreFailsClosedButAdminStillWorks(t *testing.T) {
 		t.Errorf("admin push-token read against a corrupt session registry = %d, want 200 -- it is the recovery path", rec.Code)
 	}
 
+	// The push fixes an existing canvas: the admin token is recovery-only on an
+	// Accounts hub and does not create one.
+	ownedCanvas(t, s, "recovery", "alice@example.com")
 	push := httptest.NewRequest(http.MethodPost, "/api/push/recovery", http.NoBody)
 	push.Header.Set("Authorization", "Bearer test-push-token")
 	pushRec := httptest.NewRecorder()

@@ -14,6 +14,9 @@ data:
   {{- with .Values.hub.mode }}
   SCRIM_HUB_MODE: {{ . | quote }}
   {{- end }}
+  {{- with .Values.hub.operatorEmail }}
+  SCRIM_OPERATOR_EMAIL: {{ . | quote }}
+  {{- end }}
   {{- with .Values.hub.oidc.issuer }}
   SCRIM_OIDC_ISSUER: {{ . | quote }}
   SCRIM_OIDC_CLIENT_ID: {{ $.Values.hub.oidc.clientId | quote }}

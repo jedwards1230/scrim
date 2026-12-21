@@ -59,7 +59,8 @@ the network gate (the CIDR allowlist, plus the read token if you set one) can
 read every canvas, and the admin push token is the root write credential.
 An **Accounts** hub has people: they sign in through OIDC, each canvas belongs to
 the person who made it and is private until shared, and writes come from a
-person's own user tokens and browser session. You pick the mode by whether you
+person's own user tokens and browser session, with the admin push token kept
+for recovery. You pick the mode by whether you
 configure OIDC: set `--oidc-issuer` and the hub runs Accounts, leave it unset and
 the hub runs Open.
 
@@ -67,9 +68,9 @@ the hub runs Open.
 |--------------------|----------------------------------------------|----------------------------------------------|
 | Selected by        | No `--oidc-issuer`                           | `--oidc-issuer` (plus client id/secret, redirect URL) |
 | Who reads          | Anyone inside `--allow`, plus `--read-token` if set | Signed-in people, each seeing their own canvases and those shared with them |
-| Who writes         | The admin push token, and any user tokens minted with it | User tokens and browser sessions, plus the admin push token |
+| Who writes         | The admin push token, and any user tokens minted with it | User tokens and browser sessions; the admin push token fixes existing canvases but creates none |
 | Canvas ownership   | Recorded, but not enforced on reads          | Enforced: private to the owner until shared  |
-| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token, optional attestor | Admin push token, OIDC browser sessions, user tokens, optional attestor |
+| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token, optional attestor | Admin push token (recovery-only), OIDC browser sessions, user tokens, optional attestor |
 
 `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and only pins the mode
 you expect. The hub refuses to start when it contradicts the config: `open` with
@@ -84,7 +85,17 @@ minting user tokens (the Devices & access page, which needs a browser session)
 is unavailable. The admin push token can still mint them for a named owner with
 `POST /api/tokens`. User tokens minted while the hub ran Accounts keep working
 if it later runs Open, so revoke any that should stop working before you switch.
-The admin token's role on Accounts hubs is tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
+
+On an Accounts hub the admin push token is **recovery-only**: it reads, fixes,
+transfers and migrates, and creates nothing. A canvas create, a push or copy to
+an id that does not exist, and `POST /api/tokens` (minting a device) answer
+`403` with a message to run `scrim login`, since a canvas belongs to the person
+who creates it and a device to the person it acts as. Pushing to, editing,
+copying over, sharing, snapshotting, reverting and deleting an existing canvas
+all still work, which is what recovery needs. Moving a canvas to a person is the
+admin token's alone, through a transfer or the one-time
+[operator migration](#operator-migration). The full table is in
+[identity.md](identity.md#the-admin-push-token-is-recovery-only-on-an-accounts-hub).
 
 ## Hub flags
 
@@ -124,14 +135,19 @@ The admin token's role on Accounts hubs is tracked in [#184](https://github.com/
 - `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and pins the
   [hub mode](#hub-modes). Unset, the mode follows `--oidc-issuer`; a value that
   contradicts it refuses to start.
+- `--operator-email EMAIL` (env `SCRIM_OPERATOR_EMAIL`) names the operator's
+  account on an Accounts hub: the account the
+  [operator migration](#operator-migration) moves admin-owned canvases to. The
+  hub warns that it is ignored on an Open hub.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 
 The push token is **read+write, not write-only**, and is the hub's
 admin/bootstrap credential — see the [threat model](threat-model.md#push-token-is-admin-readwrite)
 for what that means and how to size its trust. It is for the operator, CI, and
-recovery, **not** for agents publishing canvases to people: everything it creates
-is owned by the pseudo-principal `admin`, which no person can sign in as (see
+recovery, **not** for agents publishing canvases to people. On an Accounts hub
+it cannot create a canvas at all; on an Open hub, everything it creates is owned
+by the pseudo-principal `admin` (see
 [Which token should an agent use](#which-token-should-an-agent-use)).
 
 For OIDC login, per-user tokens, ownership, and sharing, see
@@ -164,17 +180,20 @@ https://scrim.example/c/report/
 owner: alice@example.com
 visible to: only alice@example.com
 
-$ scrim push report --to https://scrim.example --token "$ADMIN_PUSH_TOKEN"
-https://scrim.example/c/report/
+$ scrim push legacy-report --to https://scrim.example --token "$ADMIN_PUSH_TOKEN"
+https://scrim.example/c/legacy-report/
 owner: admin
 visible to: no signed-in person (owned by the hub admin token and not shared)
-warning: owned by the hub admin token: no signed-in person can see this canvas, including whoever you made it for. Push with a user token from https://scrim.example/tokens so a person owns it, or share it (share_canvas). A re-push keeps the existing owner, so remove the canvas first or use a new id.
+warning: owned by the hub admin token: no signed-in person can see this canvas, including whoever it was made for. The hub operator can move it to that person (a transfer, or the operator migration), or share it (share_canvas). New canvases need a device token: run `scrim login`, or use one from https://scrim.example/tokens.
 ```
 
 The same `owner` and `visibility` fields come back on the push, create, and
 copy responses of the [machine API](#machine-api-reference). The warning
-appears only on a hub with OIDC: without it, visibility is not enforced and every
-canvas is visible to anyone past the CIDR/read-token gate, whoever owns it.
+appears only on a hub with OIDC, and there only for an existing admin-owned
+canvas the admin token is fixing (it can create none; move such a canvas to a
+person with the [operator migration](#operator-migration)). Without OIDC,
+visibility is not enforced and every canvas is visible to anyone past the
+CIDR/read-token gate, whoever owns it.
 
 ### Signing in: scrim login
 
@@ -231,7 +250,8 @@ shadows a different stored login for the same hub, the CLI says so on stderr.
 --http` does not (it is a shared server and takes only an explicit credential).
 
 An older client that pushes with no token gets a `401` whose message says to
-run `scrim login`.
+run `scrim login`, and one that pushes a new canvas to an Accounts hub with the
+admin push token gets a `403` saying the same.
 
 ### Which token should an agent use
 
@@ -242,10 +262,67 @@ canvases it creates are theirs and owner-only until shared, so they can open
 them, and the agent can share them exactly as the person could. A device stops
 working after 90 days unused and a year after it was minted; revoke it from the
 same page to cut it off at once. The admin push token is the wrong credential
-for this: on a hub with OIDC, an admin-owned canvas that isn't shared is
-invisible to every signed-in person, including the one who asked for it, while
-every step of the push reports success. Keep the admin token for the operator,
-CI, and recovery.
+for this: on an Accounts hub it is refused for any new canvas, and on an Open hub
+everything it makes is owned by nobody in particular. Keep the admin token for
+the operator, CI, and recovery.
+
+### Operator migration
+
+A hub that ran Accounts before the admin push token became recovery-only holds
+canvases that token created. They are owned by `admin`, so no signed-in person
+can see them. The operator migration moves every one of them to the operator's
+own account, once. Run it when upgrading such a hub:
+
+1. **Set the operator account**: `--operator-email you@example.com` (env
+   `SCRIM_OPERATOR_EMAIL`, chart value `hub.operatorEmail`), and restart the hub.
+2. **Sign in once** to the hub in a browser as that person. The identity
+   provider must report the address verified, which binds it to your account;
+   the migration refuses an address no account has bound, so canvases never go
+   to a typo.
+3. **Dry run**, which lists what would move, and how many share links each
+   canvas would lose (`links_dropped`), and changes nothing. It also lists,
+   under `admin_devices`, every live device owned by `admin` (minted by the
+   admin token with no owner), and under `unbound_devices` every live device the
+   admin token minted for an address no account is bound to:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
+     'https://scrim.example/api/operator-migration?dry_run=true'
+   ```
+
+4. **Migrate**, the same request without `dry_run`. Each canvas moves to your
+   account, records `admin` as its previous owner, and keeps its user, group
+   and `everyone` grants and its stored data. Its **share links are dropped**:
+   a link handed out with the admin token must not keep reading what is now
+   your canvas, so re-share any you still want from the canvas's Share dialog.
+   Running it again moves nothing.
+5. **Upgrade clients**: on each machine that published with the admin token,
+   run `scrim login --hub https://scrim.example`, and drop `SCRIM_PUSH_TOKEN`
+   (or `--token`) from its pushes, so new canvases are owned by a person. An
+   agent that still creates with the admin token gets a `403` that says this.
+6. **Revoke the devices** the migration listed under `admin_devices` and
+   `unbound_devices`, once whatever used each one has moved to `scrim login`.
+   On an Accounts hub they create nothing already; revoking them ends their
+   write access too:
+
+   ```bash
+   curl -X DELETE -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
+     https://scrim.example/api/tokens/<id>
+   ```
+
+To move a single canvas to someone, admin-owned or not, use a transfer:
+
+```bash
+curl -X POST -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"to":"alice@example.com","from":"admin"}' \
+  https://scrim.example/api/canvases/report/transfer
+```
+
+A transfer is a change of author, so it drops the canvas's stored data first,
+and its share links with it (user, group and `everyone` grants stay; the
+response lists them); `from` makes it a compare-and-set. Both are described in
+[identity.md](identity.md#transfer-and-the-operator-migration). The gallery's
+Claim button, and `POST /api/canvases/{id}/claim`, are gone.
 
 ## Container image
 
@@ -317,9 +394,11 @@ outliving the trust it was given in:
   still exists. Re-sharing restores access, not the data. If the hub cannot
   read the canvas's grants or the viewers' accounts at that moment, it drops
   nothing and answers `500`; retry once they are readable.
-- A canvas that changes hands (a claim) starts with no stored data, `shared`
-  and every `viewer` scope, so a new author never inherits what viewers gave
-  the old one.
+- A canvas that changes hands (a [transfer](#operator-migration)) starts with
+  no stored data, `shared` and every `viewer` scope, so a new author never
+  inherits what viewers gave the old one. The operator migration is the
+  exception: it moves admin-owned canvases to the operator, who was already
+  their author, and keeps their data.
 
 Who may do what in each scope is in
 [identity.md](identity.md#canvas-storage-who-reads-and-writes).
@@ -363,7 +442,7 @@ A storage write from a browser session must come from the hub's own origin:
 `Sec-Fetch-Site: same-origin`, or, from a browser that sends no Fetch Metadata,
 an `Origin` matching the hub's external origin (scheme, host and port). A write
 with neither is refused (`403 cross_origin`). The same rule covers every other
-write a browser session makes, such as a claim or a grant change. The shell's
+write a browser session makes, such as a grant change or a delete. The shell's
 own requests always qualify; `SameSite=Lax` alone would still let a page on a
 sibling subdomain write.
 
@@ -373,8 +452,9 @@ sibling subdomain write.
 - A **copy** starts with no data. An **overwriting copy** replaces the target's
   files and grants, so it also deletes the target's data, every scope. If the
   data can't be removed, or the copy fails before its files land, the copy
-  fails with `500` and changes nothing, data included. A **claim** works the
-  same way, and a claim that loses a race to another (`409`) deletes nothing.
+  fails with `500` and changes nothing, data included. A **transfer** works the
+  same way, and a transfer whose `from` no longer matches (`409`) deletes
+  nothing.
 - **Snapshots** and **revert** cover files only. Data is not versioned, and a
   revert leaves it as it is.
 - A **push** to an existing canvas replaces files and leaves data alone.
@@ -399,7 +479,7 @@ remove a data file it should purge, it moves the file into `orphaned/`
 instead; failing that, it truncates the file to zero bytes, the tombstone of
 purged data, which outlasts a restart. If even that fails, the data stays
 unreadable until the hub restarts, the next canvas created under the id is
-refused until it can be cleared, and a claim or overwriting copy fails with
+refused until it can be cleared, and a transfer or overwriting copy fails with
 nothing changed. Nothing reads `orphaned/` back, and an operator may delete it. The hub
 decides nothing about stored data at startup beyond removing temp files a
 crashed write left behind, so a canvases volume that comes up missing or empty
@@ -437,8 +517,9 @@ YAML natively).
 
 The machine API is gated by a bearer token on **every** call, reads included,
 separate from the browser read gate (CIDR/read-token or OIDC). The admin push
-token is the credential that always suffices: it authorizes any method on any
-hub. A [user token](identity.md#ownership-sharing--tokens) authorizes writes
+token is the credential that always gets past the gate: it authorizes any
+method on any hub, except that on an Accounts hub it creates no canvas or device
+(the [recovery-only rule](#hub-modes)). A [user token](identity.md#ownership-sharing--tokens) authorizes writes
 the same way, but only authorizes *reads* on a hub configured with OIDC — with
 no OIDC, every non-admin GET falls through to the browser read gate, which
 inspects the client IP and the read token and never the bearer, so a user token

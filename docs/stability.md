@@ -30,6 +30,11 @@ every startup (see [identity.md](identity.md#ownership-sharing--tokens)). It is
 additive and idempotent — a canvas's authored content is never touched, so it
 can't lose your work. The local daemon runs no migrations at all.
 
+Moving those admin-owned canvases to a person is **not** a startup migration:
+it changes who can see them, so the operator runs it deliberately, once, with a
+dry run first (`POST /api/operator-migration`, see
+[hub.md](hub.md#operator-migration)).
+
 Not everything that changed layout got a migration. The v0.1 `.scrim.json`
 sidecar was **replaced** by external `meta/<id>.json` files, not migrated: a
 v0.1 canvas upgraded in place keeps all of its content but silently loses its

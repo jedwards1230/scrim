@@ -70,9 +70,9 @@ func (v Visibility) Unreachable() bool {
 func AdminOwnedWarning(hubBase string) string {
 	tokens := strings.TrimRight(hubBase, "/") + "/tokens"
 	return "owned by the hub admin token: no signed-in person can see this canvas, " +
-		"including whoever you made it for. Push with a user token from " + tokens +
-		" so a person owns it, or share it (share_canvas). A re-push keeps the " +
-		"existing owner, so remove the canvas first or use a new id."
+		"including whoever it was made for. The hub operator can move it to that person " +
+		"(a transfer, or the operator migration), or share it (share_canvas). New canvases " +
+		"need a device token: run `scrim login`, or use one from " + tokens + "."
 }
 
 // describeVisibility renders Visibility.Summary.

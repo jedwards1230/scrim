@@ -229,12 +229,12 @@ belongs to:
   none, ask the human to run `scrim login` (it needs them at a browser; don't
   run it for them) — don't fall back to another credential.
 - **Never use the hub's admin push token** (the `--push-token` the hub itself
-  was started with). It owns canvases as the pseudo-principal `admin`, which
-  no person can sign in as: the human is told the canvas isn't available to
-  them, on a canvas you made for them, and every step looked like it
-  succeeded. A re-push keeps the existing owner, so pushing again with the
-  right token does not fix an admin-owned canvas — it has to be removed or
-  given a new id.
+  was started with). On a hub that requires login it is recovery-only and
+  refuses to create a canvas: the push fails with a `403` saying to run
+  `scrim login`, which is the human's step, not yours. On a hub without login
+  it owns canvases as the pseudo-principal `admin`. Moving an existing
+  admin-owned canvas to a person is the hub operator's job (a transfer or the
+  operator migration), not something you can do with any token.
 - A hub-mode MCP server (`scrim mcp --hub`) pushes with whatever token its
   operator configured; you can't pick it per call. If its results carry the
   warning below, tell the human the server needs a user token.

@@ -26,7 +26,7 @@ Three things are true and worth stating plainly before any plan:
 
 1. ~~**`scripts/e2e.sh` runs in no workflow.**~~ **DONE.** This was the largest
    risk in the repo when this document was written: the entire suite — the hub
-   token/grant/claim surface, actor attribution, and the privacy log-redaction
+   token/grant/ownership surface, actor attribution, and the privacy log-redaction
    regression among them — gated on someone remembering to run a script. It
    reports its own totals on every run (`passed:`/`failed:`/`skipped:`), which is
    the number to trust; counts written into prose here go stale silently. It now
@@ -62,7 +62,7 @@ where it is faster, debuggable, and race-detected.
 Do **not** duplicate what shell already covers well. `e2e.sh` numbers scenarios
 only through 22; everything after it — user-minted tokens (#50), actor
 attribution (#51), grants and devices (#52, #188), principal autocomplete (#53),
-legacy migration and claim (#55), OAuth protected-resource mode (#33) — runs
+ownership moves and the recovery-only admin token (#192), OAuth protected-resource mode (#33) — runs
 under unnumbered section headers rather than scenario numbers. Those sections are
 thorough and correct; the answer to them is to *run* them in CI, not to
 re-implement them in Go.

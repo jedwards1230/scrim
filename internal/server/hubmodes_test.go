@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/oidc"
 )
@@ -188,12 +189,196 @@ func TestOpenHubAdminTokenKeepsCreate(t *testing.T) {
 	}
 }
 
-// TestAccountsHubAdminTokenCreateUnchanged pins that naming the modes changes
-// no write behavior: the admin token still creates on an Accounts hub. #192
-// is the change that takes create away from it there, and updates this test.
-func TestAccountsHubAdminTokenCreateUnchanged(t *testing.T) {
+// TestAccountsHubAdminTokenIsRecoveryOnly is #192's rule: on an Accounts hub
+// the admin push token reads, fixes, transfers and migrates, but creates
+// nothing -- no new canvas by create, push or copy, and no device mint -- and
+// each refusal is a 403 telling the client to run `scrim login`. Everything it
+// does to a canvas that already exists keeps working.
+func TestAccountsHubAdminTokenIsRecoveryOnly(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
-	if got := createWithAdminToken(t, s.routes(), "accounts-create"); got != http.StatusCreated {
-		t.Errorf("admin-token create on an Accounts hub = %d, want 201 (unchanged until #192)", got)
+	ownedCanvas(t, s, "legacy", "admin")
+	ownedCanvas(t, s, "alices", "alice@example.com")
+	tarBody := buildTar(t, []tarEntry{regFile("index.html", "fixed")})
+
+	refused := []struct {
+		name, method, path, contentType string
+		body                            []byte
+		wantMsg, newID                  string
+	}{
+		{"create", http.MethodPost, "/api/canvases", "application/json", []byte(`{"id":"new-create"}`), adminCreateRefusal, "new-create"},
+		{"push of a new id", http.MethodPost, "/api/push/new-push", "application/x-tar", tarBody, adminCreateRefusal, "new-push"},
+		{"copy to a new id", http.MethodPost, "/api/canvases/legacy/copy", "application/json", []byte(`{"to":"new-copy"}`), adminCreateRefusal, "new-copy"},
+		{"copy to a new id, field case-folded", http.MethodPost, "/api/canvases/legacy/copy", "application/json", []byte(`{"TO":"new-copy-2"}`), adminCreateRefusal, "new-copy-2"},
+		{"create with a body too large to read", http.MethodPost, "/api/canvases", "application/json", []byte(`{"id":"big","title":"` + strings.Repeat("x", maxCreateBodyBytes) + `"}`), adminCreateRefusal, "big"},
+		{"device mint", http.MethodPost, "/api/tokens", "application/json", []byte(`{"name":"ci","owner_email":"alice@example.com"}`), adminMintRefusal, ""},
+	}
+	for _, c := range refused {
+		t.Run("refused/"+c.name, func(t *testing.T) {
+			rec := bearerDo(t, s, c.method, c.path, "test-push-token", c.contentType, c.body)
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s %s = %d (%q), want 403", c.method, c.path, rec.Code, rec.Body.String())
+			}
+			body := rec.Body.String()
+			if !strings.Contains(body, c.wantMsg) || !strings.Contains(body, "scrim login") {
+				t.Errorf("refusal body = %q, want %q plus the `scrim login` hint", body, c.wantMsg)
+			}
+			if c.newID != "" && canvas.Exists(s.canvasesDir, c.newID) {
+				t.Errorf("refused %s created canvas %q", c.name, c.newID)
+			}
+		})
+	}
+	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
+		t.Errorf("devices for alice after a refused mint = %v (err %v), want none", devs, err)
+	}
+
+	allowed := []struct {
+		name, method, path, contentType string
+		body                            []byte
+	}{
+		{"read", http.MethodGet, "/api/canvases/legacy/files/index.html", "", nil},
+		{"push to an existing canvas", http.MethodPost, "/api/push/alices", "application/x-tar", tarBody},
+		{"file write", http.MethodPut, "/api/canvases/legacy/files/index.html", "text/html", []byte("fixed")},
+		{"create on an existing id", http.MethodPost, "/api/canvases", "application/json", []byte(`{"id":"legacy","title":"Legacy"}`)},
+		{"copy over an existing canvas", http.MethodPost, "/api/canvases/legacy/copy", "application/json", []byte(`{"to":"alices","overwrite":true}`)},
+		{"grants", http.MethodPost, "/api/canvases/legacy/grants", "application/json", []byte(`{"kind":"user","target":"bob@example.com"}`)},
+		{"snapshot", http.MethodPost, "/api/canvases/legacy/snapshots", "", nil},
+		{"list devices", http.MethodGet, "/api/tokens", "", nil},
+		{"delete", http.MethodDelete, "/api/canvases/legacy", "", nil},
+	}
+	for _, c := range allowed {
+		t.Run("allowed/"+c.name, func(t *testing.T) {
+			rec := bearerDo(t, s, c.method, c.path, "test-push-token", c.contentType, c.body)
+			if rec.Code >= 300 {
+				t.Errorf("%s %s = %d (%q), want it to succeed", c.method, c.path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner != "alice@example.com" {
+		t.Errorf("alices owner after admin fixes = %q, want alice@example.com kept", owner)
+	}
+}
+
+// TestAccountsHubRecoveryOnlyCredentials extends the recovery-only rule past
+// the bare admin token: on an Accounts hub the admin bearer carrying an actor
+// (asserted by whoever holds the token, so it could name anyone) creates
+// nothing, and neither does a device whose owner is "admin" (the admin
+// token's default mint before #192), which would record what it creates as
+// admin-owned. Each refusal is a 403 with the `scrim login` hint, and nothing
+// is created. The admin-owned device still fixes what is admin-owned; the
+// attestor plane is unaffected (TestAdminTokenUnchangedByAttestor).
+func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "legacy", "admin")
+	ownedCanvas(t, s, "bobs", "bob@example.com")
+	adminDevice := mintDevice(t, s, "old-ci", "admin")
+	// Any spelling of admin is the admin principal (see isAdminOwner) --
+	// even once an account has bound the address "admin", so the device is
+	// not merely unbound.
+	bindAccount(t, s, "sub-x", "admin", true)
+	spelledAdmin := mintDevice(t, s, "old-ci-2", " Admin ")
+	// Minted by the admin token for an address no account is bound to.
+	unbound := mintDevice(t, s, "bob-ci", "bob@example.com")
+	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
+	creds := []struct {
+		name               string
+		creds              apiCreds
+		createMsg, mintMsg string
+	}{
+		{"admin bearer with an actor", apiCreds{bearer: "test-push-token", actorSub: "sub-victim", actorEmail: "victim@example.com"}, adminCreateRefusal, adminMintRefusal},
+		{"device owned by admin", apiCreds{bearer: adminDevice}, ownerlessCreateRefusal, ownerlessMintRefusal},
+		{"device owned by Admin", apiCreds{bearer: spelledAdmin}, ownerlessCreateRefusal, ownerlessMintRefusal},
+		{"device for an unbound address", apiCreds{bearer: unbound}, ownerlessCreateRefusal, ownerlessMintRefusal},
+	}
+	for _, cr := range creds {
+		n := 0
+		for _, c := range []struct{ what, path, body, wantMsg string }{
+			{"create", "/api/canvases", `{"id":"%s"}`, cr.createMsg},
+			{"push of a new id", "/api/push/%s", tarBody, cr.createMsg},
+			{"copy to a new id", "/api/canvases/legacy/copy", `{"to":"%s"}`, cr.createMsg},
+			{"device mint", "/api/tokens", `{"name":"x","owner_email":"victim@example.com"}`, cr.mintMsg},
+		} {
+			n++
+			id := "new-" + strings.ReplaceAll(cr.name, " ", "-") + "-" + string(rune('a'+n))
+			path, body := strings.Replace(c.path, "%s", id, 1), strings.Replace(c.body, "%s", id, 1)
+			t.Run(cr.name+"/"+c.what, func(t *testing.T) {
+				rec := apiRequest(t, s, http.MethodPost, path, cr.creds, body)
+				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), c.wantMsg) || !strings.Contains(rec.Body.String(), "scrim login") {
+					t.Errorf("%s = %d (%q), want 403 %q with the `scrim login` hint", c.what, rec.Code, rec.Body.String(), c.wantMsg)
+				}
+				if canvas.Exists(s.canvasesDir, id) {
+					t.Errorf("refused %s created %q", c.what, id)
+				}
+			})
+		}
+	}
+	if devs, err := s.devices.List("victim@example.com"); err != nil || len(devs) != 0 {
+		t.Errorf("devices for the named actor after refused mints = %v (err %v), want none", devs, err)
+	}
+	if rec := apiRequest(t, s, http.MethodPost, "/api/push/legacy", apiCreds{bearer: adminDevice}, tarBody); rec.Code != http.StatusOK {
+		t.Errorf("admin-owned device fixing an admin-owned canvas = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
+	// Recovery-only, not dead: the unbound device still updates what its
+	// address owns, and creates once a person holds that address.
+	if rec := apiRequest(t, s, http.MethodPost, "/api/push/bobs", apiCreds{bearer: unbound}, tarBody); rec.Code != http.StatusOK {
+		t.Errorf("unbound device updating its address's canvas = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
+	bindAccount(t, s, "sub-bob", "bob@example.com", true)
+	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: unbound}, `{"id":"bob-new"}`); rec.Code != http.StatusCreated {
+		t.Errorf("device creating once its address is bound = %d (%q), want 201", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAccountsHubAdminCreateRefusedUnderLock covers the window between the
+// gate and the write lock: the gate saw an existing canvas and let the admin
+// token through as a fix, then the canvas vanished before the lock was taken.
+// The handler must decide again under the lock and refuse, not create.
+func TestAccountsHubAdminCreateRefusedUnderLock(t *testing.T) {
+	tarBody := buildTar(t, []tarEntry{regFile("index.html", "x")})
+	cases := []struct {
+		name, method, path, contentType string
+		body                            []byte
+	}{
+		{"create", http.MethodPost, "/api/canvases", "application/json", []byte(`{"id":"gone"}`)},
+		{"push", http.MethodPost, "/api/push/gone", "application/x-tar", tarBody},
+		{"copy", http.MethodPost, "/api/canvases/src/copy", "application/json", []byte(`{"to":"gone","overwrite":true}`)},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			s, _, _ := newOIDCHub(t)
+			ownedCanvas(t, s, "src", "admin")
+			ownedCanvas(t, s, "gone", "alice@example.com")
+			raced := false
+			s.hubCfg.beforeWriteLock = func([]string) {
+				if raced {
+					return
+				}
+				raced = true
+				if err := canvas.Delete(s.canvasesDir, s.metaDir, "gone"); err != nil {
+					t.Fatal(err)
+				}
+			}
+			rec := bearerDo(t, s, c.method, c.path, "test-push-token", c.contentType, c.body)
+			s.hubCfg.beforeWriteLock = nil
+			if !raced {
+				t.Fatalf("the write never reached the lock (%d %q)", rec.Code, rec.Body.String())
+			}
+			if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), adminCreateRefusal) {
+				t.Errorf("%s after the canvas vanished = %d (%q), want the 403 create refusal", c.name, rec.Code, rec.Body.String())
+			}
+			if canvas.Exists(s.canvasesDir, "gone") {
+				t.Errorf("%s recreated the canvas under the admin token", c.name)
+			}
+		})
+	}
+}
+
+// TestOpenHubAdminTokenKeepsMint: the mint refusal is Accounts-only. On an
+// Open hub the admin token is the root credential and still mints devices.
+func TestOpenHubAdminTokenKeepsMint(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	rec := bearerDo(t, s, http.MethodPost, "/api/tokens", "test-push-token", "application/json",
+		[]byte(`{"name":"ci","owner_email":"alice@example.com"}`))
+	if rec.Code != http.StatusCreated {
+		t.Errorf("admin-token mint on an Open hub = %d (%q), want 201", rec.Code, rec.Body.String())
 	}
 }

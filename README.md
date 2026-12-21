@@ -215,8 +215,12 @@ the local daemon path gets no new behavior or HTTP surface from it.
 A hub runs in one of two [modes](docs/hub.md#hub-modes). **Open** has no
 accounts: a network allowlist (plus an optional read token) decides who can
 read, and one admin push token writes. **Accounts** adds OIDC sign-in: each
-person owns their canvases, which stay private until shared. Configuring
-`--oidc-issuer` is what makes a hub Accounts.
+person owns their canvases, which stay private until shared, and the admin push
+token is recovery-only (it fixes and moves canvases but creates none, so a
+machine creates canvases as a person after `scrim login`). Configuring
+`--oidc-issuer` is what makes a hub Accounts. Upgrading a hub whose admin token
+created canvases before that? See the
+[operator migration](docs/hub.md#operator-migration).
 
 Signing a machine in to an Accounts hub, then pushing as yourself:
 

@@ -20,7 +20,9 @@ import (
 // hub with the admin token and checks the contract scripts and humans each
 // rely on: stdout is EXACTLY the URL line, and stderr names the owner, says who
 // can see it, and -- only on a hub that enforces visibility -- warns that no
-// signed-in person can.
+// signed-in person can. On the OIDC (Accounts) hub the admin token creates
+// nothing, so there it pushes over an existing legacy admin-owned canvas -- the
+// recovery case the warning is for.
 func TestCmdPushReportsOwnership(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -43,9 +45,15 @@ func TestCmdPushReportsOwnership(t *testing.T) {
 					SessionSecret: []byte("cli-ownership-test-session-secret"),
 				}
 			}
-			hub, err := server.NewHub(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}, opts)
+			hubCfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}
+			hub, err := server.NewHub(hubCfg, opts)
 			if err != nil {
 				t.Fatalf("NewHub: %v", err)
+			}
+			if tt.oidc {
+				if _, err := canvas.Create(hubCfg.CanvasesDir(), hubCfg.MetaDir(), "report", "", "", "", "admin"); err != nil {
+					t.Fatal(err)
+				}
 			}
 			ts := httptest.NewServer(hub.Handler())
 			t.Cleanup(ts.Close)
@@ -120,5 +128,38 @@ func TestReportOwnership(t *testing.T) {
 				t.Errorf("warning present = %v, want %v: %q", has, tt.wantWarning, got)
 			}
 		})
+	}
+}
+
+// TestCmdPushAdminCreateRefusedOnAccountsHub: on an Accounts hub the admin push
+// token cannot create a canvas, and scrim push says what to do instead.
+func TestCmdPushAdminCreateRefusedOnAccountsHub(t *testing.T) {
+	const token = "cli-push-token"
+	idp := oidctest.New(t)
+	opts := server.HubOptions{PushToken: token, OIDC: &oidc.Config{
+		IssuerURL: idp.Issuer(), ClientID: idp.ClientID(), ClientSecret: idp.ClientSecret(),
+		RedirectURL:   "https://hub.test/auth/callback",
+		SessionSecret: []byte("cli-ownership-test-session-secret"),
+	}}
+	hub, err := server.NewHub(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}, opts)
+	if err != nil {
+		t.Fatalf("NewHub: %v", err)
+	}
+	ts := httptest.NewServer(hub.Handler())
+	t.Cleanup(ts.Close)
+
+	src := config.Config{Dir: t.TempDir()}
+	if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "fresh", "", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	var stdout, stderr bytes.Buffer
+	if code := cmdPush([]string{"fresh", "--dir", src.Dir, "--to", ts.URL, "--token", token}, &stdout, &stderr); code == 0 {
+		t.Fatalf("cmdPush of a new canvas with the admin token = 0, want a failure (stdout %q)", stdout.String())
+	}
+	if !strings.Contains(stderr.String(), "403") || !strings.Contains(stderr.String(), "scrim login") {
+		t.Errorf("stderr = %q, want the 403 and the scrim login hint", stderr.String())
+	}
+	if stdout.Len() != 0 {
+		t.Errorf("stdout = %q, want nothing on a refused push", stdout.String())
 	}
 }

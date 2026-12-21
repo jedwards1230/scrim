@@ -40,7 +40,7 @@ type ownershipFields struct {
 // TestCreatePushCopyReportOwnership proves the hub's create, push, and copy
 // responses all report who owns the new canvas and who can see it -- and that
 // the admin-token case on an OIDC hub (the motivating bug: a canvas no signed-in
-// person can see) is flagged, while the same push on a non-OIDC hub or with a
+// person can see; since #192 only a legacy one the admin token is fixing) is flagged, while the same push on a non-OIDC hub or with a
 // user token is not.
 func TestCreatePushCopyReportOwnership(t *testing.T) {
 	const adminToken = "test-push-token"
@@ -48,7 +48,10 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 	oidcHub, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 	aliceToken := mintTokenViaStepUp(t, oidcHub, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"agent"}})
-	adminMinted := mintTokenAsAdmin(t, oidcHub, `{"name":"agent","owner_email":"alice@example.com"}`)
+	// An admin-minted device creates on an Accounts hub only for an address an
+	// account is bound to (see unboundDevice).
+	bindAccount(t, oidcHub, "sub-alice", "alice@example.com", true)
+	adminMinted := mintDevice(t, oidcHub, "agent", "alice@example.com")
 	plainHub, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 
 	tarBody := buildTar(t, []tarEntry{regFile("index.html", "<p>hi</p>")})
@@ -72,6 +75,28 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 		}
 	}
 
+	seeded := func(c call, seed func(s *Server)) call {
+		c.seed = seed
+		return c
+	}
+	// overwriteOnto turns a copy into an overwrite of an existing target owned
+	// by targetOwner.
+	overwriteOnto := func(c call, targetOwner string) call {
+		var body struct {
+			To string `json:"to"`
+		}
+		if err := json.Unmarshal(c.body, &body); err != nil {
+			t.Fatal(err)
+		}
+		c.body = []byte(`{"to":"` + body.To + `","overwrite":true}`)
+		prev := c.seed
+		c.seed = func(s *Server) {
+			prev(s)
+			ownedCanvas(t, s, body.To, targetOwner)
+		}
+		return c
+	}
+
 	tests := []struct {
 		name            string
 		hub             *Server
@@ -85,19 +110,18 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 		wantUnreachable bool
 		wantSummary     string
 	}{
+		// The admin token only fixes existing canvases on an OIDC hub (it is
+		// recovery-only there), so these rows push and copy onto a legacy
+		// admin-owned canvas -- which is exactly when the warning matters.
 		{
-			name: "admin push on OIDC hub is unreachable", hub: oidcHub, bearer: adminToken, call: push("adm-push"),
-			wantOwner: "admin", wantEnforced: true, wantAdminOwned: true, wantOwnerOnly: true, wantUnreachable: true,
-			wantSummary: "no signed-in person (owned by the hub admin token and not shared)",
-		},
-		{
-			name: "admin create on OIDC hub is unreachable", hub: oidcHub, bearer: adminToken, call: create("adm-create"),
+			name: "admin push on OIDC hub is unreachable", hub: oidcHub, bearer: adminToken,
+			call:      seeded(push("adm-push"), func(s *Server) { ownedCanvas(t, s, "adm-push", "admin") }),
 			wantOwner: "admin", wantEnforced: true, wantAdminOwned: true, wantOwnerOnly: true, wantUnreachable: true,
 			wantSummary: "no signed-in person (owned by the hub admin token and not shared)",
 		},
 		{
 			name: "admin copy of admin canvas on OIDC hub is unreachable", hub: oidcHub, bearer: adminToken,
-			call:      copyOf("admin", "adm-src", "adm-copy"),
+			call:      overwriteOnto(copyOf("admin", "adm-src", "adm-copy"), "admin"),
 			wantOwner: "admin", wantEnforced: true, wantAdminOwned: true, wantOwnerOnly: true, wantUnreachable: true,
 			wantSummary: "no signed-in person (owned by the hub admin token and not shared)",
 		},

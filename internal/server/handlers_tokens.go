@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/device"
@@ -63,8 +64,9 @@ type mintRequest struct {
 var removedMintFields = []string{"auto_share", "allowed_grant_targets"}
 
 // handleCreateToken serves POST /api/tokens (hub mode only), which is now the
-// ADMIN's minting endpoint: the admin push token mints a named token for a
-// named owner (defaulting to "admin").
+// ADMIN's minting endpoint on an Open hub: the admin push token mints a named
+// token for a named owner (defaulting to "admin"). An Accounts hub refuses it:
+// there a device is minted by its person, never for them.
 //
 // A browser session can no longer mint here. A canvas is served from the
 // hub's own origin, so its script holds the viewer's session; minting on the
@@ -78,6 +80,13 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
 	if !c.Admin {
 		writeJSONError(w, http.StatusForbidden, "minting requires re-authentication: use the Devices & access page")
+		return
+	}
+	// On an Accounts hub a device comes from the person it acts as (#192);
+	// the gate refuses this already (recoveryOnlyRefusal), this is the second
+	// guard.
+	if s.HubMode() == HubModeAccounts {
+		writeNeedsLogin(w, http.StatusForbidden, adminMintRefusal)
 		return
 	}
 
@@ -101,9 +110,16 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-	owner := body.OwnerEmail
-	if owner == "" {
-		owner = "admin"
+	// An absent owner is the admin; a present one is trimmed, and one that is
+	// blank after trimming is refused rather than silently becoming the admin.
+	// Any spelling of "admin" is recorded as "admin" itself.
+	owner := strings.TrimSpace(body.OwnerEmail)
+	if _, given := raw["owner_email"]; given && owner == "" {
+		writeJSONError(w, http.StatusBadRequest, "owner_email must not be blank: omit it to mint a device owned by admin")
+		return
+	}
+	if owner == "" || isAdminOwner(owner) {
+		owner = ownerOrAdmin("")
 	}
 
 	// An admin-minted device names its owner by email only and carries no

@@ -75,7 +75,7 @@ func (m HubMode) Summary() string {
 	case HubModeOpen:
 		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); writes take the admin push token, or a user token minted with it."
 	case HubModeAccounts:
-		return "Accounts mode: people sign in through OIDC and own their canvases. Writes take a user token or a browser session, and the admin push token."
+		return "Accounts mode: people sign in through OIDC and own their canvases. Writes take a device token (scrim login) or a browser session; the admin push token is recovery-only -- it reads, fixes, transfers and migrates, and creates no canvas or device."
 	default:
 		return ""
 	}

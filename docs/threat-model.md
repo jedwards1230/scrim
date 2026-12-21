@@ -13,7 +13,19 @@ The hub's `--push-token` is **read+write, not write-only**, and it's the hub's
 **admin/bootstrap** credential. A holder is unrestricted over the whole machine
 API (`scrim mcp --hub`): it can read canvas content and file bytes
 (`GET /api/canvases/{id}/files/...`), list, snapshot, and copy — not just push —
-and it owns every legacy canvas.
+and it owns every legacy canvas. On an Accounts hub it can also move any canvas
+to any person (a transfer, or the operator migration), and with a transfer it
+drops that canvas's stored data.
+
+- **Narrowed on Accounts hubs:** there it is recovery-only. It creates no canvas
+  and mints no device (`403`) -- also when it carries `X-Scrim-Actor-*`
+  headers, which its holder can fill with any name -- so a leaked push token
+  cannot plant canvases or credentials in anyone's name; it can still read,
+  rewrite, delete and move what exists. A device owned by `admin` (the admin
+  token's mint before this), and one it minted for an address no account is
+  bound to, are held to the same rule; the operator migration lists those
+  devices for revoking, and drops the share links on the canvases it moves. An Open hub has no people, so there it
+  stays the root write credential.
 
 - **Mitigation:** don't distribute it to the MCP workload at all: give
   `scrim mcp` the [attestor](identity.md#the-attestor-credential) instead, which
@@ -60,6 +72,15 @@ connected* peer.
   are disabling the account and rotating the attestor. It is a narrower
   credential than the admin token, not a harmless one; protect and rotate it the
   same way, and keep the network policy that limits who can present it.
+- **An unverified address, through MCP, until #208:** owners and user grants
+  still match on the email string. An IdP user whose IdP lets them hold an
+  address they have not verified (someone else's) and who has **never signed in
+  to the hub** has no account there, so the foreign-email stopgap cannot tell
+  them from the address's holder: through an OAuth MCP client they are matched
+  by that address. On an IdP that verifies addresses, or doesn't let people pick
+  one, this does not arise. See
+  [identity.md](identity.md#account-records) and
+  [#208](https://github.com/jedwards1230/scrim/issues/208).
 
 ## Canvas script never runs on the hub's origin
 
@@ -252,27 +273,29 @@ directly. So a new mutating handler cannot serialize its write without also
 re-checking it.
 
 - **Scope:** the guarantee holds against every change that takes the same lock.
-  Creating a canvas (create, push, copy) does. Claim does not take it, and for
-  authorization it does not need to: it only moves an `admin`-owned canvas,
-  which only the admin push token may write, and that token passes every write
-  check. It does leave a lost update: an admin push, or an admin copy over an
-  existing canvas, reads the owner under the lock and writes it back
-  (`handlePush`, `CopyMetaKeepOwner`), so one already in flight when a claim
-  returns 200 can restore `admin` and undo the claim. That narrows access
-  rather than widening it, and the claimer can claim again. An ownership change
-  that can move a canvas away from a non-admin writer, such as an admin
-  transfer, must take the lock.
+  Creating a canvas (create, push, copy) does, and so does every change of
+  owner: a transfer takes it before the canvas's data lock (the order an
+  overwriting copy uses), and the operator migration takes it for each canvas
+  it moves, re-reading the owner there. So a push or copy that reads the owner
+  under the lock and writes it back (`handlePush`, `CopyMetaKeepOwner`) can no
+  longer undo an ownership move made in between. On an Accounts hub the
+  admin token's recovery-only rule is decided under it too: a create the gate
+  let through because the id existed is refused if the canvas is gone by the
+  time the lock is held.
 - **Canvas storage is outside this lock, deliberately.** `scrim.storage`
   writes touch neither files nor metadata, so they re-check under the canvas's
   own data lock instead (current existence, owner and grants). Deleting a
   canvas and removing a grant hold this lock, commit their change, and then
   purge under the data lock, so a racing write is either purged or refused.
   A change of author decides, purges and changes under the canvas's data
-  lock, which every change of an existing canvas's owner (a claim, an
-  overwriting copy) takes. A claim takes no write lock: under the data lock it
-  re-reads the owner, purges only if the canvas is still admin-owned, then
-  writes the owner (`SetOwnerIf`), so of two racing claims the loser purges
-  nothing. An overwriting copy holds this lock and, inside it, the target's
+  lock, which every change of an existing canvas's author (a transfer, an
+  overwriting copy) takes. A transfer holds the write lock and, inside it, the
+  data lock: it re-reads the owner, refuses (`409`, purging nothing) when its
+  `from` no longer matches, does nothing when the canvas already belongs to
+  the target, and otherwise purges and then writes the owner (`SetOwnerIf`). A
+  failed purge aborts it with owner and data as they were. The operator
+  migration is a change of owner but not of author (the operator held the
+  admin token, so already authored those canvases) and purges nothing. An overwriting copy holds this lock and, inside it, the target's
   data lock while it reads the owner it keeps, snapshots the old target, swaps
   the copy in and only then purges; a purge that fails swaps the old target
   back. Either way a racing storage write waits, then re-checks against the

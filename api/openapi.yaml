@@ -11,7 +11,7 @@ info:
     control, and canvas CRUD.
 
     **Mostly hub-only.** Every `push`/`files`/`copy`/`snapshots`/`grants`/`tokens`/`sessions`/
-    `agent-connections`/`accounts`/`claim`/`principals` path here, plus `GET /api/openapi.yaml` and `/healthz`, is registered ONLY when the
+    `agent-connections`/`accounts`/`transfer`/`operator-migration`/`principals` path here, plus `GET /api/openapi.yaml` and `/healthz`, is registered ONLY when the
     daemon is started as a hub (`NewHub`). Five are NOT: `GET /api/status`, `GET`/`POST
     /api/canvases`, `DELETE /api/canvases/{id}`, and `POST /api/stop` are registered
     unconditionally, so the default local daemon (`scrim serve`) exposes them too — gated there by a
@@ -28,7 +28,7 @@ info:
     and is revoked from the Devices page -- which authorizes the same API bounded to canvases its
     owner may write (`403` otherwise). While the hub's device store cannot be read, every bearer
     other than the admin push token is answered `503` (fail closed). Absent any valid bearer, a write (any method other than GET/HEAD) is rejected `401`
-    — except on the session plane: canvas claim, `/api/tokens*`, `/api/sessions*`,
+    — except on the session plane: `/api/tokens*`, `/api/sessions*`,
     `/api/agent-connections*`, and mutating a
     canvas's own `grants*` also accept a browser session cookie. `POST /api/tokens` is the one
     exception inside that list: it is admin-only, refusing a session and a *user token* with `403`
@@ -43,6 +43,18 @@ info:
     OIDC hub: with no OIDC configured, EVERY non-admin read is decided by the CIDR allowlist plus
     the optional read token and the bearer is not consulted at all, so a user token buys no read
     privilege there.
+
+    **Hub modes.** On an **Accounts** hub (OIDC configured) the admin push token is a recovery
+    credential: it reads, fixes, transfers and migrates, but it creates nothing -- bare, or carrying
+    `X-Scrim-Actor-*` headers. A create, a push of an id that does not exist, a copy to an id that
+    does not exist, and `POST /api/tokens` are refused `403` with a `text/plain` body that says to
+    run `scrim login` (or use a device token from the Devices & access page). The same refusal
+    applies to a device whose owner is `admin`, and to a credential whose email is bound to another
+    account (it is not matched by that address). A canvas belongs to the person who creates it, so
+    it is created with that person's device token or browser session, or through the attestor. Moving ownership is the admin
+    token's alone: `POST /api/canvases/{id}/transfer` and `POST /api/operator-migration`. On an
+    **Open** hub (no OIDC) none of that applies and the admin push token is the root write
+    credential.
 
     **Error shapes — two of them.** Errors a HANDLER produces are JSON: `{"error": "<message>"}`.
     Denials the GATE produces are `text/plain` (they go through `http.Error`/`http.NotFound`), so
@@ -229,7 +241,9 @@ paths:
         carries `owner` and a `visibility` summary so the caller can see at once who the new canvas
         is visible to. A create naming an id that already exists is a write to that canvas: a
         caller who may not write it gets the same `403` as any other forbidden write, and a create
-        never changes an existing canvas's owner.
+        never changes an existing canvas's owner. On an Accounts hub the admin push token cannot
+        create a canvas: a create of a new id with it is `403` (`text/plain`, pointing at
+        `scrim login`); on an existing id it is the usual metadata update.
       requestBody:
         required: true
         content:
@@ -318,7 +332,9 @@ paths:
         staging root is rejected. Caps: 50 MiB total uncompressed content, 1000 entries
         (files + directories), and a coarse ~58 MiB request-body ceiling — exceeding any is `413`.
         Optional canvas metadata (title/description/icon) is supplied as query parameters, not in
-        the body.
+        the body. On an Accounts hub the admin push token may push to an existing canvas (a fix)
+        but not create one: a push of an id that does not exist is `403` (`text/plain`, pointing at
+        `scrim login`), refused before the body is read.
       parameters:
         - $ref: '#/components/parameters/CanvasId'
         - name: title
@@ -592,10 +608,15 @@ paths:
         `409`). The source's metadata file is duplicated verbatim onto the copy, so every field it
         records comes across — authored title/description/icon, and the recorded `owner` and
         `grants` along with them (a derived default icon stays derived from the target's own id) —
-        except that an overwritten target keeps its own `owner`. A source exceeding the copy size or
+        except that an overwritten target keeps its own `owner`, and on a hub, when the source's
+        owner is not the target's, the target also keeps its own `grants` (share links included)
+        and none of the source's come across. An existing target whose metadata cannot be read is
+        `500`, left as it is. A source exceeding the copy size or
         file-count limit is `413`. Besides the bearer credentials every machine-API write takes,
         this endpoint also accepts a browser session that may write the SOURCE canvas — that is
-        what the canvas shell's Duplicate menu item uses; it never sends `overwrite`.
+        what the canvas shell's Duplicate menu item uses; it never sends `overwrite`. On an
+        Accounts hub the admin push token may copy over an existing target but not to a new one: a
+        copy to an id that does not exist is `403` (`text/plain`, pointing at `scrim login`).
       parameters:
         - $ref: '#/components/parameters/CanvasId'
       requestBody:
@@ -760,28 +781,55 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
-  /api/canvases/{id}/claim:
+  /api/canvases/{id}/transfer:
     post:
       tags: [canvases]
-      operationId: claimCanvas
-      summary: Claim ownership of a legacy (admin-owned) canvas.
+      operationId: transferCanvas
+      summary: Move a canvas to an account (admin push token, Accounts hubs).
       description: >-
-        Lets a logged-in session or user-token principal take ownership of a canvas currently owned
-        by `admin` (a legacy/bootstrap canvas) and that the caller can view. Only admin-owned canvases
-        are claimable: a visible canvas already owned by a different principal is `409`, and claiming
-        one the caller already owns is a `200` no-op. A canvas that doesn't exist is `404`, and a
-        canvas the caller cannot view gets the identical `404` response; an anonymous caller is `401`.
-        Visibility comes from the canvas's `user`/`group`/`everyone` grants, so sharing an admin-owned
-        canvas makes it claimable by every grantee (there is no creator record to restrict it to). A
-        `link` grant never counts, even with `?k=` on the request.
+        The operator's recovery path for one canvas: it moves canvas `{id}` to the account named by
+        `to`. Only the bare admin push token may call it; a device token, a browser session, the
+        attestor and a forwarded actor are refused (`403`, or `401` with no credential), the
+        canvas's owner included. `to` must be an email address BOUND to an enabled account -- its
+        holder has signed in to the hub once with the identity provider reporting it verified -- and
+        still the address that account signs in with; otherwise `409` says why and nothing changes.
+        The recorded owner is that account's email as its sign-ins carry it. `from`, when given, is a
+        compare-and-set: a canvas no longer owned by `from` is `409` and nothing changes. A canvas
+        already owned by the account is a `200` no-op with `transferred: false`. Otherwise the
+        canvas's stored data (`shared` and every viewer scope) is purged first, under the canvas's
+        data lock, and then the owner changes: a new owner is a new author, whose script must not
+        read what viewers stored for the old one. The account is checked again under the canvas's
+        locks, so one disabled in between gets nothing (`409`). A purge that fails is `500` and the
+        canvas keeps its owner and data. If recording the new owner fails after the purge, the
+        response is `500`: the stored data is gone but the canvas has not moved. The canvas's share
+        links are dropped in the same write that changes the owner (a link is a read credential the
+        previous owner holds); user, group and everyone grants are kept and listed in `grants`. The
+        previous owner is recorded on the canvas. An Open hub has no accounts: `409`. A canvas with
+        no owner on record is admin-owned.
       security:
         - pushToken: []
-        - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/CanvasId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                to:
+                  type: string
+                  description: The email address of the account that will own the canvas.
+                from:
+                  type: string
+                  description: >-
+                    Optional. The owner the caller expects the canvas to have now (`admin` for an
+                    admin-owned canvas). A mismatch is `409`.
+              required: [to]
       responses:
         '200':
-          description: Ownership transferred to (or already held by) the caller.
+          description: The canvas is owned by the account.
           content:
             application/json:
               schema:
@@ -791,7 +839,20 @@ paths:
                     type: string
                   owner:
                     type: string
-                required: [id, owner]
+                  previous_owner:
+                    type: string
+                    description: The owner before the canvas's most recent change of owner.
+                  transferred:
+                    type: boolean
+                    description: False when the canvas already belonged to the account.
+                  grants:
+                    type: array
+                    description: >-
+                      The canvas's grants after the call: share links are gone after a transfer,
+                      user, group and everyone grants remain.
+                    items:
+                      $ref: '#/components/schemas/Grant'
+                required: [id, owner, transferred, grants]
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -801,13 +862,86 @@ paths:
         '404':
           $ref: '#/components/responses/NotFound'
         '409':
-          description: The canvas is already owned by a different principal.
+          description: >-
+            The address is not bound to an enabled account, the account now signs in with another
+            address, `from` no longer matches, or the hub is an Open hub.
           content:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          description: The account registry cannot be read (fail closed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/operator-migration:
+    post:
+      tags: [canvases]
+      operationId: migrateToOperator
+      summary: Move every admin-owned canvas to the operator account (admin push token, Accounts hubs).
+      description: >-
+        The one-time cutover for an Accounts hub whose admin push token created canvases before it
+        became recovery-only: every admin-owned canvas (owner `admin`, or no owner on record) moves
+        to the operator account the hub was started with (`--operator-email` /
+        `SCRIM_OPERATOR_EMAIL`). With `dry_run=true` it lists those canvases and changes nothing.
+        Only the bare admin push token may call it (`403`/`401` otherwise). It refuses with `409`,
+        changing nothing, when no operator is configured, when the operator's address is not bound
+        to an enabled account (the operator signs in once, with the address verified, before
+        migrating), or on an Open hub. Each moved canvas records `admin` as its previous owner and
+        keeps its user, group and `everyone` grants; its share links are dropped in the same write
+        (a link handed out with the admin token must not keep reading a person's canvas), counted
+        per canvas as `links_dropped`. The response, dry run included, lists the live devices owned
+        by `admin` under `admin_devices`, and the live devices the admin token minted for an
+        address no account is bound to under `unbound_devices`, for the operator to revoke; the
+        migration revokes none. It purges no stored data: the operator held the admin token, so was
+        already the author of every one of these canvases. It is idempotent: a re-run moves
+        nothing. Each canvas moves under its own write lock; a canvas whose metadata cannot be read
+        or written is listed under `failed`, the rest still move, and the response is `500`, so
+        re-running finishes the job.
+      security:
+        - pushToken: []
+      parameters:
+        - name: dry_run
+          in: query
+          required: false
+          schema:
+            type: boolean
+          description: List what would move without moving it.
+      responses:
+        '200':
+          description: The canvases moved, or on a dry run the ones that would be.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorMigration'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: No operator configured, the operator account unusable, or an Open hub.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Some canvases could not be moved; they are listed under `failed`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/OperatorMigration'
+        '503':
+          description: The account registry or the device store cannot be read (fail closed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/tokens:
     get:
@@ -847,8 +981,12 @@ paths:
       summary: Mint a device token (admin push token only).
       description: >-
         Mints a named device -- a user bearer token that acts fully AS its owner on the machine
-        plane -- for the named `owner_email` (default `admin`). The token starts `scrim_dev_` so
-        secret scanners can match it. Authorized for the admin push token ONLY. A browser
+        plane -- for the named `owner_email` (default `admin`; trimmed, a blank one is `400`, and any
+        spelling of `admin` is recorded as `admin`). The token starts `scrim_dev_` so
+        secret scanners can match it. Authorized for the admin push token ONLY, and only on an
+        Open hub: on an Accounts hub a device is added by the person it acts as (`scrim login`, or
+        the Devices & access page), so the admin push token is refused too, with `403`
+        (`text/plain`, pointing at `scrim login`). Listing and revoking devices stay open to it. A browser
         session is refused with `403`: canvas script runs on the hub's origin with the viewer's
         session, so a session-authorized mint would hand any canvas a credential acting as its
         viewer. A person mints from the Devices & access page (`/tokens`) instead, whose form
@@ -1818,7 +1956,7 @@ components:
         therefore only ever present on a hub configured with OIDC. It authorizes machine-API READS,
         subject to the same per-canvas visibility filter a user token gets. Beyond that the session
         plane is read-only, with deliberate exceptions that accept it as a WRITE credential:
-        canvas claim, `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, mutating a
+        `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, mutating a
         canvas's own grants, duplicating or deleting a canvas it may write, and canvas storage
         (`/api/canvases/{id}/data/*`: `shared` with write access, the session's own `viewer` scope
         with view access, clearing every viewer's scope with write access).
@@ -1913,7 +2051,7 @@ components:
         The credential is valid but not permitted: a user token writing a canvas it does not own, a
         session minting a token it may not, or a read from outside the hub's CIDR allowlist
         (non-OIDC hub, no valid bearer). Gate-level denials are `text/plain`; the handler-level ones
-        (claim, grant allowance, token ownership) are `application/json`.
+        (transfer, migration, grant allowance, token ownership) are `application/json`.
       content:
         application/json:
           schema:
@@ -1993,6 +2131,75 @@ components:
           type: string
           description: Human-readable, path-free error message.
       required: [error]
+
+    OperatorMigration:
+      type: object
+      description: The result of `POST /api/operator-migration`.
+      properties:
+        dry_run:
+          type: boolean
+        operator:
+          type: object
+          description: The account the canvases move to.
+          properties:
+            sub:
+              type: string
+            email:
+              type: string
+          required: [sub, email]
+        canvases:
+          type: array
+          description: The canvases moved, or on a dry run the ones that would be.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              previous_owner:
+                type: string
+              links_dropped:
+                type: integer
+                description: Share links the move dropped (on a dry run, would drop).
+            required: [id, previous_owner, links_dropped]
+        failed:
+          type: array
+          description: Canvases that could not be moved, with a path-free reason.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              error:
+                type: string
+            required: [id, error]
+        admin_devices:
+          type: array
+          description: >-
+            Live devices owned by `admin` (minted by the admin token with no owner), id and name
+            only, for the operator to revoke with `DELETE /api/tokens/{id}`.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+            required: [id, name]
+        unbound_devices:
+          type: array
+          description: >-
+            Live devices the admin token minted for an address no account is bound to (no `sub` on
+            record), id and name only. On an Accounts hub each creates nothing; revoke it with
+            `DELETE /api/tokens/{id}`, or let its person sign in and mint their own.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+            required: [id, name]
+      required: [dry_run, operator, canvases, failed, admin_devices, unbound_devices]
 
     StorageError:
       type: object
@@ -2249,7 +2456,8 @@ components:
         owner_email:
           type: string
           description: >-
-            The principal to mint the device for. Defaults to `admin` when omitted.
+            The principal to mint the device for, trimmed. Defaults to `admin` when omitted; a blank
+            value is `400`, and any spelling of `admin` is recorded as `admin`.
 
     TokenMeta:
       type: object

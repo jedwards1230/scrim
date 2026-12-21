@@ -125,7 +125,7 @@
       </span>
     </div>
   </a>
-  {{if $.OIDC}}<div class="card-actions">{{if .CanShare}}<button class="card-btn" type="button" data-share="{{.ID}}" data-title="{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">Share</button>{{end}}{{if .CanClaim}}<button class="card-btn" type="button" data-claim="{{.ID}}">Claim</button>{{end}}</div></div>{{end}}
+  {{if $.OIDC}}<div class="card-actions">{{if .CanShare}}<button class="card-btn" type="button" data-share="{{.ID}}" data-title="{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">Share</button>{{end}}</div></div>{{end}}
   {{end}}
 </div>
 {{else}}
@@ -169,26 +169,6 @@
 })();
 {{if .OIDC}}
 {{template "share-js" .}}
-
-(function () {
-  // Claim a legacy (admin-owned) canvas, then reload so its badges/controls
-  // reflect the new ownership.
-  document.querySelectorAll("[data-claim]").forEach(function (btn) {
-    btn.addEventListener("click", function () {
-      var id = btn.getAttribute("data-claim");
-      btn.disabled = true;
-      fetch("/api/canvases/" + encodeURIComponent(id) + "/claim", {
-        method: "POST",
-        credentials: "same-origin"
-      })
-        .then(function (resp) {
-          if (resp.ok) { window.location.reload(); return; }
-          btn.disabled = false;
-        })
-        .catch(function () { btn.disabled = false; });
-    });
-  });
-})();
 {{end}}
 </script>
 </body>

@@ -44,7 +44,7 @@ const hubToken = "test-push-token"
 // bearer token and accept one that carries the push token. This proves the
 // machine API is bearer-gated end to end, not just for writes. The table is a
 // sample of the surface, not the whole of it -- list-files, copy, the grants
-// routes, claim, /api/tokens*, principals, push, and canvas delete are not in
+// routes, transfer, /api/tokens*, principals, push, and canvas delete are not in
 // it.
 func TestHubMachineAPIBearerGated(t *testing.T) {
 	_, ts := newHubTestServer(t, nil, "")

@@ -193,16 +193,15 @@ func TestHandlePushStagedSwapFailsRollsBack(t *testing.T) {
 	assertNoStagingLeak(t, s)
 }
 
-// TestHandlePushMetadataWriteFailsAfterSwap drives the "writing canvas
-// metadata" failure branch: the content swap has already succeeded (so the
-// new canvas is served) but recording its metadata fails. The metadata dir is
-// pre-created as a regular file, so canvas.Create's MkdirAll on it fails
-// regardless of the running uid -- no permission trickery, no root skip.
-func TestHandlePushMetadataWriteFailsAfterSwap(t *testing.T) {
+// TestHandlePushUnreadableMetadataFailsBeforeSwap: the canvas's recorded owner
+// decides who may write it, so a push reads it strictly, under the write lock
+// and before anything is swapped. Metadata that cannot be read fails the push
+// with a 500 and leaves no canvas behind -- it never reads as "no owner yet"
+// and gets re-recorded under the pusher. The metadata dir is pre-created as a
+// regular file, so the read fails regardless of the running uid.
+func TestHandlePushUnreadableMetadataFailsBeforeSwap(t *testing.T) {
 	s, ts := newHubTestServer(t, []string{"127.0.0.0/8", "::1/128"}, "")
 
-	// Occupy the metadata dir path with a plain file so writeMeta's MkdirAll
-	// on it fails with a not-a-directory error.
 	if err := os.RemoveAll(s.metaDir); err != nil {
 		t.Fatalf("clearing metadata dir path: %v", err)
 	}
@@ -210,23 +209,15 @@ func TestHandlePushMetadataWriteFailsAfterSwap(t *testing.T) {
 		t.Fatalf("occupying metadata dir path with a file: %v", err)
 	}
 
-	// A title forces handlePush into the metadata-writing branch.
 	code, body := pushTar(t, ts, "report", "v1", "title=Report")
 	if code != http.StatusInternalServerError {
-		t.Fatalf("push with an unwritable metadata dir status = %d, want 500, body: %s", code, body)
+		t.Fatalf("push with unreadable metadata status = %d, want 500, body: %s", code, body)
 	}
-	if !strings.Contains(body, "writing canvas metadata") {
-		t.Errorf("push error body = %q, want it to mention writing canvas metadata", body)
+	if !strings.Contains(body, "failed to read canvas owner") {
+		t.Errorf("push error body = %q, want the owner-read failure", body)
 	}
-
-	// The content swap happened before the metadata write, so the canvas is
-	// present on disk even though the push reported failure.
-	got, ok := canvasFileContent(t, s, "report")
-	if !ok {
-		t.Fatal("canvas content is missing after a metadata-write failure, want the swapped-in content present")
-	}
-	if got != "v1" {
-		t.Errorf("canvas content = %q, want the pushed %q", got, "v1")
+	if _, ok := canvasFileContent(t, s, "report"); ok {
+		t.Error("push swapped content in although the canvas's metadata could not be read")
 	}
 	assertNoStagingLeak(t, s)
 }

@@ -65,6 +65,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	allow := fs.String("allow", envOr("SCRIM_HUB_ALLOW", defaultHubAllowCSV), "comma-separated CIDR allowlist for reads, ignored when --oidc-issuer is set (env SCRIM_HUB_ALLOW, default loopback-only)")
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
 	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
+	operatorEmail := fs.String("operator-email", os.Getenv("SCRIM_OPERATOR_EMAIL"), "Accounts hubs: the operator's account email; POST /api/operator-migration moves every admin-owned canvas to that account, which must have signed in once with the address verified (env SCRIM_OPERATOR_EMAIL)")
 	noMDNS := fs.Bool("no-mdns", true, "don't advertise the hub over mDNS (default: no mDNS -- a hub isn't meant to be casually discovered)")
 
 	// OIDC (all optional): setting --oidc-issuer turns on native OIDC login
@@ -140,6 +141,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		AttestorToken: attestor,
 		ReadToken:     *readToken,
 		AllowCIDRs:    splitCSV(*allow),
+		OperatorEmail: *operatorEmail,
 		// One flag governs every cookie the hub sets -- the read-token cookie
 		// here and the OIDC cookies below both read *secureCookies -- so the
 		// two can never drift into a state where one credential rides HTTPS-only
@@ -201,6 +203,9 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	if err != nil {
 		errOut(stderr, err)
 		return 1
+	}
+	if srv.HubMode() != server.HubModeAccounts && strings.TrimSpace(*operatorEmail) != "" {
+		warn(stderr, "--operator-email (SCRIM_OPERATOR_EMAIL) is ignored on an Open hub: it has no accounts to migrate canvases to")
 	}
 	// Name the mode on startup, so an operator reading the logs knows which
 	// trust model is in force without reverse-engineering it from the flags.
