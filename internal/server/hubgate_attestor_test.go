@@ -550,3 +550,30 @@ func TestForwardedActorClaimsMatchTheCompletenessCheck(t *testing.T) {
 		}
 	}
 }
+
+// TestAgentConnClientIDIsTrimmed: the client id is normalized like the subject
+// and email, so a padded header records and checks as the same connection --
+// a revocation of "claude-desktop" also refuses " claude-desktop ".
+func TestAgentConnClientIDIsTrimmed(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+	alice := actorOf("sub-alice", "alice@example.com")
+	alice[actorHeaderIssuedAt] = strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
+	if rec := attestorRequest(t, s, http.MethodGet, "/api/status", alice, ""); rec.Code != http.StatusOK {
+		t.Fatalf("attestor+alice = %d", rec.Code)
+	}
+	recs, err := s.agents.List("sub-alice")
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("agent connections = %+v (%v), want one", recs, err)
+	}
+	if ok, err := s.agents.Revoke(recs[0].ID, "sub-alice"); err != nil || !ok {
+		t.Fatalf("revoke = %v, %v", ok, err)
+	}
+	alice[actorHeaderClientID] = " " + alice[actorHeaderClientID] + " "
+	if rec := attestorRequest(t, s, http.MethodGet, "/api/status", alice, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("padded client id after revoke = %d (%s), want 403", rec.Code, rec.Body.String())
+	}
+	if recs, _ := s.agents.List("sub-alice"); len(recs) != 1 {
+		t.Errorf("padded client id recorded a second connection: %+v", recs)
+	}
+}

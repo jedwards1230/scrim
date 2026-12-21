@@ -620,7 +620,7 @@ func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *device.De
 	}
 	return &agentActor{
 		subject:  c.Subject,
-		clientID: r.Header.Get(actorHeaderClientID),
+		clientID: strings.TrimSpace(r.Header.Get(actorHeaderClientID)), // normalized like subject and email
 		email:    c.Email,
 		issuedAt: actorIssuedAt(r),
 	}
