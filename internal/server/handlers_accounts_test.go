@@ -512,8 +512,7 @@ func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
 // refused while disabled and served again once re-enabled; an unreadable
 // account store refuses it (fail closed).
 func TestDisabledAccountLosesItsFrame(t *testing.T) {
-	agentShell := func(t *testing.T, s *Server, sub string) string {
-		t.Helper()
+	agentShellRec := func(s *Server, sub string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodGet, "/c/framed/", nil)
 		req.Header.Set("Accept", "text/html")
 		req.Header.Set("Authorization", "Bearer test-push-token")
@@ -523,6 +522,11 @@ func TestDisabledAccountLosesItsFrame(t *testing.T) {
 		req.Header.Set("X-Scrim-Actor-Token-Issued-At", strconv.FormatInt(time.Now().Unix(), 10))
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
+		return rec
+	}
+	agentShell := func(t *testing.T, s *Server, sub string) string {
+		t.Helper()
+		rec := agentShellRec(s, sub)
 		if rec.Code != http.StatusOK {
 			t.Fatalf("shell as a forwarded agent = %d, want 200", rec.Code)
 		}
@@ -565,10 +569,19 @@ func TestDisabledAccountLosesItsFrame(t *testing.T) {
 		{"agent connection (OAuth plane, sub matches)", func(t *testing.T, s *Server, _ *oidctest.IdP, _ *http.Cookie) string {
 			return agentShell(t, s, "sub-bob")
 		}},
-		{"agent connection (HMAC plane, unknown actor id)", func(t *testing.T, s *Server, _ *oidctest.IdP, _ *http.Cookie) string {
-			return agentShell(t, s, "gw-bob")
-		}},
 	}
+	// A forwarded actor whose id is not the account bob's address is bound to
+	// -- an HMAC gateway's user id, or an IdP subject that has never signed in
+	// -- is not matched by that address, so it gets no shell (and no frame) for
+	// bob's canvas to begin with.
+	t.Run("agent connection whose id is not bob's account gets no shell", func(t *testing.T) {
+		s, _, idp := newOIDCHub(t)
+		ownedCanvas(t, s, "framed", "bob@example.com")
+		hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
+		if rec := agentShellRec(s, "gw-bob"); rec.Code != http.StatusNotFound {
+			t.Errorf("shell as a forwarded agent with an unknown id = %d, want 404", rec.Code)
+		}
+	})
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			s, _, idp := newOIDCHub(t)

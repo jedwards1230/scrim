@@ -72,15 +72,18 @@ connected* peer.
   are disabling the account and rotating the attestor. It is a narrower
   credential than the admin token, not a harmless one; protect and rotate it the
   same way, and keep the network policy that limits who can present it.
-- **An unverified address, through MCP, until #208:** owners and user grants
-  still match on the email string. An IdP user whose IdP lets them hold an
-  address they have not verified (someone else's) and who has **never signed in
-  to the hub** has no account there, so the foreign-email stopgap cannot tell
-  them from the address's holder: through an OAuth MCP client they are matched
-  by that address. On an IdP that verifies addresses, or doesn't let people pick
-  one, this does not arise. See
-  [identity.md](identity.md#account-records) and
+- **Forwarded addresses, until #208:** owners and user grants still match on
+  the email string. `scrim mcp` refuses an OAuth token whose `email_verified`
+  is not true, and on an Accounts hub a forwarded actor is never matched by an
+  address bound to a different account, whether or not its id is an account
+  there. What remains is an address bound to nobody yet (its holder has never
+  signed in to the hub): an IdP that marks it verified for someone else lets
+  that person be matched by it through MCP. See [identity.md](identity.md#account-records) and
   [#208](https://github.com/jedwards1230/scrim/issues/208).
+- **The HMAC gateway plane on an Accounts hub** matches only group and
+  `everyone` grants for an address bound to an account: its actor id is the
+  gateway's own user id, never that account's subject. The plane is slated for
+  removal in [#221](https://github.com/jedwards1230/scrim/issues/221).
 
 ## Canvas script never runs on the hub's origin
 

@@ -80,6 +80,9 @@ type mintOpts struct {
 	kid   string         // defaults to the AS kid when empty
 	extra map[string]any // additional claims (e.g. email, groups, azp) merged verbatim
 	noIat bool           // omit the iat claim entirely (a token whose age cannot be proven)
+	// noEmailVerified omits the email_verified claim, which is otherwise true
+	// (extra can still override its value).
+	noEmailVerified bool
 }
 
 func (as *fakeAS) mint(t *testing.T, o mintOpts) string {
@@ -109,6 +112,9 @@ func (as *fakeAS) mint(t *testing.T, o mintOpts) string {
 	}
 	if o.noIat {
 		delete(claims, "iat")
+	}
+	if !o.noEmailVerified {
+		claims["email_verified"] = true
 	}
 	for k, v := range o.extra {
 		claims[k] = v
@@ -265,6 +271,56 @@ func TestOAuthMiddleware(t *testing.T) {
 			}
 		})
 	}
+
+	// The hub matches owners and grants on the email string, so an address the
+	// IdP has not verified must never become an actor: it may be someone
+	// else's. Refused at authentication, 403 (re-authorizing cannot help), with
+	// a body that says why -- and before connect-time registration, so the hub
+	// never records it as an agent connection either.
+	uv := newTestValidator(t, as, "https://scrim-mcp.example")
+	reg, registrations := countingRegistrar(t, agentRegistrarCap, nil)
+	uv.registrar = reg
+	for _, tc := range []struct {
+		name     string
+		verified any
+		absent   bool
+	}{
+		{name: "absent", absent: true},
+		{name: "false", verified: false},
+		{name: `the string "false"`, verified: "false"},
+		{name: "a number", verified: 1},
+		{name: "null", verified: nil},
+		{name: `the string "yes"`, verified: "yes"},
+	} {
+		t.Run("token whose email_verified is "+tc.name+" is 403 and not reached", func(t *testing.T) {
+			extra := map[string]any{"email": "u-1@example.com"}
+			if !tc.absent {
+				extra["email_verified"] = tc.verified
+			}
+			tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeWrite, extra: extra, noEmailVerified: tc.absent})
+			rec, reached := callMCP(t, uv, tok, rpcBody("list"))
+			if reached || rec.Code != http.StatusForbidden {
+				t.Fatalf("code = %d reached = %v, want 403 and not reached", rec.Code, reached)
+			}
+			if !strings.Contains(rec.Body.String(), "email_verified") {
+				t.Errorf("body = %q, want it to say the email is not verified", rec.Body.String())
+			}
+			if n := registrations(); n != 0 {
+				t.Errorf("an unverified token triggered %d connect-time registration(s), want 0", n)
+			}
+		})
+	}
+	t.Run(`token whose email_verified is the string "true" is accepted`, func(t *testing.T) {
+		tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeRead, extra: map[string]any{"email": "u-1@example.com", "email_verified": "true"}})
+		if rec, reached := callMCP(t, uv, tok, rpcBody("list")); !reached || rec.Code != http.StatusOK {
+			t.Fatalf("code = %d reached = %v, want 200 + reached", rec.Code, reached)
+		}
+		// The control: the same validator does register a verified token, so
+		// the zero above is the check's doing, not a dead registrar.
+		if n := registrations(); n != 1 {
+			t.Errorf("a verified token triggered %d registration(s), want 1", n)
+		}
+	})
 
 	t.Run("read scope allows a read tool", func(t *testing.T) {
 		rec, reached := callMCP(t, v, valid(scopeRead), rpcBody("list"))

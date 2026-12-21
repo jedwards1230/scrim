@@ -701,16 +701,18 @@ func (s *Server) storagePrincipal(r *http.Request) string {
 // account the actor's email is bound to comes first -- that is the subject
 // their session and devices use -- then, unbound, the OAuth `sub` (the plane
 // that carries a client id), else the email, as a device minted for the
-// address is keyed. Left over: a person on the HMAC plane whose address is
-// bound to no account (an unverified login) can hold two buckets, their
-// session's and their agent's.
+// address is keyed. An actor whose email was withheld (bound to another
+// account) has none to key on, so it keys on its own id: keying it on the
+// empty email would pool every such actor on the hub into one bucket. Left
+// over: a person on the HMAC plane whose address is bound to no account (an
+// unverified login) can hold two buckets, their session's and their agent's.
 func (s *Server) actorPerson(r *http.Request, c identity.Claims) string {
 	if s.accounts != nil {
 		if rec, ok, err := s.accounts.ResolveEmail(c.Email); err == nil && ok && rec.Subject != "" {
 			return "sub:" + rec.Subject
 		}
 	}
-	if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) != "" {
+	if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) != "" || (strings.TrimSpace(c.Email) == "" && c.Subject != "") {
 		return "sub:" + c.Subject
 	}
 	return "email:" + strings.ToLower(strings.TrimSpace(c.Email))
