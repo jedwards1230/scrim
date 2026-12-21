@@ -484,3 +484,67 @@ func TestWhoamiUnreachableHubShowsStoredLogin(t *testing.T) {
 		t.Errorf("whoami output %q does not show the labeled stored login", out.String())
 	}
 }
+
+// TestLoginRefusesAnUnwritableStoreBeforeSigningIn: a store that could not be
+// written stops login before anything reaches the hub.
+func TestLoginRefusesAnUnwritableStoreBeforeSigningIn(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs Unix mode bits and a non-root user")
+	}
+	path := isolateStore(t)
+	if err := os.MkdirAll(filepath.Dir(path), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(filepath.Dir(path), 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(filepath.Dir(path), 0o700) })
+	hits := 0
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { hits++; w.WriteHeader(http.StatusTeapot) }))
+	defer hub.Close()
+	code, _, errText := loginStdin(t, hub.URL, "scrim_dev_x")
+	if code == 0 || !strings.Contains(errText, "not writable") {
+		t.Errorf("login = %d, stderr %q; want a not-writable refusal", code, errText)
+	}
+	if hits != 0 {
+		t.Errorf("the hub was contacted %d times before the store was checked", hits)
+	}
+}
+
+// TestDiscardDevice: a device a browser login minted but could not store is
+// revoked on the hub; a --token-stdin token, which the person supplied, is
+// left alone.
+func TestDiscardDevice(t *testing.T) {
+	hub, mint := newOpenHub(t)
+	status := func(tok string) int {
+		req, _ := http.NewRequest(http.MethodGet, hub+"/api/whoami", nil)
+		req.Header.Set("Authorization", "Bearer "+tok)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		return resp.StatusCode
+	}
+
+	kept := mint("alice@example.com", "pasted")
+	var errb bytes.Buffer
+	discardDevice(t.Context(), hub, credstore.Credential{Token: kept, DeviceName: "pasted"}, true, &errb)
+	if status(kept) != http.StatusOK {
+		t.Error("a --token-stdin token was revoked")
+	}
+
+	minted := mint("alice@example.com", "laptop scrim cli")
+	discardDevice(t.Context(), hub, credstore.Credential{Token: minted, DeviceName: "laptop scrim cli"}, false, &errb)
+	if status(minted) != http.StatusUnauthorized || !strings.Contains(errb.String(), "has been revoked") {
+		t.Errorf("minted device after discard: whoami %d, stderr %q; want it revoked and said so", status(minted), errb.String())
+	}
+
+	errb.Reset()
+	ts := httptest.NewServer(http.NotFoundHandler())
+	ts.Close()
+	discardDevice(t.Context(), ts.URL, credstore.Credential{Token: "scrim_dev_x", DeviceName: "laptop scrim cli"}, false, &errb)
+	if !strings.Contains(errb.String(), "still active on the hub") || !strings.Contains(errb.String(), "/tokens") {
+		t.Errorf("unreachable hub: stderr %q; want a revoke-it-yourself hint", errb.String())
+	}
+}

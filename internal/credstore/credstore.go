@@ -103,6 +103,11 @@ func NormalizeHubURL(raw string) (string, error) {
 // Store is the credential file at one path.
 type Store struct {
 	path string
+	// ownsDir is set for the default location, whose scrim/ directory is the
+	// store's own and is hardened to owner-only. A path given explicitly may
+	// sit in a directory the store has no business changing ($HOME, /tmp), so
+	// that directory is only created (0700) when missing, never chmodded.
+	ownsDir bool
 }
 
 // Open returns the store at path ("" for DefaultPath). Nothing is read until
@@ -113,9 +118,50 @@ func Open(path string) (*Store, error) {
 		if err != nil {
 			return nil, err
 		}
-		path = p
+		return &Store{path: p, ownsDir: true}, nil
 	}
 	return &Store{path: path}, nil
+}
+
+// prepareDir makes sure the store's directory exists: the default one is
+// created and hardened to owner-only, an explicitly chosen one is created
+// 0700 if missing and otherwise left exactly as it is.
+func (s *Store) prepareDir() (string, error) {
+	dir := filepath.Dir(s.path)
+	if s.ownsDir {
+		if err := config.HardenDir(dir); err != nil {
+			return "", fmt.Errorf("credential store: %w", err)
+		}
+		return dir, nil
+	}
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return "", fmt.Errorf("credential store: creating %s: %w", dir, err)
+	}
+	return dir, nil
+}
+
+// CheckWritable fails if a later Put could not write the store: an unreadable
+// or loosened existing file, or a directory the store cannot create or create
+// files in. `scrim login` calls it before signing in, so a person is not
+// signed in (and a device minted) for a credential that then cannot be kept.
+func (s *Store) CheckWritable() error {
+	if _, err := s.load(); err != nil {
+		return err
+	}
+	dir, err := s.prepareDir()
+	if err != nil {
+		return err
+	}
+	probe, err := os.CreateTemp(dir, "."+fileName+".probe-*")
+	if err != nil {
+		return fmt.Errorf("credential store: %s is not writable: %w", dir, err)
+	}
+	name := probe.Name()
+	_ = probe.Close()
+	if err := os.Remove(name); err != nil {
+		return fmt.Errorf("credential store: removing probe file: %w", err)
+	}
+	return nil
 }
 
 // Path is the file the store reads and writes.
@@ -218,9 +264,9 @@ func (s *Store) save(f file) error {
 	if err != nil {
 		return fmt.Errorf("credential store: encoding: %w", err)
 	}
-	dir := filepath.Dir(s.path)
-	if err := config.HardenDir(dir); err != nil {
-		return fmt.Errorf("credential store: %w", err)
+	dir, err := s.prepareDir()
+	if err != nil {
+		return err
 	}
 	// CreateTemp opens the file 0600, so the secret is never on disk with a
 	// looser mode, not even before the rename.

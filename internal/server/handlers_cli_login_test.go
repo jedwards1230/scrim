@@ -43,13 +43,14 @@ func (p cliPKCE) params(name string) url.Values {
 	}
 }
 
-// cliLoginStart submits the confirmation page's form as a top-level navigation
-// and returns the response (a 303 to the IdP on success).
+// cliLoginStart submits the confirmation page's form as a same-origin
+// top-level navigation and returns the response (a 303 to the IdP on success).
 func cliLoginStart(t *testing.T, s *Server, form url.Values, prepare func(*http.Request)) *httptest.ResponseRecorder {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, cliLoginPath, strings.NewReader(form.Encode()))
 	req.Header.Set("Content-Type", "application/x-www-form-urlencoded")
 	asNavigation(req)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	if prepare != nil {
 		prepare(req)
 	}
@@ -273,12 +274,29 @@ func TestCLILoginRequestValidation(t *testing.T) {
 func TestCLILoginStartRequiresNavigation(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	p := newCLIPKCE("http://127.0.0.1:53682/callback")
-	rec := cliLoginStart(t, s, p.params("x"), func(r *http.Request) {
-		r.Header.Set("Sec-Fetch-Mode", "cors")
-		r.Header.Set("Sec-Fetch-Dest", "empty")
-	})
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("fetch() POST %s = %d, want 403", cliLoginPath, rec.Code)
+	for _, tc := range []struct {
+		name    string
+		prepare func(*http.Request)
+	}{
+		{"fetch()", func(r *http.Request) {
+			r.Header.Set("Sec-Fetch-Mode", "cors")
+			r.Header.Set("Sec-Fetch-Dest", "empty")
+		}},
+		// Another site auto-submitting a form at the hub: a real top-level
+		// navigation, but it skips the confirmation page.
+		{"cross-site form", func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "cross-site") }},
+		{"same-site form", func(r *http.Request) { r.Header.Set("Sec-Fetch-Site", "same-site") }},
+		{"no Sec-Fetch-Site", func(r *http.Request) { r.Header.Del("Sec-Fetch-Site") }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := cliLoginStart(t, s, p.params("x"), tc.prepare)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("POST %s = %d, want 403", cliLoginPath, rec.Code)
+			}
+			if rec.Header().Get("Set-Cookie") != "" {
+				t.Errorf("a refused start set a cookie: %q", rec.Header().Get("Set-Cookie"))
+			}
+		})
 	}
 }
 

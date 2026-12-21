@@ -651,8 +651,9 @@ PKCE with S256).
    hosts file or resolver can point it elsewhere.
 2. The hub shows a confirmation page: the device's name and the port the
    sign-in goes to, with a warning not to continue if you did not just run
-   `scrim login`. Continue is a top-level form POST (checked with Fetch
-   Metadata, like the mint form).
+   `scrim login`. Continue is a top-level form POST from that page itself:
+   Fetch Metadata must say navigation, document and `same-origin`, so another
+   site cannot auto-submit the form and skip the page.
 3. The hub redirects to the IdP with `prompt=login` and `max_age=0` and keeps
    the request in a short-lived signed cookie, not in server memory. The shared
    `/auth/callback` recognises that cookie, verifies the code exchange, ID token

@@ -183,8 +183,9 @@ it.
 - **Canvas script.** A canvas cannot redeem a code: `POST /cli/token` refuses
   any request that carries `Origin` or a `Sec-Fetch-*` header, which a browser
   always adds to a script's request. It also cannot start a login silently: the
-  confirmation form needs a top-level navigation and the IdP asks for a fresh
-  sign-in.
+  confirmation form needs a same-origin top-level navigation (so neither a
+  script nor another site's auto-submitted form can skip the confirmation
+  page) and the IdP asks for a fresh sign-in.
 - **The stored device token.** The CLI keeps it in a `0600` file (an owner-only
   ACL on Windows) under the user config dir and refuses a file whose
   permissions were loosened. Anything running as that user can read it, as with

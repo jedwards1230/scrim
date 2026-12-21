@@ -1827,7 +1827,7 @@ lc() {
   HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" SCRIM_PUSH_TOKEN="" "$BIN" "$@"
 }
 file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
-NAV=(-H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document')
+NAV=(-H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: same-origin')
 
 FAKEIDP="$WORKDIR/.e2e-fakeidp"
 if (cd "$REPO_ROOT" && go build -o "$FAKEIDP" ./internal/oidc/oidctest/fakeidp); then
@@ -1882,6 +1882,15 @@ if grep -q 'e2e laptop' <<<"$PAGE" && grep -q 'method="post"' <<<"$PAGE"; then
   ok "login scenario: the hub's confirmation page names the device and posts a form"
 else
   bad "login scenario: the hub's confirmation page names the device and posts a form"
+fi
+# Another site auto-submitting the form (a cross-site navigation) skips the
+# confirmation page, so the hub refuses it.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: cross-site' \
+  --data "${AUTH_URL#*\?}" "$LHUB/cli/login")
+if [ "$STATUS" = "403" ]; then
+  ok "login scenario: a cross-site form POST to /cli/login is refused (403)"
+else
+  bad "login scenario: a cross-site form POST to /cli/login is refused (403) (got $STATUS)"
 fi
 # Continue: POST the same parameters, then follow the IdP and the hub's
 # callback all the way to the CLI's loopback listener.

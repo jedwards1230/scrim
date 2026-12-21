@@ -1525,9 +1525,10 @@ paths:
       summary: Continue -- start a fresh IdP sign-in for scrim login (browser-flow, not machine API).
       description: >-
         The confirmation page's form posts the same parameters (as
-        `application/x-www-form-urlencoded`). Must be a top-level navigation (Fetch Metadata
-        `Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`, fail-closed when absent), else
-        `403`. Sets a short-lived signed flow cookie and redirects to the IdP with `prompt=login`
+        `application/x-www-form-urlencoded`). Must be a same-origin top-level navigation (Fetch
+        Metadata `Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document` + `Sec-Fetch-Site:
+        same-origin`, fail-closed when absent), else `403`: another site's auto-submitted form
+        cannot skip the confirmation page. Sets a short-lived signed flow cookie and redirects to the IdP with `prompt=login`
         and `max_age=0`. The shared `/auth/callback` then requires an `auth_time` no earlier than
         this request, creates NO browser session, and redirects to `redirect_uri` with a
         single-use `code` (valid about 60 seconds, bound to the challenge and the redirect URI)
@@ -1544,7 +1545,7 @@ paths:
               schema:
                 type: string
         '403':
-          description: Not a top-level navigation. Plain-text body.
+          description: Not a same-origin top-level navigation. Plain-text body.
           content:
             text/plain:
               schema:

@@ -58,7 +58,12 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		return 1
 	}
 	// Refuse up front on a store that cannot be written (a loosened file
-	// mode), before the person signs in for nothing.
+	// mode, a directory it cannot create or write), before the person signs
+	// in and a device is minted for a credential that could not be kept.
+	if err := store.CheckWritable(); err != nil {
+		errOut(stderr, err)
+		return 1
+	}
 	prev, hadPrev, err := store.Get(hub)
 	if err != nil {
 		errOut(stderr, err)
@@ -80,6 +85,7 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	}
 	if err := store.Put(hub, cred); err != nil {
 		errOut(stderr, fmt.Errorf("signed in, but storing the credential failed: %w", err))
+		discardDevice(ctx, hub, cred, *tokenStdin, stderr)
 		return 1
 	}
 
@@ -95,6 +101,23 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		warn(stderr, hubTokenEnv+" is set in this shell and takes precedence over the stored login; unset it to push as yourself")
 	}
 	return 0
+}
+
+// discardDevice deals with a device that was signed in but could not be
+// stored, so it does not linger on the hub with no way to log it out. A
+// device this login minted is revoked on the hub; failing that, the person is
+// told which device to revoke from the Devices page. A --token-stdin token
+// came from the person, who may still be using it elsewhere, so it is left
+// alone.
+func discardDevice(ctx context.Context, hub string, cred credstore.Credential, fromStdin bool, stderr io.Writer) {
+	if fromStdin {
+		return
+	}
+	if err := loginclient.Logout(ctx, hub, cred.Token); err == nil {
+		outf(stderr, "The device %q this login created has been revoked on the hub; nothing was left behind.\n", cred.DeviceName)
+		return
+	}
+	warn(stderr, fmt.Sprintf("the device %q this login created is still active on the hub; revoke it at %s/tokens", cred.DeviceName, hub))
 }
 
 // deviceName is the device's name on the hub: the --name flag, or this

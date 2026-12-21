@@ -220,9 +220,16 @@ func (s *Server) handleCLILoginPage(w http.ResponseWriter, r *http.Request) {
 // the browser mint is, so a script cannot start a sign-in in the background;
 // the most it can do is navigate a window to the IdP's login page, in plain
 // sight, where the person would have to sign in.
+//
+// It must also come from the hub's own origin (Sec-Fetch-Site: same-origin),
+// i.e. from the confirmation page itself. Otherwise any site the person visits
+// could auto-submit a cross-site form naming its own loopback port and PKCE
+// challenge, skipping the page that shows which device and port the sign-in
+// goes to. A browser that sends no Sec-Fetch-Site is refused (fail closed),
+// as one without Fetch Metadata is by IsTopLevelNavigation.
 func (s *Server) handleCLILoginStart(w http.ResponseWriter, r *http.Request) {
 	writeCLILoginHeaders(w)
-	if !oidc.IsTopLevelNavigation(r) {
+	if !oidc.IsTopLevelNavigation(r) || r.Header.Get("Sec-Fetch-Site") != "same-origin" {
 		http.Error(w, "forbidden: start scrim login from its confirmation page", http.StatusForbidden)
 		return
 	}

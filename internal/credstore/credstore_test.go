@@ -202,3 +202,82 @@ func TestDefaultPathHonorsXDGConfigHome(t *testing.T) {
 		t.Errorf("DefaultPath() = %q, want %q", got, want)
 	}
 }
+
+// TestExplicitPathLeavesItsDirectoryAlone: a store at a path the user chose
+// never chmods a directory that already exists (SCRIM_CREDENTIALS_FILE in
+// $HOME must not make $HOME 0700), while the default scrim/ directory, which
+// the store owns, is hardened.
+func TestExplicitPathLeavesItsDirectoryAlone(t *testing.T) {
+	if runtime.GOOS != "linux" {
+		t.Skip("mode bits and XDG_CONFIG_HOME are the Linux model")
+	}
+	shared := filepath.Join(t.TempDir(), "shared")
+	if err := os.Mkdir(shared, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(filepath.Join(shared, "creds.json"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckWritable(); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(shared); fi.Mode().Perm() != 0o755 {
+		t.Errorf("existing directory chmodded to %#o, want it left 0755", fi.Mode().Perm())
+	}
+
+	xdg := t.TempDir()
+	t.Setenv("XDG_CONFIG_HOME", xdg)
+	if err := os.Mkdir(filepath.Join(xdg, "scrim"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	def, err := Open("")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := def.Put("https://a.example", Credential{Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if fi, _ := os.Stat(filepath.Join(xdg, "scrim")); fi.Mode().Perm() != 0o700 {
+		t.Errorf("default store dir mode = %#o, want 0700", fi.Mode().Perm())
+	}
+}
+
+// TestCheckWritable: fine on a fresh store (leaving nothing behind), refused
+// for a directory it cannot write and for a loosened existing file.
+func TestCheckWritable(t *testing.T) {
+	s := newStore(t)
+	if err := s.CheckWritable(); err != nil {
+		t.Fatalf("fresh store: %v", err)
+	}
+	entries, _ := os.ReadDir(filepath.Dir(s.Path()))
+	if len(entries) != 0 {
+		t.Errorf("CheckWritable left %d entries behind", len(entries))
+	}
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("mode-bit refusals need a non-root Unix user")
+	}
+	if err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(s.Path(), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.CheckWritable(); err == nil {
+		t.Error("CheckWritable accepted a loosened file")
+	}
+	if err := os.Chmod(s.Path(), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	dir := filepath.Dir(s.Path())
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := s.CheckWritable(); err == nil || !strings.Contains(err.Error(), "not writable") {
+		t.Errorf("CheckWritable on a read-only dir = %v, want a not-writable error", err)
+	}
+}
