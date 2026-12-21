@@ -133,59 +133,6 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Overwrite: snapshot the soon-to-be-replaced target first, so the copy is
-	// undoable via revert. Taken under the lock, after staging succeeded, so a
-	// failed copy never leaves a spurious snapshot behind.
-	if targetExists {
-		if _, err := snapshot.Create(targetDir, s.cfg.VersionsDir(), to, "precopy"); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "snapshotting target before overwrite failed")
-			return
-		}
-	}
-
-	// Swap-then-delete, mirroring handlePush: move any existing target aside,
-	// rename the staged copy into place, then delete the aside copy. A failed
-	// rename rolls the aside copy back, so the target is never left stranded.
-	var aside string
-	if targetExists {
-		tmp, err := os.MkdirTemp(stagingRoot, to+"-copy-old-*")
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
-			return
-		}
-		if err := os.RemoveAll(tmp); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
-			return
-		}
-		if err := os.Rename(targetDir, tmp); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "moving previous canvas aside: "+err.Error())
-			return
-		}
-		aside = tmp
-	}
-
-	// Belt and braces: the target was absent when authorized above, and every
-	// creator of a canvas dir (create, push, copy, revert) holds this same
-	// lock, but a rename onto an empty directory succeeds on Linux -- so never
-	// let a copy that was authorized as a NEW target land on one that exists.
-	if !targetExists {
-		if _, err := os.Stat(targetDir); err == nil {
-			writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
-			return
-		}
-	}
-	if err := os.Rename(staging, targetDir); err != nil {
-		if aside != "" {
-			_ = os.Rename(aside, targetDir) // best-effort restore
-		}
-		writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
-		return
-	}
-	stagingOwned = false
-	if aside != "" {
-		_ = os.RemoveAll(aside)
-	}
-
 	// Carry the source's metadata onto the copy. CopyMeta duplicates the whole
 	// metadata file, so title/description/icon come across along with the
 	// recorded owner and grants -- a derived default icon stays derived from
@@ -200,16 +147,82 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	if targetExists {
 		copyMeta = func() error { return canvas.CopyMetaKeepOwner(s.metaDir, from, to, targetOwner) }
 	}
-	metaErr := copyMeta()
-	// An overwrite replaced the target's content -- its script -- and its
-	// grants, so the data its viewers stored goes too (#200): the new script
-	// must not read what they gave the old one. After the swap and metadata,
-	// so a storage write racing it is purged or re-checked against the new
-	// grants (see handlers_storage.go). It runs even when the metadata copy
-	// failed: the new content is already being served either way. Never the
-	// source's data: a copy does not carry stored data.
-	if targetExists && s.purgeStorageForNewAuthor(to) != nil {
-		writeJSONError(w, http.StatusInternalServerError, "canvas copied, but the target's stored data could not be removed")
+	var metaErr error
+	change := func() error {
+		// Overwrite: snapshot the soon-to-be-replaced target first, so the copy
+		// is undoable via revert. Taken under the locks, after staging and the
+		// target's purge succeeded, so a failed copy never leaves a spurious
+		// snapshot behind.
+		if targetExists {
+			if _, err := snapshot.Create(targetDir, s.cfg.VersionsDir(), to, "precopy"); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "snapshotting target before overwrite failed")
+				return errResponded
+			}
+		}
+
+		// Swap-then-delete, mirroring handlePush: move any existing target aside,
+		// rename the staged copy into place, then delete the aside copy. A failed
+		// rename rolls the aside copy back, so the target is never left stranded.
+		var aside string
+		if targetExists {
+			tmp, err := os.MkdirTemp(stagingRoot, to+"-copy-old-*")
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
+				return errResponded
+			}
+			if err := os.RemoveAll(tmp); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
+				return errResponded
+			}
+			if err := os.Rename(targetDir, tmp); err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "moving previous canvas aside: "+err.Error())
+				return errResponded
+			}
+			aside = tmp
+		}
+
+		// Belt and braces: the target was absent when authorized above, and every
+		// creator of a canvas dir (create, push, copy, revert) holds this same
+		// lock, but a rename onto an empty directory succeeds on Linux -- so never
+		// let a copy that was authorized as a NEW target land on one that exists.
+		if !targetExists {
+			if _, err := os.Stat(targetDir); err == nil {
+				writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
+				return errResponded
+			}
+		}
+		if err := os.Rename(staging, targetDir); err != nil {
+			if aside != "" {
+				_ = os.Rename(aside, targetDir) // best-effort restore
+			}
+			writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
+			return errResponded
+		}
+		stagingOwned = false
+		if aside != "" {
+			_ = os.RemoveAll(aside)
+		}
+		metaErr = copyMeta()
+		return nil
+	}
+	if targetExists {
+		// An overwrite replaces the target's content -- its script -- and its
+		// grants, so the data its viewers stored goes too (#200): the new
+		// script must not read what they gave the old one. Purged FIRST, with
+		// the target's data lock held across the swap and the metadata: a
+		// purge that fails aborts the copy before anything changes (were it
+		// after, a failure would be forgotten at the next restart with the new
+		// content already in place), and a storage write racing the copy waits
+		// for it, then re-checks against the new grants. Never the source's
+		// data: a copy does not carry stored data.
+		switch err := s.withStoragePurged(to, change); {
+		case errors.Is(err, errResponded):
+			return
+		case err != nil:
+			writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed, so nothing was copied")
+			return
+		}
+	} else if change() != nil {
 		return
 	}
 	if metaErr != nil {

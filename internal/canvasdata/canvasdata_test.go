@@ -626,9 +626,9 @@ func TestPurgeFallsBackToMovingAside(t *testing.T) {
 	}
 }
 
-// TestPurgeFailureFailsClosed proves data that can be neither removed nor
-// moved aside is not left readable, and that a later create of the id is
-// refused until it can be cleared.
+// TestPurgeFailureFailsClosed proves data that can be neither removed, moved
+// aside, nor truncated is not left readable, and that a later create of the
+// id is refused until it can be cleared.
 func TestPurgeFailureFailsClosed(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
@@ -637,6 +637,9 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 	s := New(meta)
 	mustSet(t, s, "demo", shared, "k", `1`)
 	dir := filepath.Join(meta, DirName)
+	if err := os.Chmod(dataFile(meta, "demo"), 0o400); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -658,6 +661,83 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 	}
 	if _, ok := get(t, s, "demo", shared, "k"); ok {
 		t.Fatal("data survived ClearForCreate")
+	}
+}
+
+// TestPurgeTruncatesWhenItCannotRemove proves the last-resort purge -- the
+// directory cannot be written, the file can -- leaves a tombstone that a
+// fresh Store on the same directory (a restart) honours: no data, no error,
+// and the id can be created again (#202 review, N3).
+func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	dir := filepath.Join(meta, DirName)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := s.Purge("demo"); err != nil {
+		t.Fatalf("Purge = %v, want the truncating fallback to succeed", err)
+	}
+	restarted := New(meta)
+	if v, ok, err := restarted.Get("demo", shared, "k"); err != nil || ok {
+		t.Fatalf("after a restart Get = %s, %v, %v; want no data and no error", v, ok, err)
+	}
+	if err := New(meta).ClearForCreate("demo"); err != nil {
+		t.Fatalf("ClearForCreate over a tombstone = %v", err)
+	}
+}
+
+// TestPurgeThen proves PurgeThen runs the change only once the data is gone,
+// and on a purge that fails, leaves the data exactly as it was -- readable,
+// not fail-closed -- and does not run the change, so the caller can abort
+// (#202 review, N3).
+func TestPurgeThen(t *testing.T) {
+	s := New(t.TempDir())
+	mustSet(t, s, "demo", shared, "k", `1`)
+	ran := false
+	if err := s.PurgeThen("demo", func() error {
+		ran = true
+		if _, err := os.Stat(s.path("demo")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("the change ran before the data was gone from disk: %v", err)
+		}
+		return nil
+	}); err != nil || !ran {
+		t.Fatalf("PurgeThen = %v, ran %v", err, ran)
+	}
+	boom := errors.New("boom")
+	mustSet(t, s, "demo", shared, "k", `2`)
+	if err := s.PurgeThen("demo", func() error { return boom }); !errors.Is(err, boom) {
+		t.Fatalf("PurgeThen = %v, want the change's error", err)
+	}
+	if _, ok := get(t, s, "demo", shared, "k"); ok {
+		t.Error("data survived a purge whose change then failed")
+	}
+
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	meta := t.TempDir()
+	s = New(meta)
+	mustSet(t, s, "demo", shared, "k", `3`)
+	dir := filepath.Join(meta, DirName)
+	if err := os.Chmod(dataFile(meta, "demo"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	ran = false
+	if err := s.PurgeThen("demo", func() error { ran = true; return nil }); !IsPurgeFailed(err) || ran {
+		t.Fatalf("PurgeThen over unremovable data = %v, ran %v; want a purge failure and no change", err, ran)
+	}
+	if v, ok := get(t, s, "demo", shared, "k"); !ok || string(v) != "3" {
+		t.Errorf("after an aborted PurgeThen the data = %s, %v; want it intact", v, ok)
 	}
 }
 

@@ -599,25 +599,30 @@ func (s *Server) clearStorageForCreate(w http.ResponseWriter, id string) bool {
 	return true
 }
 
-// purgeStorageForNewAuthor removes every byte stored for canvas id when its
-// author changes -- it changed hands, or an overwrite-copy replaced its
-// content -- so the new author's script never sees data viewers gave the old
-// one. The caller holds id's write lock and has committed the change. It
-// reports a failure in the log; the data is then left unreadable (fail closed)
-// rather than readable.
-func (s *Server) purgeStorageForNewAuthor(id string) error {
-	if s.canvasData == nil {
-		return nil
-	}
-	if err := s.canvasData.Purge(id); err != nil {
-		logging.Error(logging.CategoryConfig, err)
-		return err
-	}
-	return nil
-}
-
 // storageAnon is the one rate-limit identity every anonymous caller shares.
 const storageAnon = "anon"
+
+// errResponded is returned by a change passed to withStoragePurged that has
+// already written its own response.
+var errResponded = errors.New("response written")
+
+// withStoragePurged runs change -- a canvas changing hands or content -- with
+// canvas id's stored data purged FIRST, holding id's data lock across both.
+// When the purge fails, change does not run and the error is returned: the
+// operation must abort rather than land with the old data still on disk, where
+// a restart would forget it should have gone. A storage write racing the
+// change waits for it, then re-checks against the result. Otherwise it returns
+// change's own error.
+func (s *Server) withStoragePurged(id string, change func() error) error {
+	if s.canvasData == nil {
+		return change()
+	}
+	err := s.canvasData.PurgeThen(id, change)
+	if canvasdata.IsPurgeFailed(err) {
+		logging.Error(logging.CategoryConfig, err)
+	}
+	return err
+}
 
 // storagePrincipal is who a storage request is rate-limited as: the PERSON,
 // not the credential (#202 review). A browser session, a forwarded agent

@@ -449,14 +449,16 @@ func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []str
 }
 
 // Purge removes every byte stored for canvas id -- every scope, every viewer --
-// for a canvas that is being deleted or changing hands. It also clears a
-// fail-closed state, so purging a canvas whose data file is corrupt is the way
-// to recover it. A canvas with no data is a no-op.
+// for a canvas that is being deleted. It also clears a fail-closed state, so
+// purging a canvas whose data file is corrupt is the way to recover it. A
+// canvas with no data is a no-op.
 //
-// When the file cannot be removed it is moved aside into OrphanedDirName
-// instead, so the id starts empty either way. If even that fails, the canvas's
-// data is left fail-closed (every access errors) until the hub restarts, and
-// the next ClearForCreate of the id tries again before a canvas can reuse it.
+// The file is removed; failing that, moved aside into OrphanedDirName;
+// failing that, truncated to an empty file, which read honours as "no data"
+// (a tombstone that, unlike an in-memory flag, survives a restart). If even
+// that fails, the canvas's data is left fail-closed (every access errors)
+// until the hub restarts, and the next ClearForCreate of the id refuses a
+// canvas that would reuse it.
 func (s *Store) Purge(id string) error {
 	if err := canvas.ValidateID(id); err != nil {
 		return err
@@ -464,17 +466,79 @@ func (s *Store) Purge(id string) error {
 	e := s.entryFor(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
-		if qerr := s.moveAside(id); qerr != nil {
-			e.doc, e.err, e.loaded = document{}, errPurgeFailed, true
-			return errPurgeFailed
-		}
-	} else {
+	if err := s.discard(id); err != nil {
+		e.doc, e.err, e.loaded = document{}, errPurgeFailed, true
+		return errPurgeFailed
+	}
+	e.doc, e.err, e.loaded = document{}, nil, true
+	return nil
+}
+
+// PurgeThen purges canvas id's data as Purge does and then runs change, holding
+// id's data lock across both, for a canvas changing hands or content: a
+// storage write racing it waits, then sees the result. When the purge fails,
+// change does NOT run, the data is left exactly as it was (still the old
+// owner's, so not fail-closed), and the error satisfies IsPurgeFailed: the
+// caller aborts. Otherwise it returns change's error; the data stays purged
+// either way.
+func (s *Store) PurgeThen(id string, change func() error) error {
+	if err := canvas.ValidateID(id); err != nil {
+		return err
+	}
+	e := s.entryFor(id)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if err := s.discard(id); err != nil {
+		// Untouched on disk; reload it on next use rather than trust memory.
+		e.doc, e.err, e.loaded = document{}, nil, false
+		return errPurgeFailed
+	}
+	e.doc, e.err, e.loaded = document{}, nil, true
+	return change()
+}
+
+// IsPurgeFailed reports whether err is a purge that could not remove a
+// canvas's data.
+func IsPurgeFailed(err error) bool {
+	return errors.Is(err, errPurgeFailed)
+}
+
+// discard makes canvas id's data durably gone: removed, else moved aside, else
+// truncated to the empty-file tombstone. The caller holds id's data lock.
+func (s *Store) discard(id string) error {
+	err := os.Remove(s.path(id))
+	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		// Make the removal durable, as write() does its rename: a crash must
 		// not bring back data a new owner's script would then read.
 		syncDir(s.dir)
+		return nil
 	}
-	e.doc, e.err, e.loaded = document{}, nil, true
+	if s.moveAside(id) == nil {
+		return nil
+	}
+	return s.truncate(id)
+}
+
+// truncate empties canvas id's data file in place -- the last resort when the
+// data directory cannot be written but the file can -- and syncs it. An empty
+// file is never written otherwise (write() renames a complete document into
+// place), so read takes it as the tombstone of purged data.
+func (s *Store) truncate(id string) error {
+	fi, err := os.Lstat(s.path(id))
+	if err != nil || !fi.Mode().IsRegular() {
+		return errPurgeFailed
+	}
+	f, err := os.OpenFile(s.path(id), os.O_WRONLY|os.O_TRUNC, 0) //nolint:gosec // the store's own data file; id is validated by every caller
+	if err != nil {
+		return errPurgeFailed
+	}
+	if err := fsync(f); err != nil {
+		_ = f.Close()
+		return errPurgeFailed
+	}
+	if err := f.Close(); err != nil {
+		return errPurgeFailed
+	}
 	return nil
 }
 
@@ -492,11 +556,18 @@ func (s *Store) ClearForCreate(id string) error {
 	e := s.entryFor(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := s.moveAside(id); err != nil {
+	if err := s.moveAside(id); err != nil && !s.isTombstone(id) {
 		return err
 	}
 	e.doc, e.err, e.loaded = document{}, nil, true
 	return nil
+}
+
+// isTombstone reports whether canvas id's data file is the empty file a
+// truncating purge leaves: nothing a new canvas could inherit.
+func (s *Store) isTombstone(id string) bool {
+	fi, err := os.Lstat(s.path(id))
+	return err == nil && fi.Mode().IsRegular() && fi.Size() == 0
 }
 
 // moveAside renames canvas id's data file into OrphanedDirName. A missing file
@@ -553,8 +624,8 @@ func (s *Store) path(id string) string {
 	return filepath.Join(s.dir, id+".json")
 }
 
-// read loads canvas id's document. A missing file is empty data; one that
-// cannot be read is errUnreadable (transient); one that does not parse or
+// read loads canvas id's document. A missing file, or an empty one (a purge's
+// tombstone), is empty data; one that cannot be read is errUnreadable (transient); one that does not parse or
 // validate is errCorrupt.
 func (s *Store) read(id string) (document, error) {
 	f, err := os.Open(s.path(id))
@@ -571,6 +642,11 @@ func (s *Store) read(id string) (document, error) {
 	}
 	if len(data) > maxFileBytes {
 		return document{}, errCorrupt
+	}
+	if len(data) == 0 {
+		// The tombstone a purge leaves when it can only truncate (see
+		// truncate): the data is gone, durably.
+		return document{}, nil
 	}
 	d, err := parseDocument(data)
 	if err != nil {
