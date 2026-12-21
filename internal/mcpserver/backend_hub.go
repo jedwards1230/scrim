@@ -288,9 +288,9 @@ func (b *hubBackend) CopyCanvas(ctx context.Context, from, to string, overwrite 
 }
 
 func (b *hubBackend) ShareCanvas(ctx context.Context, id, kind, target string) (GrantResult, error) {
-	// The hub is the enforcement point: it checks the caller owns the canvas and
-	// (for a user token) that the target is within the token's allowance, minting
-	// a link secret server-side for a link grant. A rejection (403/404/409)
+	// The hub is the enforcement point: it checks the caller owns the canvas
+	// (a device token shares exactly as its owner could), minting a link secret
+	// server-side for a link grant. A rejection (403/404/409)
 	// surfaces via doJSON's hubStatusError with the hub's actionable message.
 	body := map[string]string{"kind": kind, "target": target}
 	var resp struct {

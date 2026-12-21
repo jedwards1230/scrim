@@ -13,7 +13,6 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/identity"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // frameURL mints a frame token for canvas id with no bound credential (the
@@ -305,7 +304,7 @@ func TestOIDCFrameFollowsTheShellCredential(t *testing.T) {
 	t.Run("user token revoked", func(t *testing.T) {
 		s, _, _ := newOIDCHub(t)
 		ownedCanvas(t, s, "tokened", "alice@example.com")
-		raw, tok, err := s.tokens.Mint("laptop", "alice@example.com", nil, usertoken.Allowance{})
+		raw, tok, err := s.devices.Mint("laptop", "alice@example.com", "")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -320,7 +319,7 @@ func TestOIDCFrameFollowsTheShellCredential(t *testing.T) {
 		if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
 			t.Fatalf("frame before revocation = %d, want 200", rec.Code)
 		}
-		if _, err := s.tokens.Revoke(tok.ID, "alice@example.com"); err != nil {
+		if _, err := s.devices.Revoke(tok.ID, "alice@example.com"); err != nil {
 			t.Fatal(err)
 		}
 		if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusNotFound {

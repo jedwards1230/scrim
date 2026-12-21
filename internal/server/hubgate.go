@@ -14,11 +14,11 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/principal"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // pushAuthHeader is the header any bearer credential arrives in, as a standard
@@ -151,6 +151,18 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// A device bearer cannot be checked while the device store is in its
+		// fail-closed state (an unreadable or corrupt file): answer 503 rather
+		// than let the request fall through as anonymous or onto a session
+		// cookie it also carries. The bare admin push token never consults the
+		// store and is unaffected -- it is the recovery path -- and neither does
+		// the attestor, whose actor is checked by the account and agent
+		// registries, not the device store.
+		if s.deviceStoreFailed(r) {
+			http.Error(w, "service unavailable: device store unreadable", http.StatusServiceUnavailable)
+			return
+		}
+
 		// The attestor credential (#190) has exactly one power: to say "this
 		// request is on behalf of the person in these actor headers". Without a
 		// complete actor -- subject AND email -- it asserts nobody, so it is
@@ -164,12 +176,12 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 
 		// Resolve the request's identity ONCE and stash it (plus the resolving
 		// user token, if any) in the context so every downstream handler
-		// (gallery/list filtering, owner attribution, auto-share) reads the same
+		// (gallery/list filtering, owner attribution, the frame binding) reads the same
 		// claims without re-deriving them.
 		c, tok, sess := s.resolveClaims(r)
 		ctx := withClaims(r.Context(), c)
 		if tok != nil {
-			ctx = withToken(ctx, tok)
+			ctx = withDevice(ctx, tok)
 		}
 		if sess != nil {
 			ctx = withSessionID(ctx, sess.ID)
@@ -346,7 +358,7 @@ func forwardedActorClaims(r *http.Request) identity.Claims {
 // reads the presented credential only. Its one side effect is feeding the
 // display-only principal registry when a forwarded actor is resolved
 // (best-effort; enforcement never reads that registry).
-func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Token, *oidc.Session) {
+func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device, *oidc.Session) {
 	// 1. The global admin push token: the machine/bootstrap credential.
 	if s.hasValidPushToken(r) {
 		// A gateway-forwarded actor rides the admin push token: when scrim-mcp
@@ -381,12 +393,14 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Tok
 		return c, nil, nil
 	}
 
-	// 2. A valid user bearer token acts AS its owner. Looked up ABOVE the
-	// session check so a machine client presenting a user token is attributed to
-	// that token's owner, not to any session cookie it also happens to carry.
-	if raw, ok := bearerToken(r); ok && s.tokens != nil {
-		if tok, ok := s.tokens.Lookup(raw); ok {
-			return identity.Claims{Email: tok.OwnerEmail}, tok, nil
+	// 2. A live device token acts AS its owner. Looked up ABOVE the session
+	// check so a machine client presenting a device token is attributed to
+	// that device's owner, not to any session cookie it also happens to carry.
+	// A store in its fail-closed state matches nothing here (withHubGate has
+	// already answered such a request 503, see deviceStoreFailed).
+	if raw, ok := bearerToken(r); ok && s.devices != nil {
+		if d, ok, err := s.devices.Authenticate(raw); err == nil && ok {
+			return identity.Claims{Email: d.OwnerEmail}, &d, nil
 		}
 	}
 
@@ -408,6 +422,18 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Tok
 
 	// 4. Anonymous.
 	return identity.Claims{}, nil, nil
+}
+
+// deviceStoreFailed reports whether r presents a bearer that is not a
+// forwarding credential (the admin push token or the attestor) while the device
+// store is in its fail-closed state -- a device token the hub cannot currently
+// check.
+func (s *Server) deviceStoreFailed(r *http.Request) bool {
+	if s.devices == nil || s.devices.Err() == nil {
+		return false
+	}
+	_, ok := bearerToken(r)
+	return ok && !s.hasForwardingBearer(r)
 }
 
 // renewSession slides a just-authenticated browser session forward: the
@@ -480,7 +506,7 @@ func (s *Server) sessionLive(id string) bool {
 // "we can't tell whether this agent was cut off" must not resolve to "let it
 // in". That is the same fail-closed rule internal/session applies, and the bare
 // admin token remains the way out of it.
-func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) bool {
+func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device) bool {
 	a := s.agentActorOf(r, c, tok)
 	if a == nil {
 		return true
@@ -519,7 +545,7 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // account-bearing request: "we can't tell whether this person was disabled"
 // must not resolve to "let them in", and the bare admin token remains the way
 // out of it.
-func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token, sess *oidc.Session) bool {
+func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device, sess *oidc.Session) bool {
 	disabled, err := s.accountDisabled(c, tok, sess != nil, sess == nil && tok == nil && s.hasForwardingBearer(r))
 	if err != nil {
 		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
@@ -542,7 +568,7 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 // re-checks the credential a shell was loaded with on every framed request, so
 // the gate and the frame can't disagree about who is switched off. An error is
 // the store's fail-closed state; callers treat it as a refusal.
-func (s *Server) accountDisabled(c identity.Claims, tok *usertoken.Token, session, forwarded bool) (bool, error) {
+func (s *Server) accountDisabled(c identity.Claims, tok *device.Device, session, forwarded bool) (bool, error) {
 	if s.accounts == nil || c.Admin || !c.Authenticated() {
 		return false, nil
 	}
@@ -584,7 +610,7 @@ type agentActor struct {
 // agentActorOf returns the agent connection r presents, or nil when r is not
 // on the forwarded-actor path (see admitAgentConn for exactly which callers
 // that excludes, and why).
-func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *usertoken.Token) *agentActor {
+func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *device.Device) *agentActor {
 	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasForwardingBearer(r) {
 		return nil
 	}
@@ -660,7 +686,7 @@ func (s *Server) observeCFActor(c identity.Claims) {
 // canvas may additionally mutate its grants, duplicate it, and delete it; every
 // other write requires a user bearer token whose owner may write the target
 // canvas.
-func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, tok *usertoken.Token) {
+func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, tok *device.Device) {
 	// A gateway-forwarded actor rides the admin push token (the machine plane)
 	// but acts AS the actor (Admin:false, no user token). It is distinguished
 	// from a browser session -- also non-admin and tokenless -- by the presence
@@ -772,10 +798,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// SameSite=Lax, so a cross-site POST/DELETE can never carry it -- only a
 	// same-site request the owner actually initiated reaches here.
 	//
-	// Ownership is the whole gate: the handler bodies additionally bound a USER
-	// TOKEN's allowance, but a session owner is unrestricted over its own canvas,
-	// which is correct. The admin (served earlier), user-token, and
-	// forwarded-actor grant paths are handled above and stay unchanged.
+	// Ownership is the whole gate: a session owner is unrestricted over its own
+	// canvas, exactly as its devices are. The admin (served earlier), device,
+	// and forwarded-actor grant paths are handled above and stay unchanged.
 	if isGrantMutationPath(r.Method, r.URL.Path) && c.Email != "" && tok == nil && !machineActor {
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
@@ -894,7 +919,7 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 // with the 403 the gate gives that credential's plane for any forbidden write.
 // It is shared with handlers that authorize a canvas named outside the path
 // (the copy TARGET), so a refusal there is indistinguishable from one here.
-func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) {
+func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device) {
 	switch {
 	case tok != nil:
 		http.Error(w, "forbidden: your token does not own this canvas", http.StatusForbidden)
@@ -963,7 +988,7 @@ func isSessionPath(path string) bool {
 // It reports whether the request may proceed, having written the refusal when
 // it may not; any other path passes. The bare admin token is served before this
 // and keeps its answers.
-func (s *Server) admitSessionPlaneRead(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) bool {
+func (s *Server) admitSessionPlaneRead(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device) bool {
 	var key string
 	switch {
 	case isSessionPath(r.URL.Path) || isAgentConnPath(r.URL.Path):

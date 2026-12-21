@@ -13,14 +13,14 @@
 // LastSeen bump it subsumes always was -- the check runs on every request and
 // must not write the file each time.
 //
-// Shape and storage mirror internal/usertoken deliberately: a whole-file JSON
-// document under the meta directory, written atomically (temp file + rename)
-// under a mutex. The hub is single-replica by design (an RWO volume, a
-// Recreate rollout, canvases served from local files), so a single process
-// owning the file is the whole concurrency model -- with one addition
-// usertoken does not need: the parsed records are held IN MEMORY and written
-// through on mutation, because the revocation check runs on every
-// authenticated browser request and must not touch the disk each time.
+// Storage is a whole-file JSON document under the meta directory, written
+// atomically (temp file + rename) under a mutex. The hub is single-replica by
+// design (an RWO volume, a Recreate rollout, canvases served from local
+// files), so a single process owning the file is the whole concurrency model.
+// The parsed records are held IN MEMORY and written through on mutation,
+// because the revocation check runs on every authenticated browser request
+// and must not touch the disk each time. internal/agentconn, internal/account
+// and internal/device follow the same pattern.
 //
 // It FAILS CLOSED. A file that exists but cannot be read or parsed leaves the
 // store in an error state and every operation returns that error, so the gate
@@ -230,7 +230,7 @@ func (s *Store) Lookup(id string) (Record, bool, error) {
 //     subsumes: inside the window it writes nothing and reports extended=false,
 //     so neither the registry file nor a Set-Cookie lands on every request.
 //
-// The write is best-effort, like usertoken's LastUsed bump: the in-memory view
+// The write is best-effort, like internal/device's LastUsed bump: the in-memory view
 // is already correct, and the session is valid whether or not the new
 // timestamps reached the disk.
 func (s *Store) Renew(id string) (Record, bool, error) {

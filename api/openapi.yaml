@@ -23,8 +23,11 @@ info:
     **Authorization model** (`hubgate.go`). A machine bearer presented as `Authorization: Bearer
     <token>` authorizes the machine API, reads included. Two credentials qualify: the ADMIN PUSH
     TOKEN, which authorizes ANY method and is the sole credential `POST /api/stop` accepts; and a
-    USER TOKEN, which authorizes the same API bounded to canvases its owner may write (`403`
-    otherwise). Absent any valid bearer, a write (any method other than GET/HEAD) is rejected `401`
+    USER TOKEN -- a *device* of a person: one opaque token (new ones start `scrim_dev_`) that acts
+    fully as its owner, expires after 90 days unused and in any case a year after it was minted,
+    and is revoked from the Devices page -- which authorizes the same API bounded to canvases its
+    owner may write (`403` otherwise). While the hub's device store cannot be read, every bearer
+    other than the admin push token is answered `503` (fail closed). Absent any valid bearer, a write (any method other than GET/HEAD) is rejected `401`
     — except on the session plane: canvas claim, `/api/tokens*`, `/api/sessions*`,
     `/api/agent-connections*`, and mutating a
     canvas's own `grants*` also accept a browser session cookie. `POST /api/tokens` is the one
@@ -79,8 +82,8 @@ tags:
     description: Canvas versioning — list, create, and revert. Hub-only.
   - name: tokens
     description: >-
-      User-minted bearer tokens that act as their owner on the machine plane (mint, list, revoke).
-      Hub-only.
+      Device tokens: user-minted bearer tokens that act fully as their owner on the machine plane
+      (mint, list, revoke). Each is one device of a person. Hub-only.
   - name: sessions
     description: >-
       The caller's own browser sign-ins (list, sign out one). Server-side records, so a session is
@@ -667,8 +670,8 @@ paths:
       summary: Add a sharing grant to a canvas.
       description: >-
         Adds a view-only grant. Only the canvas owner, the admin push token, or a verified
-        gateway-forwarded actor that owns the canvas may add a grant; a user token is additionally bounded
-        by its `allowed_grant_targets` allowance (`403` when a target is not permitted). For a `link`
+        gateway-forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
+        as its owner could, with no allowance of its own. For a `link`
         grant the hub mints a fresh link id + secret and returns the raw secret ONCE — append it to
         the canvas URL as `?k=<secret>`. Adding an already-present user/group/everyone grant is a
         no-op (`200`). A browser session that OWNS the canvas may call this directly (the share
@@ -794,11 +797,12 @@ paths:
     get:
       tags: [tokens]
       operationId: listTokens
-      summary: List the caller's user tokens.
+      summary: List the caller's devices.
       description: >-
-        Lists the calling principal's own user tokens (scoped by principal email), never their
-        hashes or raw secrets. On an OIDC hub the caller is a browser session or a user-token
-        principal; the admin push token has no email of its own and lists nothing here.
+        Lists the calling principal's own devices (scoped by principal email), revoked and expired
+        ones included as history, never their hashes or raw secrets. On an OIDC hub the caller is a
+        browser session or a user-token principal; the admin push token has no email of its own and
+        lists nothing here. `503` when the device store cannot be read.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -815,13 +819,20 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '503':
+          description: The device store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
     post:
       tags: [tokens]
       operationId: createToken
-      summary: Mint a user token (admin push token only).
+      summary: Mint a device token (admin push token only).
       description: >-
-        Mints a named user bearer token that acts AS its owner on the machine plane, for the named
-        `owner_email` (default `admin`). Authorized for the admin push token ONLY. A browser
+        Mints a named device -- a user bearer token that acts fully AS its owner on the machine
+        plane -- for the named `owner_email` (default `admin`). The token starts `scrim_dev_` so
+        secret scanners can match it. Authorized for the admin push token ONLY. A browser
         session is refused with `403`: canvas script runs on the hub's origin with the viewer's
         session, so a session-authorized mint would hand any canvas a credential acting as its
         viewer. A person mints from the Devices & access page (`/tokens`) instead, whose form
@@ -829,9 +840,9 @@ paths:
         the person at the IdP (OIDC step-up, `prompt=login`, checked against `auth_time`) and shows
         the secret once on the callback's page. A user-token principal is likewise `403` (no
         privilege escalation). The raw secret is returned ONCE in the response and never again —
-        only its SHA-256 hash is stored. `auto_share` grants are applied to canvases the token
-        creates; `allowed_grant_targets` bounds what it may later share (enforced by the grant
-        endpoints).
+        only its SHA-256 hash is stored. The per-token `auto_share` and `allowed_grant_targets`
+        fields were removed (a device acts fully as its owner; revocation is the control): a request
+        that still sends either is `400`.
       security:
         - pushToken: []
       requestBody:
@@ -855,15 +866,22 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          description: The device store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/tokens/{id}:
     delete:
       tags: [tokens]
       operationId: revokeToken
-      summary: Revoke one of the caller's tokens.
+      summary: Revoke one of the caller's devices.
       description: >-
-        Revokes a token. A principal may revoke only its OWN tokens; the admin push token may revoke
-        any. A token that does not exist (or belongs to another principal) is `404` — never
+        Revokes a device; it is refused from its very next request. A principal may revoke only its
+        OWN devices; the admin push token may revoke any. Revoking an already-revoked device is an
+        idempotent `204`. A token that does not exist (or belongs to another principal) is `404` — never
         revealing that a token the caller can't touch exists.
       security:
         - pushToken: []
@@ -886,6 +904,12 @@ paths:
           $ref: '#/components/responses/NotFound'
         '500':
           $ref: '#/components/responses/InternalError'
+        '503':
+          description: The device store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
   /api/sessions:
     get:
@@ -1676,38 +1700,6 @@ components:
           description: A share-link grant's public id (link kind only).
       required: [kind]
 
-    StoredGrant:
-      type: object
-      description: >-
-        A grant in its STORED form, as a token's `auto_share` list carries it. Unlike `Grant` (the
-        projected, secret-free shape the canvas and grant-list endpoints return) this is the raw
-        on-disk record, so it also carries a share-link secret's HASH and the creation audit fields.
-        The hash is not the secret and cannot be turned back into one, but it is not part of the
-        secret-free projection either. Supplying `link_secret_hash` on input is accepted and stored
-        as given.
-      properties:
-        kind:
-          type: string
-          enum: [user, group, everyone, link]
-          description: As on Grant — the class of principal this entry widens visibility to.
-        target:
-          type: string
-          description: As on Grant — an email (user) or group name (group); empty for everyone/link.
-        link_id:
-          type: string
-          description: As on Grant — the share-link grant's public id (link kind only).
-        link_secret_hash:
-          type: string
-          description: SHA-256 hex of the share-link secret (link kind only). Never the secret itself.
-        created_by:
-          type: string
-          description: The principal id that created the grant, when recorded.
-        created_at:
-          type: string
-          format: date-time
-          description: When the grant was created, when recorded.
-      required: [kind]
-
     GrantList:
       type: object
       description: A canvas's owner and its current secret-free grants.
@@ -1752,50 +1744,20 @@ components:
           description: A share-link grant's raw secret, returned ONCE (link kind only). Append as ?k=<secret>.
       required: [kind]
 
-    Allowance:
-      type: object
-      description: >-
-        Bounds which grant targets a token's owner may share to (enforced by the grant endpoints).
-        The zero value permits nothing.
-      properties:
-        emails:
-          type: array
-          items:
-            type: string
-          description: Emails a user grant may target.
-        groups:
-          type: array
-          items:
-            type: string
-          description: Group names a group grant may target.
-        everyone:
-          type: boolean
-          description: Whether an everyone grant is permitted.
-        links:
-          type: boolean
-          description: Whether a share-link grant is permitted.
-
     CreateTokenRequest:
       type: object
       properties:
         name:
           type: string
-          description: A human-readable label for the token.
+          description: A human-readable label for the device.
         owner_email:
           type: string
           description: >-
-            The principal to mint the token for. Defaults to `admin` when omitted.
-        auto_share:
-          type: array
-          description: Grants automatically applied to canvases this token creates.
-          items:
-            $ref: '#/components/schemas/StoredGrant'
-        allowed_grant_targets:
-          $ref: '#/components/schemas/Allowance'
+            The principal to mint the device for. Defaults to `admin` when omitted.
 
     TokenMeta:
       type: object
-      description: A user token's secret-free metadata (no hash, no raw secret).
+      description: A device's secret-free metadata (no hash, no raw secret).
       properties:
         id:
           type: string
@@ -1809,15 +1771,17 @@ components:
         last_used:
           type: string
           format: date-time
+        expires_at:
+          type: string
+          format: date-time
+          description: >-
+            When the device stops authenticating if nothing else happens: 90 days after its last use
+            (or its creation, if never used), capped at a year after its creation.
+        expired:
+          type: boolean
+          description: The device is past `expires_at` and no longer authenticates.
         revoked:
           type: boolean
-        auto_share:
-          type: array
-          description: Grants automatically applied to canvases this token creates (as minted).
-          items:
-            $ref: '#/components/schemas/StoredGrant'
-        allowed_grant_targets:
-          $ref: '#/components/schemas/Allowance'
       required: [id, name, owner_email, created_at]
 
     SessionMeta:

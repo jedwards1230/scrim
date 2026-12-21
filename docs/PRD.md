@@ -469,11 +469,11 @@ CIDR gate replacing the local capability token.
 - **Grants:** `user` (one email), `group`, `everyone` (any authenticated viewer), `link` (an
   unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). Grants widen
   *visibility* only.
-- **User tokens:** a person mints a named bearer token that acts *as* them on the machine
-  plane, so agent output attributes to a person rather than a shared credential. Minting from the
-  browser requires an OIDC step-up re-login, because a session alone is reachable by canvas
-  script (§12). Tokens carry `auto_share` grants and an `allowed_grant_targets` allowance
-  bounding what they may later share.
+- **Devices (user tokens):** a person mints a named device token that acts fully *as* them on the
+  machine plane, so agent output attributes to a person rather than a shared credential. Minting
+  from the browser requires an OIDC step-up re-login, because a session alone is reachable by
+  canvas script (§12). A device has no allowance of its own; it expires after 90 days unused and
+  a year after minting, and revocation from the Devices page is the control.
 - **Two identity planes.** *Direct* — a browser session or a user token — carries identity
   natively. *Forwarded* — agent → trusted gateway → `scrim mcp` — carries it as HMAC-signed
   `X-Forwarded-User-*` headers that `scrim mcp` verifies and re-emits as `X-Scrim-Actor-*`. The

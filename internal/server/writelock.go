@@ -62,7 +62,7 @@ func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...str
 		}
 		if !allowed {
 			release()
-			s.denyWrite(w, r, c, tokenFrom(r.Context()))
+			s.denyWrite(w, r, c, deviceFrom(r.Context()))
 			return nil, false
 		}
 	}

@@ -289,8 +289,8 @@ var errLocalLinkGrant = errors.New("link grants are not available in local mode:
 	"Nothing was recorded. To share by link, push the canvas to a hub that has sign-in and share it there")
 
 func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target string) (GrantResult, error) {
-	// Local mode is single-user: there is no owner enforcement and no token
-	// allowance to bound sharing, and the local daemon never consults grants.
+	// Local mode is single-user: there is no owner enforcement, and the local
+	// daemon never consults grants.
 	// user/group/everyone grants are still recorded -- they are a readable
 	// statement of intent that list_grants reports, and share_canvas tells the
 	// caller they are not enforced -- but a link grant is refused before

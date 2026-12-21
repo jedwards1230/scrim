@@ -1501,30 +1501,43 @@ else
   bad "actor scenario: emailless forwarded actor refused (got $STATUS)"
 fi
 
-# --- Share grants + allowance (#52) ---
-# Mint a user token for dave, allowed to share only to erin@example.com. His
-# token creates a canvas he owns, then an in-allowance grant succeeds (201) and
-# an out-of-allowance grant is rejected (403).
-DAVE_TOK=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
+# --- Share grants + devices (#52, #188) ---
+# Mint a device for dave. A device acts fully as its owner (#184): its token
+# creates a canvas dave owns and may share it to anyone dave could -- there is
+# no per-device allowance. A mint that still asks for one is refused (400).
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"dave-laptop","owner_email":"dave@example.com","allowed_grant_targets":{"emails":["erin@example.com"]}}' \
+  "http://127.0.0.1:$HUB1_PORT/api/tokens")
+if [ "$STATUS" = "400" ]; then
+  ok "device scenario: a mint carrying the removed allowed_grant_targets is refused (400)"
+else
+  bad "device scenario: mint with allowed_grant_targets refused (got $STATUS)"
+fi
+
+DAVE_TOK=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
+  -d '{"name":"dave-laptop","owner_email":"dave@example.com"}' \
   "http://127.0.0.1:$HUB1_PORT/api/tokens" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
+case "$DAVE_TOK" in
+  scrim_dev_*) ok "device scenario: a device token carries the scrim_dev_ prefix" ;;
+  *) bad "device scenario: device token prefix (got a token without scrim_dev_)" ;;
+esac
 curl -fsS -X POST -H "Authorization: Bearer $DAVE_TOK" -H "Content-Type: application/json" \
   -d '{"id":"dave-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" >/dev/null 2>&1 || true
 
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" -H "Content-Type: application/json" \
   -d '{"kind":"user","target":"erin@example.com"}' "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants")
 if [ "$STATUS" = "201" ]; then
-  ok "grant scenario: an in-allowance share_canvas grant succeeds (201)"
+  ok "grant scenario: a device's share_canvas grant succeeds (201)"
 else
-  bad "grant scenario: in-allowance grant succeeds (got $STATUS)"
+  bad "grant scenario: device grant succeeds (got $STATUS)"
 fi
 
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" -H "Content-Type: application/json" \
   -d '{"kind":"user","target":"mallory@example.com"}' "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants")
-if [ "$STATUS" = "403" ]; then
-  ok "grant scenario: an out-of-allowance grant is rejected (403)"
+if [ "$STATUS" = "201" ]; then
+  ok "grant scenario: a device shares to any target its owner could (201)"
 else
-  bad "grant scenario: out-of-allowance grant rejected (got $STATUS)"
+  bad "grant scenario: device shares as its owner (got $STATUS)"
 fi
 
 # list_grants shows the granted target and never leaks a secret/hash.
@@ -1636,7 +1649,7 @@ fi
 # tests in internal/server/hubgate_identity_test.go, hubgate_cf_test.go, and
 # handlers_tokens_test.go instead (per the PR contract). Doable here without
 # OIDC and covered above: healthz, token-as-owner writes, forwarded-actor attribution
-# + spoof rejection (#51), grant allowance enforcement + list_grants (#52), and
+# + spoof rejection (#51), device grants + list_grants (#52, #188), and
 # legacy migration + claim ownership transfer (#55).
 
 # --- OAuth protected-resource mode for `scrim mcp --http` (#33) ---

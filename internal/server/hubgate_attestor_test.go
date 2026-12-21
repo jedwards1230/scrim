@@ -13,7 +13,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
-	"github.com/jedwards1230/scrim/internal/usertoken"
+	"github.com/jedwards1230/scrim/internal/device"
 )
 
 // testAttestorToken is the attestor credential the tests in this file
@@ -207,8 +207,8 @@ func TestAttestorWithoutCompleteActorIsRefused(t *testing.T) {
 	if canvas.Exists(s.canvasesDir, "sneaky") {
 		t.Error("a refused attestor request created a canvas")
 	}
-	if toks := s.tokens.List("alice@example.com"); len(toks) != 0 {
-		t.Errorf("a refused attestor request minted %d token(s)", len(toks))
+	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
+		t.Errorf("a refused attestor request minted %d device(s) (%v)", len(devs), err)
 	}
 }
 
@@ -220,13 +220,9 @@ func TestAttestorIsNeverAdmin(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	withAttestor(t, s)
 	hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
-	bobToken, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+	_, bobTok, err := s.devices.Mint("laptop", "bob@example.com", "sub-bob")
 	if err != nil {
 		t.Fatal(err)
-	}
-	bobTok, ok := s.tokens.Lookup(bobToken)
-	if !ok {
-		t.Fatal("minted token not found")
 	}
 	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"admins"}`); rec.Code != http.StatusCreated {
 		t.Fatalf("admin create = %d", rec.Code)
@@ -260,11 +256,11 @@ func TestAttestorIsNeverAdmin(t *testing.T) {
 	if disabled, _ := s.accounts.SubjectDisabled("sub-bob"); disabled {
 		t.Error("the attestor disabled an account")
 	}
-	if t2, _ := s.tokens.Get(bobTok.ID); t2 == nil || t2.Revoked {
-		t.Error("the attestor revoked another person's token")
+	if d, ok, err := s.devices.Get(bobTok.ID); err != nil || !ok || d.Revoked {
+		t.Error("the attestor revoked another person's device")
 	}
-	if toks := s.tokens.List("alice@example.com"); len(toks) != 0 {
-		t.Errorf("the attestor minted %d token(s)", len(toks))
+	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
+		t.Errorf("the attestor minted %d device(s) (%v)", len(devs), err)
 	}
 	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "admins"); ownerOrAdmin(owner) != "admin" {
 		t.Errorf("admin-owned canvas changed hands to %q", owner)
@@ -467,7 +463,7 @@ func TestSessionPlaneReadsAreSessionOnly(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	withAttestor(t, s)
 	cookie := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
-	aliceToken, _, err := s.tokens.Mint("laptop", "alice@example.com", nil, usertoken.Allowance{})
+	aliceToken, _, err := s.devices.Mint("laptop", "alice@example.com", "sub-alice")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -491,5 +487,34 @@ func TestSessionPlaneReadsAreSessionOnly(t *testing.T) {
 				t.Errorf("bare admin GET = %d (%s), want 200", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+// TestAttestorDoesNotConsultTheDeviceStore: a device store in its fail-closed
+// state answers every device bearer 503, but the attestor is not a device --
+// it is checked by the account and agent registries -- so a complete actor
+// on it keeps working, and a bare attestor is still refused, never 503'd onto
+// a different answer.
+func TestAttestorDoesNotConsultTheDeviceStore(t *testing.T) {
+	s := newHubWithTokensFile(t, []byte(`[{"id":"x","hash":`))
+	if s.devices.Err() == nil {
+		t.Fatal("device store loaded a corrupt file")
+	}
+	withAttestor(t, s)
+	alice := actorOf("sub-alice", "alice@example.com")
+
+	cases := []struct {
+		name string
+		rec  *httptest.ResponseRecorder
+		want int
+	}{
+		{"attestor + actor writes", attestorRequest(t, s, http.MethodPost, "/api/canvases", alice, `{"id":"still-works"}`), http.StatusCreated},
+		{"bare attestor is still refused", attestorRequest(t, s, http.MethodGet, "/api/canvases", nil, ""), http.StatusForbidden},
+		{"a device bearer still fails closed", apiRequest(t, s, http.MethodGet, "/api/canvases", apiCreds{bearer: device.TokenPrefix + "nope"}, ""), http.StatusServiceUnavailable},
+	}
+	for _, c := range cases {
+		if c.rec.Code != c.want {
+			t.Errorf("%s = %d (%s), want %d", c.name, c.rec.Code, c.rec.Body.String(), c.want)
+		}
 	}
 }

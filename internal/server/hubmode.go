@@ -14,11 +14,11 @@ import (
 	"github.com/jedwards1230/scrim/internal/authentik"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/principal"
 	"github.com/jedwards1230/scrim/internal/session"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // HubOptions configures a Server constructed via NewHub -- the hub-specific
@@ -223,9 +223,15 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// the display-only registry. When Authentik is configured it is composed
 	// with a read-only directory driver just below (see directory.go).
 	s.directory = s.principals
-	// The user-token store backs the direct (machine) plane's per-principal
+	// The device store backs the direct (machine) plane's per-person
 	// credentials: a bearer that isn't the admin push token is resolved here.
-	s.tokens = usertoken.New(s.metaDir)
+	// Like the registries below, a corrupt file is reported ONCE; the hub still
+	// starts, and the gate answers 503 to every device bearer (fail closed)
+	// while the bare admin push token, which never consults it, stays usable.
+	s.devices = device.New(s.metaDir, device.DefaultIdleTTL, device.DefaultMaxLifetime)
+	if err := s.devices.Err(); err != nil {
+		logging.Error(logging.CategoryAuth, err)
+	}
 
 	// The agent-connection registry records (and enforces revocation of) the
 	// OAuth-authenticated MCP clients arriving on the forwarded-actor plane.

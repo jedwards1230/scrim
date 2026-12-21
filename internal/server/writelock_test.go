@@ -15,7 +15,6 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/snapshot"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // raceCaller is one non-admin credential alice can write with. Each rides a
@@ -29,7 +28,7 @@ type raceCaller struct {
 
 func aliceCallers(t *testing.T, s *Server, cookie *http.Cookie) []raceCaller {
 	t.Helper()
-	tok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{Everyone: true})
+	tok, _, err := s.devices.Mint("alice", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}

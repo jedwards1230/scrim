@@ -73,8 +73,8 @@ type backend interface {
 	// ShareCanvas adds a view-only grant to canvas id (see #52). kind is one of
 	// canvas.Grant{User,Group,Everyone,Link}; target is the email/group for
 	// user/group kinds and empty otherwise. In hub mode the hub enforces
-	// ownership and the calling token's allowance and returns an actionable
-	// rejection; in local mode the grant is applied directly. A link grant mints
+	// ownership (a device token shares as its owner could) and returns an
+	// actionable rejection; in local mode the grant is applied directly. A link grant mints
 	// a fresh secret returned ONCE in GrantResult.LinkSecret.
 	ShareCanvas(ctx context.Context, id, kind, target string) (GrantResult, error)
 	// ListGrants returns canvas id's owner and current grants, never any
