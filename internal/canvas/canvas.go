@@ -172,6 +172,10 @@ type Info struct {
 	// callers treat an empty owner as "admin" for enforcement (see
 	// internal/identity).
 	Owner string
+	// PreviousOwner is the owner the canvas had before its most recent change
+	// of owner (an admin transfer or the operator migration), empty when its
+	// owner has never changed.
+	PreviousOwner string
 	// Grants is the canvas's sharing list. Nil/empty means owner-only.
 	Grants []Grant
 }
@@ -193,8 +197,8 @@ func Dir(canvasesDir, id string) string {
 // owner is the canvas's owning principal id (email, or "admin" for
 // bootstrap/legacy). It is recorded only when the canvas has no owner yet:
 // Create never replaces or clears a recorded owner, so neither a repeat create
-// nor a re-push can transfer a canvas (ownership moves only through SetOwner,
-// i.e. a claim). The check runs under the same per-id metadata lock as the
+// nor a re-push can transfer a canvas (ownership moves only through SetOwnerIf,
+// i.e. an admin transfer or the operator migration). The check runs under the same per-id metadata lock as the
 // write, so two racing creates of a new id cannot both take it. Existing grants
 // are always preserved -- Create never drops a canvas's sharing state.
 func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (string, error) {
@@ -281,9 +285,10 @@ func SetOwner(metaDir, id, owner string) error {
 // SetOwnerIf is a compare-and-set on canvas id's owner: under id's metadata
 // lock it reads the recorded owner, and writes newOwner only when allow
 // reports true for it. It returns the owner recorded BEFORE the call and
-// whether the write happened, so a caller can tell "already mine" from "taken
-// by someone else" without a second, racing read. Every other metadata field
-// is preserved, and the write is atomic.
+// whether the write happened, so a caller can tell "already theirs" from
+// "taken by someone else" without a second, racing read. A write that changes
+// the owner records the one it replaced as the canvas's previous owner. Every
+// other metadata field is preserved, and the write is atomic.
 func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (previous string, swapped bool, err error) {
 	if err := ValidateID(id); err != nil {
 		return "", false, err
@@ -300,6 +305,9 @@ func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (
 		return m.Owner, false, nil
 	}
 	prev := m.Owner
+	if prev != newOwner {
+		m.PreviousOwner = prev
+	}
 	m.Owner = newOwner
 	if err := writeMeta(metaDir, id, m); err != nil {
 		return prev, false, err
@@ -473,8 +481,8 @@ func Files(canvasesDir, id string) ([]FileMeta, error) {
 
 // CopyMeta duplicates canvas from's external metadata onto canvas to. It
 // copies the raw metadata FILE verbatim, so every field recorded in it is
-// carried onto to: authored title/description/icon, and `owner` and `grants`
-// along with them. A derived default icon stays derived from to's own id
+// carried onto to: authored title/description/icon, and `owner`, `grants` and
+// `previous_owner` along with them. A derived default icon stays derived from to's own id
 // rather than being baked in from the source (Get would otherwise return the
 // source's derived icon, the wrong default for a differently-named canvas). If
 // from has no metadata file, any existing metadata for to is removed, so an
@@ -509,7 +517,8 @@ func CopyMeta(metaDir, from, to string) error {
 
 // CopyMetaKeepOwner is CopyMeta for an overwrite that must not transfer the
 // target: canvas from's metadata is carried onto to exactly as CopyMeta
-// carries it, except that to's owner is set to owner. It is ONE atomic write
+// carries it, except that to's owner is set to owner and to keeps its own
+// previous owner (that is to's history, not from's). It is ONE atomic write
 // under to's metadata lock, so there is never a moment when to is recorded
 // with from's owner, and a failure leaves to's previous metadata in place. A
 // source metadata file that exists but cannot be parsed is an error rather
@@ -535,6 +544,7 @@ func CopyMetaKeepOwner(metaDir, from, to, owner string) error {
 	}
 	m.Owner = owner
 	defer metaLocks.lock(to)()
+	m.PreviousOwner = readMeta(metaDir, to).PreviousOwner
 	return writeMeta(metaDir, to, m)
 }
 
@@ -546,6 +556,9 @@ type meta struct {
 	Icon string `json:"icon,omitempty"`
 	// Owner is the owning principal id (email; "admin" for bootstrap/legacy).
 	Owner string `json:"owner,omitempty"`
+	// PreviousOwner is the owner SetOwnerIf last replaced: provenance for an
+	// admin transfer or the operator migration. Nothing enforces on it.
+	PreviousOwner string `json:"previous_owner,omitempty"`
 	// Grants is the canvas's sharing list; empty means owner-only.
 	Grants []Grant `json:"grants,omitempty"`
 }
@@ -631,15 +644,16 @@ func readInfo(canvasesDir, metaDir, id string) Info {
 		icon = DefaultIcon(id)
 	}
 	return Info{
-		ID:          id,
-		Title:       m.Title,
-		Description: m.Description,
-		Icon:        icon,
-		Color:       DefaultColor(id),
-		Dir:         dir,
-		ModTime:     lastModified(dir),
-		Owner:       m.Owner,
-		Grants:      m.Grants,
+		ID:            id,
+		Title:         m.Title,
+		Description:   m.Description,
+		Icon:          icon,
+		Color:         DefaultColor(id),
+		Dir:           dir,
+		ModTime:       lastModified(dir),
+		Owner:         m.Owner,
+		PreviousOwner: m.PreviousOwner,
+		Grants:        m.Grants,
 	}
 }
 

@@ -1,8 +1,6 @@
 package server
 
 import (
-	"bytes"
-	"encoding/json"
 	"html"
 	"net/http"
 	"net/http/httptest"
@@ -90,23 +88,17 @@ func mintTokenViaStepUp(t *testing.T, s *Server, idp *oidctest.IdP, cookie *http
 	return mintedSecret(t, cb.Body.String())
 }
 
-// mintTokenAsAdmin mints a device through POST /api/tokens with the admin push
-// token -- the machine path, which can name an arbitrary owner.
-func mintTokenAsAdmin(t *testing.T, s *Server, body string) string {
+// mintDevice puts a device for ownerEmail straight into the hub's device store,
+// carrying no owner subject -- the shape a device minted by the admin token
+// had before #192 made that path Open-hub only. Tests that only need a device
+// to exist use it instead of driving the step-up.
+func mintDevice(t *testing.T, s *Server, name, ownerEmail string) string {
 	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer test-push-token")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("admin POST /api/tokens = %d, want 201 (body: %q)", rec.Code, rec.Body.String())
+	raw, _, err := s.devices.Mint(name, ownerEmail, "")
+	if err != nil {
+		t.Fatalf("minting device %q for %s: %v", name, ownerEmail, err)
 	}
-	var resp mintResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	return resp.Token
+	return raw
 }
 
 // TestTokenMintRequiresStepUp is the core property: a canvas's script holds
@@ -312,7 +304,7 @@ func TestTokenMintStepUpResult(t *testing.T) {
 func TestTokenMintBeginGate(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
-	userTok := mintTokenAsAdmin(t, s, `{"name":"cli","owner_email":"alice@example.com"}`)
+	userTok := mintDevice(t, s, "cli", "alice@example.com")
 
 	tests := []struct {
 		name     string

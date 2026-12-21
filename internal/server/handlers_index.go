@@ -35,7 +35,6 @@ type indexCanvas struct {
 	Visibility    string // "Private" | "Shared" (owner/admin only; never leaks who)
 	OwnerLabel    string // owner email, shown when the canvas is not the viewer's own
 	CanShare      bool   // the viewer owns it (or is admin) -> show the Share control
-	CanClaim      bool   // an admin-owned canvas a logged-in non-admin viewer can claim
 }
 
 type indexData struct {
@@ -115,9 +114,6 @@ func decorateCanvasIdentity(ic *indexCanvas, owner string, grants []canvas.Grant
 	owned := c.Email != "" && c.Email == owner
 	ic.Owned = owned
 	ic.CanShare = owned || c.Admin
-	// A logged-in non-admin viewer can claim a still-legacy (admin-owned)
-	// canvas it can see -- the discoverable path to taking ownership.
-	ic.CanClaim = !owned && !c.Admin && c.Email != "" && owner == "admin"
 
 	switch {
 	case owned:

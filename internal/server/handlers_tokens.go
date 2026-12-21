@@ -63,8 +63,9 @@ type mintRequest struct {
 var removedMintFields = []string{"auto_share", "allowed_grant_targets"}
 
 // handleCreateToken serves POST /api/tokens (hub mode only), which is now the
-// ADMIN's minting endpoint: the admin push token mints a named token for a
-// named owner (defaulting to "admin").
+// ADMIN's minting endpoint on an Open hub: the admin push token mints a named
+// token for a named owner (defaulting to "admin"). An Accounts hub refuses it:
+// there a device is minted by its person, never for them.
 //
 // A browser session can no longer mint here. A canvas is served from the
 // hub's own origin, so its script holds the viewer's session; minting on the
@@ -78,6 +79,13 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
 	if !c.Admin {
 		writeJSONError(w, http.StatusForbidden, "minting requires re-authentication: use the Devices & access page")
+		return
+	}
+	// On an Accounts hub a device comes from the person it acts as (#192);
+	// the gate refuses this already (adminRecoveryOnly), this is the second
+	// guard.
+	if s.HubMode() == HubModeAccounts {
+		writeNeedsLogin(w, http.StatusForbidden, adminMintRefusal)
 		return
 	}
 

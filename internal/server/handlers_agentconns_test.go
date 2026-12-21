@@ -201,6 +201,9 @@ func TestReauthorizedAgentIsAdmitted(t *testing.T) {
 // registry that cannot be read at all.
 func TestAgentRevocationDoesNotTouchTheAdminPushToken(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
+	// An existing canvas: on an Accounts hub the admin token is recovery-only,
+	// so its push fixes a canvas rather than creating one.
+	ownedCanvas(t, s, "recovery", "alice@example.com")
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 
 	if code := agentRead(t, s, "sub-alice", "claude-desktop", time.Now().Add(-time.Hour)); code != http.StatusOK {

@@ -23,6 +23,8 @@ hub:
   # Pin Accounts mode: if the issuer below ever goes missing, the hub refuses
   # to start instead of coming up as an Open hub.
   mode: accounts
+  # The account the operator migration moves admin-owned canvases to.
+  operatorEmail: operator@example.com
   oidc:
     issuer: https://sso.example.com/realms/example
     clientId: scrim-hub

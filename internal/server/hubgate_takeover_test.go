@@ -261,7 +261,7 @@ func TestCopyRechecksTargetUnderLock(t *testing.T) {
 
 // TestRevertOfMissingCanvasIs404 proves a revert cannot resurrect a deleted
 // canvas: it would come back with no metadata, ownerless, which reads as
-// admin-owned and so claimable by anyone.
+// admin-owned: a canvas its author can no longer open.
 func TestRevertOfMissingCanvasIs404(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 	ownedCanvas(t, s, "gone", "alice@example.com")

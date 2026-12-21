@@ -94,6 +94,14 @@ type HubOptions struct {
 	// the config: OIDC set means Accounts, otherwise Open. A value that
 	// contradicts the config makes NewHub refuse to start.
 	Mode HubMode
+	// OperatorEmail names the operator account: the person the operator
+	// migration (POST /api/operator-migration, #192) moves every admin-owned
+	// canvas to. It is an address, not an account, because the operator
+	// knows it before signing in; the migration refuses to run until it is
+	// bound to an enabled account. Accounts hubs only -- an Open hub has no
+	// accounts, and the migration refuses there. Empty leaves the migration
+	// unconfigured.
+	OperatorEmail string
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
@@ -106,6 +114,7 @@ type hubConfig struct {
 	pushToken     string
 	attestorToken string
 	readToken     string
+	operatorEmail string
 	secureCookies bool
 	allowedNets   []*net.IPNet
 	// pushLocks serializes every mutation of the same canvas id (see
@@ -207,6 +216,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		pushToken:     opts.PushToken,
 		attestorToken: opts.AttestorToken,
 		readToken:     opts.ReadToken,
+		operatorEmail: strings.TrimSpace(opts.OperatorEmail),
 		secureCookies: opts.SecureCookies,
 		allowedNets:   nets,
 	}

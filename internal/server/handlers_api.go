@@ -88,9 +88,13 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		defer unlock()
 		owner = ownerFromClaims(claimsFrom(r.Context()))
 	}
-	if !canvas.Exists(s.canvasesDir, body.ID) && !s.clearStorageForCreate(w, body.ID) {
-		// A new canvas must not inherit stored data left under its id.
-		return
+	if !canvas.Exists(s.canvasesDir, body.ID) {
+		// The admin token creates nothing on an Accounts hub, decided here
+		// under the lock as well as at the gate; and a new canvas must not
+		// inherit stored data left under its id.
+		if s.refuseAdminCreate(w, r) || !s.clearStorageForCreate(w, body.ID) {
+			return
+		}
 	}
 	if _, err := canvas.Create(s.canvasesDir, s.metaDir, body.ID, body.Title, body.Description, body.Icon, owner); err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: writing canvas failed"))

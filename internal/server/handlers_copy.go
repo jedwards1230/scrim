@@ -82,9 +82,10 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
 		return
 	}
-	// A new target must not inherit stored data left under its id; an
+	// A new target is a create, which the admin token may not make on an
+	// Accounts hub, and must not inherit stored data left under its id; an
 	// overwritten one has its data purged once the copy lands (below).
-	if !targetExists && !s.clearStorageForCreate(w, to) {
+	if !targetExists && (s.refuseAdminCreate(w, r) || !s.clearStorageForCreate(w, to)) {
 		return
 	}
 
@@ -176,9 +177,9 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 // one. Never the source's data: a copy does not carry stored data.
 //
 // The order makes every failure leave the target as it was, data included:
-//  1. the owner is read under the lock, so a claim racing the copy (which
-//     takes the same lock) is either wholly before it -- and its owner kept --
-//     or waits for it;
+//  1. the owner is read under the lock, so an ownership change racing the
+//     copy (a transfer takes the same locks) is either wholly before it --
+//     and its owner kept -- or waits for it;
 //  2. the old target is snapshotted, so the overwrite is undoable;
 //  3. the target is moved aside and the copy renamed into place;
 //  4. only then is the data purged. A purge that fails swaps the old target

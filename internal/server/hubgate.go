@@ -48,14 +48,18 @@ const bearerPrefix = "Bearer "
 // 1) and so deliberately does NOT take that bypass -- it writes as the
 // forwarded actor; a user bearer token acting as its owner; and a browser
 // session. serveWrite dispatches by PATH before credential, so the bound each
-// one carries varies: claim is open to ANY authenticated caller (session, user
-// token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself along with visibility; /api/tokens* lists and revokes
-// for a session only (a user token or the machine plane gets 403), while
-// POST /api/tokens mints for the admin push token only -- a session mints by
-// starting the OIDC step-up at /tokens/mint, also session-only; grant mutation, canvas duplication, and
-// whole-canvas deletion each need a session that OWNS the canvas;
-// and every other write needs a bearer, bounded by userTokenMayWrite.
+// one carries varies: transfer and the operator migration are the bare admin
+// push token's alone (every other credential gets 403); /api/tokens* lists and
+// revokes for a session only (a user token or the machine plane gets 403),
+// while POST /api/tokens mints for the admin push token only, and only on an
+// Open hub -- a session mints by starting the OIDC step-up at /tokens/mint,
+// also session-only; grant mutation, canvas duplication, and whole-canvas
+// deletion each need a session that OWNS the canvas; and every other write
+// needs a bearer, bounded by userTokenMayWrite.
+//
+// On an Accounts hub the admin push token is recovery-only (#192): it reads,
+// fixes, transfers and migrates, but creates nothing -- no canvas, no device
+// (adminRecoveryOnly). A canvas or a device belongs to the person who makes it.
 //
 // OIDC vs CIDR is deliberately exclusive, not layered: when OIDC is on it is
 // the whole read gate -- a valid session cookie is required and the CIDR/
@@ -244,7 +248,13 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		// gateway-forwarded actor is Admin=false (resolveClaims branch 1), so it
 		// does NOT hit this bypass: it is authorized as the actor -- writes via
 		// serveWrite's machine-plane branch, reads via serveOIDCRead's CanView.
+		// On an Accounts hub it creates nothing; the creating handlers decide
+		// that again under the canvas lock (refuseAdminCreate).
 		if c.Admin {
+			if msg, refused := s.adminRecoveryOnly(r); refused {
+				writeNeedsLogin(w, http.StatusForbidden, msg)
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -729,7 +739,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// of the valid admin bearer, so recompute it once here.
 	machineActor := tok == nil && c.Authenticated() && s.hasForwardingBearer(r)
 
-	// Every write a browser session can make -- claim, grants, copy, delete,
+	// Every write a browser session can make -- grants, copy, delete,
 	// tokens, sessions, agent connections, the mint step-up, storage -- must
 	// prove it came from this hub's own pages, failing closed. SameSite=Lax
 	// keeps a cross-SITE page's cookie out but not a same-site page on another
@@ -747,17 +757,17 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
-	// Claiming ownership of a legacy (admin-owned) canvas is the one write the
-	// browser plane permits: it's how a logged-in principal takes ownership, so
-	// any authenticated caller (session, user token, or forwarded actor) may
-	// reach the claim handler, which enforces visibility (an unseen canvas is
-	// answered as a missing one) and the admin-owned/409 rules itself.
-	if isClaimPath(r.URL.Path) {
+	// Moving ownership is the operator's recovery power, and the bare admin
+	// push token (served before serveWrite) is the only credential that has
+	// it. A device, a session, the attestor and a forwarded actor riding the
+	// admin token are all refused here, before any ownership rule could admit
+	// a device writing its own canvas; the handlers check Admin again.
+	if isOwnershipAdminPath(r.URL.Path) {
 		if c.Authenticated() {
-			next.ServeHTTP(w, r)
+			http.Error(w, "forbidden: moving canvas ownership requires the admin push token", http.StatusForbidden)
 			return
 		}
-		http.Error(w, "unauthorized: login required to claim a canvas", http.StatusUnauthorized)
+		http.Error(w, "unauthorized: the admin push token is required", http.StatusUnauthorized)
 		return
 	}
 
@@ -966,7 +976,7 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	// id that already exists is a write to that canvas, authorized exactly like
 	// one -- otherwise it would rewrite another principal's metadata.
 	if r.Method == http.MethodPost && r.URL.Path == "/api/canvases" {
-		id, ok := peekCreateID(r)
+		id, ok := peekBodyString(r, "id")
 		if !ok {
 			return false
 		}
@@ -1008,12 +1018,14 @@ func (s *Server) mayWriteIfExists(id string, c identity.Claims) bool {
 // buffers to learn the target id. A create body is a few short strings.
 const maxCreateBodyBytes = 64 << 10
 
-// peekCreateID reads the target id from a POST /api/canvases body and restores
-// the body so the handler decodes the very same bytes. ok=false means the body
-// could not be read or exceeds maxCreateBodyBytes, and the gate fails closed.
-// A body that is not valid JSON yields ("", true): the handler rejects the same
-// bytes with 400, so nothing is created.
-func peekCreateID(r *http.Request) (string, bool) {
+// peekBodyString reads one top-level string field -- "id" (the target of a POST
+// /api/canvases body) or "to" (a copy's target) -- from a JSON request body and
+// restores the body so the handler decodes the very same bytes. ok=false means
+// the body could not be read or exceeds maxCreateBodyBytes, and the gate fails
+// closed. A body that is not valid JSON, or whose field is not a string, yields
+// ("", true): the handler rejects the same bytes with 400, so nothing is
+// created.
+func peekBodyString(r *http.Request, field string) (string, bool) {
 	if r.Body == nil {
 		return "", true
 	}
@@ -1025,11 +1037,17 @@ func peekCreateID(r *http.Request) (string, bool) {
 		io.Reader
 		io.Closer
 	}{bytes.NewReader(buf), r.Body}
+	// Decoded into a struct, exactly as the handlers decode it, so the key
+	// matching (encoding/json accepts any letter case) is theirs too.
 	var body struct {
 		ID string `json:"id"`
+		To string `json:"to"`
 	}
 	if json.NewDecoder(bytes.NewReader(buf)).Decode(&body) != nil {
 		return "", true
+	}
+	if field == "to" {
+		return body.To, true
 	}
 	return body.ID, true
 }
@@ -1083,11 +1101,15 @@ func isAgentConnPath(path string) bool {
 	return path == agentConnsPath || strings.HasPrefix(path, agentConnsPath+"/")
 }
 
-// isClaimPath reports whether path is a canvas-claim request
-// (POST /api/canvases/{id}/claim), which any authenticated principal may reach.
-func isClaimPath(path string) bool {
+// isOwnershipAdminPath reports whether path is one of the two routes that move
+// canvas ownership -- a transfer (POST /api/canvases/{id}/transfer) or the
+// operator migration -- which only the bare admin push token may reach.
+func isOwnershipAdminPath(path string) bool {
+	if path == operatorMigrationPath {
+		return true
+	}
 	rest, ok := strings.CutPrefix(path, "/api/canvases/")
-	return ok && strings.HasSuffix(rest, "/claim") && !strings.Contains(strings.TrimSuffix(rest, "/claim"), "/")
+	return ok && strings.HasSuffix(rest, "/transfer") && !strings.Contains(strings.TrimSuffix(rest, "/transfer"), "/")
 }
 
 // isGrantMutationPath reports whether method+path addresses a per-canvas
@@ -1248,9 +1270,9 @@ const loginHint = "run `scrim login --hub <this hub's URL>` to sign this machine
 
 // writeNeedsLogin refuses a write a person should be making, telling the
 // client how to become that person's device. It is the one place that text is
-// attached, so every refusal of that kind -- today a bearer-less machine
-// write; with jedwards1230/scrim#192 an admin-token create on an Accounts hub
-// -- points old clients at `scrim login` the same way.
+// attached, so every refusal of that kind -- a bearer-less machine write, and
+// an admin-token create or device mint on an Accounts hub (#192) -- points old
+// clients at `scrim login` the same way.
 func writeNeedsLogin(w http.ResponseWriter, status int, msg string) {
 	http.Error(w, msg+" -- "+loginHint, status)
 }

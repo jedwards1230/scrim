@@ -3,7 +3,7 @@
 // index page, the /api/* control surface, and the idle reaper. It also
 // implements hub mode on the same engine: the push endpoint and its tar
 // extraction, the bearer/CIDR/OIDC gate, the machine API, the whole identity
-// plane (ownership, sharing grants, canvas claim, user tokens, the principal
+// plane (ownership, sharing grants, canvas transfer and the operator migration, device tokens, the principal
 // directory), the served OpenAPI spec, and healthz -- all registered only for
 // a Server built via NewHub.
 package server

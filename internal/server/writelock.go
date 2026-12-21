@@ -1,6 +1,7 @@
 package server
 
 import (
+	"errors"
 	"net/http"
 	"slices"
 
@@ -10,9 +11,9 @@ import (
 
 // lockForWrite takes the per-canvas write lock on every id and re-authorizes the
 // request against those canvases while holding them. It is the ONLY way a
-// handler takes hubConfig.pushLocks (TestPushLocksOnlyThroughLockForWrite pins
-// that), so no mutating handler can serialize a write without also re-checking
-// who may make it.
+// handler takes hubConfig.pushLocks (through lockAuthorized;
+// TestPushLocksOnlyThroughLockForWrite pins that), so no mutating handler can
+// serialize a write without also re-checking who may make it.
 //
 // The hub gate authorizes a write before the handler runs, and the handler
 // takes the lock some time later -- after reading and staging the body. In that
@@ -34,6 +35,29 @@ import (
 // cannot be read -- released every lock, and returns ok=false. On success the
 // caller must call unlock, typically deferred.
 func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...string) (unlock func(), ok bool) {
+	c := claimsFrom(r.Context())
+	unlock, err := s.lockAuthorized(c, ids...)
+	switch {
+	case errors.Is(err, errWriteDenied):
+		s.denyWrite(w, r, c, deviceFrom(r.Context()))
+		return nil, false
+	case err != nil:
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+		return nil, false
+	}
+	return unlock, true
+}
+
+// errWriteDenied is lockAuthorized's refusal: c may not write one of the ids.
+var errWriteDenied = errors.New("write denied")
+
+// lockAuthorized is lockForWrite without the response, for a caller that is
+// not answering one request per canvas (the operator migration walks every
+// canvas in one request). It takes the locks, re-decides canWriteIfExists for
+// c under them, and returns the unlock -- or, having released every lock,
+// errWriteDenied or the error reading an owner. It is the only function
+// allowed to take pushLocks (TestPushLocksOnlyThroughLockForWrite).
+func (s *Server) lockAuthorized(c identity.Claims, ids ...string) (unlock func(), err error) {
 	keys := slices.Clone(ids)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
@@ -52,21 +76,18 @@ func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...str
 		unlocks = append(unlocks, s.hubCfg.pushLocks.lock(k))
 	}
 
-	c := claimsFrom(r.Context())
 	for _, id := range keys {
 		allowed, err := s.canWriteIfExists(id, c)
 		if err != nil {
 			release()
-			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
-			return nil, false
+			return nil, err
 		}
 		if !allowed {
 			release()
-			s.denyWrite(w, r, c, deviceFrom(r.Context()))
-			return nil, false
+			return nil, errWriteDenied
 		}
 	}
-	return release, true
+	return release, nil
 }
 
 // canWriteIfExists is the write decision shared by the gate (mayWriteIfExists)

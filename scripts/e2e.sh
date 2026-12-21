@@ -1599,51 +1599,45 @@ case "$PRINCIPALS_Q" in
   *) bad "principals scenario: prefix-filtered principals returns an array (got: $PRINCIPALS_Q)" ;;
 esac
 
-# --- Legacy migration + claim (#55) ---
-# A canvas created via the admin push token is admin-owned (the legacy/bootstrap
-# state the startup sweep guarantees). A logged-in principal (dave's token)
-# that can see it claims it and becomes the owner.
+# --- Ownership moves on an Open hub (#192) ---
+# A canvas the admin push token creates on an Open hub is admin-owned, and
+# stays so: an Open hub has no accounts, so the operator's transfer and the
+# operator migration both refuse (409), and a device token cannot call them
+# at all (403). The Accounts-hub half runs in the login scenario below.
 curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"id":"legacy-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" >/dev/null 2>&1 || true
 LEGACY_GRANTS=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/grants" || true)
 if echo "$LEGACY_GRANTS" | grep -q '"owner":"admin"'; then
-  ok "claim scenario: an admin-pushed canvas is admin-owned (legacy state)"
+  ok "ownership scenario: an admin-created canvas on an Open hub is admin-owned"
 else
-  bad "claim scenario: admin-pushed canvas is admin-owned (got: $LEGACY_GRANTS)"
+  bad "ownership scenario: admin-created canvas is admin-owned (got: $LEGACY_GRANTS)"
+fi
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
+  -d '{"to":"dave@example.com"}' "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/transfer")
+MSTATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/operator-migration")
+if [ "$STATUS" = "409" ] && [ "$MSTATUS" = "409" ]; then
+  ok "ownership scenario: transfer and the operator migration refuse on an Open hub (409)"
+else
+  bad "ownership scenario: transfer/migration refuse on an Open hub (got $STATUS / $MSTATUS)"
+fi
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" -H "Content-Type: application/json" \
+  -d '{"to":"dave@example.com"}' "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/transfer")
+if [ "$STATUS" = "403" ]; then
+  ok "ownership scenario: a device token cannot transfer a canvas (403)"
+else
+  bad "ownership scenario: device-token transfer refused (got $STATUS)"
+fi
+# The admin token passes the gate on any path, so its answer is the router's.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/claim")
+if [ "$STATUS" = "404" ] || [ "$STATUS" = "405" ]; then
+  ok "ownership scenario: the claim endpoint is gone"
+else
+  bad "ownership scenario: the claim endpoint is gone (got $STATUS)"
 fi
 
-# Claim requires visibility (PRD §7.6): while the canvas is private (admin-owned,
-# no grants) dave's claim is answered exactly as a missing canvas's -- same
-# status, same body -- so claim is no existence oracle. Sharing it with everyone
-# makes it claimable.
-CLAIM_PRIVATE=$(curl -s -w ' %{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/claim" || true)
-CLAIM_GHOST=$(curl -s -w ' %{http_code}' -X POST -H "Authorization: Bearer $DAVE_TOK" "http://127.0.0.1:$HUB1_PORT/api/canvases/no-such-canvas/claim" || true)
-if [ "$CLAIM_PRIVATE" = "${CLAIM_GHOST//no-such-canvas/legacy-canvas}" ] && echo "$CLAIM_PRIVATE" | grep -q ' 404$'; then
-  ok "claim scenario: claiming a canvas the caller cannot see is indistinguishable from a missing one"
-else
-  bad "claim scenario: invisible-canvas claim matches missing-canvas claim (got: $CLAIM_PRIVATE vs $CLAIM_GHOST)"
-fi
-curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
-  -d '{"kind":"everyone"}' "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/grants" >/dev/null 2>&1 || true
-
-CLAIM_RESP=$(curl -fsS -X POST -H "Authorization: Bearer $DAVE_TOK" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/claim" || true)
-if echo "$CLAIM_RESP" | grep -q '"owner":"dave@example.com"'; then
-  ok "claim scenario: a logged-in principal claims an admin-owned canvas and becomes owner"
-else
-  bad "claim scenario: claim transfers ownership to the claimant (got: $CLAIM_RESP)"
-fi
-
-# Erin's token can see (everyone grant) but cannot claim a canvas dave now owns → 409.
 ERIN_TOK=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"name":"erin-laptop","owner_email":"erin@example.com"}' \
   "http://127.0.0.1:$HUB1_PORT/api/tokens" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
-STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $ERIN_TOK" \
-  "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/claim")
-if [ "$STATUS" = "409" ]; then
-  ok "claim scenario: claiming a canvas already owned by another principal is 409"
-else
-  bad "claim scenario: claiming an already-owned canvas is 409 (got $STATUS)"
-fi
 
 # --- Create/copy never take over an existing canvas ---
 # POST /api/canvases on an id that already exists is a write to that canvas:
@@ -1681,8 +1675,8 @@ fi
 # tests in internal/server/hubgate_identity_test.go, hubgate_cf_test.go, and
 # handlers_tokens_test.go instead (per the PR contract). Doable here without
 # OIDC and covered above: healthz, token-as-owner writes, forwarded-actor attribution
-# + spoof rejection (#51), device grants + list_grants (#52, #188), and
-# legacy migration + claim ownership transfer (#55).
+# + spoof rejection (#51), device grants + list_grants (#52, #188), and the
+# Open-hub refusal of ownership moves (#192).
 
 # --- OAuth protected-resource mode for `scrim mcp --http` (#33) ---
 # scrim mcp --http can be an RFC 9728 OAuth 2.0 protected resource. Two contract
@@ -1837,7 +1831,7 @@ else
 fi
 alloc_port
 IDP_PORT=$PORT
-"$FAKEIDP" --addr "127.0.0.1:$IDP_PORT" --subject e2e-person-sub --email person@e2e.example >"$LOGIN_ROOT/idp.out" 2>&1 &
+"$FAKEIDP" --addr "127.0.0.1:$IDP_PORT" --subject e2e-person-sub --email person@e2e.example --email-verified >"$LOGIN_ROOT/idp.out" 2>&1 &
 IDP_PID=$!
 for _ in $(seq 1 50); do grep -q '^http' "$LOGIN_ROOT/idp.out" 2>/dev/null && break; sleep 0.1; done
 ISSUER=$(grep -m1 '^http' "$LOGIN_ROOT/idp.out")
@@ -1846,7 +1840,7 @@ LHUB_DATA="$WORKDIR/login-hub-data"
 alloc_port
 LHUB_PORT=$PORT
 LHUB="http://127.0.0.1:$LHUB_PORT"
-"$BIN" hub --data "$LHUB_DATA" --port "$LHUB_PORT" --push-token e2e-login-admin \
+"$BIN" hub --data "$LHUB_DATA" --port "$LHUB_PORT" --push-token e2e-login-admin --operator-email person@e2e.example \
   --oidc-issuer "$ISSUER" --oidc-client-id scrim-hub-test --oidc-client-secret test-client-secret \
   --oidc-redirect-url "$LHUB/auth/callback" --oidc-secure-cookies=false >"$WORKDIR/login-hub.log" 2>&1 &
 LHUB_PID=$!
@@ -1924,8 +1918,9 @@ else
 fi
 
 LOGIN_SRC="$WORKDIR/login-src"
-mkdir -p "$LOGIN_SRC/canvases/mine"
+mkdir -p "$LOGIN_SRC/canvases/mine" "$LOGIN_SRC/canvases/other"
 echo '<h1>mine</h1>' >"$LOGIN_SRC/canvases/mine/index.html"
+echo '<h1>other</h1>' >"$LOGIN_SRC/canvases/other/index.html"
 PUSH_ERR=$(lc push mine --dir "$LOGIN_SRC" --to "$LHUB" 2>&1 >/dev/null)
 if grep -q 'owner: person@e2e.example' <<<"$PUSH_ERR"; then
   ok "login scenario: push with no --token/env pushes as the logged-in person"
@@ -1939,6 +1934,73 @@ if grep -q 'SCRIM_PUSH_TOKEN overrides the stored login' <<<"$PUSH_ERR"; then
   ok "login scenario: SCRIM_PUSH_TOKEN shadowing the stored login is announced"
 else
   bad "login scenario: SCRIM_PUSH_TOKEN shadowing the stored login is announced"
+fi
+# ...and the admin token it shadowed with creates nothing on an Accounts hub
+# (#192): the push of a new canvas is refused with the `scrim login` hint.
+if grep -q 'cannot create a canvas' <<<"$PUSH_ERR" && grep -q 'scrim login' <<<"$PUSH_ERR"; then
+  ok "recovery scenario: scrim push of a new canvas with the admin token is refused, pointing at scrim login"
+else
+  bad "recovery scenario: scrim push of a new canvas with the admin token is refused, pointing at scrim login"
+  echo "$PUSH_ERR"
+fi
+
+# --- The admin push token is recovery-only; the operator migration (#192) ---
+# Two canvases with no owner on record stand in for ones the admin token
+# created before the cutover: they are admin-owned, which no signed-in person
+# can see. The operator (person@e2e.example, signed in above with the address
+# verified, and named by --operator-email) gets one by transfer and the other
+# by the migration.
+for id in legacy-a legacy-b; do
+  mkdir -p "$LHUB_DATA/canvases/$id"
+  echo "<h1>$id</h1>" >"$LHUB_DATA/canvases/$id/index.html"
+done
+ADMIN_H=(-H 'Authorization: Bearer e2e-login-admin')
+BODY=$(curl -s -w ' %{http_code}' "${ADMIN_H[@]}" -H 'Content-Type: application/json' -d '{"id":"admin-new"}' "$LHUB/api/canvases")
+if [[ "$BODY" == *" 403" ]] && grep -q 'scrim login' <<<"$BODY"; then
+  ok "recovery scenario: an admin-token create is 403 with the scrim login hint"
+else
+  bad "recovery scenario: an admin-token create is 403 with the scrim login hint (got: $BODY)"
+fi
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_H[@]}" -H 'Content-Type: application/json' \
+  -d '{"name":"x","owner_email":"person@e2e.example"}' "$LHUB/api/tokens")
+if [ "$STATUS" = "403" ]; then
+  ok "recovery scenario: an admin-token device mint is 403"
+else
+  bad "recovery scenario: an admin-token device mint is 403 (got $STATUS)"
+fi
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT "${ADMIN_H[@]}" --data-binary '<h1>fixed</h1>' "$LHUB/api/canvases/legacy-a/files/index.html")
+case "$STATUS" in
+  2*) ok "recovery scenario: the admin token still fixes an existing canvas" ;;
+  *) bad "recovery scenario: the admin token still fixes an existing canvas (got $STATUS)" ;;
+esac
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $LHUB_TOKEN" -H 'Content-Type: application/json' \
+  -d '{"to":"person@e2e.example"}' "$LHUB/api/canvases/legacy-a/transfer")
+if [ "$STATUS" = "403" ]; then
+  ok "recovery scenario: a device token cannot transfer a canvas, even to its own person (403)"
+else
+  bad "recovery scenario: device-token transfer refused (got $STATUS)"
+fi
+OUT=$(curl -s "${ADMIN_H[@]}" -H 'Content-Type: application/json' -d '{"to":"person@e2e.example","from":"admin"}' "$LHUB/api/canvases/legacy-a/transfer")
+if grep -q '"owner":"person@e2e.example"' <<<"$OUT" && grep -q '"previous_owner":"admin"' <<<"$OUT"; then
+  ok "recovery scenario: the admin token transfers a canvas to an account, recording its previous owner"
+else
+  bad "recovery scenario: admin transfer to an account (got: $OUT)"
+fi
+OUT=$(curl -s -X POST "${ADMIN_H[@]}" "$LHUB/api/operator-migration?dry_run=true")
+B_OWNER=$(curl -s "${ADMIN_H[@]}" "$LHUB/api/canvases/legacy-b/grants")
+if grep -q '"dry_run":true' <<<"$OUT" && grep -q '"id":"legacy-b"' <<<"$OUT" && ! grep -q '"id":"legacy-a"' <<<"$OUT" \
+  && grep -q '"owner":"admin"' <<<"$B_OWNER"; then
+  ok "recovery scenario: the migration's dry run lists the admin-owned canvas and moves nothing"
+else
+  bad "recovery scenario: migration dry run (got: $OUT / $B_OWNER)"
+fi
+OUT=$(curl -s -X POST "${ADMIN_H[@]}" "$LHUB/api/operator-migration")
+AGAIN=$(curl -s -X POST "${ADMIN_H[@]}" "$LHUB/api/operator-migration")
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $LHUB_TOKEN" "$LHUB/api/canvases/legacy-b/files/index.html")
+if grep -q '"id":"legacy-b","previous_owner":"admin"' <<<"$OUT" && grep -q '"canvases":\[\]' <<<"$AGAIN" && [ "$STATUS" = "200" ]; then
+  ok "recovery scenario: the migration moves it to the operator, who can now read it, and a re-run moves nothing"
+else
+  bad "recovery scenario: migration (got: $OUT / re-run: $AGAIN / operator read $STATUS)"
 fi
 
 # A second (Open) hub, logged in with --token-stdin: two hubs, two logins.

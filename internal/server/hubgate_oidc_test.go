@@ -159,7 +159,9 @@ func TestHubOIDCWriteGateStillPushTokenOnly(t *testing.T) {
 	}
 
 	// A write WITH the push token proceeds (no OIDC session required). An empty
-	// body is a valid empty archive, so this succeeds.
+	// body is a valid empty archive, so this succeeds. The canvas exists: on an
+	// Accounts hub the admin token fixes a canvas but does not create one.
+	ownedCanvas(t, s, "foo", "alice@example.com")
 	withToken := httptest.NewRequest(http.MethodPost, "/api/push/foo", http.NoBody)
 	withToken.Header.Set("Authorization", "Bearer test-push-token")
 	rec2 := httptest.NewRecorder()

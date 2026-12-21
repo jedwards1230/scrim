@@ -802,9 +802,56 @@ func TestSetOwnerIfFailsClosedOnUnreadableMeta(t *testing.T) {
 		t.Errorf("meta file rewritten to %q, want it untouched", b)
 	}
 
-	// A missing file is genuinely ownerless and may be claimed.
+	// A missing file is genuinely ownerless and may be given an owner.
 	prev, swapped, err := SetOwnerIf(metaDir, "fresh", "bob@example.com", func(cur string) bool { return cur == "" })
 	if err != nil || !swapped || prev != "" {
 		t.Fatalf("SetOwnerIf on missing meta = prev %q swapped %v err %v, want \"\", true, nil", prev, swapped, err)
+	}
+}
+
+// TestSetOwnerIfRecordsPreviousOwner proves an owner change records the owner
+// it replaced, keeps the grants, and that a no-op write (same owner) leaves the
+// recorded previous owner alone. An overwrite copy keeps the TARGET's previous
+// owner rather than carrying the source's.
+func TestSetOwnerIfRecordsPreviousOwner(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "c", "T", "", "", "admin"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGrant(metaDir, "c", Grant{Kind: GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	prev, swapped, err := SetOwnerIf(metaDir, "c", "alice@example.com", func(cur string) bool { return cur == "admin" })
+	if err != nil || !swapped || prev != "admin" {
+		t.Fatalf("SetOwnerIf = %q, %v, %v; want admin, true, nil", prev, swapped, err)
+	}
+	info, err := Get(canvasesDir, metaDir, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner != "alice@example.com" || info.PreviousOwner != "admin" || info.Title != "T" {
+		t.Errorf("after change: owner %q previous %q title %q; want alice, admin, T", info.Owner, info.PreviousOwner, info.Title)
+	}
+	if len(info.Grants) != 1 || info.Grants[0].Target != "bob@example.com" {
+		t.Errorf("grants after change = %+v, want bob's kept", info.Grants)
+	}
+	if _, swapped, err := SetOwnerIf(metaDir, "c", "alice@example.com", func(string) bool { return true }); err != nil || !swapped {
+		t.Fatalf("same-owner SetOwnerIf = %v, %v", swapped, err)
+	}
+	if info, _ := Get(canvasesDir, metaDir, "c"); info.PreviousOwner != "admin" {
+		t.Errorf("previous owner after a same-owner write = %q, want admin kept", info.PreviousOwner)
+	}
+
+	if _, err := Create(canvasesDir, metaDir, "src", "", "", "", "carol@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := SetOwnerIf(metaDir, "src", "dave@example.com", func(string) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	if err := CopyMetaKeepOwner(metaDir, "src", "c", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if info, _ := Get(canvasesDir, metaDir, "c"); info.Owner != "alice@example.com" || info.PreviousOwner != "admin" {
+		t.Errorf("after an overwrite copy: owner %q previous %q; want alice and the target's own admin", info.Owner, info.PreviousOwner)
 	}
 }

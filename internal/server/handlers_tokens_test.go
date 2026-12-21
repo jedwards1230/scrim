@@ -95,10 +95,12 @@ func listDevices(t *testing.T, s *Server, owner string) []device.Device {
 	return list
 }
 
-// TestTokenMintingRestrictedToSessions proves POST /api/tokens -- now the
-// admin's minting endpoint -- refuses every other caller: a user-token
-// principal (no privilege escalation), a browser session (which must step up
-// through /tokens/mint instead), and an anonymous caller.
+// TestTokenMintingRestrictedToSessions proves POST /api/tokens refuses every
+// caller on an Accounts hub: a user-token principal (no privilege escalation),
+// a browser session (which must step up through /tokens/mint instead), an
+// anonymous caller, and -- since #192 -- the admin push token, which may not
+// mint a device for a person (it would then create as them). The Open hub's
+// admin mint is TestOpenHubAdminTokenKeepsMint.
 func TestTokenMintingRestrictedToSessions(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
@@ -113,7 +115,7 @@ func TestTokenMintingRestrictedToSessions(t *testing.T) {
 		{"user token (no escalation)", nil, aliceToken, http.StatusForbidden},
 		{"browser session (must step up)", alice, "", http.StatusForbidden},
 		{"anonymous", nil, "", http.StatusUnauthorized},
-		{"admin push token", nil, "test-push-token", http.StatusCreated},
+		{"admin push token (recovery-only)", nil, "test-push-token", http.StatusForbidden},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -132,6 +134,9 @@ func TestTokenMintingRestrictedToSessions(t *testing.T) {
 				t.Errorf("POST /api/tokens = %d, want %d (body %q)", rec.Code, tt.wantCode, rec.Body.String())
 			}
 		})
+	}
+	if got := listDevices(t, s, "alice@example.com"); len(got) != 1 {
+		t.Errorf("alice has %d devices, want only the one she minted herself", len(got))
 	}
 }
 
@@ -203,32 +208,14 @@ func TestTokenListAndRevoke(t *testing.T) {
 }
 
 // TestAdminPushTokenStillWrites is the no-regression guard: the global push
-// token remains a full machine credential (writes any canvas), now as the
-// admin/bootstrap credential.
+// token remains a machine credential that writes any EXISTING canvas, on an
+// Accounts hub too, where it is recovery-only (it creates nothing, see
+// TestAccountsHubAdminTokenIsRecoveryOnly) but still fixes.
 func TestAdminPushTokenStillWrites(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 
-	// Admin creates a canvas -> owned by "admin".
-	req := httptest.NewRequest(http.MethodPost, "/api/canvases", bytes.NewReader([]byte(`{"id":"legacy"}`)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer test-push-token")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("admin create = %d, want 201", rec.Code)
-	}
-	owner, _, err := canvas.GetOwnerGrants(s.metaDir, "legacy")
-	if err != nil {
-		t.Fatal(err)
-	}
-	if owner != "admin" {
-		t.Errorf("admin-created canvas owner = %q, want admin", owner)
-	}
-
 	// Admin can write any canvas (superuser) -- including one it doesn't "own".
-	if err := canvas.SetOwner(s.metaDir, "legacy", "someone@else.com"); err != nil {
-		t.Fatal(err)
-	}
+	ownedCanvas(t, s, "legacy", "someone@else.com")
 	putReq := httptest.NewRequest(http.MethodPut, "/api/canvases/legacy/files/x.html", bytes.NewReader([]byte("hi")))
 	putReq.Header.Set("Authorization", "Bearer test-push-token")
 	putRec := httptest.NewRecorder()

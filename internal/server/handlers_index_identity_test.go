@@ -52,23 +52,19 @@ func TestIndexIdentityChromeUnderOIDC(t *testing.T) {
 			t.Errorf("OIDC index missing %q", w)
 		}
 	}
-	// The owner's own card must not carry a Claim control (nothing to claim).
-	if strings.Contains(body, `data-claim="alices"`) {
-		t.Error("owner card should not offer a Claim control")
-	}
 }
 
-// TestIndexSharedBadgeAndClaim proves a non-owner viewer sees a "Shared with
-// you" badge (never the ACL) and a legacy admin-owned canvas offers a Claim.
-func TestIndexSharedBadgeAndClaim(t *testing.T) {
+// TestIndexSharedBadgeAndNoClaim proves a non-owner viewer sees a "Shared with
+// you" badge (never the ACL), and that a legacy admin-owned canvas offers no
+// way to take it: Claim is gone (#192), and only the admin moves ownership.
+func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	ownedCanvas(t, s, "alices", "alice@example.com")
 	if err := canvas.AddGrant(s.metaDir, "alices", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	// A legacy admin-owned canvas, shared to everyone so bob can see it (private
-	// by default it would be invisible, and an unclaimable-because-unseen canvas
-	// is a no-op). Still admin-owned, so bob may claim it.
+	// by default it would be invisible). It used to offer bob a Claim.
 	ownedCanvas(t, s, "legacy", "admin")
 	if err := canvas.AddGrant(s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
 		t.Fatal(err)
@@ -86,15 +82,18 @@ func TestIndexSharedBadgeAndClaim(t *testing.T) {
 	if strings.Contains(body, `data-share="alices"`) {
 		t.Error("non-owner must not get a Share control")
 	}
-	// The legacy admin-owned canvas offers a Claim control to a logged-in viewer.
-	if !strings.Contains(body, `data-claim="legacy"`) {
-		t.Error("a claimable admin-owned canvas should offer a Claim control")
+	if !strings.Contains(body, `data-id="legacy"`) {
+		t.Fatal("bob should see the everyone-shared legacy canvas")
+	}
+	for _, unwanted := range []string{`data-claim`, `/claim`, `>Claim<`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("the gallery still carries %q; Claim was removed", unwanted)
+		}
 	}
 }
 
 // TestIndexNoIdentityChromeWithoutOIDC proves a non-OIDC hub renders no new
-// identity chrome -- no chip, no logout, no tokens link, no share/claim
-// controls -- while keeping the theme toggle it always had.
+// identity chrome -- no chip, no logout, no tokens link, no share control -- while keeping the theme toggle it always had.
 func TestIndexNoIdentityChromeWithoutOIDC(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "c1", "", "", "", ""); err != nil {

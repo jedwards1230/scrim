@@ -37,6 +37,16 @@ func startRealHub(t *testing.T, withOIDC bool) (string, string) {
 	if err != nil {
 		t.Fatalf("server.NewHub: %v", err)
 	}
+	if withOIDC {
+		// On an Accounts hub the admin token is recovery-only and creates
+		// nothing, so the canvases these tests write already exist there as
+		// legacy admin-owned canvases -- the case the warning is for.
+		for _, id := range []string{"made", "made-copy", "pushed"} {
+			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), id, "", "", "", "admin"); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
 	ts := httptest.NewServer(s.Handler())
 	t.Cleanup(ts.Close)
 	return ts.URL, token
@@ -88,7 +98,7 @@ func TestHubModeToolsReportOwnership(t *testing.T) {
 				args map[string]any
 			}{
 				{"add", map[string]any{"id": "made"}},
-				{"copy_canvas", map[string]any{"from": "made", "to": "made-copy"}},
+				{"copy_canvas", map[string]any{"from": "made", "to": "made-copy", "overwrite": true}},
 				{"push", map[string]any{"id": "pushed", "to": hubURL, "token": token}},
 			}
 			for _, c := range calls {

@@ -56,6 +56,13 @@ hub:
   # hub refuse to start, so a lost issuer can't silently open an Accounts hub.
   mode: ""
 
+  # Accounts hubs: the operator's account email (SCRIM_OPERATOR_EMAIL). An
+  # Accounts hub's admin push token is recovery-only and creates nothing, so
+  # canvases it created before are moved to this account once, by
+  # POST /api/operator-migration (see docs/hub.md). The operator must have
+  # signed in to the hub once with the address verified. Ignored on an Open hub.
+  operatorEmail: ""
+
   # Leave issuer empty to run the hub on the CIDR browser gate instead.
   oidc:
     issuer: ""

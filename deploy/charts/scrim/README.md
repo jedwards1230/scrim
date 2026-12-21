@@ -81,6 +81,11 @@ The hub runs in one of two [modes](../../../docs/hub.md#hub-modes), and
   token gate browser reads, and the push token is the root write credential
   (any user token on an Open hub is minted with it).
 - **Accounts** (issuer set): people sign in through OIDC and own their canvases.
+  The push token is recovery-only there: it reads, fixes, transfers and
+  migrates, and creates no canvas or device. Set `hub.operatorEmail`
+  (`SCRIM_OPERATOR_EMAIL`) to the account that canvases the push token created
+  earlier move to, through the one-time
+  [operator migration](../../../docs/hub.md#operator-migration).
 
 `hub.mode` is optional. Leave it empty to follow the issuer, or set `open` or
 `accounts` to pin the mode you expect. A pinned mode that contradicts the issuer

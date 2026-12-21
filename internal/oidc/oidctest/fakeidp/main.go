@@ -20,6 +20,7 @@ func main() {
 	addr := flag.String("addr", "127.0.0.1:0", "listen address")
 	subject := flag.String("subject", "user-abc", "the sub claim every issued ID token carries")
 	email := flag.String("email", "user@example.com", "the email claim every issued ID token carries")
+	emailVerified := flag.Bool("email-verified", false, "issue email_verified=true, so a sign-in binds the address to the account")
 	flag.Parse()
 
 	idp, err := oidctest.Start(*addr)
@@ -28,6 +29,9 @@ func main() {
 		os.Exit(1)
 	}
 	idp.Subject, idp.Email = *subject, *email
+	if *emailVerified {
+		idp.EmailVerified = true
+	}
 	fmt.Println(idp.Issuer())
 
 	sig := make(chan os.Signal, 1)

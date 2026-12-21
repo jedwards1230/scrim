@@ -160,8 +160,9 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		writeJSONError(w, http.StatusInternalServerError, "checking existing canvas: "+err.Error())
 		return
-	} else if !s.clearStorageForCreate(w, id) {
-		// A new canvas: it must not inherit stored data left under its id.
+	} else if s.refuseAdminCreate(w, r) || !s.clearStorageForCreate(w, id) {
+		// A new canvas: the admin token may not create one on an Accounts hub,
+		// and it must not inherit stored data left under its id.
 		return
 	}
 
@@ -190,7 +191,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	icon := r.URL.Query().Get("icon")
 	// Attribute ownership to the pushing principal (admin for the bare push
 	// token, or the gateway-forwarded actor riding it), but never clobber an
-	// existing owner -- a later claim/transfer must win over a re-push. Passing
+	// existing owner -- a later transfer must win over a re-push. Passing
 	// owner "" to canvas.Create leaves any existing owner in place and preserves
 	// grants, so this also records metadata even when no title/description/icon
 	// is given.
