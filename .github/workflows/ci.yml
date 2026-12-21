@@ -355,6 +355,7 @@ jobs:
           ex=deploy/charts/scrim/ci/example-values.yaml
           expect_fail "imports the admin push token" -f "$ex" --set 'mcp.envFrom[0].secretRef.name=scrim-tokens'
           expect_fail "imports the admin push token" -f "$ex" --set 'mcp.extraEnv.SCRIM_PUSH_TOKEN=x'
+          expect_fail "must differ from secrets.keys.pushToken" -f "$ex" --set secrets.keys.attestorToken=SCRIM_PUSH_TOKEN
           expect_fail "imports the attestor Secret" -f "$ex" --set secrets.attestorSecret=scrim-attestor --set 'mcp.envFrom[0].secretRef.name=scrim-attestor'
           echo "guards fired as expected"
 

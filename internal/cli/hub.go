@@ -105,6 +105,12 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	}
 
 	attestor, err := secretFromFileOr(*attestorTokenFile, *attestorToken, "--attestor-token-file")
+	if err == nil && attestor == "" && *attestorToken != "" {
+		// Set, but only whitespace: starting with the attestor off would leave
+		// every scrim mcp call a 403 with no startup signal. scrim mcp refuses
+		// the same value on its side (resolveMcpAttestor).
+		err = errors.New("--attestor-token (or " + attestorTokenEnv + ") is set but blank")
+	}
 	if err != nil {
 		errOut(stderr, err)
 		return 1

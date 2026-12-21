@@ -137,6 +137,8 @@ func TestHubAttestorFlags(t *testing.T) {
 		{"unreadable file", []string{"--attestor-token-file", filepath.Join(t.TempDir(), "missing")}, "--attestor-token-file"},
 		{"empty file", []string{"--attestor-token-file", empty}, "--attestor-token-file"},
 		{"equal to push token", []string{"--attestor-token", "same"}, "attestor"},
+		// Blank must not quietly start the hub with the attestor off.
+		{"whitespace-only value", []string{"--attestor-token", "  \t"}, "blank"},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

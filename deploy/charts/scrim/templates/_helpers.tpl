@@ -104,6 +104,9 @@ pushToken
 {{- /* The attestor Secret is refused too: the README points operators at it
      as "the mcp pod's Secret", and the chart cannot see whether it also
      carries the push token. */ -}}
+{{- if eq .Values.secrets.keys.attestorToken .Values.secrets.keys.pushToken -}}
+{{- fail (printf "secrets.keys.attestorToken must differ from secrets.keys.pushToken (both are %q): the mcp pod would read the admin token as its attestor" .Values.secrets.keys.pushToken) -}}
+{{- end -}}
 {{- $tokens := include "scrim.hubTokensSecret" . -}}
 {{- $attestor := include "scrim.attestorSecret" . -}}
 {{- range .Values.mcp.envFrom -}}
