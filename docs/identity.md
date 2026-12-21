@@ -208,6 +208,15 @@ email, `email_verified`, name, and groups are replaced from the token each time,
 not merged, so a group someone was removed from at the IdP does not linger. The
 `disabled` flag and the creation time survive every refresh.
 
+**Accounts start at the next login after the upgrade.** Nothing is backfilled,
+since the hub never recorded who held a pre-existing session or token. Until a
+person signs in again they have no record, `PATCH /api/accounts/{sub}` is `404`
+for them, and the disable switch cannot reach what they already hold. Their
+existing browser sessions are bounded by `--oidc-session-max-lifetime`. Their
+existing user tokens carry no `sub` and match by email only once the account
+exists, and they have **no expiry**. To cut off someone who hasn't signed in
+since the upgrade, revoke their tokens and sessions directly.
+
 **The owner key is `sub`.** A record is keyed on the IdP's `sub` claim, the one
 identifier OIDC guarantees is stable and unique per issuer. The email is a
 display and lookup attribute: it can change, be reassigned, or be asserted
