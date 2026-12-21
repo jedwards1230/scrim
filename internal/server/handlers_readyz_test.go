@@ -151,8 +151,9 @@ func TestReadyzNamesACorruptStore(t *testing.T) {
 // re-check the store.
 func TestReadyzRecoversWhenTokensRestored(t *testing.T) {
 	s := newHubWithMetaFiles(t, map[string]string{"tokens.json": corruptMarker}, nil)
-	const ttl = 200 * time.Millisecond
-	s.hubCfg.readyz.ttl = ttl
+	// A TTL no test run can outlast, expired by hand below, so neither
+	// assertion depends on timing.
+	s.hubCfg.readyz.ttl = time.Hour
 	if rec := probe(t, s, readyzPath); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /readyz = %d, want 503 while tokens.json is corrupt", rec.Code)
 	}
@@ -162,7 +163,9 @@ func TestReadyzRecoversWhenTokensRestored(t *testing.T) {
 	if rec := probe(t, s, readyzPath); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /readyz = %d within the cache TTL, want the cached 503", rec.Code)
 	}
-	time.Sleep(ttl + 50*time.Millisecond)
+	s.hubCfg.readyz.mu.Lock()
+	s.hubCfg.readyz.at = time.Now().Add(-2 * time.Hour)
+	s.hubCfg.readyz.mu.Unlock()
 	if rec := probe(t, s, readyzPath); rec.Code != http.StatusOK {
 		t.Fatalf("GET /readyz = %d after the TTL, want 200 once tokens.json is restored", rec.Code)
 	}
