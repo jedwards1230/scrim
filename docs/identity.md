@@ -145,6 +145,11 @@ They are authorized like any other request from that viewer:
 Listing a scope (`GET .../data/{scope}`) is authorized exactly like reading
 one of its keys. A request carrying both a session cookie and a bearer is the
 bearer's: it gets the bearer's row, never the session's `viewer` scope.
+`scrim mcp`'s storage tools (see [mcp.md](mcp.md)) take the row of the hub
+credential they ride (the admin push token, a device token, or the attestor
+for a forwarded agent) and are built to reach `shared` only: they never
+request a `viewer` scope or the purge, even with a credential the purge would
+accept.
 
 A `viewer` scope is keyed by the session's IdP subject, as the typed key
 `sub:<base64url(subject)>` (encoded, so a subject with a space or non-ASCII

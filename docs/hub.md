@@ -484,7 +484,10 @@ credential it already pushes with (`GET`/`PUT`/`DELETE
 /api/canvases/{id}/data/shared/{key}`, `GET /api/canvases/{id}/data/shared` to
 list), for example to seed a canvas before a person opens it. The `viewer` scope
 is browser-only, and clearing it is the bare admin push token's or the owner's
-browser session's. There is no MCP tool for it yet (#201).
+browser session's. `scrim mcp --hub` exposes the same `shared` routes as
+`list_canvas_data`, `get_canvas_data`, `set_canvas_data` and
+`delete_canvas_data` (see [mcp.md](mcp.md)); it has no tool for the `viewer`
+scope or the purge.
 
 **The local daemon has none of this.** Its frames get no `scrim.storage`
 client and it serves no storage routes, so a canvas meant for both should
