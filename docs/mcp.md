@@ -228,6 +228,37 @@ The first is a request with no bearer, the second a bearer that is invalid,
 expired, or lacks a `sub` or `email` claim, and the third a `scrim:read` token
 calling a write tool.
 
+Which methods need a scope:
+
+| Method | Scope |
+|---|---|
+| `tools/call` | the tool's own: `scrim:read` for lookups, `scrim:write` for everything else, and `scrim:write` for any tool not yet classified |
+| `initialize`, `ping`, `tools/list`, the other `*/list` methods, `server/discover`, `logging/setLevel`, `subscriptions/listen`, client notifications | none: a valid token is enough, so a client can connect and see the tool list before it holds a scrim scope |
+| `prompts/get`, `resources/read`, `resources/(un)subscribe`, `completion/complete` | `scrim:read` (scrim registers no prompts or resources, so these only ever fail) |
+| anything else | `scrim:write` |
+
+A JSON-RPC batch (accepted by the SDK only below protocol 2025-06-18) needs the
+highest scope any of its messages needs.
+
+**The scope is checked twice.** First at the HTTP layer, before anything is
+dispatched, which is what makes the `403` above possible. That check reads the
+method and tool name out of the request body itself, and a body two JSON
+parsers could read differently is refused with a plain `400`, whatever the
+token's scopes: a repeated `method`, `params` or `name` key (escapes decoded
+first, so `"name"` repeats `name`), a key that matches one of them only
+under Unicode case folding (`Method`, `NAME`, `paramſ`), or anything after the
+message. A body that could not be read in full is refused `400` too, and one that is not a JSON object or array needs `scrim:write`. No honest client sends any of these; they are how a body can show one
+call to `encoding/json` and another to the go-sdk, which matches keys exactly.
+
+The second check is the authoritative one. It runs as go-sdk receiving
+middleware, after the SDK has decoded the message and before it dispatches it,
+against the method and tool name the SDK is about to run, so it cannot disagree
+with what executes. A call it refuses gets a JSON-RPC error (code `-32003`,
+message starting `insufficient_scope`) instead of a `403`: by then the response
+is under the SDK's control. Normally it never fires, because the HTTP check has
+already refused the same call. It also refuses every message, the handshake
+included, if a request ever reaches it without a verified token's scopes.
+
 ```bash
 scrim mcp --http 0.0.0.0:9797 \
   --oauth-issuer https://auth.example.com/application/o/scrim-mcp/ \

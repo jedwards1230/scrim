@@ -1,11 +1,9 @@
 package mcpserver
 
 import (
-	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -123,6 +121,10 @@ type oauthValidator struct {
 	// the hub's gate (see agentreg.go). It is set by newHTTPHandler ONLY in hub
 	// mode; nil everywhere else, and a nil registrar registers nothing.
 	registrar *agentRegistrar
+	// bodyScope is the HTTP scope pre-check; nil means requiredScopeForBody.
+	// Tests replace it with a permissive one to prove the go-sdk-layer gate
+	// (scopeGateMiddleware) holds on its own.
+	bodyScope func(*http.Request) (string, bodyVerdict)
 }
 
 // newOAuthValidator validates cfg and performs OIDC discovery against the issuer
@@ -209,20 +211,27 @@ func (o *oauthValidator) metadataURL(r *http.Request) string {
 // challenge pointing at the metadata document. A 401 names connectScope; a 403
 // names only the scope the refused request needed.
 //
-// Scope is enforced at THIS HTTP layer rather than inside each tool handler for
-// one reason: only here can a scope failure become a real HTTP 403 carrying a
-// WWW-Authenticate: Bearer error="insufficient_scope" challenge (a tool-handler
-// error surfaces as a JSON-RPC/tool-result error with a 200 status, which is
-// not an OAuth challenge). The tool name is read from the JSON-RPC body and
-// mapped to a required scope (requiredScope) -- per-tool granularity, enforced
-// at the transport edge. Non-tools/call methods (initialize, tools/list, ping)
-// require only a valid token so a read-only client can still handshake.
+// Scope is enforced TWICE, from one classifier (scopeForMethod, scopegate.go):
+//
+//   - Here, at the HTTP layer, as a pre-check: only here can a scope failure
+//     become a real HTTP 403 carrying a WWW-Authenticate: Bearer
+//     error="insufficient_scope" challenge, which is what drives a client's
+//     step-up (a JSON-RPC error rides a 200, which is not an OAuth challenge).
+//     The method and tool are read from the JSON-RPC body STRICTLY: a body
+//     with duplicate or case-variant method/params/name keys, or data after
+//     the message, is refused 400, because encoding/json and the go-sdk's
+//     decoder can resolve such a body to different calls.
+//   - In the go-sdk's receiving middleware, against the method and tool name
+//     the SDK itself decoded and is about to dispatch. That check is the
+//     authoritative one: it cannot disagree with the dispatch, so a body the
+//     pre-check misreads can at worst earn a JSON-RPC error, never a tool the
+//     token's scopes do not cover.
 //
 // The body may be a SINGLE JSON-RPC message OR a batch array (the go-sdk accepts
 // batches whenever the negotiated protocol version predates 2025-06-18, which is
 // the default when the client sends no MCP-Protocol-Version header). A batch is
-// gated by the most-privileged scope any of its tools/call elements requires --
-// so a scrim:read token cannot smuggle a write tool inside a one-element array.
+// gated by the most-privileged scope any of its elements requires -- so a
+// scrim:read token cannot smuggle a write tool inside a one-element array.
 // A present-but-unparseable body fails CLOSED (requires scopeWrite) rather than
 // slipping through the gate; see requiredScopeForBody.
 func (o *oauthValidator) middleware(next http.Handler) http.Handler {
@@ -283,16 +292,38 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// and a hub failure never touches this request.
 		o.registrar.Register(a)
 
-		// Scope gate: derive the single scope this request requires -- the
-		// most-privileged across every tools/call in the (possibly batched)
-		// JSON-RPC body -- and check the already-verified token holds it.
-		// requiredScopeForBody restores the body so the SDK reads it intact.
-		need, tooLarge := requiredScopeForBody(r)
-		if tooLarge {
+		// The token's scopes ride the request context to the go-sdk receiving
+		// middleware (scopegate.go), which re-checks every message against the
+		// method and tool the SDK actually decoded. That check is the
+		// authoritative one; the pre-check below exists to answer an
+		// under-scoped call with a real HTTP 403 step-up challenge before
+		// anything is dispatched.
+		scopes := tokenScopeClaim(idt)
+		r = r.WithContext(ctxWithGrantedScopes(r.Context(), scopes))
+
+		// Scope pre-check: derive the single scope this request requires -- the
+		// most-privileged across every message in the (possibly batched)
+		// JSON-RPC body -- and check the already-verified token holds it. The
+		// body is read strictly (scopegate.go): a body the SDK could read
+		// differently is refused outright. It is restored so the SDK reads it
+		// intact.
+		bodyScope := o.bodyScope
+		if bodyScope == nil {
+			bodyScope = requiredScopeForBody
+		}
+		need, verdict := bodyScope(r)
+		switch verdict {
+		case bodyTooLarge:
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
+		case bodyUnreadable:
+			http.Error(w, "could not read request body", http.StatusBadRequest)
+			return
+		case bodyAmbiguous:
+			http.Error(w, "ambiguous JSON-RPC body: duplicate or case-variant keys, or data after the message", http.StatusBadRequest)
+			return
 		}
-		if need != "" && !satisfiesScope(tokenScopeClaim(idt), need) {
+		if need != "" && !satisfiesScope(scopes, need) {
 			o.challenge(w, http.StatusForbidden, metaURL, "insufficient_scope", need, "insufficient scope")
 			return
 		}
@@ -476,90 +507,4 @@ func satisfiesScope(scopes []string, need string) bool {
 		}
 	}
 	return false
-}
-
-// requiredScopeForBody determines the scope a POST /mcp body requires WITHOUT
-// consuming it: the body is buffered (bounded by maxRPCPeekBytes) and restored
-// so the downstream MCP handler reads it intact. The return is "" when the body
-// carries no tools/call (initialize/tools-list/ping, or a bodyless/non-POST
-// request), scopeRead or scopeWrite for a single call, or the most-privileged
-// scope across a JSON-RPC BATCH (array body). It returns tooLarge=true for a
-// body over the cap (refused 413 by the caller -- never a valid call).
-//
-// Fail-closed rules: a present-but-unparseable body -- one that is neither a
-// JSON object nor a JSON array, or an array/object that fails to unmarshal --
-// requires scopeWrite, so garbage can never slip past the gate as "no scope
-// needed". An empty (or whitespace-only) body needs no scope; the SDK rejects it.
-func requiredScopeForBody(r *http.Request) (need string, tooLarge bool) {
-	if r.Method != http.MethodPost || r.Body == nil {
-		return "", false
-	}
-	buf, err := io.ReadAll(io.LimitReader(r.Body, maxRPCPeekBytes+1))
-	if err != nil {
-		// A read error: restore whatever was read and let the MCP handler surface
-		// the failure; don't gate scope on an unreadable body.
-		r.Body = io.NopCloser(bytes.NewReader(buf))
-		return "", false
-	}
-	if len(buf) > maxRPCPeekBytes {
-		return "", true
-	}
-	r.Body = io.NopCloser(bytes.NewReader(buf))
-
-	trimmed := bytes.TrimSpace(buf)
-	if len(trimmed) == 0 {
-		return "", false
-	}
-	switch trimmed[0] {
-	case '[':
-		// JSON-RPC batch: gate by the most-privileged scope any element requires.
-		var msgs []json.RawMessage
-		if json.Unmarshal(trimmed, &msgs) != nil {
-			return scopeWrite, false // unparseable array -> fail closed
-		}
-		need = ""
-		for _, m := range msgs {
-			need = maxScope(need, scopeForMessage(m))
-		}
-		return need, false
-	case '{':
-		return scopeForMessage(trimmed), false
-	default:
-		// Present but neither object nor array (a bare string/number/garbage):
-		// fail closed.
-		return scopeWrite, false
-	}
-}
-
-// scopeForMessage returns the scope a single JSON-RPC message requires: "" when
-// it is not a tools/call, else the mapped scope for the named tool. A message
-// that fails to unmarshal fails CLOSED (scopeWrite) -- a malformed element must
-// never lower the batch's requirement.
-func scopeForMessage(raw []byte) string {
-	var msg struct {
-		Method string `json:"method"`
-		Params struct {
-			Name string `json:"name"`
-		} `json:"params"`
-	}
-	if json.Unmarshal(raw, &msg) != nil {
-		return scopeWrite
-	}
-	if msg.Method != "tools/call" {
-		return ""
-	}
-	return requiredScope(msg.Params.Name)
-}
-
-// maxScope returns the more-privileged of two required scopes, ordered
-// scopeWrite > scopeRead > "" (no requirement). It folds a batch's per-element
-// requirements into the single scope the whole request must satisfy.
-func maxScope(a, b string) string {
-	if a == scopeWrite || b == scopeWrite {
-		return scopeWrite
-	}
-	if a == scopeRead || b == scopeRead {
-		return scopeRead
-	}
-	return ""
 }
