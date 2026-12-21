@@ -105,7 +105,7 @@ default) plus an optional read token -- the two are exclusive, not layered, and
 `scrim hub` warns that `--allow`/`--read-token` are dead config under OIDC.
 That split has a name: the hub runs in one of two **hub modes**
 (`server.HubMode`, `hubmodes.go`) -- **Open** (no OIDC: CIDR + read-token reads,
-the admin push token is the only write credential) or **Accounts** (OIDC
+the admin push token is the only write credential it can issue) or **Accounts** (OIDC
 sign-in, per-person ownership). The mode is derived from whether OIDC is
 configured; `--mode`/`SCRIM_HUB_MODE` only pins it, and a contradiction refuses
 to start. Mode-dependent rules key off `Server.HubMode()`, never re-derive it

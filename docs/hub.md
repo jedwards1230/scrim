@@ -49,9 +49,9 @@ the hub runs Open.
 |--------------------|----------------------------------------------|----------------------------------------------|
 | Selected by        | No `--oidc-issuer`                           | `--oidc-issuer` (plus client id/secret, redirect URL) |
 | Who reads          | Anyone inside `--allow`, plus `--read-token` if set | Signed-in people, each seeing their own canvases and those shared with them |
-| Who writes         | The admin push token                         | User tokens and browser sessions, plus the admin push token |
+| Who writes         | The admin push token (and user tokens left over from an Accounts run, see below) | User tokens and browser sessions, plus the admin push token |
 | Canvas ownership   | Recorded, but not enforced on reads          | Enforced: private to the owner until shared  |
-| Credentials        | Admin push token, optional read token        | Admin push token, OIDC browser sessions, user tokens |
+| Credentials        | Admin push token, optional read token; no way to mint user tokens | Admin push token, OIDC browser sessions, user tokens |
 
 `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and only pins the mode
 you expect. The hub refuses to start when it contradicts the config: `open` with
@@ -60,10 +60,11 @@ deployment that loses its issuer setting fails loudly instead of coming up as an
 Open hub. The hub prints its mode at startup and reports it as `hub_mode` in
 [`GET /api/status`](#machine-api-reference).
 
-On an Open hub the admin push token is the only way to create a canvas, and it
-always keeps that. (User tokens are minted from a signed-in browser session, so
-an Open hub can't issue them. A token minted while the hub ran Accounts keeps
-working if it later runs Open.) The admin token's role on Accounts hubs is
+On an Open hub the admin push token is the only write credential the hub can
+issue, so it always keeps create there. User tokens are minted from a signed-in
+browser session, which an Open hub doesn't have. A user token minted while the
+hub ran Accounts does keep working if the hub later runs Open, so revoke those
+before switching a hub from Accounts to Open if they shouldn't. The admin token's role on Accounts hubs is
 tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
 
 ## Hub flags

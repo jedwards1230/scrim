@@ -35,7 +35,7 @@ The hub runs in one of two [modes](../../../docs/hub.md#hub-modes), and
 `hub.oidc.issuer` selects it:
 
 - **Open** (issuer empty): no accounts. `hub.allowCidrs` and the optional read
-  token gate browser reads, and the push token is the only write credential.
+  token gate browser reads, and the push token is the only write credential it can issue.
 - **Accounts** (issuer set): people sign in through OIDC and own their canvases.
 
 `hub.mode` is optional. Leave it empty to follow the issuer, or set `open` or

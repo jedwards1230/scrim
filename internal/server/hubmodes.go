@@ -72,7 +72,7 @@ func (o HubOptions) HubMode() (HubMode, error) {
 func (m HubMode) Summary() string {
 	switch m {
 	case HubModeOpen:
-		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); the admin push token is the only write credential."
+		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); the admin push token is the only write credential it can issue."
 	case HubModeAccounts:
 		return "Accounts mode: people sign in through OIDC and own their canvases. Writes take a user token or a browser session, and the admin push token."
 	default:
