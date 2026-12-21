@@ -175,6 +175,12 @@ func (s *Server) handleReadCanvasFile(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/octet-stream")
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
+	// This read also accepts a browser session, and a canvas file opened here
+	// directly (evil.html, an SVG) would otherwise be a document on the hub's
+	// origin running with the viewer's session. A bare sandbox -- no scripts
+	// at all, since nothing legitimately renders the machine API -- puts any
+	// such document on an opaque origin. A no-op for API clients.
+	w.Header().Set("Content-Security-Policy", "sandbox")
 	// Canvas content is agent-authored and potentially sensitive: keep it out
 	// of every cache entirely, matching the static canvas handler's policy.
 	w.Header().Set("Cache-Control", "no-store")

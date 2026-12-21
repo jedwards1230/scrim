@@ -420,8 +420,10 @@ paths:
         Returns one file's raw bytes. `Content-Type` is derived from the file extension (or
         `application/octet-stream`). The response is compressed with `Content-Encoding: gzip` only
         when the client sends `Accept-Encoding: gzip` AND the file is at least 1024 bytes; smaller
-        files are always served identity. `Cache-Control: no-store` and `X-Content-Type-Options:
-        nosniff` are always set.
+        files are always served identity. `Cache-Control: no-store`, `X-Content-Type-Options:
+        nosniff` and `Content-Security-Policy: sandbox` are always set: the endpoint also accepts a
+        browser session, and the sandbox keeps a canvas file opened here (HTML, SVG, XML) off the
+        hub's origin, so its script never runs with the viewer's session.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -449,6 +451,10 @@ paths:
               schema:
                 type: string
                 const: nosniff
+            Content-Security-Policy:
+              schema:
+                type: string
+                const: sandbox
           content:
             application/octet-stream:
               schema:
