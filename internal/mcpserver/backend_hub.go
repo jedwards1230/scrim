@@ -14,6 +14,8 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/fileedit"
 	"github.com/jedwards1230/scrim/internal/gzipx"
 )
@@ -598,4 +600,160 @@ func capExcerpt(s string) string {
 		return s[:max] + "... (truncated)"
 	}
 	return s
+}
+
+// ── canvas storage (#201): the shared scope only ────────────────────────────
+
+// dataPath builds the machine-API path for canvas id's SHARED data, plus one
+// key when key is non-empty. It is the one place a storage path is built, and
+// the reason no tool argument can reach the viewer scope or the viewer purge
+// route (DELETE .../data/viewers): the scope segment is the constant
+// canvasdata.Shared, never caller input, and the id and key are held to their
+// grammars here -- neither can hold a "/" or start with "." -- so the result
+// always has exactly the shape /api/canvases/<id>/data/shared[/<key>].
+func dataPath(id, key string) (string, error) {
+	if err := canvas.ValidateID(id); err != nil {
+		return "", err
+	}
+	p := "/api/canvases/" + url.PathEscape(id) + "/data/" + string(canvasdata.Shared)
+	if key == "" {
+		return p, nil
+	}
+	if err := canvasdata.ValidateKey(key); err != nil {
+		return "", err
+	}
+	return p + "/" + url.PathEscape(key), nil
+}
+
+// dataKeyPath is dataPath for a call that must name a key: an empty key is an
+// invalid key, never the list path.
+func dataKeyPath(id, key string) (string, error) {
+	if key == "" {
+		return "", canvasdata.ValidateKey(key)
+	}
+	return dataPath(id, key)
+}
+
+func (b *hubBackend) ListData(ctx context.Context, id string) ([]canvasdata.KeyInfo, error) {
+	p, err := dataPath(id, "")
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Keys []canvasdata.KeyInfo `json:"keys"`
+	}
+	if err := b.doStorage(ctx, http.MethodGet, p, nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp.Keys, nil
+}
+
+func (b *hubBackend) GetData(ctx context.Context, id, key string) (json.RawMessage, error) {
+	p, err := dataKeyPath(id, key)
+	if err != nil {
+		return nil, err
+	}
+	var resp struct {
+		Value json.RawMessage `json:"value"`
+	}
+	if err := b.doStorage(ctx, http.MethodGet, p, nil, &resp); err != nil {
+		return nil, err
+	}
+	if len(resp.Value) == 0 {
+		return nil, errors.New("hub returned no value")
+	}
+	return resp.Value, nil
+}
+
+func (b *hubBackend) SetData(ctx context.Context, id, key string, value []byte) error {
+	p, err := dataKeyPath(id, key)
+	if err != nil {
+		return err
+	}
+	// The hub's own cap, checked the way it checks it (on the body as sent),
+	// so an oversize value fails before it crosses the wire. Everything else
+	// about the value -- strict JSON, depth, duplicate keys -- is the hub's
+	// call: the body is sent verbatim, exactly as the HTTP API receives it.
+	if len(value) > canvasdata.MaxValueBytes {
+		return fmt.Errorf("value_too_large: a value may be at most %d bytes", canvasdata.MaxValueBytes)
+	}
+	return b.doStorage(ctx, http.MethodPut, p, value, nil)
+}
+
+func (b *hubBackend) DeleteData(ctx context.Context, id, key string) error {
+	p, err := dataKeyPath(id, key)
+	if err != nil {
+		return err
+	}
+	return b.doStorage(ctx, http.MethodDelete, p, nil, nil)
+}
+
+// doStorage is doJSON for the storage routes: body is sent verbatim (a PUT's
+// value is already JSON text, and re-marshalling it would hide what the hub
+// would refuse), and a refusal keeps the hub's stable error code. Neither the
+// value nor the path is put in an error.
+func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []byte, out any) error {
+	req, err := b.newRequest(ctx, method, b.baseURL+path, body)
+	if err != nil {
+		return err
+	}
+	if body != nil {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	resp, err := b.http.Do(req)
+	if err != nil {
+		return fmt.Errorf("calling hub canvas storage (%s): %w", method, err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
+	if err != nil {
+		return fmt.Errorf("reading hub response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return newHubStorageError(resp, data)
+	}
+	if out == nil || len(data) == 0 {
+		return nil
+	}
+	if err := json.Unmarshal(data, out); err != nil {
+		return fmt.Errorf("decoding hub response: %w", err)
+	}
+	return nil
+}
+
+// hubStorageError is a hub refusal of a storage request: its status, the
+// stable code the storage routes send ({"error", "code"}; a gate refusal may
+// carry none), the hub's message, and for a 429 its Retry-After.
+type hubStorageError struct {
+	Status     int
+	Code       string
+	Message    string
+	RetryAfter string
+}
+
+func newHubStorageError(resp *http.Response, body []byte) *hubStorageError {
+	e := &hubStorageError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
+	trimmed := bytes.TrimSpace(body)
+	var je struct {
+		Error string `json:"error"`
+		Code  string `json:"code"`
+	}
+	if json.Unmarshal(trimmed, &je) == nil && (je.Error != "" || je.Code != "") {
+		e.Code, e.Message = je.Code, capExcerpt(je.Error)
+	} else {
+		e.Message = capExcerpt(string(trimmed))
+	}
+	return e
+}
+
+func (e *hubStorageError) Error() string {
+	msg := "hub responded " + strconv.Itoa(e.Status)
+	if e.Code != "" {
+		msg += " " + e.Code
+	}
+	msg += ": " + e.Message
+	if e.RetryAfter != "" {
+		msg += " (retry after " + e.RetryAfter + "s)"
+	}
+	return msg
 }

@@ -6,7 +6,9 @@ tools, so an agent drives scrim natively instead of shelling out.
 Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 `status`, `list_files`, `read_file`, `write_file`, `edit_file`, `share_canvas`,
 `list_grants`, `push` (plus `path` in local mode only — a server-local
-directory has no remote meaning).
+directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
+`set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
+daemon has no canvas storage).
 
 - `list_files` enumerates a canvas's files (paths, sizes, and modification
   times — no content) so an agent can discover what to read or edit.
@@ -25,6 +27,21 @@ directory has no remote meaning).
   so outright — `not_enforced: true` and a note. A `link` grant is refused with
   an error and nothing is recorded, since a `?k=` URL against the local daemon
   opens for nobody else and its stored hash could never be redeemed.
+- `list_canvas_data`/`get_canvas_data`/`set_canvas_data`/`delete_canvas_data`
+  read and write a canvas's **shared** [stored data](hub.md#canvas-storage),
+  the data its script keeps with `scrim.storage` (scope `"shared"`), e.g. to
+  seed a canvas before a person opens it. They take the same limits and return
+  the hub's error codes (`invalid_key`, `invalid_value`, `value_too_large`,
+  `quota_exceeded`, `rate_limited` with its `Retry-After`, `forbidden`,
+  `not_found`, `key_not_found`) as tool errors. `value` is JSON **text** sent
+  to the hub verbatim and validated there exactly as the HTTP API validates a
+  `PUT` body, so a string must be quoted (`"\"hello\""`); `get_canvas_data`
+  returns the canonical encoding. Reading needs `scrim:read`, writing
+  `scrim:write` and write access to the canvas. They reach the `shared` scope
+  **only**: no tool takes a scope, and the key and canvas id are checked
+  against their grammars before a path is built, so no argument can reach a
+  viewer's private `viewer` scope or the viewer purge
+  (`DELETE /api/canvases/{id}/data/viewers`). Values are never logged.
 
 Each maps to the same code path as the matching verb, so the same safety
 invariants hold: `link` returns a URL as data and **never** launches a browser,

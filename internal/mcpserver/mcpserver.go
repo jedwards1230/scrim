@@ -13,7 +13,8 @@
 // handlers are transport-agnostic. The tool surface is self-describing per
 // mode: read_file/write_file (inline content) and edit_file (server-side
 // exact-string replacement) exist in both, `path` (a server-local directory
-// lookup) is local-only.
+// lookup) is local-only, and the canvas-storage tools (storage.go:
+// list/get/set/delete_canvas_data, a canvas's shared data) are hub-only.
 //
 // Invariants this package upholds:
 //   - On the stdio transport stdout is the MCP protocol channel: nothing here
@@ -89,6 +90,10 @@ type server struct {
 	// tool can tell whether its `to` names this same hub.
 	hubLinkBase string
 	hubAPIBase  string
+	// data is the canvas-storage backend (storage.go): the backend itself when
+	// it implements canvasDataBackend (hub mode), else nil -- and then the
+	// storage tools are not registered at all.
+	data canvasDataBackend
 }
 
 // resolveDaemon returns an apiclient plus the daemon state for cfg. When
@@ -254,6 +259,14 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 		Description: "List a canvas's owner and current sharing grants (who it is shared with). Never returns share-link secrets or their hashes — only each grant's kind, target, and public link id.",
 		Annotations: toolAnnotations("list_grants", "List canvas grants", false, true),
 	}, s.handleListGrants)
+
+	// The canvas-storage tools exist only where there is a store: a backend
+	// implementing canvasDataBackend (hubBackend). The local daemon has none,
+	// so in local mode they are simply absent, like `path` in hub mode.
+	if db, ok := b.(canvasDataBackend); ok {
+		s.data = db
+		registerDataTools(srv, s)
+	}
 
 	// push moves a whole canvas from LOCAL DISK to an external hub, reading the
 	// canvas straight off that disk — unchanged from single-mode. "Local" here
