@@ -141,7 +141,8 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// exactly as the deep path it came from would have.
 	page, pageQuery := "", ""
 	if s.isHub() {
-		page, pageQuery = splitShellPage(r.URL.Query().Get(shellPageParam))
+		q := r.URL.Query()
+		page, pageQuery = shellPage(q.Get(shellPageParam), q.Get(shellPageQueryParam))
 	}
 	if _, _, err := resolveServablePath(canvas.Dir(s.canvasesDir, id), page); err != nil {
 		if os.IsNotExist(err) || errors.Is(err, errOutsideRoot) {
@@ -239,23 +240,27 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 }
 
 // shellPageParam is the shell's query parameter naming the canvas page to
-// frame in place of the canvas root (hub only; see handleCanvasShell).
-const shellPageParam = "page"
+// frame in place of the canvas root (hub only; see handleCanvasShell), and
+// shellPageQueryParam carries that page's own query string. They are kept
+// apart so a file name containing "?" is never misread as a query.
+const (
+	shellPageParam      = "page"
+	shellPageQueryParam = "pq"
+)
 
 // shellCSP is the hub shell's Content-Security-Policy (see handleCanvasShell).
 // It restricts only what the shell does not use: its own inline script and
 // styles are untouched.
 const shellCSP = "frame-src 'self'; object-src 'none'; base-uri 'none'"
 
-// splitShellPage splits a ?page= value into the canvas sub-path and the
-// page's own query string. The query is re-encoded rather than copied, so
-// nothing but well-formed parameters reaches the frame URL; a malformed one is
-// dropped.
-func splitShellPage(v string) (page, query string) {
-	page, rawQuery, _ := strings.Cut(v, "?")
+// shellPage normalizes the ?page= and ?pq= values into the canvas sub-path
+// and the page's own query string. The query is re-encoded rather than
+// copied, so nothing but well-formed parameters reaches the frame URL; a
+// malformed one is dropped.
+func shellPage(rawPage, rawQuery string) (page, query string) {
 	// The page is relative to the canvas root, which the frame URL already
 	// ends in; a leading slash would only double it.
-	page = strings.TrimLeft(page, "/")
+	page = strings.TrimLeft(rawPage, "/")
 	if rawQuery == "" {
 		return page, ""
 	}

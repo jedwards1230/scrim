@@ -59,6 +59,7 @@ func newDeepHub(t *testing.T) *Server {
 	writeCanvasFile(t, s, "deep", "sub/index.html", `<!doctype html><html><body>sub index <a href="../page2.html">back</a></body></html>`)
 	writeCanvasFile(t, s, "deep", "notes/index.md", "# Notes\n")
 	writeCanvasFile(t, s, "deep", "with space.html", `<html><body>spaced</body></html>`)
+	writeCanvasFile(t, s, "deep", "a?b.html", `<html><body>question</body></html>`)
 	writeCanvasFile(t, s, "deep", "pic.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(1)</script></svg>`)
 	writeCanvasFile(t, s, "deep", "feed.xml", `<?xml version="1.0"?><x/>`)
 	writeCanvasFile(t, s, "deep", "data.json", `{"a":1}`)
@@ -73,16 +74,18 @@ func TestHubDeepHTMLNavigationRedirectsIntoShell(t *testing.T) {
 	s := newDeepHub(t)
 
 	tests := []struct {
-		path, wantPage string
+		path, wantPage, wantQuery string
 	}{
-		{"/c/deep/page2.html", "page2.html"},
-		{"/c/deep/sub/", "sub/"},
-		{"/c/deep/sub/index.html", "sub/index.html"},
-		{"/c/deep/notes/", "notes/"}, // index.md renders to HTML, so it is a page too
-		{"/c/deep/with%20space.html", "with space.html"},
-		{"/c/deep/index.html", "index.html"},
-		// The page's own query rides inside the page parameter.
-		{"/c/deep/page2.html?x=1&y=two", "page2.html?x=1&y=two"},
+		{"/c/deep/page2.html", "page2.html", ""},
+		{"/c/deep/sub/", "sub/", ""},
+		{"/c/deep/sub/index.html", "sub/index.html", ""},
+		{"/c/deep/notes/", "notes/", ""}, // index.md renders to HTML, so it is a page too
+		{"/c/deep/with%20space.html", "with space.html", ""},
+		{"/c/deep/index.html", "index.html", ""},
+		// The page's own query rides in its own parameter.
+		{"/c/deep/page2.html?x=1&y=two", "page2.html", "x=1&y=two"},
+		// A literal "?" in a file name is part of the page, never a query.
+		{"/c/deep/a%3Fb.html", "a?b.html", ""},
 	}
 	for _, tc := range tests {
 		t.Run(tc.path, func(t *testing.T) {
@@ -100,6 +103,14 @@ func TestHubDeepHTMLNavigationRedirectsIntoShell(t *testing.T) {
 			if got := loc.Query().Get(shellPageParam); got != tc.wantPage {
 				t.Errorf("Location page = %q, want %q", got, tc.wantPage)
 			}
+			if got := loc.Query().Get(shellPageQueryParam); got != tc.wantQuery {
+				t.Errorf("Location pq = %q, want %q", got, tc.wantQuery)
+			}
+			// Following the redirect frames the page.
+			shell := getWithHeaders(t, s, loc.String(), nil, navigate)
+			if shell.Code != http.StatusOK {
+				t.Fatalf("shell at %s = %d, want 200", loc, shell.Code)
+			}
 			if strings.Contains(rec.Body.String(), "<body>") && strings.Contains(rec.Body.String(), "page two") {
 				t.Error("the redirect leaked the page's content")
 			}
@@ -113,18 +124,24 @@ func TestHubShellFramesTheRequestedPage(t *testing.T) {
 	s := newDeepHub(t)
 
 	tests := []struct {
-		page, wantSrcSuffix, wantBody string
+		page, query, wantSrcSuffix, wantBody string
 	}{
-		{"page2.html", "page2.html", "page two"},
-		{"sub/", "sub/", "sub index"},
-		{"notes/", "notes/", "<h1>Notes</h1>"},
-		{"with space.html", "with%20space.html", "spaced"},
-		{"/page2.html", "page2.html", "page two"}, // a leading slash is not doubled
-		{"page2.html?x=1&y=two", "page2.html?x=1&y=two", "page two"},
+		{"page2.html", "", "page2.html", "page two"},
+		{"sub/", "", "sub/", "sub index"},
+		{"notes/", "", "notes/", "<h1>Notes</h1>"},
+		{"with space.html", "", "with%20space.html", "spaced"},
+		{"a?b.html", "", "a%3Fb.html", "question"},
+		{"/page2.html", "", "page2.html", "page two"}, // a leading slash is not doubled
+		{"page2.html", "x=1&y=two", "page2.html?x=1&y=two", "page two"},
+		{"page2.html", "%zz", "page2.html", "page two"}, // a malformed query is dropped
 	}
 	for _, tc := range tests {
-		t.Run(tc.page, func(t *testing.T) {
-			rec := getWithHeaders(t, s, "/c/deep/?"+url.Values{shellPageParam: {tc.page}}.Encode(), nil, navigate)
+		t.Run(tc.page+"?"+tc.query, func(t *testing.T) {
+			v := url.Values{shellPageParam: {tc.page}}
+			if tc.query != "" {
+				v.Set(shellPageQueryParam, tc.query)
+			}
+			rec := getWithHeaders(t, s, "/c/deep/?"+v.Encode(), nil, navigate)
 			if rec.Code != http.StatusOK {
 				t.Fatalf("shell for page %q = %d, want 200", tc.page, rec.Code)
 			}
@@ -354,8 +371,11 @@ func TestHubDeepNavigationCarriesTheLinkSecret(t *testing.T) {
 	if got := loc.Query().Get("k"); got != secret {
 		t.Errorf("redirect k = %q, want the link secret", got)
 	}
-	if got := loc.Query().Get(shellPageParam); got != "page2.html?x=1" {
-		t.Errorf("redirect page = %q, want page2.html?x=1 (secret kept out of the page)", got)
+	if got := loc.Query().Get(shellPageParam); got != "page2.html" {
+		t.Errorf("redirect page = %q, want page2.html", got)
+	}
+	if got := loc.Query().Get(shellPageQueryParam); got != "x=1" {
+		t.Errorf("redirect pq = %q, want x=1 (secret kept out of the page's query)", got)
 	}
 
 	shell := getWithHeaders(t, s, loc.String(), nil, navigate)

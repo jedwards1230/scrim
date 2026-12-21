@@ -323,19 +323,19 @@ func isDocumentNavigation(r *http.Request) bool {
 }
 
 // shellPageURL is where a hub sends a top-level navigation to a deep canvas
-// page: the canvas shell, told which page to frame. The page parameter holds
-// the sub-path plus the request's own query string, so a page that reads its
-// query keeps it; the share-link secret is kept apart as the shell's own ?k=,
+// page: the canvas shell, told which page to frame. The sub-path and the
+// request's own query string travel as two parameters (page, pq), so a file
+// name containing a literal "?" is never re-split, and a page that reads its
+// query keeps it. The share-link secret is kept apart as the shell's own ?k=,
 // since the shell request is what it authenticates.
 func shellPageURL(id string, r *http.Request) string {
 	q := r.URL.Query()
 	k := q.Get("k")
 	q.Del("k")
-	page := r.PathValue("rest")
+	v := url.Values{shellPageParam: {r.PathValue("rest")}}
 	if enc := q.Encode(); enc != "" {
-		page += "?" + enc
+		v.Set(shellPageQueryParam, enc)
 	}
-	v := url.Values{shellPageParam: {page}}
 	if k != "" {
 		v.Set("k", k)
 	}

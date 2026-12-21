@@ -40,8 +40,9 @@ the only bridge between the two, and it's explicit per-canvas.
 Every canvas a hub serves runs on an opaque origin, so canvas script can never
 act as the signed-in viewer. The shell at `/c/<id>/` frames the canvas in a
 sandboxed iframe. A browser opening a deeper page directly (`/c/<id>/page2.html`)
-is redirected to `/c/<id>/?page=page2.html`, and the shell frames that page
-instead of the root. Links between a canvas's pages keep working inside the
+is redirected to `/c/<id>/?page=page2.html` (the page's own query string, if
+any, rides separately as `pq`), and the shell frames that page instead of the
+root. Links between a canvas's pages keep working inside the
 frame. Any other request for a deep path, such as `curl` or an agent reading
 back its own output (no `Sec-Fetch-Dest: document`), gets the file's bytes with
 `Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. The
