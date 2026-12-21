@@ -17,7 +17,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"math/big"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -130,9 +132,25 @@ type codeData struct {
 // New starts a fake IdP and registers its shutdown with t.Cleanup.
 func New(t *testing.T) *IdP {
 	t.Helper()
+	i, err := Start("127.0.0.1:0")
+	if err != nil {
+		t.Fatalf("oidctest: %v", err)
+	}
+	t.Cleanup(i.Close)
+	return i
+}
+
+// Start runs a fake IdP listening on addr ("127.0.0.1:0" for any free port)
+// outside a test, for a harness such as the e2e suite's fakeidp command.
+// Close stops it.
+func Start(addr string) (*IdP, error) {
 	key, err := rsa.GenerateKey(rand.Reader, 2048)
 	if err != nil {
-		t.Fatalf("oidctest: generating RSA key: %v", err)
+		return nil, fmt.Errorf("generating RSA key: %w", err)
+	}
+	ln, err := net.Listen("tcp", addr)
+	if err != nil {
+		return nil, fmt.Errorf("listening on %s: %w", addr, err)
 	}
 	i := &IdP{
 		key:          key,
@@ -147,10 +165,15 @@ func New(t *testing.T) *IdP {
 	mux.HandleFunc("GET /jwks", i.handleJWKS)
 	mux.HandleFunc("GET /authorize", i.handleAuthorize)
 	mux.HandleFunc("POST /token", i.handleToken)
-	i.server = httptest.NewServer(mux)
-	t.Cleanup(i.server.Close)
-	return i
+	i.server = httptest.NewUnstartedServer(mux)
+	_ = i.server.Listener.Close()
+	i.server.Listener = ln
+	i.server.Start()
+	return i, nil
 }
+
+// Close shuts the IdP down.
+func (i *IdP) Close() { i.server.Close() }
 
 // Issuer is the IdP's issuer URL (its base URL); use it as oidc.Config.IssuerURL.
 func (i *IdP) Issuer() string { return i.server.URL }

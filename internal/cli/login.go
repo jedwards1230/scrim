@@ -1,0 +1,351 @@
+package cli
+
+import (
+	"bufio"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/signal"
+	"strings"
+	"syscall"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/credstore"
+	"github.com/jedwards1230/scrim/internal/loginclient"
+)
+
+// loginTimeout bounds how long `scrim login` waits for the browser sign-in.
+const loginTimeout = 5 * time.Minute
+
+// stdin is where --token-stdin reads from; a variable so tests can feed it.
+var stdin io.Reader = os.Stdin
+
+// cmdLogin implements `scrim login --hub URL [--name NAME] [--no-browser]
+// [--token-stdin]`: it makes this machine a device of the person signing in,
+// and stores that device's token for the hub (see internal/credstore).
+//
+// Two ways in. By default it runs the browser flow: a loopback listener plus
+// PKCE, the hub's confirmation page, a fresh sign-in at the hub's identity
+// provider, and a code exchanged for the device token (internal/loginclient).
+// --token-stdin is for SSH and other headless sessions: it reads a token minted
+// on the hub's Devices & access page from stdin and checks it with the hub
+// before storing it.
+func cmdLogin(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("login", stderr)
+	hubURL := fs.String("hub", "", "REQUIRED: the hub's base URL, e.g. https://scrim.example")
+	name := fs.String("name", "", "name for this device on the hub's Devices page (default: \"<hostname> scrim cli\")")
+	noBrowser := fs.Bool("no-browser", false, "print the sign-in URL instead of opening a browser")
+	tokenStdin := fs.Bool("token-stdin", false, "read a device token minted on the hub's Devices & access page from stdin instead of signing in through a browser (for SSH and headless sessions)")
+	if err := parseArgs(fs, args); err != nil {
+		return exitForParseErr(err)
+	}
+	if fs.NArg() != 0 || *hubURL == "" {
+		return usageError(stderr, "usage: scrim login --hub URL [--name NAME] [--no-browser] [--token-stdin]")
+	}
+	hub, err := credstore.NormalizeHubURL(*hubURL)
+	if err != nil {
+		errOut(stderr, err)
+		return 2
+	}
+	if hubBearerInsecure(hub) {
+		warn(stderr, "the hub URL is plain http to a non-loopback host; the device token will travel unencrypted. Prefer https")
+	}
+	store, err := openCredStore()
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	// Refuse up front on a store that cannot be written (a loosened file
+	// mode), before the person signs in for nothing.
+	prev, hadPrev, err := store.Get(hub)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+
+	var cred credstore.Credential
+	if *tokenStdin {
+		cred, err = loginWithStdinToken(ctx, hub)
+	} else {
+		cred, err = loginWithBrowser(ctx, hub, deviceName(*name), *noBrowser, stderr)
+	}
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	if err := store.Put(hub, cred); err != nil {
+		errOut(stderr, fmt.Errorf("signed in, but storing the credential failed: %w", err))
+		return 1
+	}
+
+	outf(stdout, "Logged in to %s as %s (device %q).\n", hub, cred.Account, cred.DeviceName)
+	if !cred.DeviceExpiry.IsZero() {
+		outf(stdout, "The device stops working if unused for 90 days, and by %s at the latest.\n", cred.DeviceExpiry.Local().Format("2006-01-02"))
+	}
+	outf(stdout, "Credential stored in %s.\n", store.Path())
+	if hadPrev && prev.DeviceID != "" && prev.DeviceID != cred.DeviceID {
+		outf(stderr, "note: this replaced an earlier login (device %q), which is still active on the hub; revoke it at %s/tokens if nothing else uses it\n", prev.DeviceName, hub)
+	}
+	if os.Getenv(hubTokenEnv) != "" {
+		warn(stderr, hubTokenEnv+" is set in this shell and takes precedence over the stored login; unset it to push as yourself")
+	}
+	return 0
+}
+
+// deviceName is the device's name on the hub: the --name flag, or this
+// machine's hostname plus "scrim cli".
+func deviceName(flagVal string) string {
+	if n := strings.TrimSpace(flagVal); n != "" {
+		return n
+	}
+	host, err := os.Hostname()
+	if err != nil || host == "" {
+		return "scrim cli"
+	}
+	return host + " scrim cli"
+}
+
+// loginWithBrowser runs the loopback + PKCE flow.
+func loginWithBrowser(ctx context.Context, hub, name string, noBrowser bool, stderr io.Writer) (credstore.Credential, error) {
+	flow, err := loginclient.Begin(hub, name)
+	if err != nil {
+		return credstore.Credential{}, err
+	}
+	defer func() { _ = flow.Close() }()
+
+	outf(stderr, "To sign in, open this URL in a browser on this computer:\n\n  %s\n\n", flow.AuthURL())
+	if !noBrowser {
+		if err := launchBrowser(flow.AuthURL()); err != nil {
+			outf(stderr, "notice: could not open a browser automatically (%v); open the URL above\n", err)
+		}
+	}
+	outf(stderr, "Waiting for the sign-in to finish (Ctrl-C to cancel)...\n")
+
+	ctx, cancel := context.WithTimeout(ctx, loginTimeout)
+	defer cancel()
+	login, err := flow.Wait(ctx)
+	if err != nil {
+		return credstore.Credential{}, err
+	}
+	cred := credstore.Credential{
+		Token:      login.Token,
+		DeviceID:   login.Device.ID,
+		DeviceName: login.Device.Name,
+		Account:    login.Account.Email,
+		Subject:    login.Account.Subject,
+		LoggedInAt: time.Now().UTC(),
+	}
+	if login.Device.ExpiresAt != nil {
+		cred.DeviceExpiry = *login.Device.ExpiresAt
+	}
+	return cred, nil
+}
+
+// loginWithStdinToken reads a token from stdin and has the hub vouch for it
+// before it is stored: a mistyped or revoked token is refused here rather than
+// on the first push, and the admin push token -- no person's device -- is
+// refused outright.
+func loginWithStdinToken(ctx context.Context, hub string) (credstore.Credential, error) {
+	line, err := bufio.NewReader(io.LimitReader(stdin, 64*1024)).ReadString('\n')
+	if err != nil && !errors.Is(err, io.EOF) {
+		return credstore.Credential{}, fmt.Errorf("reading the token from stdin: %w", err)
+	}
+	token := strings.TrimSpace(line)
+	if token == "" {
+		return credstore.Credential{}, errors.New("no token on stdin; mint one on the hub's Devices & access page (<hub>/tokens) and pipe it in")
+	}
+	id, err := loginclient.Whoami(ctx, hub, token)
+	if err != nil {
+		return credstore.Credential{}, fmt.Errorf("checking the token with %s: %w", hub, err)
+	}
+	if id.Kind != "device" || id.Account == nil || id.Device == nil {
+		return credstore.Credential{}, errors.New("that is the hub's admin push token, not a device token; scrim login stores device tokens only (mint one at <hub>/tokens)")
+	}
+	cred := credstore.Credential{
+		Token:      token,
+		DeviceID:   id.Device.ID,
+		DeviceName: id.Device.Name,
+		Account:    id.Account.Email,
+		Subject:    id.Account.Subject,
+		LoggedInAt: time.Now().UTC(),
+	}
+	if id.Device.ExpiresAt != nil {
+		cred.DeviceExpiry = *id.Device.ExpiresAt
+	}
+	return cred, nil
+}
+
+// pickStoredHub resolves the hub a logout/whoami acts on: --hub when given,
+// otherwise the only hub with a stored login.
+func pickStoredHub(store *credstore.Store, flagVal string) (string, error) {
+	if flagVal != "" {
+		return credstore.NormalizeHubURL(flagVal)
+	}
+	hubs, err := store.Hubs()
+	if err != nil {
+		return "", err
+	}
+	switch len(hubs) {
+	case 0:
+		return "", errors.New("not logged in to any hub; run scrim login --hub URL")
+	case 1:
+		return hubs[0], nil
+	default:
+		return "", fmt.Errorf("logged in to %d hubs (%s); pick one with --hub", len(hubs), strings.Join(hubs, ", "))
+	}
+}
+
+// cmdLogout implements `scrim logout [--hub URL]`: revoke this machine's
+// device on the hub where the hub can be reached, and remove the stored
+// credential whether or not it could. The output says which happened, since a
+// device the hub never heard about stays usable by anyone holding its token
+// until it expires or is revoked from the Devices page.
+func cmdLogout(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("logout", stderr)
+	hubURL := fs.String("hub", "", "the hub to log out of (default: the only hub with a stored login)")
+	if err := parseArgs(fs, args); err != nil {
+		return exitForParseErr(err)
+	}
+	if fs.NArg() != 0 {
+		return usageError(stderr, "usage: scrim logout [--hub URL]")
+	}
+	store, err := openCredStore()
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	hub, err := pickStoredHub(store, *hubURL)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	cred, ok, err := store.Get(hub)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	if !ok {
+		errOut(stderr, fmt.Errorf("not logged in to %s", hub))
+		return 1
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	remoteErr := loginclient.Logout(ctx, hub, cred.Token)
+
+	if _, err := store.Delete(hub); err != nil {
+		errOut(stderr, fmt.Errorf("removing the stored credential: %w", err))
+		return 1
+	}
+	switch {
+	case remoteErr == nil:
+		outf(stdout, "Logged out of %s: device %q revoked on the hub and removed from this machine.\n", hub, cred.DeviceName)
+	case errors.Is(remoteErr, loginclient.ErrUnauthorized):
+		outf(stdout, "Logged out of %s: removed from this machine. The hub already refused the token (revoked or expired), so there was nothing to revoke there.\n", hub)
+	default:
+		outf(stdout, "Logged out of %s locally: the credential was removed from this machine.\n", hub)
+		warn(stderr, fmt.Sprintf("could not revoke the device on the hub (%v). It is still active there: revoke %q at %s/tokens", remoteErr, cred.DeviceName, hub))
+	}
+	return 0
+}
+
+// cmdWhoami implements `scrim whoami [--hub URL]`: which hub, which account,
+// which device, and when it expires -- as the hub sees the token this machine
+// would push with (SCRIM_PUSH_TOKEN if set, else the stored login).
+func cmdWhoami(args []string, stdout, stderr io.Writer) int {
+	fs := newFlagSet("whoami", stderr)
+	hubURL := fs.String("hub", "", "the hub to ask (default: the only hub with a stored login)")
+	if err := parseArgs(fs, args); err != nil {
+		return exitForParseErr(err)
+	}
+	if fs.NArg() != 0 {
+		return usageError(stderr, "usage: scrim whoami [--hub URL]")
+	}
+	store, err := openCredStore()
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	hub, err := pickStoredHub(store, *hubURL)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	tok, err := resolveHubToken(hub, "", false, os.Getenv(hubTokenEnv), stderr)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	if tok.token == "" {
+		errOut(stderr, fmt.Errorf("not logged in to %s; run scrim login --hub %s", hub, hub))
+		return 1
+	}
+
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer cancel()
+	id, err := loginclient.Whoami(ctx, hub, tok.token)
+	if errors.Is(err, loginclient.ErrUnauthorized) {
+		if tok.source == sourceStore {
+			errOut(stderr, fmt.Errorf("the hub no longer accepts this machine's login (revoked or expired); run scrim login --hub %s", hub))
+		} else {
+			errOut(stderr, fmt.Errorf("the hub does not accept the %s token", hubTokenEnv))
+		}
+		return 1
+	}
+	if err != nil {
+		errOut(stderr, err)
+		if tok.source == sourceStore {
+			printStoredLogin(stdout, store, hub)
+		}
+		return 1
+	}
+
+	outf(stdout, "hub:     %s (%s)\n", hub, id.HubMode)
+	if id.Kind != "device" || id.Account == nil || id.Device == nil {
+		outf(stdout, "token:   the hub's admin push token (no person, no device) from %s\n", tok.source)
+		return 0
+	}
+	account := id.Account.Email
+	if id.Account.Subject != "" {
+		account += " (sub " + id.Account.Subject + ")"
+	}
+	outf(stdout, "account: %s\n", account)
+	outf(stdout, "device:  %s (id %s)\n", id.Device.Name, id.Device.ID)
+	if id.Device.ExpiresAt != nil {
+		outf(stdout, "expires: %s\n", id.Device.ExpiresAt.Local().Format(time.RFC3339))
+	}
+	outf(stdout, "source:  %s\n", sourceLabel(tok.source))
+	return 0
+}
+
+// printStoredLogin shows what `scrim login` recorded for hub, for when the hub
+// cannot be asked: it is what the login was, not what the hub says now.
+func printStoredLogin(stdout io.Writer, store *credstore.Store, hub string) {
+	cred, ok, err := store.Get(hub)
+	if err != nil || !ok {
+		return
+	}
+	outf(stdout, "hub:     %s (unreachable; showing the stored login, not the hub's current view)\n", hub)
+	outf(stdout, "account: %s\n", cred.Account)
+	outf(stdout, "device:  %s (id %s)\n", cred.DeviceName, cred.DeviceID)
+	if !cred.DeviceExpiry.IsZero() {
+		outf(stdout, "expires: by %s at the latest\n", cred.DeviceExpiry.Local().Format(time.RFC3339))
+	}
+}
+
+// sourceLabel says where a token came from in words.
+func sourceLabel(s tokenSource) string {
+	switch s {
+	case sourceEnv:
+		return hubTokenEnv
+	case sourceStore:
+		return "stored login (scrim login)"
+	default:
+		return "flag"
+	}
+}

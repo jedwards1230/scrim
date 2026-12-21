@@ -1,0 +1,272 @@
+// Package credstore is the CLI's per-hub credential store: the device token
+// `scrim login` obtained for each hub, kept in one owner-only JSON file under
+// the user config dir so `scrim push` and `scrim mcp --hub` (stdio) can find
+// it. One credential per hub, keyed by the hub's normalized URL.
+//
+// There is deliberately no OS keyring (the minimal-dependency rule, #184). The
+// file's protection is its permissions: it is written 0600 inside a 0700
+// directory, and a file whose mode has grown looser is REFUSED rather than
+// read, because a secret that other users could read may already have been
+// read (config.RequireOwnerOnly; on Windows the file is given the owner-only
+// DACL the daemon's own files get instead). Writes are atomic: a temp file in
+// the same directory, fsynced, then renamed over the old one, so a reader sees
+// the old file or the new one, never a torn one.
+//
+// Concurrent writers (two `scrim login`s racing) can lose one update; the last
+// rename wins and the file is never corrupt. That is accepted: logins are rare
+// and interactive.
+package credstore
+
+import (
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net/url"
+	"os"
+	"path/filepath"
+	"sort"
+	"strings"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/config"
+)
+
+// fileName is the store's file under the scrim config dir.
+const fileName = "credentials.json"
+
+// fileVersion is the on-disk format version.
+const fileVersion = 1
+
+// Credential is what the store keeps for one hub. Token is the device's raw
+// secret; the rest is what `scrim login` learned about it, for `scrim whoami`
+// to show without a round trip when the hub is unreachable.
+type Credential struct {
+	Token        string    `json:"token"`
+	DeviceID     string    `json:"device_id,omitempty"`
+	DeviceName   string    `json:"device_name,omitempty"`
+	Account      string    `json:"account,omitempty"`
+	Subject      string    `json:"subject,omitempty"`
+	LoggedInAt   time.Time `json:"logged_in_at"`
+	DeviceExpiry time.Time `json:"device_expires_at,omitzero"`
+}
+
+// file is the on-disk shape.
+type file struct {
+	Version int                   `json:"version"`
+	Hubs    map[string]Credential `json:"hubs"`
+}
+
+// DefaultPath is the store's location: <user config dir>/scrim/credentials.json
+// (os.UserConfigDir: $XDG_CONFIG_HOME or ~/.config on Linux, ~/Library/Application
+// Support on macOS, %AppData% on Windows).
+func DefaultPath() (string, error) {
+	dir, err := os.UserConfigDir()
+	if err != nil {
+		return "", fmt.Errorf("locating the user config dir: %w", err)
+	}
+	return filepath.Join(dir, "scrim", fileName), nil
+}
+
+// NormalizeHubURL is the key a hub's credential is stored under: scheme and
+// host lowercased, the scheme's default port dropped, no trailing slash, no
+// query or fragment. A path prefix (a hub served under /scrim) is kept.
+// Anything but an absolute http(s) URL with a host is an error.
+func NormalizeHubURL(raw string) (string, error) {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil {
+		return "", fmt.Errorf("parsing hub URL: %w", err)
+	}
+	scheme := strings.ToLower(u.Scheme)
+	if scheme != "http" && scheme != "https" {
+		return "", fmt.Errorf("hub URL %q must be http:// or https://", raw)
+	}
+	if u.Host == "" {
+		return "", fmt.Errorf("hub URL %q has no host", raw)
+	}
+	if u.User != nil {
+		return "", fmt.Errorf("hub URL %q must not carry credentials", raw)
+	}
+	host := strings.ToLower(u.Hostname())
+	port := u.Port()
+	if (scheme == "http" && port == "80") || (scheme == "https" && port == "443") {
+		port = ""
+	}
+	if strings.Contains(host, ":") {
+		host = "[" + host + "]"
+	}
+	if port != "" {
+		host += ":" + port
+	}
+	return scheme + "://" + host + strings.TrimRight(u.EscapedPath(), "/"), nil
+}
+
+// Store is the credential file at one path.
+type Store struct {
+	path string
+}
+
+// Open returns the store at path ("" for DefaultPath). Nothing is read until
+// it is used.
+func Open(path string) (*Store, error) {
+	if path == "" {
+		p, err := DefaultPath()
+		if err != nil {
+			return nil, err
+		}
+		path = p
+	}
+	return &Store{path: path}, nil
+}
+
+// Path is the file the store reads and writes.
+func (s *Store) Path() string { return s.path }
+
+// load reads the file. A missing file is an empty store; one with looser
+// permissions than owner-only, or that does not parse, is an error.
+func (s *Store) load() (file, error) {
+	f := file{Version: fileVersion, Hubs: map[string]Credential{}}
+	if _, err := os.Stat(s.path); errors.Is(err, os.ErrNotExist) {
+		return f, nil
+	}
+	if err := config.RequireOwnerOnly(s.path); err != nil {
+		return f, fmt.Errorf("credential store: %w", err)
+	}
+	data, err := os.ReadFile(s.path)
+	if err != nil {
+		return f, fmt.Errorf("credential store: reading %s: %w", s.path, err)
+	}
+	if err := json.Unmarshal(data, &f); err != nil {
+		return f, fmt.Errorf("credential store: %s is not valid JSON: %w", s.path, err)
+	}
+	if f.Version != fileVersion {
+		return f, fmt.Errorf("credential store: %s has unsupported version %d", s.path, f.Version)
+	}
+	if f.Hubs == nil {
+		f.Hubs = map[string]Credential{}
+	}
+	return f, nil
+}
+
+// Get returns the credential stored for hubURL.
+func (s *Store) Get(hubURL string) (Credential, bool, error) {
+	key, err := NormalizeHubURL(hubURL)
+	if err != nil {
+		return Credential{}, false, err
+	}
+	f, err := s.load()
+	if err != nil {
+		return Credential{}, false, err
+	}
+	c, ok := f.Hubs[key]
+	return c, ok, nil
+}
+
+// Hubs lists the hubs with a stored credential, sorted.
+func (s *Store) Hubs() ([]string, error) {
+	f, err := s.load()
+	if err != nil {
+		return nil, err
+	}
+	out := make([]string, 0, len(f.Hubs))
+	for k := range f.Hubs {
+		out = append(out, k)
+	}
+	sort.Strings(out)
+	return out, nil
+}
+
+// Put stores c for hubURL, replacing any credential already there.
+func (s *Store) Put(hubURL string, c Credential) error {
+	if c.Token == "" {
+		return errors.New("credential store: refusing to store an empty token")
+	}
+	key, err := NormalizeHubURL(hubURL)
+	if err != nil {
+		return err
+	}
+	f, err := s.load()
+	if err != nil {
+		return err
+	}
+	f.Hubs[key] = c
+	return s.save(f)
+}
+
+// Delete removes hubURL's credential, reporting whether there was one.
+func (s *Store) Delete(hubURL string) (bool, error) {
+	key, err := NormalizeHubURL(hubURL)
+	if err != nil {
+		return false, err
+	}
+	f, err := s.load()
+	if err != nil {
+		return false, err
+	}
+	if _, ok := f.Hubs[key]; !ok {
+		return false, nil
+	}
+	delete(f.Hubs, key)
+	return true, s.save(f)
+}
+
+// save writes f atomically: an owner-only temp file in the same directory,
+// fsynced, renamed over the old file, then the directory fsynced so the rename
+// itself survives a crash.
+func (s *Store) save(f file) error {
+	f.Version = fileVersion
+	data, err := json.MarshalIndent(f, "", "  ")
+	if err != nil {
+		return fmt.Errorf("credential store: encoding: %w", err)
+	}
+	dir := filepath.Dir(s.path)
+	if err := config.HardenDir(dir); err != nil {
+		return fmt.Errorf("credential store: %w", err)
+	}
+	// CreateTemp opens the file 0600, so the secret is never on disk with a
+	// looser mode, not even before the rename.
+	tmp, err := os.CreateTemp(dir, "."+fileName+".tmp-*")
+	if err != nil {
+		return fmt.Errorf("credential store: creating temp file: %w", err)
+	}
+	tmpName := tmp.Name()
+	committed := false
+	defer func() {
+		if !committed {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(append(data, '\n')); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("credential store: writing: %w", err)
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return fmt.Errorf("credential store: syncing: %w", err)
+	}
+	if err := tmp.Close(); err != nil {
+		return fmt.Errorf("credential store: closing: %w", err)
+	}
+	// Windows: give the temp file the owner-only DACL before it becomes the
+	// store (a no-op check on Unix, where CreateTemp already made it 0600).
+	if err := config.RequireOwnerOnly(tmpName); err != nil {
+		return fmt.Errorf("credential store: %w", err)
+	}
+	if err := os.Rename(tmpName, s.path); err != nil {
+		return fmt.Errorf("credential store: replacing %s: %w", s.path, err)
+	}
+	committed = true
+	syncDir(dir)
+	return nil
+}
+
+// syncDir fsyncs dir so a rename into it is durable. Best-effort: some
+// platforms (Windows) cannot open a directory for syncing, and the rename has
+// already happened either way.
+func syncDir(dir string) {
+	d, err := os.Open(dir) //nolint:gosec // G304: the store's own directory
+	if err != nil {
+		return
+	}
+	_ = d.Sync()
+	_ = d.Close()
+}

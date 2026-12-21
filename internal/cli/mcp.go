@@ -50,8 +50,9 @@ const (
 // configured (--oauth-issuer / SCRIM_MCP_OAUTH_ISSUER): OAuth turns /mcp into
 // an RFC 9728 protected resource that validates a bearer JWT per request, so a
 // non-loopback bind no longer needs --allow-lan (the endpoint is authenticated).
-// Hub mode requires a push token (from SCRIM_PUSH_TOKEN or --hub-token-file)
-// and fails closed without one. OAuth (client connection) and the
+// Hub mode requires a push token (from --hub-token-file, else SCRIM_PUSH_TOKEN,
+// else -- on stdio only -- the login `scrim login` stored for that hub) and
+// fails closed without one. OAuth (client connection) and the
 // forwarded-identity header-trust plane (SCRIM_MCP_IDENTITY_HMAC_SECRET,
 // end-user attribution) are orthogonal layers that may be configured together
 // or independently.
@@ -61,7 +62,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	httpAddr := fs.String("http", "", "serve streamable-HTTP MCP on this addr (e.g. 127.0.0.1:7799); default empty = stdio")
 	allowLAN := fs.Bool("allow-lan", false, "allow a non-loopback --http bind despite the endpoint being unauthenticated (not needed when OAuth is configured)")
 	hubURL := fs.String("hub", "", "drive a remote scrim hub's machine API over HTTP instead of the local daemon (e.g. https://scrim-hub.example); default empty = local mode. "+
-		"The hub token (SCRIM_PUSH_TOKEN or --hub-token-file) decides who OWNS every canvas this server creates")
+		"The hub token (--hub-token-file, else SCRIM_PUSH_TOKEN, else on stdio the stored `scrim login` for that hub) decides who OWNS every canvas this server creates")
 	hubPublicURL := fs.String("hub-public-url", "", "browser-reachable base URL used to build the canvas links returned to callers, when --hub is not itself reachable from a browser (e.g. an in-cluster address); only meaningful with --hub (or set "+hubPublicURLEnv+")")
 	hubTokenFile := fs.String("hub-token-file", "", "read the hub bearer token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub. "+
 		"The token decides who owns the canvases this server creates: a user token minted on the hub's Devices & access page (<hub>/tokens) makes them that person's; "+
@@ -100,8 +101,25 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		outf(stderr, "scrim mcp: warning: --oauth-issuer has no effect without --http (stdio carries no bearer to validate)\n")
 	}
 
-	hub, warnTokenFileNoHub, err := resolveHubTarget(*hubURL, orEnv(*hubPublicURL, hubPublicURLEnv), *hubTokenFile, os.Getenv(hubTokenEnv))
+	envToken := os.Getenv(hubTokenEnv)
+	// On stdio (a person's own agent on their own machine) the hub token may
+	// also come from this machine's stored `scrim login` for that hub, after
+	// --hub-token-file and SCRIM_PUSH_TOKEN. The --http transport is a shared
+	// server and keeps its explicit-credential-only resolution.
+	storeConsulted := false
+	if !plan.http && *hubURL != "" && *hubTokenFile == "" {
+		tok, terr := resolveHubToken(*hubURL, "", false, envToken, stderr)
+		if terr != nil {
+			return usageError(stderr, "scrim mcp: %s", terr.Error())
+		}
+		envToken = tok.token
+		storeConsulted = true
+	}
+	hub, warnTokenFileNoHub, err := resolveHubTarget(*hubURL, orEnv(*hubPublicURL, hubPublicURLEnv), *hubTokenFile, envToken)
 	if err != nil {
+		if storeConsulted {
+			return usageError(stderr, "%s (or run `scrim login --hub %s` to use your own login)", err.Error(), *hubURL)
+		}
 		return usageError(stderr, "%s", err.Error())
 	}
 	if warnTokenFileNoHub {

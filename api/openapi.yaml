@@ -84,6 +84,11 @@ tags:
     description: >-
       Device tokens: user-minted bearer tokens that act fully as their owner on the machine plane
       (mint, list, revoke). Each is one device of a person. Hub-only.
+  - name: device-login
+    description: >-
+      `scrim login` / `whoami` / `logout`: the CLI's loopback + PKCE sign-in that makes a machine
+      one of a person's devices (`/cli/login`, `/cli/token`; OIDC hubs only), and the two calls a
+      device token makes about itself (`/api/whoami`, `/api/logout`; any hub). Hub-only.
   - name: sessions
     description: >-
       The caller's own browser sign-ins (list, sign out one). Server-side records, so a session is
@@ -911,6 +916,76 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/whoami:
+    get:
+      tags: [device-login]
+      operationId: whoami
+      summary: Describe the presenting bearer.
+      description: >-
+        Who the bearer is, for `scrim whoami` and for `scrim login --token-stdin`, which checks a
+        pasted token before storing it. A device token gets `kind: device` with its account (owner
+        email, and the IdP `sub` when a sign-in minted it) and its secret-free metadata, including
+        `expires_at`. The hub's admin push token gets `kind: admin` with neither. Bearer plane only,
+        on Open and Accounts hubs alike: a browser session or no bearer is `401` (JSON), and an
+        Open hub's CIDR read gate does not apply. `Cache-Control: no-store`.
+      security:
+        - pushToken: []
+      responses:
+        '200':
+          description: The bearer, described.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Whoami'
+        '401':
+          description: No device token or admin push token, or one the hub refuses (revoked, expired, unknown).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: The device store or account registry is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/logout:
+    post:
+      tags: [device-login]
+      operationId: deviceLogout
+      summary: Revoke the presenting device (scrim logout).
+      description: >-
+        The device whose token makes the call revokes ITSELF; it is refused from its very next
+        request. The route takes no id, so a device can never revoke another device this way
+        (revoking another of the caller's devices stays `DELETE /api/tokens/{id}` from the browser).
+        The admin push token is not a device: `400`. A browser session or no bearer: `401`.
+      security:
+        - pushToken: []
+      responses:
+        '204':
+          description: Device revoked. No body.
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          description: No device token, or one the hub already refuses.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: The device store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/sessions:
     get:
       tags: [sessions]
@@ -1377,6 +1452,152 @@ paths:
             there was no valid session or the issuer advertises no `end_session_endpoint`.
         '405':
           description: Returned for any method other than POST (e.g. a GET), by the mux.
+
+  /cli/login:
+    parameters:
+      - name: redirect_uri
+        in: query
+        required: true
+        schema:
+          type: string
+        description: >-
+          The CLI's loopback listener: `http://127.0.0.1:<port>/<path>` or
+          `http://[::1]:<port>/<path>` with an explicit port and no credentials, query or fragment
+          (RFC 8252 §7.3). Anything else -- `localhost`, https, another host -- is `400`.
+      - name: code_challenge
+        in: query
+        required: true
+        schema:
+          type: string
+          pattern: '^[A-Za-z0-9_-]{43}$'
+        description: base64url SHA-256 of the CLI's PKCE verifier (RFC 7636).
+      - name: code_challenge_method
+        in: query
+        required: true
+        schema:
+          type: string
+          enum: [S256]
+      - name: state
+        in: query
+        required: true
+        schema:
+          type: string
+          maxLength: 256
+        description: Opaque, echoed back to the loopback redirect.
+      - name: name
+        in: query
+        required: false
+        schema:
+          type: string
+          maxLength: 100
+        description: The device's name on the Devices page (default `scrim cli`).
+    get:
+      tags: [device-login]
+      operationId: cliLoginPage
+      summary: The scrim login confirmation page (browser-flow, not machine API).
+      description: >-
+        What `scrim login` opens in the browser: an HTML page naming the device and the loopback
+        port it will hand the sign-in to, with a Continue button. Present only on an OIDC hub; no
+        session is needed. Framing is denied.
+      security: []
+      responses:
+        '200':
+          description: The confirmation page (HTML).
+          content:
+            text/html:
+              schema:
+                type: string
+        '400':
+          description: A parameter failed validation (above). Plain-text body.
+          content:
+            text/plain:
+              schema:
+                type: string
+    post:
+      tags: [device-login]
+      operationId: cliLoginStart
+      summary: Continue -- start a fresh IdP sign-in for scrim login (browser-flow, not machine API).
+      description: >-
+        The confirmation page's form posts the same parameters (as
+        `application/x-www-form-urlencoded`). Must be a top-level navigation (Fetch Metadata
+        `Sec-Fetch-Mode: navigate` + `Sec-Fetch-Dest: document`, fail-closed when absent), else
+        `403`. Sets a short-lived signed flow cookie and redirects to the IdP with `prompt=login`
+        and `max_age=0`. The shared `/auth/callback` then requires an `auth_time` no earlier than
+        this request, creates NO browser session, and redirects to `redirect_uri` with a
+        single-use `code` (valid about 60 seconds, bound to the challenge and the redirect URI)
+        and the `state`. No device exists until the CLI redeems that code, and the device token
+        never appears in a URL.
+      security: []
+      responses:
+        '303':
+          description: Redirect to the IdP's authorization endpoint.
+        '400':
+          description: A parameter failed validation. Plain-text body.
+          content:
+            text/plain:
+              schema:
+                type: string
+        '403':
+          description: Not a top-level navigation. Plain-text body.
+          content:
+            text/plain:
+              schema:
+                type: string
+
+  /cli/token:
+    post:
+      tags: [device-login]
+      operationId: cliToken
+      summary: Exchange a scrim login code for a device token.
+      description: >-
+        The CLI redeems the code its loopback listener received. The code is single-use: it is
+        consumed by the first attempt, right or wrong. The verifier must hash to the challenge and
+        `redirect_uri` must match the one the login started with; any mismatch, an unknown or
+        expired code is `400` `invalid_grant`. Only then is the device minted -- owned by the
+        signed-in person, pinned to their IdP `sub` -- and its token returned once. A request
+        carrying `Origin` or any `Sec-Fetch-*` header is refused `403`: the exchange is for the
+        CLI, never a page's script. A disabled account is `403`. Present only on an OIDC hub.
+        `Cache-Control: no-store`.
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                code:
+                  type: string
+                code_verifier:
+                  type: string
+                redirect_uri:
+                  type: string
+              required: [code, code_verifier, redirect_uri]
+      responses:
+        '200':
+          description: The device was minted; the raw token is shown once.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/CLITokenResponse'
+        '400':
+          description: Malformed body, or `invalid_grant`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '403':
+          description: A browser request, or a disabled account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The device store or account registry is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
 
 components:
   securitySchemes:
@@ -1939,6 +2160,46 @@ components:
             type: string
           description: Group memberships observed for this principal, for a group-grant hint.
       required: [email]
+
+    WhoamiAccount:
+      type: object
+      description: The person a device belongs to.
+      properties:
+        email:
+          type: string
+        subject:
+          type: string
+          description: The IdP `sub`, when a sign-in minted the device (absent for admin-minted ones).
+      required: [email]
+
+    Whoami:
+      type: object
+      description: The presenting bearer, as the hub sees it (`GET /api/whoami`).
+      properties:
+        kind:
+          type: string
+          enum: [device, admin]
+        hub_mode:
+          type: string
+          enum: [open, accounts]
+        account:
+          $ref: '#/components/schemas/WhoamiAccount'
+        device:
+          $ref: '#/components/schemas/TokenMeta'
+      required: [kind, hub_mode]
+
+    CLITokenResponse:
+      type: object
+      description: The device `scrim login` minted (`POST /cli/token`), its secret shown once.
+      properties:
+        token:
+          type: string
+          description: The device's raw secret (`scrim_dev_...`), returned once.
+        account:
+          $ref: '#/components/schemas/WhoamiAccount'
+        device:
+          $ref: '#/components/schemas/TokenMeta'
+      required: [token, account, device]
 
     MintTokenResponse:
       type: object
