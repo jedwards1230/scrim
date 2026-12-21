@@ -58,8 +58,10 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	dataDir := fs.String("data", envOr("SCRIM_HUB_DATA", "~/"+defaultHubDirName), "directory for hub-served canvases + daemon state (env SCRIM_HUB_DATA)")
 	host := fs.String("host", envOr("SCRIM_HOST", defaultHubHost), "host the hub binds to -- 0.0.0.0 by design; the CIDR allowlist is the read security (env SCRIM_HOST)")
 	port := fs.Int("port", envIntOr("SCRIM_PORT", defaultHubPort), "port the hub listens on (env SCRIM_PORT)")
-	pushToken := fs.String("push-token", os.Getenv("SCRIM_PUSH_TOKEN"), "REQUIRED: bearer token a push client must present (env SCRIM_PUSH_TOKEN)")
-	readToken := fs.String("read-token", os.Getenv("SCRIM_READ_TOKEN"), "optional token additionally required to read, once the CIDR check passes (env SCRIM_READ_TOKEN)")
+	pushToken := secretFlag(fs, "push-token", "SCRIM_PUSH_TOKEN", "REQUIRED: bearer token a push client must present (env SCRIM_PUSH_TOKEN)")
+	attestorToken := secretFlag(fs, "attestor-token", attestorTokenEnv, "optional attestor credential for scrim mcp: honored ONLY with complete X-Scrim-Actor-* headers, acting as that person and never as admin; prefer --attestor-token-file (env "+attestorTokenEnv+")")
+	attestorTokenFile := fs.String("attestor-token-file", os.Getenv(attestorTokenFileEnv), "read the attestor credential from this file (overrides --attestor-token) (env "+attestorTokenFileEnv+")")
+	readToken := secretFlag(fs, "read-token", "SCRIM_READ_TOKEN", "optional token additionally required to read, once the CIDR check passes (env SCRIM_READ_TOKEN)")
 	allow := fs.String("allow", envOr("SCRIM_HUB_ALLOW", defaultHubAllowCSV), "comma-separated CIDR allowlist for reads, ignored when --oidc-issuer is set (env SCRIM_HUB_ALLOW, default loopback-only)")
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
 	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
@@ -71,11 +73,11 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	// fails closed otherwise). Unset, the hub behaves exactly as before.
 	oidcIssuer := fs.String("oidc-issuer", os.Getenv("SCRIM_OIDC_ISSUER"), "OIDC issuer URL; setting it turns on OIDC login for reads (env SCRIM_OIDC_ISSUER)")
 	oidcClientID := fs.String("oidc-client-id", os.Getenv("SCRIM_OIDC_CLIENT_ID"), "OIDC client ID (env SCRIM_OIDC_CLIENT_ID)")
-	oidcClientSecret := fs.String("oidc-client-secret", os.Getenv("SCRIM_OIDC_CLIENT_SECRET"), "OIDC client secret (env SCRIM_OIDC_CLIENT_SECRET)")
+	oidcClientSecret := secretFlag(fs, "oidc-client-secret", "SCRIM_OIDC_CLIENT_SECRET", "OIDC client secret (env SCRIM_OIDC_CLIENT_SECRET)")
 	oidcRedirectURL := fs.String("oidc-redirect-url", os.Getenv("SCRIM_OIDC_REDIRECT_URL"), "full external URL of the /auth/callback endpoint, must match the IdP registration (env SCRIM_OIDC_REDIRECT_URL)")
 	oidcPostLogoutURL := fs.String("oidc-post-logout-redirect-url", os.Getenv("SCRIM_OIDC_POST_LOGOUT_REDIRECT_URL"), "optional URL the IdP returns to after logout; leave unset unless it is registered with the IdP as a valid post-logout redirect, otherwise the IdP shows its own logged-out page (env SCRIM_OIDC_POST_LOGOUT_REDIRECT_URL)")
 	oidcScopes := fs.String("oidc-scopes", envOr("SCRIM_OIDC_SCOPES", "openid,profile,email"), "comma-separated OIDC scopes (env SCRIM_OIDC_SCOPES)")
-	sessionSecret := fs.String("oidc-session-secret", os.Getenv("SCRIM_OIDC_SESSION_SECRET"), "HMAC secret for session cookies; if empty a random one is generated (sessions then reset on restart) (env SCRIM_OIDC_SESSION_SECRET)")
+	sessionSecret := secretFlag(fs, "oidc-session-secret", "SCRIM_OIDC_SESSION_SECRET", "HMAC secret for session cookies; if empty a random one is generated (sessions then reset on restart) (env SCRIM_OIDC_SESSION_SECRET)")
 	sessionTTL := fs.Duration("oidc-session-ttl", envDurationOr("SCRIM_OIDC_SESSION_TTL", oidc.DefaultSessionTTL), "IDLE window for an OIDC session: it expires once unused for this long, and every request slides it forward (env SCRIM_OIDC_SESSION_TTL)")
 	sessionMaxLifetime := fs.Duration("oidc-session-max-lifetime", envDurationOr("SCRIM_OIDC_SESSION_MAX_LIFETIME", oidc.DefaultSessionMaxLifetime), "absolute cap on an OIDC session measured from login; renewal never pushes past it, so a session in continuous use still ends here (env SCRIM_OIDC_SESSION_MAX_LIFETIME)")
 	secureCookies := fs.Bool("oidc-secure-cookies", envBoolOr("SCRIM_OIDC_SECURE_COOKIES", true), "set the Secure attribute on every cookie the hub sets (the OIDC cookies and the read-token cookie alike); leave true in production, pass =false only for a plain-HTTP local test hub (env SCRIM_OIDC_SECURE_COOKIES)")
@@ -87,7 +89,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	// consulted for access enforcement -- unset (or unreachable) leaves
 	// autocomplete on the lazily-observed registry alone.
 	authentikURL := fs.String("authentik-url", os.Getenv("SCRIM_AUTHENTIK_URL"), "optional Authentik base URL; with --authentik-token, turns on the read-only directory feeder for share-dialog autocomplete (env SCRIM_AUTHENTIK_URL)")
-	authentikToken := fs.String("authentik-token", os.Getenv("SCRIM_AUTHENTIK_TOKEN"), "read-only Authentik API token for the directory feeder (env SCRIM_AUTHENTIK_TOKEN)")
+	authentikToken := secretFlag(fs, "authentik-token", "SCRIM_AUTHENTIK_TOKEN", "read-only Authentik API token for the directory feeder (env SCRIM_AUTHENTIK_TOKEN)")
 	authentikTTL := fs.Duration("authentik-cache-ttl", envDurationOr("SCRIM_AUTHENTIK_CACHE_TTL", authentik.DefaultTTL), "how long pulled Authentik directory entries are cached in memory (env SCRIM_AUTHENTIK_CACHE_TTL)")
 
 	if err := parseArgs(fs, args); err != nil {
@@ -99,6 +101,18 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 
 	if *pushToken == "" {
 		errOut(stderr, errors.New("--push-token (or SCRIM_PUSH_TOKEN) is required -- a hub never runs write-accepting with no push gate"))
+		return 1
+	}
+
+	attestor, err := secretFromFileOr(*attestorTokenFile, *attestorToken, "--attestor-token-file")
+	if err == nil && attestor == "" && *attestorToken != "" {
+		// Set, but only whitespace: starting with the attestor off would leave
+		// every scrim mcp call a 403 with no startup signal. scrim mcp refuses
+		// the same value on its side (resolveMcpAttestor).
+		err = errors.New("--attestor-token (or " + attestorTokenEnv + ") is set but blank")
+	}
+	if err != nil {
+		errOut(stderr, err)
 		return 1
 	}
 
@@ -121,10 +135,11 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	}
 
 	opts := server.HubOptions{
-		Mode:       hubMode,
-		PushToken:  *pushToken,
-		ReadToken:  *readToken,
-		AllowCIDRs: splitCSV(*allow),
+		Mode:          hubMode,
+		PushToken:     *pushToken,
+		AttestorToken: attestor,
+		ReadToken:     *readToken,
+		AllowCIDRs:    splitCSV(*allow),
 		// One flag governs every cookie the hub sets -- the read-token cookie
 		// here and the OIDC cookies below both read *secureCookies -- so the
 		// two can never drift into a state where one credential rides HTTPS-only

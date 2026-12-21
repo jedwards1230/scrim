@@ -4,7 +4,8 @@
 #         *relying party* - it initiates login (client secret, redirect URL,
 #         session cookie).
 #   mcp : STATELESS. Holds no canvas data. Runs the same image with the `mcp`
-#         verb and drives the hub's machine API with the push token. An OAuth
+#         verb and drives the hub's machine API with the attestor credential
+#         (or, legacy, the push token - see mcp.hubCredential). An OAuth
 #         *resource server* - it validates a bearer JWT someone else minted
 #         (audience + JWKS) and never logs anyone in.
 #
@@ -154,6 +155,25 @@ mcp:
     issuer: ""
     audience: scrim-mcp
 
+  # The credential this workload presents to the hub (#190):
+  #
+  #   attestor  - the hub's attestor (secrets.keys.attestorToken). Its only
+  #               power is "this call is on behalf of the user in these actor
+  #               headers": the hub honors it only with a complete actor
+  #               (subject + email) and never as admin. Needs an identity plane
+  #               - mcp.oauth.issuer, or SCRIM_MCP_IDENTITY_HMAC_SECRET through
+  #               envFrom - or the render fails. The admin token is then not in
+  #               this workload at all: an envFrom naming the tokens Secret, or
+  #               an extraEnv entry for the push token, also fails the render.
+  #   pushToken - legacy: the hub's admin push token. Whoever reaches /mcp
+  #               without a user identity acts as admin.
+  #   ""        - derive it: pushToken when mcp.oauth.issuer is unset (an
+  #               unauthenticated /mcp has no user to attest for). With the
+  #               issuer set the render FAILS until you choose, so an upgrade
+  #               can't silently keep the admin token here or silently need a
+  #               Secret key that doesn't exist yet.
+  hubCredential: ""
+
   # Extra environment for the mcp container, as a NAME: value map.
   extraEnv: {}
   # Extra envFrom sources for the mcp container (same shape as hub.envFrom, and
@@ -195,18 +215,29 @@ mcp:
 # Sealed Secrets, SOPS, a 1Password operator, ...) - extraObjects below can ship
 # the CR for any of those with the release.
 #
-# Both workloads read the push token from `tokensSecret`; the hub additionally
-# reads the OIDC client secret from `oidcSecret` when hub.oidc.issuer is set.
+# The hub reads the push token from `tokensSecret`, and the mcp workload reads
+# the push token OR the attestor from it (mcp.hubCredential) - never both. With
+# the attestor, the hub reads that key too. The hub additionally reads the OIDC
+# client secret from `oidcSecret` when hub.oidc.issuer is set.
 secrets:
   # Empty means "<hub fullname>-tokens" (release `scrim` -> scrim-hub-tokens).
-  # Keys: pushToken + sessionSecret below.
+  # Keys: pushToken + sessionSecret below, plus attestorToken when
+  # mcp.hubCredential resolves to attestor.
   tokensSecret: ""
+  # The Secret holding the attestor key (attestorToken below), read only when
+  # mcp.hubCredential resolves to attestor. Empty means tokensSecret. Naming a
+  # Secret of its own keeps the mcp pod from referencing the Secret that holds
+  # the admin push token at all.
+  attestorSecret: ""
   # Empty means "<hub fullname>-oidc" (release `scrim` -> scrim-hub-oidc).
   # Key: oidcClientSecret below. Only read when hub.oidc.issuer is set.
   oidcSecret: ""
   keys:
     pushToken: SCRIM_PUSH_TOKEN
     sessionSecret: SCRIM_OIDC_SESSION_SECRET
+    # Read by both workloads only when mcp.hubCredential resolves to attestor.
+    # It must differ from the push token (the hub refuses to start otherwise).
+    attestorToken: SCRIM_ATTESTOR_TOKEN
     oidcClientSecret: SCRIM_OIDC_CLIENT_SECRET
 
 # Extra manifests rendered with the release, each passed through `tpl` (so

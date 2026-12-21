@@ -296,6 +296,69 @@ jobs:
             echo "FAIL: render failed, but not on the OAuth guard:"; echo "$out"; exit 1; }
           echo "guard fired as expected"
 
+      - name: The mcp workload holds no admin token with the attestor
+        # #190: with mcp.hubCredential=attestor the internet-facing mcp pod must
+        # not receive the admin push token under ANY env name -- checked by the
+        # Secret key each env var reads, not by the variable's name -- and both
+        # workloads must receive the attestor. envFrom and extraEnv, which this
+        # check can't see, are refused at render time (the next step). The key
+        # names come from the rendered values, and a second render renames the
+        # push-token key, so the check can't go stale on a hard-coded name.
+        run: |
+          set -euo pipefail
+          check() {
+            local push_key="$1"; shift
+            local out mcp hub
+            out=$(helm template scrim deploy/charts/scrim --namespace scrim \
+              -f deploy/charts/scrim/ci/example-values.yaml "$@")
+            # One Secret key per line, for the named Deployment's containers.
+            keys() {
+              yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
+                | .spec.template.spec.containers[].env[].valueFrom.secretKeyRef.key | select(. != null)" <<<"$out"
+            }
+            mcp=$(keys scrim-mcp); hub=$(keys scrim-hub)
+            printf 'push key %s\nmcp secret keys:\n%s\nhub secret keys:\n%s\n' "$push_key" "$mcp" "$hub"
+            grep -qx "$push_key" <<<"$hub" || { echo "FAIL: the hub does not read push key $push_key; the check is looking at the wrong name"; exit 1; }
+            if grep -qx "$push_key" <<<"$mcp"; then
+              echo "FAIL: the mcp Deployment reads the admin push token"; exit 1
+            fi
+            grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$mcp" || { echo "FAIL: mcp does not read the attestor"; exit 1; }
+            grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$hub" || { echo "FAIL: hub does not read the attestor"; exit 1; }
+          }
+          default_key=$(helm show values deploy/charts/scrim | yq '.secrets.keys.pushToken')
+          check "$default_key"
+          check ADMIN_PUSH_RENAMED --set secrets.keys.pushToken=ADMIN_PUSH_RENAMED
+          echo "admin token stays out of the mcp workload"
+
+      - name: OAuth without a chosen hub credential fails clearly
+        # Upgrading an OAuth install must not silently keep the admin token in
+        # the mcp pod, nor silently need a Secret key that doesn't exist yet:
+        # the render fails until mcp.hubCredential is chosen. Likewise an
+        # attestor with nothing to authenticate a user is refused, and so is
+        # an attestor install that hands the mcp pod the admin token anyway.
+        run: |
+          expect_fail() {
+            local want="$1"; shift
+            set +e
+            out=$(helm template scrim deploy/charts/scrim --namespace scrim "$@" 2>&1)
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: rendered with $*"; exit 1; fi
+            grep -q "$want" <<<"$out" || { echo "FAIL: render failed, but not on the $want guard:"; echo "$out"; exit 1; }
+          }
+          expect_fail "mcp.hubCredential is unset" --set mcp.oauth.issuer=https://idp.invalid
+          expect_fail "nothing authenticates one" --set mcp.hubCredential=attestor
+          expect_fail "must be attestor, pushToken or empty" --set mcp.hubCredential=bogus
+          # The attestor must not be undone by an escape hatch that puts the
+          # admin token back in the mcp pod: envFrom naming the tokens Secret
+          # (every key in it becomes env), or extraEnv setting the push token.
+          ex=deploy/charts/scrim/ci/example-values.yaml
+          expect_fail "imports the admin push token" -f "$ex" --set 'mcp.envFrom[0].secretRef.name=scrim-tokens'
+          expect_fail "imports the admin push token" -f "$ex" --set 'mcp.extraEnv.SCRIM_PUSH_TOKEN=x'
+          expect_fail "must differ from secrets.keys.pushToken" -f "$ex" --set secrets.keys.attestorToken=SCRIM_PUSH_TOKEN
+          expect_fail "imports the attestor Secret" -f "$ex" --set secrets.attestorSecret=scrim-attestor --set 'mcp.envFrom[0].secretRef.name=scrim-attestor'
+          echo "guards fired as expected"
+
       - name: Empty NetworkPolicy peers deny rather than allow
         # An ingress rule with an empty `from` admits EVERY source. With no
         # hubFrom/mcpFrom peers the mcp policy must render `ingress: []`

@@ -39,6 +39,9 @@ hub:
 
 mcp:
   hubPublicUrl: https://scrim.example.com
+  # Present the hub's attestor, not the admin push token: the tokens Secret
+  # carries SCRIM_ATTESTOR_TOKEN alongside SCRIM_PUSH_TOKEN.
+  hubCredential: attestor
   oauth:
     issuer: https://sso.example.com/realms/example
     audience: scrim-mcp

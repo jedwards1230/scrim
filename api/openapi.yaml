@@ -1612,8 +1612,10 @@ components:
       type: http
       scheme: bearer
       description: >-
-        A machine bearer presented as `Authorization: Bearer <token>`. Two credentials share this
-        scheme. The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
+        A machine bearer presented as `Authorization: Bearer <token>`. Three credentials share this
+        scheme. The hub's ATTESTOR (optional, `--attestor-token-file`) is scrim mcp's: it is honored
+        ONLY together with complete `X-Scrim-Actor-*` headers (subject and email), acts exactly as
+        that person, and is never admin; without a complete actor it is `403`. The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
         writes and reads alike, and it is the only credential `POST /api/stop` accepts. A USER
         TOKEN, minted by a logged-in principal, authorizes the same machine API bounded to canvases
         its owner may write (`403` otherwise) and, under OIDC, may read only what its owner may

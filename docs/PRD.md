@@ -477,7 +477,9 @@ CIDR gate replacing the local capability token.
 - **Two identity planes.** *Direct* — a browser session or a user token — carries identity
   natively. *Forwarded* — agent → trusted gateway → `scrim mcp` — carries it as HMAC-signed
   `X-Forwarded-User-*` headers that `scrim mcp` verifies and re-emits as `X-Scrim-Actor-*`. The
-  hub trusts those re-emitted headers only when they ride a valid admin push token. An
+  hub trusts those re-emitted headers only when they ride a forwarding credential: the narrow
+  **attestor** (honored only with a complete actor, never admin — `#190`) or, legacy, the admin
+  push token. An
   OAuth-validated JWT actor is authoritative and takes precedence over the HMAC plane.
 - **Agent connections.** The forwarded plane is also *listed and revocable*, so all three ways
   something reaches a canvas appear on one page. On the OAuth path `scrim mcp` forwards the
@@ -1059,7 +1061,7 @@ implementation detail.
 | Canvas content | Nobody — **agent-authored HTML is never trusted** | The content itself | Served `no-store` from its own path prefix; scrim renders it, never interprets it |
 | Hub reads | An authenticated principal, or a CIDR-allowed peer | The internet | OIDC session or CIDR + read token (§12: CIDR sees only the directly connected peer) |
 | Hub writes | Admin push token, user token, or browser session | Everything else | `withHubGate`, fail-closed |
-| Forwarded identity | A gateway holding the admin push token *and* the HMAC secret | Any header not carrying both | HMAC-signed `X-Forwarded-User-*`, re-emitted as `X-Scrim-Actor-*`; an OAuth JWT actor outranks it |
+| Forwarded identity | `scrim mcp` holding the attestor (or legacy the admin push token), behind OAuth or a gateway holding the HMAC secret | Any header not carrying both; an attestor without a complete actor | HMAC-signed `X-Forwarded-User-*`, re-emitted as `X-Scrim-Actor-*`; an OAuth JWT actor outranks it |
 | The push token | The operator | Every canvas's bytes | Nothing — it is read-and-write admin by design (§12) |
 | Canvas chrome | scrim's own wrapper page | The canvas it wraps | An iframe sandboxed without `allow-same-origin` (§7.9, `#138`): the shell's claims about owner and access level are not forgeable by the document they describe, and the framed canvas cannot act as the viewer against the hub. **Gap:** a deeper canvas path opened directly is still served unsandboxed on the hub's origin |
 

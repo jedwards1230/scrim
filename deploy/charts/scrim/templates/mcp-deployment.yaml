@@ -56,11 +56,24 @@ spec:
             {{- toYaml . | nindent 12 }}
           {{- end }}
           env:
+            {{- if eq (include "scrim.mcpHubCredential" .) "attestor" }}
+            # The attestor (#190): it can only speak for the OAuth- or
+            # gateway-authenticated user of each call, never act as admin. The
+            # admin push token is deliberately NOT given to this workload.
+            - name: SCRIM_ATTESTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "scrim.attestorSecret" . }}
+                  key: {{ .Values.secrets.keys.attestorToken }}
+            {{- else }}
+            # Legacy: the hub's admin push token. Chosen explicitly with
+            # mcp.hubCredential=pushToken, or implied by an unauthenticated /mcp.
             - name: {{ .Values.secrets.keys.pushToken }}
               valueFrom:
                 secretKeyRef:
                   name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.pushToken }}
+            {{- end }}
             # Hub mode serves no local canvases, but the local-dir plumbing
             # still needs somewhere writable under a read-only root.
             - name: SCRIM_DIR
