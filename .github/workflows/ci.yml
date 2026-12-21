@@ -301,23 +301,33 @@ jobs:
         # not receive the admin push token under ANY env name -- checked by the
         # Secret key each env var reads, not by the variable's name -- and both
         # workloads must receive the attestor. envFrom and extraEnv, which this
-        # check can't see, are refused at render time (the next step).
+        # check can't see, are refused at render time (the next step). The key
+        # names come from the rendered values, and a second render renames the
+        # push-token key, so the check can't go stale on a hard-coded name.
         run: |
           set -euo pipefail
-          out=$(helm template scrim deploy/charts/scrim --namespace scrim \
-            -f deploy/charts/scrim/ci/example-values.yaml)
-          # One Secret key per line, for the named Deployment's containers.
-          keys() {
-            yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
-              | .spec.template.spec.containers[].env[].valueFrom.secretKeyRef.key | select(. != null)" <<<"$out"
+          check() {
+            local push_key="$1"; shift
+            local out mcp hub
+            out=$(helm template scrim deploy/charts/scrim --namespace scrim \
+              -f deploy/charts/scrim/ci/example-values.yaml "$@")
+            # One Secret key per line, for the named Deployment's containers.
+            keys() {
+              yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
+                | .spec.template.spec.containers[].env[].valueFrom.secretKeyRef.key | select(. != null)" <<<"$out"
+            }
+            mcp=$(keys scrim-mcp); hub=$(keys scrim-hub)
+            printf 'push key %s\nmcp secret keys:\n%s\nhub secret keys:\n%s\n' "$push_key" "$mcp" "$hub"
+            grep -qx "$push_key" <<<"$hub" || { echo "FAIL: the hub does not read push key $push_key; the check is looking at the wrong name"; exit 1; }
+            if grep -qx "$push_key" <<<"$mcp"; then
+              echo "FAIL: the mcp Deployment reads the admin push token"; exit 1
+            fi
+            grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$mcp" || { echo "FAIL: mcp does not read the attestor"; exit 1; }
+            grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$hub" || { echo "FAIL: hub does not read the attestor"; exit 1; }
           }
-          mcp=$(keys scrim-mcp); hub=$(keys scrim-hub)
-          printf 'mcp secret keys:\n%s\nhub secret keys:\n%s\n' "$mcp" "$hub"
-          if grep -qx 'SCRIM_PUSH_TOKEN' <<<"$mcp"; then
-            echo "FAIL: the mcp Deployment reads the admin push token"; exit 1
-          fi
-          grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$mcp" || { echo "FAIL: mcp does not read the attestor"; exit 1; }
-          grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$hub" || { echo "FAIL: hub does not read the attestor"; exit 1; }
+          default_key=$(helm show values deploy/charts/scrim | yq '.secrets.keys.pushToken')
+          check "$default_key"
+          check ADMIN_PUSH_RENAMED --set secrets.keys.pushToken=ADMIN_PUSH_RENAMED
           echo "admin token stays out of the mcp workload"
 
       - name: OAuth without a chosen hub credential fails clearly
@@ -345,6 +355,7 @@ jobs:
           ex=deploy/charts/scrim/ci/example-values.yaml
           expect_fail "imports the admin push token" -f "$ex" --set 'mcp.envFrom[0].secretRef.name=scrim-tokens'
           expect_fail "imports the admin push token" -f "$ex" --set 'mcp.extraEnv.SCRIM_PUSH_TOKEN=x'
+          expect_fail "imports the attestor Secret" -f "$ex" --set secrets.attestorSecret=scrim-attestor --set 'mcp.envFrom[0].secretRef.name=scrim-attestor'
           echo "guards fired as expected"
 
       - name: Empty NetworkPolicy peers deny rather than allow

@@ -101,10 +101,19 @@ pushToken
      envFrom naming the tokens Secret would import every key in it, push token
      included, and extraEnv could set it by name: refuse both rather than let
      an escape hatch quietly undo the switch. */ -}}
+{{- /* The attestor Secret is refused too: the README points operators at it
+     as "the mcp pod's Secret", and the chart cannot see whether it also
+     carries the push token. */ -}}
 {{- $tokens := include "scrim.hubTokensSecret" . -}}
+{{- $attestor := include "scrim.attestorSecret" . -}}
 {{- range .Values.mcp.envFrom -}}
-{{- if and .secretRef (eq (.secretRef.name | default "") $tokens) -}}
+{{- $name := "" -}}
+{{- if .secretRef -}}{{- $name = .secretRef.name | default "" -}}{{- end -}}
+{{- if eq $name $tokens -}}
 {{- fail (printf "mcp.hubCredential=attestor, but mcp.envFrom imports the admin push token: it names Secret %s, which holds %s. Put what the mcp needs in a separate Secret" $tokens $.Values.secrets.keys.pushToken) -}}
+{{- end -}}
+{{- if eq $name $attestor -}}
+{{- fail (printf "mcp.hubCredential=attestor, but mcp.envFrom imports the attestor Secret %s whole; the chart cannot rule out the admin push token in it. Reference only the attestor key (the chart does), and put anything else the mcp needs in a separate Secret" $attestor) -}}
 {{- end -}}
 {{- end -}}
 {{- range $k := list $.Values.secrets.keys.pushToken "SCRIM_PUSH_TOKEN" -}}

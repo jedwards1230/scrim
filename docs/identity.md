@@ -217,8 +217,9 @@ What revoking does, exactly:
 The same three properties the session registry has hold here, for the same
 reasons:
 
-- **Session-only plane.** A user token and the machine plane (including the
-  agent itself) get `403`; the admin push token, which has no agent connections
+- **Session-only plane**, for listing as well as revoking. A user token and the
+  machine plane (including the agent itself) get `403`, on `GET` as on
+  `DELETE`; the admin push token, which has no agent connections
   of its own, gets an empty list and `404`. Another principal's connection id
   is `404`, never `403`.
 - **Fail closed, but only on a real failure.** An unreadable or corrupt registry
@@ -468,7 +469,7 @@ and push again, or use a new id.
   copying over one (`.../copy` with `overwrite`) is a write to it, refused
   unless you may write it, and never changes its owner.
 - **User tokens** (the "Devices & access" page at `/tokens`; `GET /api/tokens`,
-  `DELETE /api/tokens/{id}`) — a person mints a named bearer token that acts AS
+  `DELETE /api/tokens/{id}`, both browser-session only) — a person mints a named bearer token that acts AS
   them on the Direct plane: canvases it creates or writes (via
   `scrim push --token` or `scrim mcp --hub`) are owned by that principal, not
   the shared admin credential. Minting **asks the person to sign in again** at
@@ -644,7 +645,7 @@ headers":
 | Request | Result |
 |---|---|
 | Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see |
-| Attestor alone, or with a partial actor | `403`. Never admin, never anonymous |
+| Attestor alone, or with a partial actor (or the email `admin`, a legacy canvas's owner string) | `403`. Never admin, never anonymous |
 | Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`) or the session plane | Refused, as it would be for the person's own token |
 | Attestor + actor of a disabled account (by `sub` or by email) | `403`, exactly as on the admin-bearer plane |
 | Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards. A holder of the attestor itself can assert a later `iat` or a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |

@@ -178,6 +178,10 @@ func TestAttestorWithoutCompleteActorIsRefused(t *testing.T) {
 		{"blank id", map[string]string{actorHeaderID: " ", actorHeaderEmail: "alice@example.com"}},
 		{"groups only", map[string]string{actorHeaderGroups: "eng"}},
 		{"client id and iat only", map[string]string{actorHeaderClientID: "claude-desktop", actorHeaderIssuedAt: "1700000000"}},
+		// "admin" is the owner string of a legacy canvas (ownerOrAdmin), so an
+		// actor asserting it as its email would match those canvases.
+		{"admin email", map[string]string{actorHeaderID: "x", actorHeaderEmail: "admin"}},
+		{"padded mixed-case admin email", map[string]string{actorHeaderID: "x", actorHeaderEmail: " Admin "}},
 	}
 	requests := []struct {
 		method, path, body string
@@ -417,6 +421,74 @@ func TestNewHubValidatesAttestor(t *testing.T) {
 			}
 			if err == nil && s.hubCfg.attestorToken != c.opts.AttestorToken {
 				t.Errorf("attestorToken = %q, want %q", s.hubCfg.attestorToken, c.opts.AttestorToken)
+			}
+		})
+	}
+}
+
+// TestAttestorCannotAssertTheAdminOwner: a legacy canvas is owned by the string
+// "admin" (ownerOrAdmin), and CanView/CanWrite match an owner against the
+// caller's email -- so an attestor naming the email "admin" must be refused
+// outright, not matched against those canvases.
+func TestAttestorCannotAssertTheAdminOwner(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"legacy"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("admin create = %d", rec.Code)
+	}
+	owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "legacy")
+	if ownerOrAdmin(owner) != "admin" {
+		t.Fatalf("legacy canvas owner = %q, want it to resolve to admin", owner)
+	}
+	for _, email := range []string{"admin", "ADMIN", " admin "} {
+		actor := map[string]string{actorHeaderID: "x", actorHeaderEmail: email}
+		for _, r := range []struct{ method, path, body string }{
+			{http.MethodGet, "/api/canvases/legacy/files", ""},
+			{http.MethodGet, "/api/canvases/legacy/files/index.html", ""},
+			{http.MethodPut, "/api/canvases/legacy/files/index.html", "pwned"},
+			{http.MethodDelete, "/api/canvases/legacy", ""},
+		} {
+			if rec := attestorRequest(t, s, r.method, r.path, actor, r.body); rec.Code != http.StatusForbidden {
+				t.Errorf("attestor+%q %s %s = %d (%s), want 403", email, r.method, r.path, rec.Code, rec.Body.String())
+			}
+		}
+	}
+	if !canvas.Exists(s.canvasesDir, "legacy") {
+		t.Error("the legacy canvas was deleted through the attestor")
+	}
+}
+
+// TestSessionPlaneReadsAreSessionOnly: listing browser sign-ins, agent
+// connections and tokens is an account action on the browser-session plane,
+// for reads exactly as for writes. The machine plane (attestor or admin bearer
+// with an actor) and a user token are refused; a session and the bare admin
+// token keep their existing answers.
+func TestSessionPlaneReadsAreSessionOnly(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	withAttestor(t, s)
+	cookie := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
+	aliceToken, _, err := s.tokens.Mint("laptop", "alice@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := actorOf("sub-alice", "alice@example.com")
+
+	for _, path := range []string{"/api/sessions", agentConnsPath, "/api/tokens"} {
+		t.Run(path, func(t *testing.T) {
+			if rec := attestorRequest(t, s, http.MethodGet, path, alice, ""); rec.Code != http.StatusForbidden {
+				t.Errorf("attestor+alice GET = %d (%s), want 403", rec.Code, rec.Body.String())
+			}
+			if rec := apiRequest(t, s, http.MethodGet, path, apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, ""); rec.Code != http.StatusForbidden {
+				t.Errorf("admin+alice GET = %d (%s), want 403", rec.Code, rec.Body.String())
+			}
+			if rec := apiRequest(t, s, http.MethodGet, path, apiCreds{bearer: aliceToken}, ""); rec.Code != http.StatusForbidden {
+				t.Errorf("user token GET = %d (%s), want 403", rec.Code, rec.Body.String())
+			}
+			if rec := apiRequest(t, s, http.MethodGet, path, apiCreds{cookie: cookie}, ""); rec.Code != http.StatusOK {
+				t.Errorf("session GET = %d (%s), want 200", rec.Code, rec.Body.String())
+			}
+			if rec := apiRequest(t, s, http.MethodGet, path, apiCreds{bearer: "test-push-token"}, ""); rec.Code != http.StatusOK {
+				t.Errorf("bare admin GET = %d (%s), want 200", rec.Code, rec.Body.String())
 			}
 		})
 	}

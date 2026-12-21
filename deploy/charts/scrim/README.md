@@ -47,8 +47,16 @@ refuses to render if nothing could authenticate a caller (no `mcp.oauth.issuer`
 and no `mcp.envFrom`). It also refuses an attestor install that would put the
 admin token back in the pod some other way: an `mcp.envFrom` entry naming the
 tokens Secret (every key in it becomes an env var), or an `mcp.extraEnv` entry
-for the push token. Keep what the `mcp` needs from a Secret, such as the HMAC
-secret, in a Secret of its own.
+for the push token. An `mcp.envFrom` entry naming `secrets.attestorSecret` is
+refused too, since the chart can't see what else that Secret holds. Keep what
+the `mcp` needs from a Secret, such as the HMAC secret, in a Secret of its own,
+and never put the push token in any Secret that `mcp.envFrom` names.
+
+The hub's reference to the attestor key is `optional`. The hub uses the
+`Recreate` strategy, so a key missing from the Secret must not stop the new hub
+pod from starting: the hub then just doesn't accept the attestor, and the `mcp`
+pod (whose reference is required) waits for the key rather than falling back to
+another credential.
 
 **Upgrading an OAuth install.** With `mcp.oauth.issuer` set and
 `mcp.hubCredential` unset, the render fails with a message naming the Secret

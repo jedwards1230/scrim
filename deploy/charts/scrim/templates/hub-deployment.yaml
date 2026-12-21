@@ -61,11 +61,15 @@ spec:
             {{- if include "scrim.hubNeedsAttestor" . }}
             # The credential the mcp workload presents (#190). The hub honors
             # it only together with a complete forwarded actor, never as admin.
+            # Optional: the hub uses strategy Recreate, so a missing key must
+            # not keep the new hub pod from starting. Without it the hub simply
+            # doesn't accept the attestor, and the mcp pod fails closed.
             - name: SCRIM_ATTESTOR_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ include "scrim.attestorSecret" . }}
                   key: {{ .Values.secrets.keys.attestorToken }}
+                  optional: true
             {{- end }}
             {{- if .Values.hub.oidc.issuer }}
             - name: {{ .Values.secrets.keys.oidcClientSecret }}

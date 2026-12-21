@@ -226,6 +226,16 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// The session plane is an account action for reads exactly as for
+		// writes: listing browser sign-ins, agent connections or tokens is
+		// refused to a user token and to the machine plane (a forwarding bearer
+		// with an actor), as serveWrite refuses revoking them.
+		if r.Method == http.MethodGet || r.Method == http.MethodHead {
+			if !s.admitSessionPlaneRead(w, r, c, tok) {
+				return
+			}
+		}
+
 		// Reads. OIDC, when configured, makes the hub private by default:
 		// visibility is decided from the canvas's owner+grants and the request's
 		// claims, never the caller's network position.
@@ -305,10 +315,16 @@ func partialForwardedActor(r *http.Request) bool {
 }
 
 // completeForwardedActor reports whether r names a usable actor: a non-blank
-// subject AND a non-blank email. It is the only shape the attestor credential
-// is ever honored with.
+// subject AND a non-blank email that is not the admin owner string. It is the
+// only shape the attestor credential is ever honored with.
+//
+// "admin" is what ownerOrAdmin calls a legacy canvas's owner, and CanView /
+// CanWrite match an owner against the caller's email, so an actor asserting
+// that email would read, write and delete every admin-owned canvas. No person
+// has that address, so it is refused like a missing email.
 func completeForwardedActor(r *http.Request) bool {
-	return strings.TrimSpace(r.Header.Get(actorHeaderEmail)) != "" &&
+	email := strings.TrimSpace(r.Header.Get(actorHeaderEmail))
+	return email != "" && !strings.EqualFold(email, ownerOrAdmin("")) &&
 		strings.TrimSpace(r.Header.Get(actorHeaderID)) != ""
 }
 
@@ -938,6 +954,35 @@ func isTokenPath(path string) bool {
 // /api/tokens: a logged-in browser session listing and ending its OWN sign-ins.
 func isSessionPath(path string) bool {
 	return path == "/api/sessions" || strings.HasPrefix(path, "/api/sessions/")
+}
+
+// admitSessionPlaneRead gates a GET/HEAD on the session plane (/api/sessions*,
+// /api/agent-connections*, /api/tokens*) with serveWrite's rules for the same
+// paths: a browser session only -- keyed on Subject for sessions and agent
+// connections, on Email for tokens -- never a user token or the machine plane.
+// It reports whether the request may proceed, having written the refusal when
+// it may not; any other path passes. The bare admin token is served before this
+// and keeps its answers.
+func (s *Server) admitSessionPlaneRead(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) bool {
+	var key string
+	switch {
+	case isSessionPath(r.URL.Path) || isAgentConnPath(r.URL.Path):
+		key = c.Subject
+	case isTokenPath(r.URL.Path):
+		key = c.Email
+	default:
+		return true
+	}
+	machineActor := tok == nil && c.Authenticated() && s.hasForwardingBearer(r)
+	if key != "" && tok == nil && !machineActor {
+		return true
+	}
+	if c.Authenticated() {
+		http.Error(w, "forbidden: this requires a browser session", http.StatusForbidden)
+		return false
+	}
+	http.Error(w, "unauthorized: login required", http.StatusUnauthorized)
+	return false
 }
 
 // isAgentConnPath reports whether path addresses the agent-connection endpoints
