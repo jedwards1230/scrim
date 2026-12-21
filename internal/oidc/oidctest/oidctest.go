@@ -54,6 +54,10 @@ type IdP struct {
 	Email  string
 	Name   string
 	Groups []string
+	// EmailVerified, when non-nil, is emitted verbatim as the email_verified
+	// claim (a bool, or a string to model an IdP that sends "true"). Nil keeps
+	// the default of false -- the unverified case scrim must still log in.
+	EmailVerified any
 	// UserAgent is the User-Agent header the simulated browser sends on the
 	// callback -- what the hub records for a sign-in. Defaults to a Firefox
 	// string (see DefaultUserAgent); a real browser always sends one, so the
@@ -271,10 +275,13 @@ func (i *IdP) signIDToken(nonce string) string {
 		"exp":   now.Add(time.Hour).Unix(),
 		"iat":   now.Unix(),
 		"nonce": nonce,
-		// A default Authentik mapping returns email_verified=false; include it
-		// to prove scrim accepts the login regardless (identity keys on sub).
+		// email_verified defaults to false to prove scrim accepts the login
+		// regardless (identity keys on sub); EmailVerified overrides it.
 		"email":          email,
 		"email_verified": false,
+	}
+	if i.EmailVerified != nil {
+		claims["email_verified"] = i.EmailVerified
 	}
 	// name/groups are optional profile claims -- emitted only when the test set
 	// them, so the "IdP omits them" path (empty session fields, still a valid

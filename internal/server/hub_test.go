@@ -69,6 +69,9 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		// daemon has no OIDC, no sessions, and must gain no surface from #145.
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/abc"},
+		// So are the account-record admin endpoints (#187).
+		{http.MethodGet, "/api/accounts"},
+		{http.MethodPatch, "/api/accounts/sub-1"},
 	} {
 		req := httptest.NewRequest(mr.method, mr.path, nil)
 		rec := httptest.NewRecorder()

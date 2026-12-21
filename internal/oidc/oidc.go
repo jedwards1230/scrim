@@ -11,8 +11,10 @@
 // any user the IdP authenticates is accepted on first login (auto-
 // registration -- there is no local user database to pre-seed). The optional
 // email/email_verified claims are not consulted for the access decision, so
-// an IdP that returns email_verified=false (e.g. Authentik's default mapping)
-// does not lock anyone out.
+// an IdP that returns email_verified=false does not lock anyone out; both are
+// handed to the hub's account record (Config.UpsertAccount), where
+// email_verified decides only whether the address may stand for the person
+// (see internal/account).
 package oidc
 
 import (
@@ -149,6 +151,16 @@ type Config struct {
 	// cookie does. Best-effort by contract: logout has already cleared the
 	// cookie and must still reach the IdP.
 	EndSession func(id string)
+	// UpsertAccount, if non-nil, creates or refreshes the person's
+	// authoritative account record (internal/account) from the verified ID
+	// token's claims. It runs after the token verifies and BEFORE the session
+	// is registered or any cookie is set, and it is FAIL-CLOSED like
+	// RegisterSession: any error aborts the login. Returning an error that
+	// wraps ErrAccountDisabled refuses the login as a disabled account (403)
+	// rather than as a server failure (500).
+	//
+	// Nil records nothing -- the standalone-oidc case; the hub always wires it.
+	UpsertAccount func(p Profile) error
 	// OnLogin, if non-nil, is called after a successful login with the
 	// authenticated principal's email, display name, and groups, so the hub can
 	// feed its principal registry. It keeps oidc decoupled from the registry (a
@@ -163,6 +175,23 @@ type Config struct {
 	// ErrStepUpUnavailable and every callback a plain login.
 	OnStepUp func(w http.ResponseWriter, r *http.Request, su StepUp)
 }
+
+// Profile is the identity a completed login asserts, taken from the verified
+// ID token, as handed to Config.UpsertAccount.
+type Profile struct {
+	Subject string
+	Email   string
+	// EmailVerified is the token's email_verified claim. A missing claim, or a
+	// value that is neither a JSON boolean nor the string "true"/"false", is
+	// false -- an address is never treated as verified by default.
+	EmailVerified bool
+	Name          string
+	Groups        []string
+}
+
+// ErrAccountDisabled is what Config.UpsertAccount wraps to refuse the login of
+// an account the hub has disabled.
+var ErrAccountDisabled = errors.New("oidc: account is disabled")
 
 // DefaultSessionTTL is the IDLE window used when Config.SessionTTL is zero: a
 // week of inactivity ends a session. It is deliberately generous because it is
@@ -230,6 +259,7 @@ type Authenticator struct {
 	secure          bool
 	logFailure      func(reason string)
 	onLogin         func(email, name string, groups []string)
+	upsertAccount   func(p Profile) error
 	registerSession func(sess Session, userAgent string, expiry time.Time) error
 	endSession      func(id string)
 	onStepUp        func(w http.ResponseWriter, r *http.Request, su StepUp)
@@ -360,6 +390,7 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		secure:                cfg.SecureCookies,
 		logFailure:            cfg.LogAuthFailure,
 		onLogin:               cfg.OnLogin,
+		upsertAccount:         cfg.UpsertAccount,
 		registerSession:       cfg.RegisterSession,
 		endSession:            cfg.EndSession,
 		onStepUp:              cfg.OnStepUp,
@@ -514,18 +545,45 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	// Capture the profile claims the hub's ownership + grant enforcement needs.
 	// The ACCESS decision still keys on `sub` only (auto-registration; any
-	// subject the IdP authenticated is accepted, and email_verified is
-	// deliberately not consulted -- an IdP returning email_verified=false does
-	// not lock anyone out). email/name/groups are best-effort profile data: an
+	// subject the IdP authenticated is accepted, and email_verified does not
+	// gate the login -- an IdP returning email_verified=false locks nobody
+	// out; it only stops that address binding to the account, see
+	// internal/account). email/name/groups are best-effort profile data: an
 	// IdP that omits any of them yields empty fields, never a failed login.
 	var claims struct {
-		Email  string   `json:"email"`
-		Name   string   `json:"name"`
-		Groups []string `json:"groups"`
+		Email         string    `json:"email"`
+		EmailVerified claimBool `json:"email_verified"`
+		Name          string    `json:"name"`
+		Groups        []string  `json:"groups"`
 	}
 	// A claims-extraction error is non-fatal: the token already verified, so
-	// fall back to an empty profile rather than rejecting an authenticated user.
+	// keep whatever decoded rather than rejecting an authenticated user. (An
+	// email that failed to decode is empty, and an empty email binds nothing
+	// however email_verified decoded.)
 	_ = idToken.Claims(&claims)
+
+	// Create or refresh the person's account record BEFORE anything is
+	// registered or set, and fail the login if that fails: the record is what
+	// the hub's disable switch and email binding read, so a login it does not
+	// know about must not complete. A disabled account is refused here with a
+	// 403 -- the gate would refuse its session on the very next request anyway.
+	if a.upsertAccount != nil {
+		err := a.upsertAccount(Profile{
+			Subject:       idToken.Subject,
+			Email:         claims.Email,
+			EmailVerified: bool(claims.EmailVerified),
+			Name:          claims.Name,
+			Groups:        claims.Groups,
+		})
+		if errors.Is(err, ErrAccountDisabled) {
+			a.fail(w, r, http.StatusForbidden, "callback: account is disabled")
+			return
+		}
+		if err != nil {
+			a.fail(w, r, http.StatusInternalServerError, "callback: recording account failed")
+			return
+		}
+	}
 
 	// Mint the session id the cookie will carry and the registry will key on.
 	// It is generated here, alongside the cookie it lives in, so there is
@@ -723,6 +781,23 @@ func (a *Authenticator) idTokenHint(r *http.Request) string {
 		return ""
 	}
 	return raw
+}
+
+// claimBool decodes a boolean claim that some IdPs send as a JSON string
+// ("true"/"false") rather than a JSON boolean. Anything else -- a number, an
+// object, any other string -- decodes as false without failing the claims
+// decode, so an odd value can only ever narrow what the claim grants.
+type claimBool bool
+
+// UnmarshalJSON implements json.Unmarshaler.
+func (b *claimBool) UnmarshalJSON(data []byte) error {
+	switch string(data) {
+	case "true", `"true"`:
+		*b = true
+	default:
+		*b = false
+	}
+	return nil
 }
 
 // fail logs a coarse reason (if a logger is wired) and writes a plain,

@@ -12,6 +12,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // The canvas shell frames a canvas in an iframe sandboxed WITHOUT
@@ -296,6 +297,9 @@ func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTok
 //   - a user token that has since been revoked;
 //   - an agent connection that has since been revoked (or whose registry can
 //     no longer be read -- fail closed, as admitAgentConn does);
+//   - an account an admin has since disabled (or an unreadable account store
+//     -- fail closed, as admitAccount does), through the same accountDisabled
+//     decision the gate uses;
 //   - on an OIDC hub, a viewer the canvas's CURRENT owner and grants no longer
 //     admit (an unshared canvas, a deleted link grant).
 //
@@ -316,6 +320,7 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 	if g.sessionID != "" && !s.sessionLive(g.sessionID) {
 		return false
 	}
+	var userTok *usertoken.Token
 	if g.userTokenID != "" {
 		if s.tokens == nil {
 			return false
@@ -324,6 +329,10 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 		if !ok || t.Revoked {
 			return false
 		}
+		userTok = t
+	}
+	if disabled, err := s.accountDisabled(g.claims, userTok, g.sessionID != "", g.agent != nil); err != nil || disabled {
+		return false
 	}
 	if s.oidcAuth == nil {
 		return true

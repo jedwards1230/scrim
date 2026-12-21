@@ -3,6 +3,7 @@ package oidc_test
 import (
 	"context"
 	"errors"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -1030,5 +1031,111 @@ func TestRenewSessionRefusesAPastExpiry(t *testing.T) {
 	auth.RenewSession(rec, probe, sess, time.Now().Add(-time.Minute))
 	if got := rec.Result().Cookies(); len(got) != 0 {
 		t.Errorf("RenewSession with a past expiry set cookies %v, want none", got)
+	}
+}
+
+// newAuthWithUpsert builds an Authenticator over idp whose UpsertAccount and
+// RegisterSession hooks are the given funcs.
+func newAuthWithUpsert(t *testing.T, idp *oidctest.IdP, upsert func(oidc.Profile) error, register func(oidc.Session, string, time.Time) error) *oidc.Authenticator {
+	t.Helper()
+	auth, err := oidc.New(context.Background(), oidc.Config{
+		IssuerURL:       idp.Issuer(),
+		ClientID:        idp.ClientID(),
+		ClientSecret:    idp.ClientSecret(),
+		RedirectURL:     testRedirectURL,
+		SessionSecret:   []byte("deterministic-test-session-secret"),
+		UpsertAccount:   upsert,
+		RegisterSession: register,
+	})
+	if err != nil {
+		t.Fatalf("oidc.New error = %v", err)
+	}
+	return auth
+}
+
+// TestCallbackHandsTheAccountProfile proves the callback passes the verified
+// token's identity -- including email_verified, read strictly -- to the
+// account hook, and that it does so before the session is registered.
+func TestCallbackHandsTheAccountProfile(t *testing.T) {
+	cases := []struct {
+		name         string
+		claim        any
+		wantVerified bool
+	}{
+		{name: "claim false (the fixture default)", claim: nil, wantVerified: false},
+		{name: "claim true", claim: true, wantVerified: true},
+		{name: "claim as the string true", claim: "true", wantVerified: true},
+		{name: "claim as the string false", claim: "false", wantVerified: false},
+		{name: "claim as a number", claim: 1, wantVerified: false},
+		{name: "claim as another string", claim: "yes", wantVerified: false},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idp := oidctest.New(t)
+			idp.Subject = "sub-bob"
+			idp.Email = "bob@example.com"
+			idp.Name = "Bob"
+			idp.Groups = []string{"eng"}
+			idp.EmailVerified = tc.claim
+
+			var got oidc.Profile
+			var order []string
+			auth := newAuthWithUpsert(t, idp,
+				func(p oidc.Profile) error { got = p; order = append(order, "account"); return nil },
+				func(oidc.Session, string, time.Time) error { order = append(order, "session"); return nil },
+			)
+			idp.Login(t, auth, "/")
+
+			if got.Subject != "sub-bob" || got.Email != "bob@example.com" || got.Name != "Bob" ||
+				len(got.Groups) != 1 || got.Groups[0] != "eng" {
+				t.Errorf("profile = %+v, want the token's sub/email/name/groups", got)
+			}
+			if got.EmailVerified != tc.wantVerified {
+				t.Errorf("EmailVerified = %v, want %v", got.EmailVerified, tc.wantVerified)
+			}
+			if strings.Join(order, ",") != "account,session" {
+				t.Errorf("hook order = %v, want the account recorded before the session", order)
+			}
+		})
+	}
+}
+
+// TestCallbackFailsClosedOnAccount proves an account-hook failure aborts the
+// login before any session exists: a disabled account is a 403, any other
+// failure a 500, and neither registers a session or sets a cookie.
+func TestCallbackFailsClosedOnAccount(t *testing.T) {
+	cases := []struct {
+		name       string
+		err        error
+		wantStatus int
+	}{
+		{name: "disabled account", err: fmt.Errorf("hub: %w", oidc.ErrAccountDisabled), wantStatus: http.StatusForbidden},
+		{name: "store failure", err: errors.New("account store unreadable"), wantStatus: http.StatusInternalServerError},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			idp := oidctest.New(t)
+			registered := false
+			auth := newAuthWithUpsert(t, idp,
+				func(oidc.Profile) error { return tc.err },
+				func(oidc.Session, string, time.Time) error { registered = true; return nil },
+			)
+
+			flow, query := idp.CallbackLocation(t, auth)
+			req := httptest.NewRequest(http.MethodGet, oidc.CallbackPath+"?"+query, nil)
+			req.AddCookie(flow)
+			rec := httptest.NewRecorder()
+			auth.HandleCallback(rec, req)
+
+			if rec.Code != tc.wantStatus {
+				t.Errorf("HandleCallback status = %d, want %d", rec.Code, tc.wantStatus)
+			}
+			if c := findCookie(rec.Result().Cookies(), "scrim_session"); c != nil && c.Value != "" {
+				t.Error("HandleCallback set a session cookie despite the account hook failing")
+			}
+			if registered {
+				t.Error("HandleCallback registered a session despite the account hook failing")
+			}
+		})
 	}
 }
