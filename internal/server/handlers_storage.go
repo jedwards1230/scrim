@@ -45,7 +45,7 @@ import (
 //     canvas's shared data with the credential it already pushes with. It is
 //     last-write-wins: there is no compare-and-swap.
 //   - viewer: one private key space per signed-in viewer, keyed by the typed
-//     principal "sub:<IdP subject>", NOT the email: a subject is the IdP's
+//     principal "sub:<base64url(IdP subject)>" (viewerKey), NOT the email: a subject is the IdP's
 //     stable, never-reassigned id, while an email can be reused or (with an
 //     IdP that lets users edit it) claimed by someone else. It is the same key
 //     the account record (internal/account) uses, so the data already belongs
@@ -168,10 +168,30 @@ func (s *Server) storageBucket(w http.ResponseWriter, r *http.Request) (canvasda
 	return canvasdata.Bucket{Scope: scope, Viewer: viewerKey(c)}, true
 }
 
-// viewerKey is the typed key a session's viewer scope is stored under. Typed
-// so principals that are not an IdP subject (#188) get their own namespace.
+// viewerKey is the typed key a session's viewer scope is stored under:
+// "sub:" and the IdP subject, base64url-encoded without padding. Typed so
+// principals that are not an IdP subject (#188) get their own namespace;
+// encoded because a subject may hold any character (a space, non-ASCII) and
+// the store's key grammar stays narrow rather than widening to match.
 func viewerKey(c identity.Claims) string {
-	return "sub:" + c.Subject
+	return viewerKeyPrefix + base64.RawURLEncoding.EncodeToString([]byte(c.Subject))
+}
+
+// viewerKeyPrefix is the kind of a viewer key that names an IdP subject.
+const viewerKeyPrefix = "sub:"
+
+// viewerSubject is viewerKey's inverse: the IdP subject a viewer key names,
+// or false for a key of another kind or a malformed one.
+func viewerSubject(viewer string) (string, bool) {
+	enc, ok := strings.CutPrefix(viewer, viewerKeyPrefix)
+	if !ok {
+		return "", false
+	}
+	sub, err := base64.RawURLEncoding.DecodeString(enc)
+	if err != nil || len(sub) == 0 {
+		return "", false
+	}
+	return string(sub), true
 }
 
 // storagePrelude runs the checks every storage handler shares: a valid id, a
@@ -569,7 +589,7 @@ func (s *Server) reconcileViewerStorage(id string) error {
 				}
 			}
 		}
-		sub, ok := strings.CutPrefix(viewer, "sub:")
+		sub, ok := viewerSubject(viewer)
 		if !ok || s.accounts == nil {
 			return false
 		}

@@ -293,7 +293,7 @@ every other deep-path response is sandboxed. See
 There are two scopes:
 
 - **`viewer`** (the default) is one copy per person per canvas, keyed by their
-  IdP subject (stored as the typed key `sub:<subject>`) rather than their
+  IdP subject (stored as the typed key `sub:<base64url(subject)>`) rather than their
   email. It is the replacement for `localStorage`. Only a browser session has
   one: a share-link visitor and every visitor to an **Open** hub have no
   principal, so calls reject with code `login_required`.
@@ -342,26 +342,35 @@ When the viewers' 4 MiB is full, new `viewer` writes reject with
 `quota_exceeded`. The owner clears every viewer scope at once, without reading
 any of it, with `DELETE /api/canvases/{id}/data/viewers` (from their signed-in
 browser, or with the bare admin push token; not with a device token or a
-forwarded agent). Requests are rate-limited twice: each caller gets a burst of
-120 requests per canvas, refilling at 20 a second, and each canvas a burst of
-600 across all its callers, refilling at 100 a second. Every anonymous caller
-of a canvas (a share-link visitor, a visitor to an Open hub) counts as one
-caller, so it can't be dodged by varying the client address. Past either
-limit the hub answers `429` with `Retry-After`. Failures reject with an `Error`
+forwarded agent). Requests are rate-limited twice. Each caller gets a burst of
+120 requests per canvas, refilling at 20 a second, and a caller is a PERSON:
+their browser, their devices and agents acting for them share one allowance,
+so more devices buy no more requests. Every anonymous caller of a canvas (a
+share-link visitor, a visitor to an Open hub) counts as one caller, so it can't
+be dodged by varying the client address. Signed-in callers also share a
+canvas-wide burst of 600, refilling at 100 a second. Anonymous callers don't
+draw on it (their one allowance is their whole share, so a looping share-link
+visitor can't starve signed-in viewers), and neither do the canvas's owner, the
+admin push token or the viewer purge, so the owner can always recover a canvas
+being hammered. Past a limit the hub answers `429` with `Retry-After`. Failures reject with an `Error`
 whose `.code` names the reason (`quota_exceeded`, `forbidden`, `rate_limited`,
 ...).
 
 A storage write from a browser session must come from the hub's own origin:
 `Sec-Fetch-Site: same-origin`, or, from a browser that sends no Fetch Metadata,
-an `Origin` naming the hub. A write with neither is refused (`403
-cross_origin`). The shell's own requests always qualify; `SameSite=Lax` alone
-would still let a page on a sibling subdomain write.
+an `Origin` matching the hub's external origin (scheme, host and port). A write
+with neither is refused (`403 cross_origin`). The same rule covers every other
+write a browser session makes, such as a claim or a grant change. The shell's
+own requests always qualify; `SameSite=Lax` alone would still let a page on a
+sibling subdomain write.
 
 **Lifecycle.** Data belongs to the canvas id:
 
 - Deleting the canvas deletes its data, every scope and every viewer.
 - A **copy** starts with no data. An **overwriting copy** replaces the target's
-  files and grants, so it also deletes the target's data, every scope.
+  files and grants, so it also deletes the target's data, every scope. The
+  data goes first: if it can't be removed, the copy fails with `500` and
+  changes nothing. A **claim** works the same way.
 - **Snapshots** and **revert** cover files only. Data is not versioned, and a
   revert leaves it as it is.
 - A **push** to an existing canvas replaces files and leaves data alone.
@@ -381,10 +390,13 @@ or validate answers `503 storage_unavailable` for that canvas until it is
 repaired and the hub restarts, or the canvas's data is purged (deleting the
 canvas, or creating one under the id). A file that can't be *read* (an I/O
 error, too many open files) fails only that request and is retried on the
-next. A missing file is empty data. When deleting a canvas can't remove its
-data file, the hub moves the file into `orphaned/` instead; if even that fails,
-the data stays unreadable and the next canvas created under the id tries
-again. Nothing reads `orphaned/` back, and an operator may delete it. The hub
+next. A missing file is empty data, and so is an empty one. When the hub can't
+remove a data file it should purge, it moves the file into `orphaned/`
+instead; failing that, it truncates the file to zero bytes, the tombstone of
+purged data, which outlasts a restart. If even that fails, the data stays
+unreadable until the hub restarts, the next canvas created under the id is
+refused until it can be cleared, and a claim or overwriting copy fails with
+nothing changed. Nothing reads `orphaned/` back, and an operator may delete it. The hub
 decides nothing about stored data at startup beyond removing temp files a
 crashed write left behind, so a canvases volume that comes up missing or empty
 costs no data.

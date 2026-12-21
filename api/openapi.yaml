@@ -1822,9 +1822,10 @@ components:
         canvas's own grants, duplicating or deleting a canvas it may write, and canvas storage
         (`/api/canvases/{id}/data/*`: `shared` with write access, the session's own `viewer` scope
         with view access, clearing every viewer's scope with write access).
-        Those are owner actions the browser must perform natively; `SameSite=Lax` is what makes them
-        CSRF-safe, and a canvas storage write additionally must prove it came from the hub's own
-        origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin`). `POST /api/tokens` is NOT among them: it accepts only the admin push token and
+        Those are owner actions the browser must perform natively. Every one of them must prove it
+        came from the hub's own origin (`Sec-Fetch-Site: same-origin`, or an `Origin` matching the
+        hub's external origin, scheme, host and port), else `403`: `SameSite=Lax` keeps out a
+        cross-site page but not a same-site page on another origin. `POST /api/tokens` is NOT among them: it accepts only the admin push token and
         refuses a session (and a USER token) with `403`, because canvas script shares the hub's
         origin and so holds the session too. A person mints through the `POST /tokens/mint` OIDC
         step-up instead. `/api/sessions*` goes
@@ -1963,8 +1964,8 @@ components:
         A refused storage request. The storage handlers answer JSON with a stable `code`
         (`invalid_scope`, `invalid_key`, `invalid_value`, `value_too_large`, `quota_exceeded`,
         `login_required`, `viewer_unavailable`, `forbidden`, `cross_origin`, `not_found`,
-        `key_not_found`, `rate_limited` (with `Retry-After`; limited per caller per canvas and per
-        canvas overall), `storage_unavailable` — the canvas's data file cannot be read or does not
+        `key_not_found`, `rate_limited` (with `Retry-After`; limited per person per canvas, and per
+        canvas overall for signed-in callers other than the canvas's owner), `storage_unavailable` — the canvas's data file cannot be read or does not
         validate, and the hub fails closed rather than treating it as empty). The gate in front of
         them answers its own `401`/`404` as `text/plain`. Every storage response, the gate's
         included, carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a

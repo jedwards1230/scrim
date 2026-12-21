@@ -264,10 +264,16 @@ re-checking it.
   transfer, must take the lock.
 - **Canvas storage is outside this lock, deliberately.** `scrim.storage`
   writes touch neither files nor metadata, so they re-check under the canvas's
-  own data lock instead (current existence, owner and grants). Each change that
-  narrows who may see the data (deleting the canvas, removing a grant, a claim,
-  an overwriting copy) holds this lock, commits its change, and then purges
-  under the data lock, so a racing write is either purged or refused. A new
+  own data lock instead (current existence, owner and grants). Deleting a
+  canvas and removing a grant hold this lock, commit their change, and then
+  purge under the data lock, so a racing write is either purged or refused.
+  A change of author purges FIRST and aborts if it can't: an overwriting copy
+  holds this lock and, inside it, the target's data lock across the purge, the
+  swap and the metadata; a claim takes no write lock (its owner change is one
+  check-and-write under the metadata lock, `SetOwnerIf`) but holds the data
+  lock across the purge and that write. Either way a racing storage write waits,
+  then re-checks against the new owner, and a failed purge leaves owner, content
+  and data as they were rather than moving ownership onto old data. A new
   canvas id moves aside any data left under it, under this lock, before the
   canvas exists. See
   [identity.md](identity.md#canvas-storage-who-reads-and-writes).

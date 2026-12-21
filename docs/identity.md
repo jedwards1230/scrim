@@ -147,7 +147,8 @@ one of its keys. A request carrying both a session cookie and a bearer is the
 bearer's: it gets the bearer's row, never the session's `viewer` scope.
 
 A `viewer` scope is keyed by the session's IdP subject, as the typed key
-`sub:<subject>`, not by its email. A subject is stable and never reassigned; an
+`sub:<base64url(subject)>` (encoded, so a subject with a space or non-ASCII
+characters works too), not by its email. A subject is stable and never reassigned; an
 email can be reused for a new person or, at an IdP that lets users edit it,
 claimed by someone else, and neither should inherit another person's private
 data. The `sub:` prefix leaves room for principals that are not an IdP subject
@@ -172,10 +173,15 @@ viewer has lost access: when the canvas's metadata or the account records
 cannot be read, a grant removal drops nothing and answers `500`, and retrying
 once they are readable finishes the job.
 
-Browser writes must prove they come from the hub's own origin
-(`Sec-Fetch-Site: same-origin`, or a matching `Origin` from a browser without
-Fetch Metadata, refused when neither is sent). `SameSite=Lax` alone keeps out a
-cross-site page but not a same-site one on another origin.
+Every write a browser session makes (storage, but also a claim, grant changes,
+copy and delete, token, session and agent-connection revocation, and starting a
+token mint) must prove it comes from the hub's own origin: `Sec-Fetch-Site:
+same-origin`, or, from a browser without Fetch Metadata, an `Origin` matching
+the hub's external origin (scheme, host and port, taken from the OIDC redirect
+URL). It is refused (`403`) when neither is sent. `SameSite=Lax` alone keeps out
+a cross-site page but not a same-site one on another origin, and several of
+these writes destroy stored data. Bearer credentials (device tokens, the admin
+token, a forwarded actor) are not ambient and are not subject to the check.
 
 **Why storage writes skip the canvas write lock.** Writes to a canvas's files
 and metadata take its per-canvas lock through `lockForWrite`, which re-checks
@@ -183,11 +189,15 @@ and metadata take its per-canvas lock through `lockForWrite`, which re-checks
 files nor metadata, and the lock would queue every `scrim.storage.set` behind a
 whole push or copy of the canvas. Each storage write instead re-checks under the
 canvas's own **data** lock, against the canvas's current existence, owner and
-grants: write access for `shared`, view access for `viewer`. Every change that
-narrows access (deleting the canvas, removing a grant, a new owner, an
-overwriting copy) commits its own change first and then purges under that data
-lock, so a write racing it either lands before the purge and is purged, or
-re-checks after the change and is refused.
+grants: write access for `shared`, view access for `viewer`. Deleting the
+canvas and removing a grant commit their change first and then purge under
+that data lock, so a write racing them either lands before the purge and is
+purged, or re-checks after the change and is refused. A new author (a claim, an
+overwriting copy) is the other way round: the purge comes FIRST, with the data
+lock held across it and the change, and a purge that fails aborts the change.
+Purging after the change would leave, on a failure, the old viewers' data on
+disk under the new author, and the failure was only remembered in memory, so a
+restart forgot it.
 
 ### Browser sessions (devices)
 

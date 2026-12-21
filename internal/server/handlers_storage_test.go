@@ -611,7 +611,7 @@ func TestStorageViewerScopeKeysOnSubject(t *testing.T) {
 		t.Errorf("same-email impostor listed alice's viewer keys: %s", rec.Body)
 	}
 	// Stored under the typed subject key.
-	if _, ok, err := s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: "sub:sub-alice"}, "diary"); err != nil || !ok {
+	if _, ok, err := s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-alice"})}, "diary"); err != nil || !ok {
 		t.Errorf("alice's value is not under sub:sub-alice: %v %v", ok, err)
 	}
 }
@@ -804,7 +804,7 @@ func TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails(t *testing.T) {
 // viewerHas reports whether viewer sub has key k stored on canvas id.
 func viewerHas(t *testing.T, s *Server, id, sub, k string) bool {
 	t.Helper()
-	_, ok, err := s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: "sub:" + sub}, k)
+	_, ok, err := s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}, k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -1000,7 +1000,7 @@ func TestStorageNewCanvasNeverInheritsData(t *testing.T) {
 	f := newStorageFixture(t)
 	stale := func(id string) {
 		t.Helper()
-		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: "sub:sub-old"}, "v", []byte(`"old"`), nil); err != nil {
+		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-old"})}, "v", []byte(`"old"`), nil); err != nil {
 			t.Fatal(err)
 		}
 		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"old"`), nil); err != nil {
@@ -1875,5 +1875,30 @@ func TestStorageAttestorActorMatchesAdminActor(t *testing.T) {
 				t.Errorf("attestor+actor %s %s = %d, want refused", c.method, c.path, b.Code)
 			}
 		}
+	}
+}
+
+// TestStorageViewerSubjectAnyCharacters proves a viewer whose IdP subject has
+// a space, a slash and non-ASCII characters gets a viewer scope (#202 review,
+// N5: the subject is encoded into the key, not matched against the key
+// grammar), and that grant reconciliation reads the subject back out of it.
+func TestStorageViewerSubjectAnyCharacters(t *testing.T) {
+	f := newStorageFixture(t)
+	const sub = "ü ser/1+=ẞ"
+	if err := canvas.AddGrant(f.s.metaDir, "notes", canvas.Grant{Kind: canvas.GrantUser, Target: "uma@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	uma := storageCaller{name: "uma", cookie: hubLogin(t, f.s, f.idp, sub, "uma@example.com", true, nil)}
+	mustStatus(t, "uma stores", uma.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `"mine"`), 204)
+	if rec := uma.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/viewer/v", ""); rec.Code != 200 || !strings.Contains(rec.Body.String(), "mine") {
+		t.Fatalf("uma reads = %d %s", rec.Code, rec.Body)
+	}
+	mustStatus(t, "revoke bob", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/bob@example.com", ""), 204)
+	if !viewerHas(t, f.s, "notes", sub, "v") {
+		t.Fatal("revoking someone else's grant dropped uma's data: her subject did not round-trip through the key")
+	}
+	mustStatus(t, "revoke uma", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/uma@example.com", ""), 204)
+	if viewerHas(t, f.s, "notes", sub, "v") {
+		t.Error("revoking uma's grant kept her data")
 	}
 }

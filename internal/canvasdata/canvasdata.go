@@ -136,7 +136,7 @@ func ParseScope(s string) (Scope, bool) {
 type Bucket struct {
 	Scope Scope
 	// Viewer is the typed principal key a Viewer-scope bucket belongs to,
-	// "<kind>:<id>" -- the server passes "sub:<IdP subject>" (see
+	// "<kind>:<id>" -- the server passes "sub:<base64url(IdP subject)>" (see
 	// ValidateViewer). Required for Viewer, ignored for Shared.
 	Viewer string
 }
@@ -182,11 +182,14 @@ func ValidateKey(key string) error {
 	return nil
 }
 
-// viewerPattern is a typed viewer key: a short lowercase kind, a colon, and
-// printable ASCII (an OIDC subject is at most 255 ASCII characters). The kind
-// leaves room for principals that are not an IdP subject (#188) without a
-// later migration having to guess what an untyped key meant.
-var viewerPattern = regexp.MustCompile(`^[a-z][a-z0-9]{0,15}:[\x21-\x7e]{1,300}$`)
+// viewerPattern is a typed viewer key: a short lowercase kind, a colon, and an
+// id in the base64url alphabet. Callers encode the principal's id (the server
+// base64url-encodes an IdP subject, which may hold any character), so the
+// grammar stays this narrow. 400 characters is a 300-byte id; an OIDC subject
+// is at most 255. The kind leaves room for principals that are not an IdP
+// subject (#188) without a later migration having to guess what an untyped
+// key meant.
+var viewerPattern = regexp.MustCompile(`^[a-z][a-z0-9]{0,15}:[A-Za-z0-9_-]{1,400}$`)
 
 // ValidateViewer reports whether v is a usable viewer key.
 func ValidateViewer(v string) error {
