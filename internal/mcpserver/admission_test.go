@@ -222,6 +222,33 @@ func TestAdmissionSaturation(t *testing.T) {
 		}
 	})
 
+	t.Run("a call waiting for a file-tool slot holds no general slot", func(t *testing.T) {
+		hold := newHoldingHandler()
+		h := newAdmission(limits(2, 1, 2*time.Second), nil).wrap(hold)
+		heavy := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file"}}`
+		light := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}`
+		first := assertServed(t, h, hold, int64(len(heavy)), heavy)
+
+		// The second heavy call waits for the one heavy slot...
+		queued := make(chan *httptest.ResponseRecorder, 1)
+		go func() { queued <- post(h, int64(len(heavy)), strings.NewReader(heavy)) }()
+		time.Sleep(50 * time.Millisecond)
+		select {
+		case <-hold.entered:
+			t.Fatal("a second heavy call was admitted while the one heavy slot was taken")
+		default:
+		}
+		// ...without the second general slot, which a light call gets.
+		lightDone := assertServed(t, h, hold, int64(len(light)), light)
+
+		close(hold.release)
+		for _, ch := range []<-chan *httptest.ResponseRecorder{first, queued, lightDone} {
+			if rec := <-ch; rec.Code != http.StatusOK {
+				t.Errorf("code = %d, want 200 once slots free up", rec.Code)
+			}
+		}
+	})
+
 	t.Run("a panicking handler releases its slots", func(t *testing.T) {
 		calls := 0
 		h := newAdmission(limits(1, 1, 20*time.Millisecond), nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -476,6 +503,25 @@ func TestHeavyToolMiddleware(t *testing.T) {
 	}
 	hold.release()
 
+	// A slot taken after the hold was released is the call's own to release,
+	// not lost to a count nothing drains.
+	if res, _ := mw(ctx, "tools/call", heavyCall("read_file")); isBusy(res) {
+		t.Fatal("heavy call after the hold's release refused")
+	}
+	if res, _ := mw(context.Background(), "tools/call", heavyCall("read_file")); isBusy(res) {
+		t.Fatal("a call after an add-after-release was refused: that slot leaked")
+	}
+
+	// A slot admission prepaid is claimed, not taken a second time.
+	prepaid := &heavyHold{sem: a.heavy}
+	a.heavy <- struct{}{}
+	prepaid.prepaid()
+	pctx := context.WithValue(context.Background(), heavyHoldKey{}, prepaid)
+	if res, _ := mw(pctx, "tools/call", heavyCall("write_file")); isBusy(res) {
+		t.Fatal("call with a prepaid slot refused: it tried to take another")
+	}
+	prepaid.release()
+
 	// With no hold (stdio) the slot is released when the call returns.
 	for i := range 3 {
 		if res, _ := mw(context.Background(), "tools/call", heavyCall("edit_file")); isBusy(res) {
@@ -631,4 +677,23 @@ func TestHTTPHandlerAdmissionOrder(t *testing.T) {
 			t.Fatalf("bob's request = %d, refused because of alice's", code)
 		}
 	})
+}
+
+func TestCallsHeavyTool(t *testing.T) {
+	for _, tc := range []struct {
+		body string
+		want bool
+	}{
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file"}}`, true},
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}}`, false},
+		{`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`, false},
+		{`[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"status"}},{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"push"}}]`, true},
+		{`[{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list"}}]`, false},
+		{`not json`, false},
+		{``, false},
+	} {
+		if got := callsHeavyTool([]byte(tc.body)); got != tc.want {
+			t.Errorf("callsHeavyTool(%s) = %v, want %v", tc.body, got, tc.want)
+		}
+	}
 }

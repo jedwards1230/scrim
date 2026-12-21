@@ -393,6 +393,10 @@ jobs:
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
             --set mcp.resources=null --set hub.extraEnv.SCRIM_MEMORY_LIMIT_BYTES=100000000)
           check "$out" "" ""
+          # A null limits block renders cleanly, without the variable.
+          out=$(helm template scrim deploy/charts/scrim --namespace scrim \
+            --set hub.resources.limits=null)
+          check "$out" "" mcp/limits.memory
           echo "SCRIM_MEMORY_LIMIT_BYTES tracks the memory limit"
 
       - name: Empty NetworkPolicy peers deny rather than allow

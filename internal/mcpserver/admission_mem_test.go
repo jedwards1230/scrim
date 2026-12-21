@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -152,7 +153,8 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 	}
 
 	run := func(bodies [][]byte) uint64 {
-		var failed atomic.Value
+		var mu sync.Mutex
+		var errs []error
 		return peakHeap(func() {
 			var wg sync.WaitGroup
 			for _, b := range bodies {
@@ -160,13 +162,15 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 				go func() {
 					defer wg.Done()
 					if err := call(b); err != nil {
-						failed.Store(err)
+						mu.Lock()
+						errs = append(errs, err)
+						mu.Unlock()
 					}
 				}()
 			}
 			wg.Wait()
-			if err, ok := failed.Load().(error); ok {
-				t.Errorf("call failed: %v", err)
+			if err := errors.Join(errs...); err != nil {
+				t.Errorf("calls failed: %v", err)
 			}
 		})
 	}

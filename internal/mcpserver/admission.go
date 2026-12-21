@@ -3,6 +3,7 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -37,9 +38,13 @@ import (
 //     largeBodyBytes under a general slot, and takes a large slot only if more
 //     follows.
 //   - At most maxHeavyInFlight calls to a tool that holds a whole file run at
-//     once (heavyTools). The slot is taken when the go-sdk dispatches the call
-//     and held until the HTTP response has been written, because the response
-//     is the copy that lives longest.
+//     once (heavyTools). Once the body is read, a call to one takes its heavy
+//     slot before its general slot (the order a large body uses), so a call
+//     waiting for one holds no general slot. The go-sdk middleware claims
+//     that slot at dispatch, or takes one itself for a call admission did not
+//     see (a second heavy call in a batch). Either way it is held until the
+//     HTTP response has been written, because the response is the copy that
+//     lives longest.
 //   - With OAuth on, one subject may have at most maxPerSubject requests in
 //     flight (subjectLimiter), so one account cannot take every slot.
 //
@@ -192,7 +197,11 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			// slot, and only if more follows, trade it for a large slot.
 			body, err = readUpTo(r.Body, largeBodyBytes+1)
 			if err == nil && len(body) > largeBodyBytes {
-				if reason, ok := a.promote(ctx, &held); !ok {
+				// A fresh wait: reading the prefix may have used up ctx.
+				pctx, pcancel := context.WithTimeout(r.Context(), a.wait)
+				reason, ok := a.promote(pctx, &held)
+				pcancel()
+				if !ok {
 					a.refuse(w, http.StatusServiceUnavailable, reason)
 					return
 				}
@@ -226,6 +235,28 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 		// this hold, and they are released only once the response is written.
 		hold := &heavyHold{sem: a.heavy}
 		defer hold.release()
+		if callsHeavyTool(body) {
+			// Take the heavy slot here, before the general one, as a large
+			// request does, so a call waiting for a heavy slot holds no
+			// general slot and cannot crowd out light calls. The
+			// middleware claims it when the SDK dispatches the call.
+			hctx, hcancel := context.WithTimeout(r.Context(), a.wait)
+			held.drop(a.all)
+			okHeavy := acquire(hctx, a.heavy)
+			if okHeavy {
+				hold.prepaid()
+			}
+			okAll := okHeavy && held.take(hctx, a.all)
+			hcancel()
+			switch {
+			case !okHeavy:
+				a.refuse(w, http.StatusServiceUnavailable, refusedHeavy)
+				return
+			case !okAll:
+				a.refuse(w, http.StatusServiceUnavailable, refusedAll)
+				return
+			}
+		}
 		next.ServeHTTP(w, r.WithContext(context.WithValue(r.Context(), heavyHoldKey{}, hold)))
 	})
 }
@@ -289,6 +320,11 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 		if !ok || p == nil || !heavyTools[p.Name] {
 			return next(ctx, method, req)
 		}
+		h, hasHold := ctx.Value(heavyHoldKey{}).(*heavyHold)
+		if hasHold && h.claim() {
+			// Admission took this call's slot before dispatch.
+			return next(ctx, method, req)
+		}
 		wctx, cancel := context.WithTimeout(ctx, a.wait)
 		got := acquire(wctx, a.heavy)
 		cancel()
@@ -300,9 +336,9 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 					"server busy: too many file operations in progress; retry in %d seconds", retryAfterSeconds)}},
 			}, nil
 		}
-		if h, ok := ctx.Value(heavyHoldKey{}).(*heavyHold); ok {
-			h.add()
-		} else {
+		if !hasHold || !h.add() {
+			// No hold (stdio), or one already released: this call releases
+			// its own slot.
 			defer func() { <-a.heavy }()
 		}
 		return next(ctx, method, req)
@@ -312,24 +348,55 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 // heavyHoldKey carries a request's *heavyHold in its context.
 type heavyHoldKey struct{}
 
-// heavyHold counts the heavy slots one HTTP request has taken (a JSON-RPC
-// batch can take more than one) so they can be released together.
+// heavyHold counts the heavy slots one HTTP request holds (a JSON-RPC batch
+// can take more than one) so they are released together once the response
+// is written. One may be prepaid: taken by admission before dispatch, and
+// claimed by the first heavy call.
 type heavyHold struct {
-	mu  sync.Mutex
-	sem chan struct{}
-	n   int
+	mu       sync.Mutex
+	sem      chan struct{}
+	n        int
+	spare    int
+	released bool
 }
 
-func (h *heavyHold) add() {
+// prepaid records a slot admission took for this request.
+func (h *heavyHold) prepaid() {
 	h.mu.Lock()
 	h.n++
+	h.spare++
 	h.mu.Unlock()
+}
+
+// claim hands a prepaid slot to a call, if one is left.
+func (h *heavyHold) claim() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released || h.spare == 0 {
+		return false
+	}
+	h.spare--
+	return true
+}
+
+// add records a slot a call took itself. It refuses once the hold has been
+// released, so a slot taken after that is the caller's to release.
+func (h *heavyHold) add() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released {
+		return false
+	}
+	h.n++
+	return true
 }
 
 func (h *heavyHold) release() {
 	h.mu.Lock()
 	n := h.n
 	h.n = 0
+	h.spare = 0
+	h.released = true
 	h.mu.Unlock()
 	for range n {
 		<-h.sem
@@ -512,4 +579,32 @@ func (l *refusalLog) note(reason string) {
 	_, _ = fmt.Fprintf(l.out, "scrim mcp: refused %d /mcp request(s) since the last report (%s)\n", total, strings.Join(reasons, ", "))
 	l.last = now
 	l.counts = map[string]int{}
+}
+
+// callsHeavyTool reports whether a JSON-RPC body (one message or a batch)
+// calls a tool in heavyTools, read the way the scope gate reads it. A body it
+// cannot read is reported false: the go-sdk middleware still takes the slot
+// for whatever it dispatches.
+func callsHeavyTool(body []byte) bool {
+	trimmed := bytes.Trim(body, " \t\r\n")
+	if len(trimmed) == 0 {
+		return false
+	}
+	one := func(raw []byte) bool {
+		method, _, tool, err := readRPCMessage(raw)
+		return err == nil && method == "tools/call" && heavyTools[tool]
+	}
+	if trimmed[0] != '[' {
+		return one(trimmed)
+	}
+	var msgs []json.RawMessage
+	if json.Unmarshal(trimmed, &msgs) != nil {
+		return false
+	}
+	for _, m := range msgs {
+		if one(m) {
+			return true
+		}
+	}
+	return false
 }

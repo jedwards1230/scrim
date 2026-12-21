@@ -16,7 +16,9 @@ const EnvLimitBytes = "SCRIM_MEMORY_LIMIT_BYTES"
 // EnvLimitBytes, so the garbage collector works harder before the container
 // reaches its limit, with room left for memory the runtime does not count.
 // It does nothing when GOMEMLIMIT is set (the operator's explicit value,
-// which the runtime has already applied) or EnvLimitBytes is unset. It
+// which the runtime has already applied: "off" means no limit, and a value it
+// cannot parse stops the process at startup, before this runs) or
+// EnvLimitBytes is unset. It
 // returns the limit it set, or 0, and an error for a value it cannot use.
 //
 // getenv and set are os.Getenv and debug.SetMemoryLimit outside tests.

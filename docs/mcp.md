@@ -192,8 +192,10 @@ hundreds of MiB:
 - At most 16 requests are served at once, and at most 2 of them with a body
   over 256 KiB. A body of unknown length (chunked) is classed by what arrives.
 - At most 2 calls to `read_file`, `write_file`, `edit_file` or `push` run at
-  once. The slot is held until the response has been written. A call that finds
-  none within 5 seconds gets a tool error asking it to retry.
+  once. A call to one takes that slot before its general slot, so a call
+  waiting for one does not block lighter calls, and holds it until the
+  response has been written. A second such call inside one JSON-RPC batch
+  that finds no slot within 5 seconds gets a tool error asking it to retry.
 - With OAuth on, one subject may have at most 4 requests in flight, checked
   after the bearer is validated and before any slot is taken or body read. More
   is refused `429` with `Retry-After: 2`.
