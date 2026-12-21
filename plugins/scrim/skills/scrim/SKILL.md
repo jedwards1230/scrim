@@ -67,7 +67,8 @@ verified it renders.
 If a `scrim` MCP server is wired into your session, scrim's verbs show up as
 MCP tools (`add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`,
 `revert`, `status`, `list_files`, `read_file`, `write_file`, `edit_file`,
-`share_canvas`, `list_grants`, `push`, plus `path` in local mode only).
+`share_canvas`, `list_grants`, `push`, plus `path` in local mode only and the
+canvas-storage tools in hub mode only).
 **Prefer those tools over shelling out to the `scrim` CLI** — they're the same
 code path, return structured results, and don't depend on `scrim` being on
 `PATH`. Fall back to the shell verbs (the rest of this skill) only when the
@@ -108,6 +109,18 @@ returns `not_enforced: true` and a note saying nothing was shared, and a
 configured ignores `?k=` exactly the same way; there its reads are decided by
 the CIDR allowlist plus the optional read token. Share a local canvas by
 pushing it to a hub, or by handing over the `link` URL as-is.
+
+On a hub, a canvas's script keeps data with `scrim.storage` (its sandbox has
+no `localStorage`). Hub mode adds `list_canvas_data`, `get_canvas_data`,
+`set_canvas_data` and `delete_canvas_data` for that data's **shared** scope
+only — e.g. seed a board or settings before the user opens the canvas, which
+reads them with `scrim.storage.get(key, {scope: "shared"})`. `value` is JSON
+*text* (one document, up to 64 KiB), so quote a string: `"\"hello\""`. Keys
+are 1-128 of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit; the shared
+scope holds 256 keys and 512 KiB. A viewer's private `viewer` scope is out of
+reach by design. Refusals come back as tool errors: the storage routes name
+a code (`quota_exceeded`, `rate_limited`, `invalid_value`, `key_not_found`,
+...), and a canvas that isn't yours to write or see is a bare `403` or `404`.
 
 The tools honor every rule below unchanged: there is **no** `open` tool and
 no browser-launch anywhere — the `link` tool only ever returns the URL, which

@@ -467,6 +467,9 @@ var toolScopes = map[string]string{
 	"read_file":   scopeRead,
 	"list_grants": scopeRead,
 	"path":        scopeRead,
+	// canvas storage (#201, hub mode only)
+	"list_canvas_data": scopeRead,
+	"get_canvas_data":  scopeRead,
 	// write
 	"add":          scopeWrite,
 	"rm":           scopeWrite,
@@ -477,6 +480,9 @@ var toolScopes = map[string]string{
 	"edit_file":    scopeWrite,
 	"share_canvas": scopeWrite,
 	"push":         scopeWrite,
+	// canvas storage (#201, hub mode only)
+	"set_canvas_data":    scopeWrite,
+	"delete_canvas_data": scopeWrite,
 }
 
 // requiredScope returns the scope a tool call requires, defaulting an unmapped
