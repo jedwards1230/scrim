@@ -392,3 +392,41 @@ func TestFrameStoreReuseTracksGroups(t *testing.T) {
 		t.Errorf("reused grant's claims name = %q (live %v), want the latest request's", g.claims.Name, ok)
 	}
 }
+
+// TestFrameReuseKeyIsInjective pins that no field value can forge the key of a
+// different grant: linkKey is attacker-controlled (a percent-decoded ?k=) and
+// may carry the delimiter bytes, so two tuples that would collide under a
+// naive join must still mint different tokens.
+func TestFrameReuseKeyIsInjective(t *testing.T) {
+	// Under the old bare "\x00" join both of these encoded to the same key.
+	victim := frameGrant{canvasID: "a", linkKey: "x", claims: identity.Claims{Subject: "y", Groups: []string{"false\x00"}}}
+	forged := frameGrant{canvasID: "a", linkKey: "x\x00y", claims: identity.Claims{Email: "false"}}
+	tests := []struct {
+		name string
+		a, b frameGrant
+	}{
+		{name: "NUL in linkKey shifts fields", a: victim, b: forged},
+		{name: "quote and comma in linkKey", a: frameGrant{canvasID: "a", linkKey: `x","y`}, b: frameGrant{canvasID: "a", linkKey: "x", sessionID: "y"}},
+		{name: "group spills into agent", a: frameGrant{canvasID: "a", claims: identity.Claims{Groups: []string{"agent"}}},
+			b: frameGrant{canvasID: "a", agent: &agentActor{}}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			if tt.a.reuseKey() == tt.b.reuseKey() {
+				t.Fatalf("distinct grants share reuse key %q", tt.a.reuseKey())
+			}
+			fs, _ := newClockedFrameStore()
+			ta, err := fs.mint(tt.a)
+			if err != nil {
+				t.Fatal(err)
+			}
+			tb, err := fs.mint(tt.b)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if ta == tb {
+				t.Error("a different grant was handed the first grant's token")
+			}
+		})
+	}
+}

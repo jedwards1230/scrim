@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -131,13 +132,22 @@ func (g frameGrant) reuseKey() string {
 	parts := []string{
 		g.canvasID, g.sessionID, g.userTokenID, g.linkKey,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
-		strings.Join(groups, "\x01"),
+		fmt.Sprint(len(groups)),
 	}
+	parts = append(parts, groups...)
 	if g.agent != nil {
 		parts = append(parts, "agent", g.agent.subject, g.agent.clientID,
 			fmt.Sprint(g.agent.issuedAt.Unix()))
 	}
-	return strings.Join(parts, "\x00")
+	// Quote every field: linkKey comes from a percent-decoded query and can
+	// hold any byte, so a bare delimiter could be forged to make two different
+	// tuples collide. strconv.Quote escapes the delimiter, keeping the
+	// encoding injective. The group count above keeps the variable-length
+	// group list from bleeding into the agent fields.
+	for i, p := range parts {
+		parts[i] = strconv.Quote(p)
+	}
+	return strings.Join(parts, ",")
 }
 
 // expired reports whether g has passed its idle window or its lifetime cap.
