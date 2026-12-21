@@ -63,9 +63,9 @@ Open hub. The hub prints its mode at startup and reports it as `hub_mode` in
 On an Open hub the admin push token is the only write credential the hub can
 issue, so it always keeps create there. User tokens are minted from a signed-in
 browser session, which an Open hub doesn't have. A user token minted while the
-hub ran Accounts does keep working if the hub later runs Open, so revoke those
-before switching a hub from Accounts to Open if they shouldn't. The admin token's role on Accounts hubs is
-tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
+hub ran Accounts does keep working if the hub later runs Open, so revoke any
+that should stop working before you switch a hub from Accounts to Open. The
+admin token's role on Accounts hubs is tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
 
 ## Hub flags
 
