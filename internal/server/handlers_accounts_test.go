@@ -407,3 +407,70 @@ func TestDisabledAccountTokenAfterEmailChange(t *testing.T) {
 		t.Errorf("token after re-enable = %d, want 200", code)
 	}
 }
+
+// mintViaSession mints a user token through POST /api/tokens as the session's
+// owner -- the real mint path, which pins the token to the session's sub.
+func mintViaSession(t *testing.T, s *Server, cookie *http.Cookie) (string, usertoken.Token) {
+	t.Helper()
+	rec := apiRequest(t, s, http.MethodPost, "/api/tokens", apiCreds{cookie: cookie}, `{"name":"laptop"}`)
+	if rec.Code != http.StatusCreated {
+		t.Fatalf("POST /api/tokens = %d (%s), want 201", rec.Code, rec.Body.String())
+	}
+	var resp mintResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
+		t.Fatal(err)
+	}
+	tok, ok := s.tokens.Lookup(resp.Token)
+	if !ok {
+		t.Fatal("minted token does not look up")
+	}
+	return resp.Token, *tok
+}
+
+// TestSessionMintedTokenIsPinnedToItsAccount: a token minted from a session is
+// pinned to the minting account's sub, so disabling an unverified claimant of
+// someone else's bound address refuses the claimant's token -- and leaves the
+// real holder's pinned token working.
+func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	holder := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
+	claimant := hubLogin(t, s, idp, "sub-mallory", "alice@example.com", false, nil)
+
+	holderToken, holderMeta := mintViaSession(t, s, holder)
+	claimantToken, claimantMeta := mintViaSession(t, s, claimant)
+	if holderMeta.OwnerSubject != "sub-alice" || claimantMeta.OwnerSubject != "sub-mallory" {
+		t.Fatalf("OwnerSubject = %q / %q, want sub-alice / sub-mallory", holderMeta.OwnerSubject, claimantMeta.OwnerSubject)
+	}
+	// An email-only token for the same address, as the admin mints or as every
+	// token minted before pinning existed.
+	legacyToken, _, err := s.tokens.Mint("old", "alice@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	read := func(bearer string) int {
+		return apiRequest(t, s, http.MethodGet, "/api/canvases", apiCreds{bearer: bearer}, "").Code
+	}
+	setDisabled(t, s, "sub-mallory", true)
+	if code := read(claimantToken); code != http.StatusForbidden {
+		t.Errorf("disabled claimant's token = %d, want 403", code)
+	}
+	if code := read(holderToken); code != http.StatusOK {
+		t.Errorf("bound holder's pinned token while the claimant is disabled = %d, want 200", code)
+	}
+	if code := read(legacyToken); code != http.StatusForbidden {
+		t.Errorf("email-only token for an address a disabled account asserted = %d, want 403 (errs toward refusing)", code)
+	}
+	if code := apiRequest(t, s, http.MethodGet, "/api/canvases", apiCreds{cookie: holder}, "").Code; code != http.StatusOK {
+		t.Errorf("bound holder's session while the claimant is disabled = %d, want 200", code)
+	}
+
+	setDisabled(t, s, "sub-mallory", false)
+	setDisabled(t, s, "sub-alice", true)
+	if code := read(holderToken); code != http.StatusForbidden {
+		t.Errorf("disabled holder's pinned token = %d, want 403", code)
+	}
+	if code := read(claimantToken); code != http.StatusOK {
+		t.Errorf("enabled claimant's pinned token while the holder is disabled = %d, want 200", code)
+	}
+}

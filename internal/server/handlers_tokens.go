@@ -82,7 +82,14 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	raw, tok, err := s.tokens.Mint(body.Name, owner, body.AutoShare, body.AllowedGrantTargets)
+	// A session-minted token is pinned to the minting account's `sub`, so the
+	// hub's account disable switch reaches it whatever its email does later.
+	// Admin-minted tokens name an owner by email only and carry no subject.
+	subject := ""
+	if !c.Admin {
+		subject = c.Subject
+	}
+	raw, tok, err := s.tokens.MintForSubject(body.Name, owner, subject, body.AutoShare, body.AllowedGrantTargets)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "minting token failed")
 		return

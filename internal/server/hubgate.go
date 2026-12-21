@@ -427,9 +427,9 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 //   - a forwarded actor (admin bearer + verified actor headers): its subject,
 //     and -- only when that subject has no account, as on the HMAC plane whose
 //     actor id need not be the IdP `sub` -- its email;
-//   - a user token, which carries an owner email and no subject: that email,
-//     resolved by account.Store.EmailDisabled (a bound address answers for its
-//     account alone; an unbound one for any disabled account that asserted it).
+//   - a user token: the minting account's subject (Token.OwnerSubject), or --
+//     for a token with none (admin-minted, or minted before the field existed)
+//     -- its owner email, through account.Store.EmailDisabled.
 //
 // The BARE admin push token (Admin) and an anonymous caller carry no account
 // and are untouched. A store in its fail-closed state answers 503 for every
@@ -445,6 +445,8 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 	switch {
 	case sess != nil:
 		disabled, err = s.accounts.SubjectDisabled(sess.Subject)
+	case tok != nil && tok.OwnerSubject != "":
+		disabled, err = s.accounts.SubjectDisabled(tok.OwnerSubject)
 	case tok != nil:
 		disabled, err = s.accounts.EmailDisabled(tok.OwnerEmail)
 	case s.hasValidPushToken(r):

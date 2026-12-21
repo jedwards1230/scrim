@@ -483,14 +483,26 @@ func TestEmailDisabledRule(t *testing.T) {
 			want:    true,
 		},
 		{
-			name: "a disabled unverified squatter cannot get the bound holder refused",
+			// A token naming victim@ may be mallory's: an email cannot say which
+			// account minted it, so it is refused (deliberate; subject-pinned
+			// credentials are matched by sub and unaffected).
+			name: "a disabled unverified claimant of a bound address refuses email-only credentials for it",
 			logins: []Profile{
 				{Subject: "sub-victim", Email: "victim@example.com", EmailVerified: true},
 				{Subject: "sub-mallory", Email: "victim@example.com"},
 			},
 			disable: []string{"sub-mallory"},
 			query:   "victim@example.com",
-			want:    false,
+			want:    true,
+		},
+		{
+			name: "an enabled claimant does not shield a disabled holder, nor the reverse",
+			logins: []Profile{
+				{Subject: "sub-victim", Email: "victim@example.com", EmailVerified: true},
+				{Subject: "sub-mallory", Email: "victim@example.com"},
+			},
+			query: "victim@example.com",
+			want:  false,
 		},
 		{
 			name: "the bound holder disabled is refused even if a squatter is not",

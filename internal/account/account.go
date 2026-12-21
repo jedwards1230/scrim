@@ -349,22 +349,22 @@ func (s *Store) SubjectDisabled(subject string) (bool, error) {
 	return ok && rec.Disabled, nil
 }
 
-// EmailDisabled reports whether the person an email stands for is DISABLED.
-// It exists for credentials that carry an email and no subject (a user token
-// acts as its owner's email, as it was when the token was minted), and as the
-// fallback for a forwarded actor whose subject has no account. An empty email
-// is never disabled.
+// EmailDisabled reports whether an email-only credential must be refused
+// because of a DISABLED account. It exists for credentials that carry an email
+// and no subject -- a user token minted before tokens were pinned to a `sub`,
+// or by the admin for a named owner -- and as the fallback for a forwarded
+// actor whose subject has no account. An empty email is never disabled.
 //
-// The rule has two arms, in order:
-//
-//   - An address BOUND to an account (see the package doc) stands for that
-//     account and nothing else: the answer is that account's state. An
-//     unverified claimant of the same address cannot get its holder refused by
-//     getting itself disabled.
-//   - An unbound address is disabled when ANY disabled account has ever
-//     asserted it (SeenEmails). That reaches a token minted under an address
-//     the account has since moved off, and errs toward refusing: two accounts
-//     that both asserted an unbound address unverified share its fate.
+// It is refused when EITHER the account the address is bound to is disabled,
+// OR any disabled account has ever asserted the address (SeenEmails, verified
+// or not). The second arm is what reaches a token minted under an address its
+// account has since left, and one minted by an unverified claimant of an
+// address bound to someone else. The price is deliberate and bounded: if an
+// admin disables an unverified claimant of a bound address, the holder's own
+// email-only tokens are refused too. The holder's session and subject-pinned
+// tokens are matched by `sub` and unaffected, and re-minting a token from a
+// session pins it. An email cannot say which account minted the credential,
+// so this errs toward refusing.
 func (s *Store) EmailDisabled(email string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -375,8 +375,8 @@ func (s *Store) EmailDisabled(email string) (bool, error) {
 	if key == "" {
 		return false, nil
 	}
-	if sub, ok := s.bound[key]; ok {
-		return s.records[sub].Disabled, nil
+	if sub, ok := s.bound[key]; ok && s.records[sub].Disabled {
+		return true, nil
 	}
 	for _, rec := range s.records {
 		if rec.Disabled && (slices.Contains(rec.SeenEmails, key) || normalizeEmail(rec.Email) == key) {

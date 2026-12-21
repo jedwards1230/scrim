@@ -272,11 +272,19 @@ it presents, with a `403`:
 
 - a **browser session**, matched by its `sub`, and refused before the session is
   renewed;
-- a **user token**, which carries only its owner's email as it was at mint
-  time. An address bound to an account stands for that account alone, so an
-  unverified squatter getting disabled cannot refuse the real holder. An unbound
-  address is refused when any disabled account has ever signed in with it, which
-  still reaches a token minted before the account changed its email;
+- a **user token** minted from a browser session, matched by the minting
+  account's `sub`, which the token records at mint time (`owner_subject`). Its
+  email plays no part, so it is reached whatever the account's email does later,
+  and nobody else's account state affects it;
+- a user token with no `sub` recorded (one the admin minted for a named owner,
+  or one minted before tokens were pinned), matched by its owner email. It is
+  refused when the account that address is bound to is disabled, **or** when any
+  disabled account has ever signed in with that address, verified or not. An
+  email cannot say which account minted the token, so this errs toward refusing.
+  The trade-off: disabling an unverified claimant of someone's address also
+  refuses that person's email-only tokens, though not their session or their
+  session-minted tokens. Minting a fresh token from a session gives one pinned
+  to their own `sub`;
 - an **agent connection** (forwarded actor), matched by its `sub`, or by its
   email when that `sub` has no account (the HMAC gateway plane's actor id need
   not be the IdP `sub`);
@@ -293,8 +301,17 @@ mean "nobody is disabled". The hub logs it once and still starts, then refuses
 every account-bearing request (`503` for sessions, user tokens, and agent
 connections; logins fail) and never writes over the file. A *missing* file is
 an empty registry, which is a hub's first boot. The bare admin push token never
-consults the registry, so it stays the recovery path. Fix the file, or move it
-aside to start over, and restart the hub.
+consults the registry, so it stays the recovery path. Repair the file in place
+or restore it from a backup, then restart the hub.
+
+Do **not** "start over" by moving the file aside. A missing file is an empty
+registry, so every disabled account is silently re-enabled and its live
+sessions, tokens, and agents work again. A clean start cannot simply be
+followed by re-disabling them either: an account reappears only at its owner's
+next login, so `PATCH /api/accounts/{sub}` is `404` until then, and in the
+meantime its sessions, tokens, and agents are admitted. If a clean start is
+unavoidable anyway, revoke those sessions and tokens first, then disable each
+account as it reappears in `GET /api/accounts`.
 
 `internal/principal` is unchanged and separate. It is the display-only
 autocomplete feeder behind `GET /api/principals`, which tolerates a corrupt file
