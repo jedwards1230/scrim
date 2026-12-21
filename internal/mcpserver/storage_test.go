@@ -688,9 +688,15 @@ func TestTransportErrorsNameNoAddress(t *testing.T) {
 	})
 
 	t.Run("DNS lookup failure", func(t *testing.T) {
+		// No real lookup: the dialer fails as a resolver would, so the
+		// subtest never depends on the runner's network.
 		b := newHubBackend("http://scrim-hub-test.invalid:7788", "", "tok")
+		b.http.Transport = &http.Transport{DialContext: func(_ context.Context, network, addr string) (net.Conn, error) {
+			return nil, &net.OpError{Op: "dial", Net: network, Err: &net.DNSError{
+				Err: "no such host", Name: strings.Split(addr, ":")[0], Server: "10.9.8.7:53", IsNotFound: true}}
+		}}
 		_, err := b.ListFiles(ctx, "dnscanvas")
-		noAddr(t, err, "lookup failed", "scrim-hub-test.invalid", "dnscanvas")
+		noAddr(t, err, "lookup failed", "scrim-hub-test.invalid", "dnscanvas", "10.9.8.7")
 		var dns *net.DNSError
 		if !errors.As(err, &dns) {
 			t.Errorf("the *net.DNSError is gone from %v", err)
