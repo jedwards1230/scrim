@@ -483,16 +483,38 @@ func TestEmailDisabledRule(t *testing.T) {
 			want:    true,
 		},
 		{
-			// A token naming victim@ may be mallory's: an email cannot say which
-			// account minted it, so it is refused (deliberate; subject-pinned
-			// credentials are matched by sub and unaffected).
-			name: "a disabled unverified claimant of a bound address refuses email-only credentials for it",
+			// The address is bound to victim, so victim's state alone decides
+			// it: disabling some other account that once asserted it unverified
+			// does not refuse victim's email-only credentials or forwarded agents.
+			name: "a disabled unverified claimant of a bound address does not refuse it",
 			logins: []Profile{
 				{Subject: "sub-victim", Email: "victim@example.com", EmailVerified: true},
 				{Subject: "sub-mallory", Email: "victim@example.com"},
 			},
 			disable: []string{"sub-mallory"},
 			query:   "victim@example.com",
+			want:    false,
+		},
+		{
+			name: "a disabled claimant whose current email is a bound address does not refuse it",
+			logins: []Profile{
+				{Subject: "sub-victim", Email: "victim@example.com", EmailVerified: true},
+				{Subject: "sub-mallory", Email: "mallory@example.com", EmailVerified: true},
+				{Subject: "sub-mallory", Email: "victim@example.com"},
+			},
+			disable: []string{"sub-mallory"},
+			query:   "victim@example.com",
+			want:    false,
+		},
+		{
+			// Bound to nobody: no binding decides, so any disabled claimant
+			// refuses it (an email cannot say which account minted the token).
+			name: "a disabled unverified claimant of an unbound address refuses it",
+			logins: []Profile{
+				{Subject: "sub-mallory", Email: "victim@example.com"},
+			},
+			disable: []string{"sub-mallory"},
+			query:   "VICTIM@example.com",
 			want:    true,
 		},
 		{

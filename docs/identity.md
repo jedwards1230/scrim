@@ -455,27 +455,30 @@ it presents, with a `403`:
   email plays no part, so it is reached whatever the account's email does later,
   and nobody else's account state affects it;
 - a user token with no `sub` recorded (one the admin minted for a named owner,
-  or one minted before tokens were pinned), matched by its owner email. It is
-  refused when the account that address is bound to is disabled, **or** when any
-  disabled account has ever signed in with that address, verified or not. An
-  email cannot say which account minted the token, so this errs toward refusing.
-  The trade-off: disabling an unverified claimant of someone's address also
-  refuses that person's email-only tokens, though not their session or the
-  tokens they minted themselves. Minting a fresh token on the Devices & access
-  page gives one pinned to their own `sub`. A mint whose account is disabled
-  while its holder is at the IdP is refused too;
+  or one minted before tokens were pinned), matched by its owner email. An
+  address **bound** to an account is decided by that account alone: the token
+  is refused exactly when that account is disabled, and disabling some other
+  account that once signed in asserting the address unverified does not touch
+  it. The flip side: a token with no `sub` that such a claimant was handed for
+  the holder's address (one minted before tokens were pinned) keeps acting as
+  the holder while the holder's account is enabled, so revoke it from the
+  holder's Devices & access page or by the operator rather than relying on the
+  claimant's disable. An **unbound** address errs toward refusing: the token is refused when
+  any disabled account has ever signed in with that address, verified or not,
+  since an email cannot say which account minted it. Minting a fresh token on
+  the Devices & access page gives one pinned to the minter's own `sub`. A mint
+  whose account is disabled while its holder is at the IdP is refused too;
 - an **agent connection** (forwarded actor, on the attestor or the admin push
   token alike), refused when its `sub` names a disabled account **or** its email
   does (by the same rule as an email-only user token). Both are checked because
   the hub doesn't verify the actor headers, it trusts the credential they ride
   on: an enabled `sub` paired with a disabled person's email is refused, since
   enforcement still matches on email. The HMAC gateway plane's actor id need not
-  be the IdP `sub`, so there the email is what matches. The same trade-off as
-  above, with a sharper edge: the switch checks the **asserted** email, so
-  disabling an unverified claimant of an address also refuses **the real
-  holder's** forwarded-actor calls (their MCP clients), not just their
-  email-only tokens, for as long as the claimant stays disabled. Their browser
-  session and the devices they minted are unaffected;
+  be the IdP `sub`, so there the email is what matches. The switch checks the
+  **asserted** email, so an unbound address errs toward refusing exactly as for
+  an email-only user token; a bound one is decided by its account alone, so
+  disabling an unverified claimant of a bound address leaves the holder's
+  agents working;
 - the **canvas frame** the shell embeds. Its frame token re-checks the
   credential the shell was loaded with on every request, using the same rule,
   so a frame opened before the disable stops loading (as `404`, like a revoked

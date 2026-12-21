@@ -2601,7 +2601,8 @@ components:
           description: >-
             Every address any login of this account has asserted, verified or not, normalized. It
             grants nothing; the disable switch uses it to reach a user token minted under an
-            address the account has since left.
+            address the account has since left, when no account is bound to that address (a bound
+            address is decided by its own account alone).
         disabled:
           type: boolean
           description: Whether the hub-side off switch is on.
