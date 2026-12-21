@@ -525,6 +525,27 @@ func TestWritesAreSynced(t *testing.T) {
 	}
 }
 
+// TestPurgeIsSynced proves a purge's removal is made durable, as write()'s
+// rename is: a crash after it must not bring the old data back (#202 review).
+func TestPurgeIsSynced(t *testing.T) {
+	s := New(t.TempDir())
+	mustSet(t, s, "demo", shared, "k", `1`)
+	var synced []string
+	orig := fsync
+	fsync = func(f *os.File) error {
+		synced = append(synced, filepath.Base(f.Name()))
+		return orig(f)
+	}
+	t.Cleanup(func() { fsync = orig })
+
+	if err := s.Purge("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if len(synced) != 1 || synced[0] != DirName {
+		t.Fatalf("Purge synced %v, want %s", synced, DirName)
+	}
+}
+
 func TestCleanTempRemovesOnlyTempFiles(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)

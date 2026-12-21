@@ -2,6 +2,7 @@ package canvas
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
@@ -760,6 +761,33 @@ func TestCopyMetaKeepOwner(t *testing.T) {
 // decides on a metadata file it could not parse: a corrupt file is an error
 // and nothing is written, rather than reading as "no owner" and letting the
 // write replace a real owner's metadata.
+// TestLoadOwnerGrantsFailsClosedOnUnreadableMeta proves the strict reader
+// tells a corrupt metadata file from a missing one, where GetOwnerGrants reads
+// both as "no owner, no grants".
+func TestLoadOwnerGrantsFailsClosedOnUnreadableMeta(t *testing.T) {
+	metaDir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(metaDir, "c.json"), []byte("{corrupt"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if _, _, err := LoadOwnerGrants(metaDir, "c"); !errors.Is(err, ErrMetaUnreadable) {
+		t.Fatalf("LoadOwnerGrants on corrupt meta err = %v, want ErrMetaUnreadable", err)
+	}
+	owner, grants, err := LoadOwnerGrants(metaDir, "missing")
+	if err != nil || owner != "" || grants != nil {
+		t.Fatalf("LoadOwnerGrants on missing meta = (%q, %v, %v), want empty and nil", owner, grants, err)
+	}
+	if err := SetOwner(metaDir, "owned", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	if err := AddGrant(metaDir, "owned", Grant{Kind: GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	owner, grants, err = LoadOwnerGrants(metaDir, "owned")
+	if err != nil || owner != "alice@example.com" || len(grants) != 1 || grants[0].Target != "bob@example.com" {
+		t.Fatalf("LoadOwnerGrants = (%q, %v, %v), want alice with bob's grant", owner, grants, err)
+	}
+}
+
 func TestSetOwnerIfFailsClosedOnUnreadableMeta(t *testing.T) {
 	metaDir := t.TempDir()
 	if err := os.WriteFile(filepath.Join(metaDir, "c.json"), []byte("{corrupt"), 0o644); err != nil {

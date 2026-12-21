@@ -469,6 +469,10 @@ func (s *Store) Purge(id string) error {
 			e.doc, e.err, e.loaded = document{}, errPurgeFailed, true
 			return errPurgeFailed
 		}
+	} else {
+		// Make the removal durable, as write() does its rename: a crash must
+		// not bring back data a new owner's script would then read.
+		syncDir(s.dir)
 	}
 	e.doc, e.err, e.loaded = document{}, nil, true
 	return nil

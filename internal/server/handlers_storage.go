@@ -325,7 +325,7 @@ func (s *Server) storageWriteCheck(r *http.Request, id string, scope canvasdata.
 		if !canvas.Exists(s.canvasesDir, id) {
 			return "", errStorageCanvasGone
 		}
-		owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			return "", err
 		}
@@ -407,7 +407,7 @@ func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request
 		storageError(w, http.StatusBadRequest, "invalid_scope", `scope must be "shared" or "viewer"`)
 		return
 	}
-	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		storageError(w, http.StatusForbidden, "forbidden", "cannot determine canvas ownership")
 		return
@@ -467,7 +467,7 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 		if !canvas.Exists(s.canvasesDir, id) {
 			return errStorageCanvasGone
 		}
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			return err
 		}
@@ -490,6 +490,12 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 // still exists. The account record is read for that identity; a viewer with no
 // record left is dropped. The caller holds id's write lock, after committing
 // the grant change, so a racing write re-checks against the new grants.
+//
+// Dropping data needs a positive "no longer has access", never the absence of
+// an answer: when the canvas's owner and grants cannot be read
+// (canvas.LoadOwnerGrants, unlike GetOwnerGrants, reports an unreadable or
+// corrupt metadata file), or the account store is failing, nothing is dropped
+// and the error is returned.
 func (s *Server) reconcileViewerStorage(id string) error {
 	if s.canvasData == nil {
 		return nil
@@ -499,7 +505,7 @@ func (s *Server) reconcileViewerStorage(id string) error {
 			return err
 		}
 	}
-	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		return err
 	}

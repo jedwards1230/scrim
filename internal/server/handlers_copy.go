@@ -200,18 +200,20 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	if targetExists {
 		copyMeta = func() error { return canvas.CopyMetaKeepOwner(s.metaDir, from, to, targetOwner) }
 	}
-	if err := copyMeta(); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
-		return
-	}
+	metaErr := copyMeta()
 	// An overwrite replaced the target's content -- its script -- and its
 	// grants, so the data its viewers stored goes too (#200): the new script
 	// must not read what they gave the old one. After the swap and metadata,
 	// so a storage write racing it is purged or re-checked against the new
-	// grants (see handlers_storage.go). Never the source's data: a copy does
-	// not carry stored data.
+	// grants (see handlers_storage.go). It runs even when the metadata copy
+	// failed: the new content is already being served either way. Never the
+	// source's data: a copy does not carry stored data.
 	if targetExists && s.purgeStorageForNewAuthor(to) != nil {
 		writeJSONError(w, http.StatusInternalServerError, "canvas copied, but the target's stored data could not be removed")
+		return
+	}
+	if metaErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
 		return
 	}
 

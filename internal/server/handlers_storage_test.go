@@ -896,6 +896,59 @@ func TestStorageRevokingAccessPurgesViewerData(t *testing.T) {
 	}
 }
 
+// TestStorageRevokeKeepsDataWhenGrantsUnreadable proves the purge on revoke
+// fails closed (#202 review): when the canvas's metadata cannot be read, a
+// grant DELETE drops no viewer's data and answers an error, rather than
+// reading the canvas as owner-less and grant-less and dropping everyone's.
+func TestStorageRevokeKeepsDataWhenGrantsUnreadable(t *testing.T) {
+	f := newStorageFixture(t)
+	for _, c := range []storageCaller{f.grantee, f.groupMember, f.strangerWithLink} {
+		mustStatus(t, c.name+" PUT", c.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
+	}
+	if err := writeFileString(filepath.Join(f.s.metaDir, "notes.json"), "{corrupt"); err != nil {
+		t.Fatal(err)
+	}
+	// The admin token, since an unreadable owner is nobody's session. The ref
+	// matches no grant: reconcile runs before the 404, so even this triggers it.
+	if rec := f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/nobody@example.com", ""); rec.Code != http.StatusInternalServerError {
+		t.Errorf("grant DELETE on unreadable metadata = %d %s, want 500", rec.Code, rec.Body)
+	}
+	for _, sub := range []string{"sub-bob", "sub-dave", "sub-carol"} {
+		if !viewerHas(t, f.s, "notes", sub, "v") {
+			t.Errorf("%s's data dropped on unreadable metadata", sub)
+		}
+	}
+}
+
+// TestStorageOverwriteCopyPurgesEvenWhenMetadataFails proves an overwrite
+// copy drops the target's stored data even when copying the metadata fails
+// (#202 review): the new content is already in place by then, so its script
+// must not read what viewers gave the old one.
+func TestStorageOverwriteCopyPurgesEvenWhenMetadataFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	mustStatus(t, "shared PUT", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
+	mustStatus(t, "viewer PUT", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/viewer/k", `1`), 204)
+	// Writing <meta>/other.json needs write on the meta dir; the data file
+	// lives one level down and stays removable.
+	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"other","overwrite":true}`)
+	_ = os.Chmod(f.s.metaDir, 0o700)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("overwrite copy with unwritable metadata = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if _, ok, _ := f.s.canvasData.Get("other", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); ok {
+		t.Error("target's shared data survived the overwrite")
+	}
+	if viewerHas(t, f.s, "other", "sub-alice", "k") {
+		t.Error("target's viewer data survived the overwrite")
+	}
+}
+
 // TestStorageLinkViewerKeptWhileTheirLinkLives proves the link a viewer's
 // writes came through is what keeps their data: removing an unrelated grant
 // leaves it alone.
