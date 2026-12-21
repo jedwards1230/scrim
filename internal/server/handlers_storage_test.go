@@ -1620,3 +1620,260 @@ func TestStorageClientOnlyInTheFrame(t *testing.T) {
 		t.Error("the framed page lost the storage client")
 	}
 }
+
+// TestStorageOpenHubMatrix is the authz table on an Open hub (no OIDC): the
+// network position (CIDR) and the optional read token gate reads; nobody
+// without a machine credential writes, and nobody has a viewer scope.
+func TestStorageOpenHubMatrix(t *testing.T) {
+	const shared = "/api/canvases/demo/data/shared/k"
+	seed := func(t *testing.T, s *Server) {
+		t.Helper()
+		writeCanvas(t, s, "demo", "x")
+		mustStatus(t, "seed", (storageCaller{name: "admin", bearer: "test-push-token"}).do(t, s, http.MethodPut, shared, `1`), 204)
+	}
+	s, _ := newHubTestServer(t, []string{"192.0.2.0/24"}, "") // httptest's RemoteAddr is 192.0.2.1
+	seed(t, s)
+	anon := storageCaller{name: "in-CIDR anonymous"}
+	mustStatus(t, "in-CIDR read of shared", anon.do(t, s, http.MethodGet, shared, ""), 200)
+	mustStatus(t, "in-CIDR list of shared", anon.do(t, s, http.MethodGet, "/api/canvases/demo/data/shared", ""), 200)
+	for _, c := range []struct {
+		name         string
+		caller       storageCaller
+		method, path string
+		body         string
+	}{
+		{"anonymous shared write", anon, http.MethodPut, shared, `2`},
+		{"anonymous shared delete", anon, http.MethodDelete, shared, ""},
+		{"anonymous viewer write", anon, http.MethodPut, "/api/canvases/demo/data/viewer/k", `2`},
+		{"anonymous purge", anon, http.MethodDelete, "/api/canvases/demo/data/viewers", ""},
+		{"spoofed actor headers, no token", storageCaller{name: "spoof", headers: map[string]string{
+			actorHeaderID: "sub-alice", actorHeaderEmail: "alice@example.com"}}, http.MethodPut, shared, `2`},
+	} {
+		mustStatus(t, c.name, c.caller.do(t, s, c.method, c.path, c.body), 401)
+	}
+	rec := anon.do(t, s, http.MethodGet, "/api/canvases/demo/data/viewer/k", "")
+	if rec.Code != http.StatusUnauthorized || storageCode(rec) != "login_required" {
+		t.Errorf("anonymous viewer read = %d %s, want 401 login_required", rec.Code, rec.Body)
+	}
+	if v, _, _ := s.canvasData.Get("demo", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); string(v) != "1" {
+		t.Errorf("shared value = %s after refused writes, want 1", v)
+	}
+
+	out, _ := newHubTestServer(t, []string{"10.0.0.0/8"}, "")
+	seed(t, out)
+	mustStatus(t, "out-of-CIDR read", anon.do(t, out, http.MethodGet, shared, ""), 403)
+
+	withRead, _ := newHubTestServer(t, []string{"192.0.2.0/24"}, "test-read-token")
+	seed(t, withRead)
+	mustStatus(t, "in-CIDR read without the read token", anon.do(t, withRead, http.MethodGet, shared, ""), 401)
+	mustStatus(t, "the read token as a write bearer", (storageCaller{name: "read token", bearer: "test-read-token"}).do(t, withRead, http.MethodPut, shared, `2`), 401)
+}
+
+// TestStoragePurgeCredentials covers two purge cells: an owner's cookie
+// riding along with the admin bearer is the admin (allowed), and an owner
+// whose account is disabled clears nothing.
+func TestStoragePurgeCredentials(t *testing.T) {
+	const purge = "/api/canvases/notes/data/viewers"
+	t.Run("owner cookie and admin bearer", func(t *testing.T) {
+		f := newStorageFixture(t)
+		mustStatus(t, "bob stores", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
+		mustStatus(t, "purge", f.ownerCookieAdmin.do(t, f.s, http.MethodDelete, purge, ""), 204)
+		if viewerHas(t, f.s, "notes", "sub-bob", "v") {
+			t.Error("purge left a viewer's data")
+		}
+	})
+	t.Run("disabled owner", func(t *testing.T) {
+		f := newStorageFixture(t)
+		mustStatus(t, "bob stores", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
+		if _, _, err := f.s.accounts.SetDisabled("sub-alice", true); err != nil {
+			t.Fatal(err)
+		}
+		if rec := f.owner.do(t, f.s, http.MethodDelete, purge, ""); rec.Code < 400 {
+			t.Errorf("disabled owner purge = %d, want refused", rec.Code)
+		}
+		if !viewerHas(t, f.s, "notes", "sub-bob", "v") {
+			t.Error("a disabled owner's purge cleared data")
+		}
+	})
+}
+
+// TestStorageClaimRacingViewerWrite proves a claim and a viewer's write in
+// flight serialize on the canvas's data lock: the claim waits for the write,
+// then purges it with everything else; a write after the claim re-checks
+// against the new owner and lands.
+func TestStorageClaimRacingViewerWrite(t *testing.T) {
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	dave := canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-dave"})}
+	inWrite, release := make(chan struct{}), make(chan struct{})
+	writeDone := make(chan error, 1)
+	go func() {
+		writeDone <- f.s.canvasData.Set("legacy", dave, "v", []byte(`"before"`), func() (string, error) {
+			close(inWrite)
+			<-release
+			return "", nil
+		})
+	}()
+	<-inWrite
+	claimed := make(chan *httptest.ResponseRecorder, 1)
+	go func() { claimed <- f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", "") }()
+	select {
+	case rec := <-claimed:
+		t.Fatalf("claim finished (%d) while a write held the data lock", rec.Code)
+	case <-time.After(150 * time.Millisecond):
+	}
+	close(release)
+	if err := <-writeDone; err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "claim", <-claimed, 200)
+	if _, ok, _ := f.s.canvasData.Get("legacy", dave, "v"); ok {
+		t.Error("a write that landed just before the claim survived it")
+	}
+	mustStatus(t, "dave writes after the claim", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"after"`), 204)
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
+		t.Errorf("owner = %q, want bob", o)
+	}
+}
+
+// TestStorageChangeOfAuthorAbortsWhenPurgeFails proves a claim and an
+// overwrite-copy whose purge fails change nothing -- not the owner, not the
+// content -- and that what is on disk afterwards (read by a fresh store, as
+// after a restart) is the old data under the old owner, never the old data
+// under a new author (#202 review, N3).
+func TestStorageChangeOfAuthorAbortsWhenPurgeFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "dave stores", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"dave's"`), 204)
+	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
+	file := filepath.Join(dataDir, "legacy.json")
+	// Neither removable, nor movable aside, nor truncatable.
+	if err := os.Chmod(file, 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700); _ = os.Chmod(file, 0o600) })
+	before, err := os.ReadFile(filepath.Join(f.s.canvasesDir, "legacy", "index.html"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	onDisk := func(t *testing.T) bool {
+		t.Helper()
+		_, ok, err := canvasdata.New(f.s.metaDir).Get("legacy", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-dave"})}, "v")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return ok
+	}
+
+	mustStatus(t, "claim over unpurgeable data", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 500)
+	if o, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "legacy"); o != "admin" {
+		t.Errorf("owner after an aborted claim = %q, want admin", o)
+	}
+	mustStatus(t, "admin overwrite copy over unpurgeable data", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"legacy","overwrite":true}`), 500)
+	if after, _ := os.ReadFile(filepath.Join(f.s.canvasesDir, "legacy", "index.html")); string(after) != string(before) {
+		t.Error("an aborted overwrite copy replaced the content")
+	}
+	if snaps, _ := os.ReadDir(filepath.Join(f.s.cfg.VersionsDir(), "legacy")); len(snaps) != 0 {
+		t.Errorf("an aborted overwrite copy left %d snapshots", len(snaps))
+	}
+	if !onDisk(t) {
+		t.Fatal("the old data is gone although nothing changed hands")
+	}
+	mustStatus(t, "dave still reads his data", f.groupMember.do(t, f.s, http.MethodGet, "/api/canvases/legacy/data/viewer/v", ""), 200)
+
+	// Once the data can go, the claim goes through and, across a restart, the
+	// data stays gone.
+	_ = os.Chmod(dataDir, 0o700)
+	mustStatus(t, "claim", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 200)
+	if onDisk(t) {
+		t.Error("data survived a claim, read after a restart")
+	}
+}
+
+// TestStorageRevokedCredentials: a revoked device and a revoked agent
+// connection reach no storage on their next request.
+func TestStorageRevokedCredentials(t *testing.T) {
+	f := newStorageFixture(t)
+	const shared = "/api/canvases/notes/data/shared/k"
+
+	tok, d, err := f.s.devices.Mint("alice-laptop", "alice@example.com", "sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dev := storageCaller{name: "device", bearer: tok}
+	mustStatus(t, "device write", dev.do(t, f.s, http.MethodPut, shared, `1`), 204)
+	if ok, err := f.s.devices.Revoke(d.ID, "alice@example.com"); err != nil || !ok {
+		t.Fatalf("revoke = %v, %v", ok, err)
+	}
+	mustStatus(t, "revoked device read", dev.do(t, f.s, http.MethodGet, shared, ""), 401)
+	mustStatus(t, "revoked device write", dev.do(t, f.s, http.MethodPut, shared, `2`), 401)
+
+	agent := storageCaller{name: "agent", bearer: "test-push-token", headers: map[string]string{
+		actorHeaderID: "sub-alice", actorHeaderEmail: "alice@example.com",
+		actorHeaderClientID: "claude-desktop", actorHeaderIssuedAt: fmt.Sprint(time.Now().Add(-time.Hour).Unix()),
+	}}
+	mustStatus(t, "agent write", agent.do(t, f.s, http.MethodPut, shared, `3`), 204)
+	conns, _ := listAgentConns(t, f.s, f.owner.cookie)
+	var id string
+	for _, c := range conns {
+		if c.ClientID == "claude-desktop" {
+			id = c.ID
+		}
+	}
+	if id == "" {
+		t.Fatalf("no agent connection recorded: %+v", conns)
+	}
+	if code := deleteAgentConn(t, f.s, f.owner.cookie, id); code != http.StatusNoContent {
+		t.Fatalf("revoke agent = %d", code)
+	}
+	mustStatus(t, "revoked agent read", agent.do(t, f.s, http.MethodGet, shared, ""), 403)
+	mustStatus(t, "revoked agent write", agent.do(t, f.s, http.MethodPut, shared, `4`), 403)
+	if v, _, _ := f.s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); string(v) != "3" {
+		t.Errorf("shared value = %s, want the last write before revocation (3)", v)
+	}
+}
+
+// TestStorageAttestorActorMatchesAdminActor proves a forwarded actor riding
+// the attestor credential (#203) gets exactly the storage a forwarded actor
+// riding the admin push token does: shared by their own access, no viewer
+// scope, no purge.
+func TestStorageAttestorActorMatchesAdminActor(t *testing.T) {
+	f := newStorageFixture(t)
+	withAttestor(t, f.s)
+	mustStatus(t, "seed", f.admin.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/k", `1`), 204)
+	for _, email := range []string{"alice@example.com", "bob@example.com"} {
+		hdr := map[string]string{actorHeaderID: "sub-" + strings.TrimSuffix(email, "@example.com"), actorHeaderEmail: email}
+		viaAdmin := storageCaller{name: "admin+actor " + email, bearer: "test-push-token", headers: hdr}
+		viaAttestor := storageCaller{name: "attestor+actor " + email, bearer: testAttestorToken, headers: hdr}
+		for _, c := range []struct{ method, path, body string }{
+			{http.MethodGet, "/api/canvases/notes/data/shared/k", ""},
+			{http.MethodGet, "/api/canvases/notes/data/shared", ""},
+			{http.MethodPut, "/api/canvases/notes/data/shared/k", `2`},
+			{http.MethodDelete, "/api/canvases/notes/data/shared/gone", ""},
+			{http.MethodGet, "/api/canvases/notes/data/viewer/k", ""},
+			{http.MethodPut, "/api/canvases/notes/data/viewer/k", `2`},
+			{http.MethodDelete, "/api/canvases/notes/data/viewers", ""},
+		} {
+			a := viaAdmin.do(t, f.s, c.method, c.path, c.body)
+			b := viaAttestor.do(t, f.s, c.method, c.path, c.body)
+			if a.Code != b.Code || storageCode(a) != storageCode(b) {
+				t.Errorf("%s %s %s: admin+actor = %d %s, attestor+actor = %d %s", email, c.method, c.path, a.Code, a.Body, b.Code, b.Body)
+			}
+			if strings.Contains(c.path, "/viewer") && b.Code < 400 {
+				t.Errorf("attestor+actor %s %s = %d, want refused", c.method, c.path, b.Code)
+			}
+		}
+	}
+}
