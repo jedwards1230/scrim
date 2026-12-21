@@ -175,7 +175,7 @@ func createWithAdminToken(t *testing.T, h http.Handler, id string) int {
 }
 
 // TestOpenHubAdminTokenKeepsCreate pins the rule #184 depends on: on an Open
-// hub the admin push token is the only write credential, so it must keep
+// hub the admin push token is the root write credential, so it must keep
 // create. The Accounts-only "recovery, no create" rule (#192) must never
 // reach an Open hub.
 func TestOpenHubAdminTokenKeepsCreate(t *testing.T) {

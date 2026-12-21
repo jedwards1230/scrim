@@ -38,7 +38,7 @@ the only bridge between the two, and it's explicit per-canvas.
 
 A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes
 the network gate (the CIDR allowlist, plus the read token if you set one) can
-read every canvas, and the admin push token is the one credential that writes.
+read every canvas, and the admin push token is the root write credential.
 An **Accounts** hub has people: they sign in through OIDC, each canvas belongs to
 the person who made it and is private until shared, and writes come from a
 person's own user tokens and browser session. You pick the mode by whether you
@@ -49,9 +49,9 @@ the hub runs Open.
 |--------------------|----------------------------------------------|----------------------------------------------|
 | Selected by        | No `--oidc-issuer`                           | `--oidc-issuer` (plus client id/secret, redirect URL) |
 | Who reads          | Anyone inside `--allow`, plus `--read-token` if set | Signed-in people, each seeing their own canvases and those shared with them |
-| Who writes         | The admin push token (and user tokens left over from an Accounts run, see below) | User tokens and browser sessions, plus the admin push token |
+| Who writes         | The admin push token, and any user tokens minted with it | User tokens and browser sessions, plus the admin push token |
 | Canvas ownership   | Recorded, but not enforced on reads          | Enforced: private to the owner until shared  |
-| Credentials        | Admin push token, optional read token; no way to mint user tokens | Admin push token, OIDC browser sessions, user tokens |
+| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token | Admin push token, OIDC browser sessions, user tokens |
 
 `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and only pins the mode
 you expect. The hub refuses to start when it contradicts the config: `open` with
@@ -60,12 +60,13 @@ deployment that loses its issuer setting fails loudly instead of coming up as an
 Open hub. The hub prints its mode at startup and reports it as `hub_mode` in
 [`GET /api/status`](#machine-api-reference).
 
-On an Open hub the admin push token is the only write credential the hub can
-issue, so it always keeps create there. User tokens are minted from a signed-in
-browser session, which an Open hub doesn't have. A user token minted while the
-hub ran Accounts does keep working if the hub later runs Open, so revoke any
-that should stop working before you switch a hub from Accounts to Open. The
-admin token's role on Accounts hubs is tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
+On an Open hub the admin push token is the root write credential, so it always
+keeps create there. An Open hub has no sign-in, so the self-service path for
+minting user tokens (the Devices & access page, which needs a browser session)
+is unavailable. The admin push token can still mint them for a named owner with
+`POST /api/tokens`. User tokens minted while the hub ran Accounts keep working
+if it later runs Open, so revoke any that should stop working before you switch.
+The admin token's role on Accounts hubs is tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
 
 ## Hub flags
 

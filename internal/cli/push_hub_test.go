@@ -224,6 +224,7 @@ func TestCmdHubModeFlag(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
+			isolateHubModeEnv(t)
 			if tt.env != "" {
 				t.Setenv("SCRIM_HUB_MODE", tt.env)
 			}
@@ -245,6 +246,7 @@ func TestCmdHubModeFlag(t *testing.T) {
 // port is already taken, so the hub is built (and announces itself) and then
 // fails to bind instead of blocking the test.
 func TestCmdHubAnnouncesMode(t *testing.T) {
+	isolateHubModeEnv(t)
 	args := []string{"--data", t.TempDir(), "--push-token", "tok", "--host", "127.0.0.1", "--port", takenPort(t)}
 	var stdout, stderr bytes.Buffer
 	if got := cmdHub(args, &stdout, &stderr); got != 1 {
@@ -265,4 +267,17 @@ func takenPort(t *testing.T) string {
 	}
 	t.Cleanup(func() { _ = ln.Close() })
 	return strconv.Itoa(ln.Addr().(*net.TCPAddr).Port)
+}
+
+// isolateHubModeEnv clears the ambient settings that decide the hub mode, so
+// a developer's shell (an OIDC issuer, a pinned mode) can't change which mode
+// these tests see or send them to a real issuer. Empty counts as unset.
+func isolateHubModeEnv(t *testing.T) {
+	t.Helper()
+	for _, key := range []string{
+		"SCRIM_HUB_MODE", "SCRIM_OIDC_ISSUER", "SCRIM_OIDC_CLIENT_ID",
+		"SCRIM_OIDC_CLIENT_SECRET", "SCRIM_OIDC_REDIRECT_URL",
+	} {
+		t.Setenv(key, "")
+	}
 }

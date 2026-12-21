@@ -1458,7 +1458,8 @@ components:
           enum: [open, accounts]
           description: >-
             The hub's mode. `open`: no accounts; browser reads are gated by the CIDR allowlist and
-            optional read token, and the admin push token is the only write credential it can issue. `accounts`:
+            optional read token; the admin push token is the root write credential, and any user token is
+            minted with it. `accounts`:
             OIDC sign-in with per-person ownership. Absent on the local daemon, which is not a hub.
       required:
         - pid

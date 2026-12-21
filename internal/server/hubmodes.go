@@ -10,8 +10,9 @@ import (
 // value (Server.HubMode) rather than re-deriving it from the OIDC config:
 //
 //   - HubModeOpen: no accounts. Browser reads are gated by the CIDR allowlist
-//     plus the optional read token, and the admin push token is the only
-//     write credential an operator can issue.
+//     plus the optional read token. With no sign-in, the admin push token
+//     is the root write credential: any user token on an Open hub was
+//     minted with it (POST /api/tokens, for a named owner).
 //   - HubModeAccounts: people sign in through OIDC, every canvas has an
 //     owning person, and writes come from that person's user tokens and
 //     browser session as well as the admin push token.
@@ -72,7 +73,7 @@ func (o HubOptions) HubMode() (HubMode, error) {
 func (m HubMode) Summary() string {
 	switch m {
 	case HubModeOpen:
-		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); the admin push token is the only write credential it can issue."
+		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); writes take the admin push token, or a user token minted with it."
 	case HubModeAccounts:
 		return "Accounts mode: people sign in through OIDC and own their canvases. Writes take a user token or a browser session, and the admin push token."
 	default:
