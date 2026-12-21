@@ -91,6 +91,11 @@ func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthV
 		if hb, ok := b.(*hubBackend); ok {
 			oauth.registrar = newAgentRegistrar(hb)
 		}
+		// The authoritative scope check: every message is re-checked against
+		// the method and tool the SDK decoded, after the HTTP pre-check in
+		// oauth.middleware (scopegate.go explains why both exist). Installed
+		// only here, so stdio and an OAuth-off server are untouched.
+		srv.AddReceivingMiddleware(scopeGateMiddleware)
 		// The metadata endpoint is deliberately mounted OUTSIDE the bearer gate:
 		// a client fetches it precisely because it holds no token yet.
 		mux.HandleFunc("GET "+protectedResourceMetadataPath, oauth.handleMetadata)
