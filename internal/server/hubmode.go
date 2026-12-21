@@ -89,9 +89,15 @@ type hubConfig struct {
 	readToken     string
 	secureCookies bool
 	allowedNets   []*net.IPNet
-	// pushLocks serializes concurrent pushes to the same canvas id (see
-	// handlePush's swap sequence); different ids never contend.
+	// pushLocks serializes every mutation of the same canvas id (see
+	// handlePush's swap sequence); different ids never contend. Handlers take
+	// it only through lockForWrite, which re-authorizes under it.
 	pushLocks keyedMutex
+	// beforeWriteLock, when non-nil, runs in lockForWrite after the gate has
+	// authorized the request and before the per-canvas locks are taken. Test
+	// seam only -- it lets a test change ownership inside the exact window the
+	// under-lock re-check closes. Always nil in production.
+	beforeWriteLock func(ids []string)
 }
 
 // keyedMutex hands out a distinct mutex per string key, so callers can

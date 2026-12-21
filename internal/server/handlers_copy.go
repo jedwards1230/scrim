@@ -11,7 +11,6 @@ import (
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/dircopy"
-	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -59,29 +58,27 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 
 	// Lock BOTH canvas ids so the copy can't interleave with a concurrent push
 	// to either the source (which would tear the read mid-walk) or the target
-	// (which races the swap). Acquire in a fixed lexical order so two copies
-	// touching the same pair can't deadlock. from != to is guaranteed above.
-	firstKey, secondKey := from, to
-	if firstKey > secondKey {
-		firstKey, secondKey = secondKey, firstKey
+	// (which races the swap). lockForWrite acquires them in a fixed order, so
+	// two copies touching the same pair can't deadlock, and re-authorizes both
+	// under the locks: the gate checked the SOURCE (the path id) before the
+	// lock, and the TARGET comes from the body and is checked nowhere else. A
+	// copy over an existing canvas replaces its content and metadata, so it
+	// needs the same CanWrite any other write to that canvas needs (#135),
+	// decided before the 409 so a canvas the caller cannot write answers
+	// exactly as any other forbidden write to it would.
+	unlock, ok := s.lockForWrite(w, r, from, to)
+	if !ok {
+		return
 	}
-	unlockFirst := s.hubCfg.pushLocks.lock(firstKey)
-	defer unlockFirst()
-	unlockSecond := s.hubCfg.pushLocks.lock(secondKey)
-	defer unlockSecond()
+	defer unlock()
 
 	targetDir := canvas.Dir(s.canvasesDir, to)
 	targetExists := false
 	if fi, err := os.Stat(targetDir); err == nil && fi.IsDir() {
 		targetExists = true
 	}
-	// The gate authorized the SOURCE (the path id); the target comes from the
-	// body, so it is authorized here, under the same locks as the copy. A copy
-	// over an existing canvas replaces its content and metadata, so it needs
-	// the same CanWrite any other write to that canvas needs (#135). Checked
-	// before the 409 so a canvas the caller cannot write answers exactly as
-	// any other forbidden write to it would.
-	c := claimsFrom(r.Context())
+	// The overwrite keeps the target's owner (CopyMetaKeepOwner below), read
+	// here under the same locks the authorization above was decided under.
 	var targetOwner string
 	if targetExists {
 		owner, _, err := canvas.GetOwnerGrants(s.metaDir, to)
@@ -90,10 +87,6 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		targetOwner = ownerOrAdmin(owner)
-		if !identity.CanWrite(targetOwner, c) {
-			s.denyWrite(w, r, c, tokenFrom(r.Context()))
-			return
-		}
 	}
 	if targetExists && !body.Overwrite {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
