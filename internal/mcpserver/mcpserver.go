@@ -236,7 +236,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleListFiles)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_file",
-		Description: "Read one file from a canvas and return its text content inline. The file must be UTF-8 text and at most ~2 MiB. Pass encoding=\"gzip+base64\" to receive larger or binary files gzip-compressed then base64-encoded instead.",
+		Description: "Read one file from a canvas and return its text content inline, as the result's text. The file must be UTF-8 text and at most ~2 MiB. Pass encoding=\"gzip+base64\" to receive larger or binary files gzip-compressed then base64-encoded instead; that content is returned in the structured result's content field, and the text is a size summary.",
 		Annotations: toolAnnotations("read_file", "Read canvas file", false, true),
 	}, s.handleReadFile)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -670,11 +670,15 @@ type readFileInput struct {
 }
 
 type readFileOutput struct {
-	ID      string `json:"id"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
-	// Encoding reports how Content is encoded: "" (empty) for plain UTF-8
-	// text, or "gzip+base64" when the caller requested compressed content.
+	ID   string `json:"id"`
+	Path string `json:"path"`
+	// Content is the gzip+base64-encoded file, set only for that encoding.
+	// A plain-text read returns the file once, as the result's text content,
+	// and leaves this empty: carrying it in both places doubled the size of
+	// every response.
+	Content string `json:"content,omitempty" jsonschema:"the encoded file when encoding is gzip+base64; absent for plain text, which is the result's text content"`
+	// Encoding reports how Content is encoded: "gzip+base64" when the caller
+	// requested compressed content, else empty.
 	Encoding string `json:"encoding,omitempty"`
 }
 
@@ -708,8 +712,9 @@ func (s *server) handleReadFile(ctx context.Context, req *mcp.CallToolRequest, i
 		return errorResult(fmt.Sprintf("file %q in canvas %q is not UTF-8 text (read_file returns text only; request encoding=gzip+base64 for binary)", in.Path, in.ID)),
 			readFileOutput{}, nil
 	}
-	out := readFileOutput{ID: in.ID, Path: in.Path, Content: string(data)}
-	return textResult(string(data)), out, nil
+	// The file rides once, as text: that is what every MCP client shows the
+	// model. The structured result keeps the id and path only.
+	return textResult(string(data)), readFileOutput{ID: in.ID, Path: in.Path}, nil
 }
 
 // ── content encoding (write_file / read_file) ───────────────────────────────

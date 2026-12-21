@@ -129,7 +129,8 @@ hub:
       enabled: true
       secretName: ""
 
-  # limits.memory also sets the container's GOMEMLIMIT (README: Memory limits).
+  # limits.memory also sets the Go runtime's memory limit, to 90% of it
+  # (README: Memory limits).
   resources:
     requests:
       cpu: 50m
@@ -203,7 +204,8 @@ mcp:
       enabled: true
       secretName: ""
 
-  # limits.memory also sets the container's GOMEMLIMIT (README: Memory limits).
+  # limits.memory also sets the Go runtime's memory limit, to 90% of it
+  # (README: Memory limits).
   resources:
     requests:
       cpu: 25m

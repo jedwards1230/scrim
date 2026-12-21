@@ -1,13 +1,20 @@
 package mcpserver
 
 import (
+	"bufio"
+	"bytes"
+	"context"
+	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jedwards1230/scrim/internal/config"
 )
@@ -52,6 +59,15 @@ func (h *holdingHandler) ServeHTTP(w http.ResponseWriter, _ *http.Request) {
 	w.WriteHeader(http.StatusOK)
 }
 
+// limits builds admission limits for a test: inFlight general slots, large
+// large-body slots, one heavy slot, the given wait, and short body reads.
+func limits(inFlight, large int, wait time.Duration) admissionLimits {
+	return admissionLimits{
+		inFlight: inFlight, largeInFlight: large, heavyInFlight: 1,
+		wait: wait, smallRead: 300 * time.Millisecond, largeRead: 300 * time.Millisecond,
+	}
+}
+
 // post sends a POST with a body of the given declared length (-1 = unknown,
 // as for a chunked body) through h and returns the recorder.
 func post(h http.Handler, declared int64, body io.Reader) *httptest.ResponseRecorder {
@@ -79,10 +95,10 @@ func startHeld(t *testing.T, h http.Handler, hold *holdingHandler, declared int6
 // assertBusy sends a request through h that must be refused as busy. A
 // request that is admitted instead would block in the holding handler, so it
 // is bounded: the test fails rather than hangs.
-func assertBusy(t *testing.T, h http.Handler, declared int64) {
+func assertBusy(t *testing.T, h http.Handler, declared int64, body string) {
 	t.Helper()
 	got := make(chan *httptest.ResponseRecorder, 1)
-	go func() { got <- post(h, declared, strings.NewReader("{}")) }()
+	go func() { got <- post(h, declared, strings.NewReader(body)) }()
 	var rec *httptest.ResponseRecorder
 	select {
 	case rec = <-got:
@@ -97,13 +113,28 @@ func assertBusy(t *testing.T, h http.Handler, declared int64) {
 	}
 }
 
+// assertServed sends a request through h that must reach the holding handler.
+func assertServed(t *testing.T, h http.Handler, hold *holdingHandler, declared int64, body string) <-chan *httptest.ResponseRecorder {
+	t.Helper()
+	got := make(chan *httptest.ResponseRecorder, 1)
+	go func() { got <- post(h, declared, strings.NewReader(body)) }()
+	select {
+	case <-hold.entered:
+	case rec := <-got:
+		t.Fatalf("request was refused (%d), want it admitted", rec.Code)
+	case <-time.After(3 * time.Second):
+		t.Fatal("request was never admitted")
+	}
+	return got
+}
+
 func TestAdmissionSaturation(t *testing.T) {
 	t.Run("every slot taken: busy with Retry-After", func(t *testing.T) {
 		hold := newHoldingHandler()
-		h := newAdmission(1, 1, 20*time.Millisecond).wrap(hold)
+		h := newAdmission(limits(1, 1, 20*time.Millisecond), nil).wrap(hold)
 		done := startHeld(t, h, hold, 2)
 
-		assertBusy(t, h, 2)
+		assertBusy(t, h, 2, "{}")
 
 		close(hold.release)
 		if rec := <-done; rec.Code != http.StatusOK {
@@ -117,30 +148,48 @@ func TestAdmissionSaturation(t *testing.T) {
 
 	t.Run("large slots taken: a large body is busy, a small one is served", func(t *testing.T) {
 		hold := newHoldingHandler()
-		h := newAdmission(4, 1, 20*time.Millisecond).wrap(hold)
+		h := newAdmission(limits(4, 1, 20*time.Millisecond), nil).wrap(hold)
 		done := startHeld(t, h, hold, largeBodyBytes+1)
 
-		assertBusy(t, h, largeBodyBytes+1)
-		// A body of unknown length counts as large.
-		assertBusy(t, h, -1)
+		assertBusy(t, h, largeBodyBytes+1, "{}")
+		// A body of unknown length is classed by what arrives: past the
+		// threshold it needs a large slot...
+		assertBusy(t, h, -1, strings.Repeat("A", largeBodyBytes+1))
+		// ...and a small one does not.
+		small := assertServed(t, h, hold, -1, "{}")
+		declared := assertServed(t, h, hold, 2, "{}")
 
-		small := make(chan *httptest.ResponseRecorder, 1)
-		go func() { small <- post(h, 2, strings.NewReader("{}")) }()
-		select {
-		case <-hold.entered:
-		case rec := <-small:
-			t.Fatalf("small request was refused (%d) though only large slots were full", rec.Code)
-		}
 		close(hold.release)
-		<-done
-		if rec := <-small; rec.Code != http.StatusOK {
-			t.Fatalf("small request code = %d, want 200", rec.Code)
+		for _, ch := range []<-chan *httptest.ResponseRecorder{done, small, declared} {
+			if rec := <-ch; rec.Code != http.StatusOK {
+				t.Errorf("code = %d, want 200", rec.Code)
+			}
+		}
+	})
+
+	t.Run("an unknown-length body that turns out large waits for a large slot", func(t *testing.T) {
+		hold := newHoldingHandler()
+		h := newAdmission(limits(2, 1, 5*time.Second), nil).wrap(hold)
+		done := startHeld(t, h, hold, largeBodyBytes+1)
+
+		big := make(chan *httptest.ResponseRecorder, 1)
+		go func() { big <- post(h, -1, strings.NewReader(strings.Repeat("A", largeBodyBytes+10))) }()
+		time.Sleep(50 * time.Millisecond)
+		// While it waits it has given its general slot back: a small
+		// request still gets the other one.
+		small := assertServed(t, h, hold, 2, "{}")
+
+		close(hold.release)
+		for _, ch := range []<-chan *httptest.ResponseRecorder{done, big, small} {
+			if rec := <-ch; rec.Code != http.StatusOK {
+				t.Errorf("code = %d, want 200", rec.Code)
+			}
 		}
 	})
 
 	t.Run("large requests waiting for a large slot do not starve small ones", func(t *testing.T) {
 		hold := newHoldingHandler()
-		h := newAdmission(2, 1, 2*time.Second).wrap(hold)
+		h := newAdmission(limits(2, 1, 2*time.Second), nil).wrap(hold)
 		done := startHeld(t, h, hold, largeBodyBytes+1)
 
 		// A second large request queues for the one large slot.
@@ -149,15 +198,7 @@ func TestAdmissionSaturation(t *testing.T) {
 		time.Sleep(50 * time.Millisecond)
 
 		// The second general slot must still be free for a small request.
-		small := make(chan *httptest.ResponseRecorder, 1)
-		go func() { small <- post(h, 2, strings.NewReader("{}")) }()
-		select {
-		case <-hold.entered:
-		case rec := <-small:
-			t.Fatalf("small request was refused (%d) while a large one only queued", rec.Code)
-		case <-time.After(time.Second):
-			t.Fatal("small request was not admitted while a large one only queued")
-		}
+		small := assertServed(t, h, hold, 2, "{}")
 		close(hold.release)
 		for _, ch := range []<-chan *httptest.ResponseRecorder{done, queued, small} {
 			if rec := <-ch; rec.Code != http.StatusOK {
@@ -168,7 +209,7 @@ func TestAdmissionSaturation(t *testing.T) {
 
 	t.Run("a short burst waits for a slot rather than failing", func(t *testing.T) {
 		hold := newHoldingHandler()
-		h := newAdmission(1, 1, 5*time.Second).wrap(hold)
+		h := newAdmission(limits(1, 1, 5*time.Second), nil).wrap(hold)
 		done := startHeld(t, h, hold, 2)
 
 		queued := make(chan *httptest.ResponseRecorder, 1)
@@ -178,6 +219,25 @@ func TestAdmissionSaturation(t *testing.T) {
 		<-done
 		if rec := <-queued; rec.Code != http.StatusOK {
 			t.Fatalf("queued request code = %d, want 200", rec.Code)
+		}
+	})
+
+	t.Run("a panicking handler releases its slots", func(t *testing.T) {
+		calls := 0
+		h := newAdmission(limits(1, 1, 20*time.Millisecond), nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			calls++
+			if calls == 1 {
+				panic("boom")
+			}
+			w.WriteHeader(http.StatusOK)
+		}))
+		func() {
+			defer func() { _ = recover() }()
+			post(h, largeBodyBytes+1, strings.NewReader("{}"))
+		}()
+		// Both the general and the large slot are free again.
+		if rec := post(h, largeBodyBytes+1, strings.NewReader("{}")); rec.Code != http.StatusOK {
+			t.Fatalf("after a panic code = %d, want 200", rec.Code)
 		}
 	})
 }
@@ -200,8 +260,6 @@ func TestAdmissionOversizeBody(t *testing.T) {
 		}
 	})
 
-	// A body that declares no length is cut off at the cap by whichever
-	// reader meets it first: the OAuth scope pre-check, or the go-sdk.
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 	tok := as.mint(t, mintOpts{aud: testAudience, scope: scopeWrite, sub: "s1",
@@ -211,11 +269,12 @@ func TestAdmissionOversizeBody(t *testing.T) {
 		oauth  *oauthValidator
 		bearer string
 	}{
-		{"OAuth on: the scope pre-check stops reading at the cap", v, tok},
-		{"OAuth off: the go-sdk stops reading at the cap", nil, ""},
+		{"OAuth on", v, tok},
+		{"OAuth off", nil, ""},
 	} {
 		t.Run("undeclared length over the cap, "+tc.name, func(t *testing.T) {
-			h := newHTTPHandler(cfg, "test", nil, tc.oauth)
+			var logged bytes.Buffer
+			h := newHTTPHandlerWith(cfg, "test", nil, tc.oauth, defaultAdmissionLimits, &logged)
 			const size = 3 * maxRPCBodyBytes
 			body := &countingReader{left: size}
 			req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, body)
@@ -231,11 +290,345 @@ func TestAdmissionOversizeBody(t *testing.T) {
 			if rec.Code != http.StatusRequestEntityTooLarge {
 				t.Fatalf("code = %d, want 413", rec.Code)
 			}
-			// The read may run one buffer past the cap, never to the end
-			// of the body.
-			if n := body.read.Load(); n > maxRPCBodyBytes+64<<10 {
+			// Admission stops one byte past the cap, never at the end.
+			if n := body.read.Load(); n > maxRPCBodyBytes+1 {
 				t.Fatalf("read %d of %d body bytes; the cap is %d", n, size, maxRPCBodyBytes)
+			}
+			if !strings.Contains(logged.String(), refusedOversize) {
+				t.Fatalf("refusal log = %q, want it to name %q", logged.String(), refusedOversize)
+			}
+			if tc.bearer != "" && strings.Contains(logged.String(), tc.bearer) {
+				t.Fatal("refusal log carries the bearer token")
 			}
 		})
 	}
+}
+
+// rawRequest opens a TCP connection to srv and writes head (the request line
+// and headers, without the final blank line) followed by body, then leaves the
+// connection open. It returns a reader for the response.
+func rawRequest(t *testing.T, srv *httptest.Server, head, body string) (*bufio.Reader, net.Conn) {
+	t.Helper()
+	conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	if _, err := io.WriteString(conn, head+"\r\n\r\n"+body); err != nil {
+		t.Fatal(err)
+	}
+	return bufio.NewReader(conn), conn
+}
+
+// TestAdmissionSlowBody proves a request whose body stops arriving frees its
+// slot in the body read timeout, over a real http.Server, for a declared
+// length and for a chunked body.
+func TestAdmissionSlowBody(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		head string
+		body string
+	}{
+		{"declared length, nothing sent", "POST /mcp HTTP/1.1\r\nHost: x\r\nContent-Length: 100", ""},
+		{"chunked, one chunk then nothing", "POST /mcp HTTP/1.1\r\nHost: x\r\nTransfer-Encoding: chunked", "2\r\n{}\r\n"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			served := make(chan struct{}, 4)
+			h := newAdmission(limits(1, 1, 5*time.Second), nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				served <- struct{}{}
+				w.WriteHeader(http.StatusOK)
+			}))
+			srv := httptest.NewServer(h)
+			t.Cleanup(srv.Close)
+
+			start := time.Now()
+			br, conn := rawRequest(t, srv, tc.head, tc.body)
+			_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+			resp, err := http.ReadResponse(br, nil)
+			if err != nil {
+				t.Fatalf("no response to a stalled body: %v", err)
+			}
+			_ = resp.Body.Close()
+			if resp.StatusCode != http.StatusRequestTimeout {
+				t.Fatalf("code = %d, want 408", resp.StatusCode)
+			}
+			if d := time.Since(start); d > 2*time.Second {
+				t.Fatalf("slot held %v by a stalled body; the read timeout is 300ms", d)
+			}
+			select {
+			case <-served:
+				t.Fatal("a stalled request reached the handler")
+			default:
+			}
+			// The one slot is free again.
+			resp2, err := srv.Client().Post(srv.URL+mcpPath, "application/json", strings.NewReader("{}"))
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp2.Body.Close()
+			if resp2.StatusCode != http.StatusOK {
+				t.Fatalf("next request code = %d, want 200", resp2.StatusCode)
+			}
+		})
+	}
+}
+
+// TestAdmissionChunkedOverRealServer drives chunked bodies through a real
+// http.Server: a small one is served while the large slot is taken, a large
+// one is refused, and the handler sees the whole body.
+func TestAdmissionChunkedOverRealServer(t *testing.T) {
+	hold := newHoldingHandler()
+	var gotLen atomic.Int64
+	h := newAdmission(limits(4, 1, 50*time.Millisecond), nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		gotLen.Store(int64(len(b)))
+		if r.Header.Get("X-Hold") != "" {
+			hold.ServeHTTP(w, r)
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	chunked := func(n int, holdIt bool) (*http.Response, error) {
+		// An io.Reader with no length makes the client send it chunked.
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, io.MultiReader(bytes.NewReader(bytes.Repeat([]byte("A"), n))))
+		if holdIt {
+			req.Header.Set("X-Hold", "1")
+		}
+		return srv.Client().Do(req)
+	}
+
+	// Take the one large slot with a chunked large body.
+	held := make(chan *http.Response, 1)
+	go func() {
+		resp, err := chunked(largeBodyBytes+1, true)
+		if err == nil {
+			held <- resp
+		}
+		close(held)
+	}()
+	select {
+	case <-hold.entered:
+	case <-time.After(5 * time.Second):
+		t.Fatal("large chunked request never reached the handler")
+	}
+	if n := gotLen.Load(); n != largeBodyBytes+1 {
+		t.Fatalf("handler read %d bytes, want the whole %d", n, largeBodyBytes+1)
+	}
+
+	resp, err := chunked(largeBodyBytes+1, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusServiceUnavailable {
+		t.Fatalf("second large chunked code = %d, want 503", resp.StatusCode)
+	}
+
+	resp, err = chunked(10, false)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("small chunked code = %d, want 200 while only the large slot is taken", resp.StatusCode)
+	}
+
+	close(hold.release)
+	if r, ok := <-held; ok {
+		_ = r.Body.Close()
+	}
+}
+
+// heavyCall builds a tools/call request for the receiving middleware.
+func heavyCall(name string) mcp.Request {
+	return &mcp.CallToolRequest{Params: &mcp.CallToolParamsRaw{Name: name}}
+}
+
+func TestHeavyToolMiddleware(t *testing.T) {
+	a := newAdmission(limits(4, 1, 30*time.Millisecond), nil)
+	ok := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{}, nil
+	}
+	mw := a.heavyToolMiddleware(ok)
+	isBusy := func(res mcp.Result) bool {
+		r, _ := res.(*mcp.CallToolResult)
+		return r != nil && r.IsError
+	}
+
+	// Over HTTP the slot joins the request's hold and outlives the call.
+	hold := &heavyHold{sem: a.heavy}
+	ctx := context.WithValue(context.Background(), heavyHoldKey{}, hold)
+	if res, _ := mw(ctx, "tools/call", heavyCall("read_file")); isBusy(res) {
+		t.Fatal("first heavy call refused")
+	}
+	if res, _ := mw(context.Background(), "tools/call", heavyCall("write_file")); !isBusy(res) {
+		t.Fatal("a second heavy call was admitted while the hold still has the one slot")
+	}
+	// A tool outside heavyTools, and anything that is not a call, is never held.
+	if res, _ := mw(context.Background(), "tools/call", heavyCall("status")); isBusy(res) {
+		t.Fatal("a light tool was refused")
+	}
+	if res, _ := mw(context.Background(), "tools/list", &mcp.ListToolsRequest{}); isBusy(res) {
+		t.Fatal("tools/list was refused")
+	}
+	hold.release()
+
+	// With no hold (stdio) the slot is released when the call returns.
+	for i := range 3 {
+		if res, _ := mw(context.Background(), "tools/call", heavyCall("edit_file")); isBusy(res) {
+			t.Fatalf("call %d refused: the previous call kept its slot", i)
+		}
+	}
+}
+
+func TestSubjectLimiter(t *testing.T) {
+	hold := newHoldingHandler()
+	lim := newSubjectLimiter(1, 30*time.Millisecond, nil)
+	h := lim.wrap(hold)
+	as := func(sub string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader("{}"))
+		return r.WithContext(ctxWithOAuthActor(r.Context(), actor{ID: sub, Email: sub + "@example.com"}))
+	}
+	serve := func(r *http.Request) <-chan *httptest.ResponseRecorder {
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, r)
+			ch <- rec
+		}()
+		return ch
+	}
+
+	first := serve(as("alice"))
+	<-hold.entered
+
+	select {
+	case rec := <-serve(as("alice")):
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "2" {
+			t.Fatalf("second alice request = %d (Retry-After %q), want 429 with Retry-After 2", rec.Code, rec.Header().Get("Retry-After"))
+		}
+	case <-hold.entered:
+		t.Fatal("alice got a second request in past her limit of one")
+	case <-time.After(3 * time.Second):
+		t.Fatal("second alice request neither refused nor admitted")
+	}
+
+	bob := serve(as("bob"))
+	select {
+	case <-hold.entered:
+	case rec := <-bob:
+		t.Fatalf("bob refused (%d) because of alice's requests", rec.Code)
+	}
+	close(hold.release)
+	<-first
+	<-bob
+
+	// Released: alice is served again, and her entry is gone from the map.
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, as("alice"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice after release = %d, want 200", rec.Code)
+	}
+	lim.mu.Lock()
+	n := len(lim.sems)
+	lim.mu.Unlock()
+	if n != 0 {
+		t.Fatalf("%d subjects still tracked with nothing in flight, want 0", n)
+	}
+}
+
+func TestRefusalLog(t *testing.T) {
+	var buf bytes.Buffer
+	now := time.Unix(1000, 0)
+	l := newRefusalLog(&buf, time.Minute)
+	l.now = func() time.Time { return now }
+
+	l.note(refusedAll)
+	if got := strings.Count(buf.String(), "\n"); got != 1 {
+		t.Fatalf("first refusal wrote %d lines, want 1", got)
+	}
+	for range 5 {
+		l.note(refusedLarge)
+	}
+	l.note(refusedOversize)
+	if got := strings.Count(buf.String(), "\n"); got != 1 {
+		t.Fatalf("refusals inside the interval wrote %d lines, want still 1", got)
+	}
+	now = now.Add(time.Minute)
+	l.note(refusedSubject)
+	lines := strings.Split(strings.TrimSpace(buf.String()), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("got %d lines, want 2 after the interval:\n%s", len(lines), buf.String())
+	}
+	want := fmt.Sprintf("refused 7 /mcp request(s) since the last report (%s: 5, %s: 1, %s: 1)", refusedLarge, refusedOversize, refusedSubject)
+	if !strings.Contains(lines[1], want) {
+		t.Fatalf("summary = %q, want it to contain %q", lines[1], want)
+	}
+}
+
+// TestHTTPHandlerAdmissionOrder checks the composed /mcp handler with OAuth on:
+// a request is authenticated before it takes a slot, and one subject's
+// requests are capped before they reach admission.
+func TestHTTPHandlerAdmissionOrder(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	as := newFakeAS(t)
+	v := newTestValidator(t, as, "https://scrim-mcp.example")
+	mint := func(sub string) string {
+		return as.mint(t, mintOpts{aud: testAudience, scope: scopeWrite, sub: sub,
+			extra: map[string]any{"email": sub + "@example.com"}})
+	}
+
+	t.Run("no slots at all: unauthenticated is 401, authenticated is busy", func(t *testing.T) {
+		// A general pool of size zero never admits anything.
+		h := newHTTPHandlerWith(cfg, "test", nil, v, limits(0, 1, 20*time.Millisecond), nil)
+		req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, strings.NewReader(rpcBody("status")))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusUnauthorized {
+			t.Fatalf("unauthenticated code = %d, want 401 before admission", rec.Code)
+		}
+		req = httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, strings.NewReader(rpcBody("status")))
+		req.Header.Set("Authorization", "Bearer "+mint("s1"))
+		rec = httptest.NewRecorder()
+		h.ServeHTTP(rec, req)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("authenticated code = %d, want 503 with no slots", rec.Code)
+		}
+	})
+
+	t.Run("one subject cannot take every slot", func(t *testing.T) {
+		l := limits(maxInFlight, 1, 200*time.Millisecond)
+		l.smallRead = 3 * time.Second
+		srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", nil, v, l, nil))
+		t.Cleanup(srv.Close)
+		alice := mint("alice")
+		// maxPerSubject requests whose bodies never arrive: each holds a
+		// subject slot and a general slot while admission waits for it.
+		for range maxPerSubject {
+			rawRequest(t, srv, "POST /mcp HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer "+alice+"\r\nContent-Length: 100", "")
+		}
+		time.Sleep(100 * time.Millisecond)
+
+		send := func(tok string) int {
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader(rpcBody("status")))
+			req.Header.Set("Authorization", "Bearer "+tok)
+			req.Header.Set("Content-Type", "application/json")
+			req.Header.Set("Accept", "application/json, text/event-stream")
+			resp, err := srv.Client().Do(req)
+			if err != nil {
+				t.Fatal(err)
+			}
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		if code := send(alice); code != http.StatusTooManyRequests {
+			t.Fatalf("alice's next request = %d, want 429 at her limit", code)
+		}
+		if code := send(mint("bob")); code == http.StatusTooManyRequests || code == http.StatusServiceUnavailable {
+			t.Fatalf("bob's request = %d, refused because of alice's", code)
+		}
+	})
 }

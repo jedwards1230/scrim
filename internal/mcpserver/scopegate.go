@@ -173,16 +173,24 @@ func requiredScopeForBody(r *http.Request) (string, bodyVerdict) {
 	if r.Method != http.MethodPost || r.Body == nil {
 		return "", bodyOK
 	}
-	buf, err := io.ReadAll(io.LimitReader(r.Body, maxRPCPeekBytes+1))
-	if err != nil {
-		// Fail closed: a body that could not be read in full cannot be
-		// classified, so it never passes as needing no scope.
-		return "", bodyUnreadable
+	var buf []byte
+	if bb, ok := r.Body.(*bufferedBody); ok {
+		// Admission already read the body (admission.go): use it as is
+		// rather than holding a second copy.
+		buf = bb.buf
+	} else {
+		var err error
+		buf, err = io.ReadAll(io.LimitReader(r.Body, maxRPCPeekBytes+1))
+		if err != nil {
+			// Fail closed: a body that could not be read in full cannot be
+			// classified, so it never passes as needing no scope.
+			return "", bodyUnreadable
+		}
 	}
 	if len(buf) > maxRPCPeekBytes {
 		return "", bodyTooLarge
 	}
-	r.Body = io.NopCloser(bytes.NewReader(buf))
+	r.Body = &bufferedBody{Reader: bytes.NewReader(buf), buf: buf}
 
 	// Trim JSON whitespace only. bytes.TrimSpace would also strip Unicode
 	// spaces (U+00A0, U+0085) that no JSON parser accepts, and read a body the

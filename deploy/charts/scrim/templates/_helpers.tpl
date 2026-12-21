@@ -138,16 +138,16 @@ pushToken
 {{- end -}}
 
 {{/*
-GOMEMLIMIT for a container, read from its own memory limit through the
-downward API (a plain byte count, which the Go runtime accepts). It is a soft
-target: the garbage collector runs more often as the heap nears it, but it
-neither caps container memory nor prevents an OOM kill (README: Memory limits). Rendered only when the container has a memory
-limit, and not when the operator set GOMEMLIMIT through extraEnv.
-Usage: include "scrim.goMemLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv)
+SCRIM_MEMORY_LIMIT_BYTES for a container, read from its own memory limit
+through the downward API (a plain byte count). At startup scrim sets the Go
+runtime's soft memory limit to 90% of it, unless GOMEMLIMIT is set (README:
+Memory limits). Rendered only when the container has a memory limit, and not
+when the operator set SCRIM_MEMORY_LIMIT_BYTES through extraEnv.
+Usage: include "scrim.memoryLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv)
 */}}
-{{- define "scrim.goMemLimitEnv" -}}
-{{- if and (dig "limits" "memory" "" (.resources | default dict)) (not (hasKey (.extraEnv | default dict) "GOMEMLIMIT")) }}
-- name: GOMEMLIMIT
+{{- define "scrim.memoryLimitEnv" -}}
+{{- if and (dig "limits" "memory" "" (.resources | default dict)) (not (hasKey (.extraEnv | default dict) "SCRIM_MEMORY_LIMIT_BYTES")) }}
+- name: SCRIM_MEMORY_LIMIT_BYTES
   valueFrom:
     resourceFieldRef:
       containerName: {{ .container }}

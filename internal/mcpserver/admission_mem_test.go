@@ -1,0 +1,205 @@
+package mcpserver
+
+import (
+	"bytes"
+	"encoding/json"
+	"fmt"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"runtime"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"sync/atomic"
+	"testing"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/config"
+)
+
+// memFakeHub serves one 2 MiB file for every GET of a canvas file and accepts
+// every PUT, so the MCP server's own memory is what a test measures.
+func memFakeHub(t *testing.T, file []byte) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !strings.Contains(r.URL.Path, "/files/") {
+			http.NotFound(w, r)
+			return
+		}
+		switch r.Method {
+		case http.MethodGet:
+			w.Header().Set("Content-Type", "application/octet-stream")
+			_, _ = w.Write(file)
+		case http.MethodPut:
+			_, _ = io.Copy(io.Discard, r.Body)
+			w.WriteHeader(http.StatusNoContent)
+		default:
+			w.WriteHeader(http.StatusMethodNotAllowed)
+		}
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// toolCallBody is a stateless JSON-RPC tools/call body.
+func toolCallBody(t *testing.T, tool string, args map[string]any) []byte {
+	t.Helper()
+	b, err := json.Marshal(map[string]any{
+		"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+		"params": map[string]any{"name": tool, "arguments": args},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return b
+}
+
+// peakHeap runs fn while sampling the live heap, and returns the most it grew
+// over the heap at the start. GC runs at a low target so the samples follow
+// live memory rather than uncollected garbage.
+func peakHeap(fn func()) uint64 {
+	defer debug.SetGCPercent(debug.SetGCPercent(10))
+	runtime.GC()
+	var ms runtime.MemStats
+	runtime.ReadMemStats(&ms)
+	base := ms.HeapInuse
+
+	var peak atomic.Uint64
+	stop := make(chan struct{})
+	var wg sync.WaitGroup
+	wg.Add(1)
+	go func() {
+		defer wg.Done()
+		t := time.NewTicker(2 * time.Millisecond)
+		defer t.Stop()
+		for {
+			select {
+			case <-stop:
+				return
+			case <-t.C:
+				var m runtime.MemStats
+				runtime.ReadMemStats(&m)
+				if m.HeapInuse > base && m.HeapInuse-base > peak.Load() {
+					peak.Store(m.HeapInuse - base)
+				}
+			}
+		}
+	}()
+	fn()
+	close(stop)
+	wg.Wait()
+	return peak.Load()
+}
+
+// TestAdmissionBoundsResponseMemory runs 16 concurrent file-tool calls -- all
+// of them small requests, which a body-size bound alone admits at once --
+// through the real handlers against a hub serving 2 MiB files, and checks the
+// heap stays within what maxHeavyInFlight calls cost.
+func TestAdmissionBoundsResponseMemory(t *testing.T) {
+	if testing.Short() {
+		t.Skip("memory measurement")
+	}
+	file := bytes.Repeat([]byte("abcdefghijklmnopqrstuvwxyz012345"), maxFileBytes/32)
+	hub := memFakeHub(t, file)
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil,
+		admissionLimits{
+			inFlight: maxInFlight, largeInFlight: maxLargeInFlight, heavyInFlight: maxHeavyInFlight,
+			// Long enough that no call is refused: every one is served, and
+			// the bound comes from how many run at once.
+			wait: time.Minute, smallRead: bodyReadTimeout, largeRead: largeBodyReadTimeout,
+		}, nil))
+	t.Cleanup(srv.Close)
+
+	read := toolCallBody(t, "read_file", map[string]any{"id": "mem-canvas", "path": "index.html"})
+	write := toolCallBody(t, "write_file", map[string]any{"id": "mem-canvas", "path": "index.html", "content": string(file)})
+
+	call := func(body []byte) error {
+		req, err := http.NewRequest(http.MethodPost, srv.URL+mcpPath, bytes.NewReader(body))
+		if err != nil {
+			return err
+		}
+		req.Header.Set("Content-Type", "application/json")
+		req.Header.Set("Accept", "application/json, text/event-stream")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			return err
+		}
+		defer func() { _ = resp.Body.Close() }()
+		// Read the response a little at a time, as a client on a real link
+		// would, so each response stays in flight a while.
+		var n int64
+		buf := make([]byte, 64<<10)
+		for {
+			k, err := resp.Body.Read(buf)
+			n += int64(k)
+			if err == io.EOF {
+				break
+			}
+			if err != nil {
+				return err
+			}
+			time.Sleep(time.Millisecond)
+		}
+		if resp.StatusCode != http.StatusOK {
+			return fmt.Errorf("status %d", resp.StatusCode)
+		}
+		if n < int64(len(file)) && bytes.Equal(body, read) {
+			return fmt.Errorf("read_file response is %d bytes, smaller than the file", n)
+		}
+		return nil
+	}
+
+	run := func(bodies [][]byte) uint64 {
+		var failed atomic.Value
+		return peakHeap(func() {
+			var wg sync.WaitGroup
+			for _, b := range bodies {
+				wg.Add(1)
+				go func() {
+					defer wg.Done()
+					if err := call(b); err != nil {
+						failed.Store(err)
+					}
+				}()
+			}
+			wg.Wait()
+			if err, ok := failed.Load().(error); ok {
+				t.Errorf("call failed: %v", err)
+			}
+		})
+	}
+
+	reads := make([][]byte, maxInFlight)
+	for i := range reads {
+		reads[i] = read
+	}
+	mixed := make([][]byte, maxInFlight)
+	for i := range mixed {
+		if i%2 == 0 {
+			mixed[i] = read
+		} else {
+			mixed[i] = write
+		}
+	}
+	// The bounds sit between what the admitted calls cost (measured at
+	// 13-22 MiB for reads and 33-47 MiB mixed, race detector included) and
+	// what the same load cost without heavy slots held to the response, or
+	// with the file returned twice (37-39 MiB for reads, 85 MiB mixed with no
+	// heavy slots at all).
+	for _, tc := range []struct {
+		name   string
+		bodies [][]byte
+		bound  uint64
+	}{
+		{"16 read_file", reads, 30 << 20},
+		{"16 mixed read_file and write_file", mixed, 64 << 20},
+	} {
+		peak := run(tc.bodies)
+		t.Logf("%s: peak heap growth %.1f MiB", tc.name, float64(peak)/(1<<20))
+		if peak > tc.bound {
+			t.Errorf("%s: peak heap growth %.1f MiB, want under %d MiB", tc.name, float64(peak)/(1<<20), tc.bound>>20)
+		}
+	}
+}

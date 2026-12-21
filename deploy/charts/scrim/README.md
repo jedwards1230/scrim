@@ -200,19 +200,17 @@ surprise.
 
 ## Memory limits
 
-Both containers get `GOMEMLIMIT` from their own `resources.limits.memory`
-through the downward API. It is rendered only when a memory limit is set, and
-not when you set `GOMEMLIMIT` yourself in `hub.extraEnv` or `mcp.extraEnv`.
+Both containers get their own `resources.limits.memory` in
+`SCRIM_MEMORY_LIMIT_BYTES`, through the downward API. At startup scrim sets the
+Go runtime's soft memory limit to 90% of it, leaving the rest for memory
+outside the Go heap. Nothing is rendered when a container has no memory limit.
 
-`GOMEMLIMIT` is a soft target for Go-managed memory. It makes the garbage
-collector run more often as the heap nears the limit. It does not prevent an
-OOM kill when live memory exceeds the limit, and it does not cap total
-container memory.
+The soft limit makes the garbage collector run more often as the heap nears
+it. It does not prevent an OOM kill when live memory exceeds the container
+limit, and it does not cap total container memory.
 
-The rendered value is the whole limit, which leaves no headroom for memory
-outside the Go heap. To keep some, set about 90% of the limit through
-`extraEnv`, for example `mcp.extraEnv.GOMEMLIMIT: 115MiB` for the default
-128Mi limit.
+To choose the value yourself, set `GOMEMLIMIT` in `hub.extraEnv` or
+`mcp.extraEnv`; scrim then leaves the runtime's limit as you set it.
 
 ## Optional integrations
 

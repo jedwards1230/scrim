@@ -88,7 +88,7 @@ spec:
             - name: {{ $k }}
               value: {{ $v | quote }}
             {{- end }}
-            {{- include "scrim.goMemLimitEnv" (dict "container" "mcp" "resources" .Values.mcp.resources "extraEnv" .Values.mcp.extraEnv) | nindent 12 }}
+            {{- include "scrim.memoryLimitEnv" (dict "container" "mcp" "resources" .Values.mcp.resources "extraEnv" .Values.mcp.extraEnv) | nindent 12 }}
           ports:
             - name: mcp
               containerPort: 7799

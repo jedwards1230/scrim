@@ -78,7 +78,7 @@ spec:
                   name: {{ include "scrim.hubOidcSecret" . }}
                   key: {{ .Values.secrets.keys.oidcClientSecret }}
             {{- end }}
-            {{- include "scrim.goMemLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv) | nindent 12 }}
+            {{- include "scrim.memoryLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv) | nindent 12 }}
           ports:
             - name: http
               containerPort: 7788

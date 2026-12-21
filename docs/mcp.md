@@ -18,7 +18,10 @@ daemon has no canvas storage).
   (all-or-nothing) call.
 - `write_file`/`read_file` accept an optional `encoding: "gzip+base64"` to move
   large or binary content compressed (the size cap applies to the decoded
-  bytes).
+  bytes). A plain-text `read_file` returns the file once, as the result's text
+  content, and its structured result carries only `id` and `path`. With
+  `gzip+base64` the encoded file is in the structured result's `content` and
+  the text is a size summary.
 - `copy_canvas` duplicates a canvas server-side.
 - `share_canvas`/`list_grants` manage a canvas's view-only sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
@@ -173,17 +176,32 @@ go-sdk handler rejects those with `-32022`). Nothing is lost: scrim exposes
 tools only, with no resources, subscriptions, or server-to-client requests, and
 identity is resolved per request.
 
-`/mcp` sits behind admission control (`admission.go`), because a request body
-is held in memory several times over while it is served and a near-cap
-`write_file` costs tens of MiB of heap:
+`/mcp` sits behind admission control (`admission.go`). A request body is held
+in memory several times over while it is served, and a file tool holds a whole
+file plus its encoded result, so without bounds a few concurrent calls cost
+hundreds of MiB:
 
 - A body over 4 MiB is refused `413`: on its `Content-Length` before any of it
-  is read, and otherwise as soon as the read passes the cap. 4 MiB is the go-sdk's
-  own limit, and it fits the largest legitimate call, a 2 MiB `write_file` (use
-  `encoding: "gzip+base64"` for content that escapes heavily in JSON).
-- At most 16 requests are served at once, and at most 2 of them with a body over
-  256 KiB (or of unknown length). A request that finds no slot within 5 seconds
-  is refused `503` with `Retry-After: 2`.
+  is read, and otherwise as soon as the read passes the cap. 4 MiB is the
+  go-sdk's own limit. A 2 MiB file does not always fit as plain text: JSON
+  encodes each `<`, `>` and `&` as a 6-byte escape, so 2 MiB of HTML can pass
+  4 MiB. Send large files with `encoding: "gzip+base64"`.
+- The body is read with a deadline once the request holds a slot: 10 seconds
+  for a body up to 256 KiB, 30 seconds for a larger one. A body that stops
+  arriving is refused `408` and frees its slot.
+- At most 16 requests are served at once, and at most 2 of them with a body
+  over 256 KiB. A body of unknown length (chunked) is classed by what arrives.
+- At most 2 calls to `read_file`, `write_file`, `edit_file` or `push` run at
+  once. The slot is held until the response has been written. A call that finds
+  none within 5 seconds gets a tool error asking it to retry.
+- With OAuth on, one subject may have at most 4 requests in flight, checked
+  after the bearer is validated and before any slot is taken or body read. More
+  is refused `429` with `Retry-After: 2`.
+- A request that finds no slot within 5 seconds is refused `503` with
+  `Retry-After: 2`.
+
+Refusals are logged to stderr at most once a minute, as a count per reason.
+They never include a token or request content.
 
 `/healthz` and the OAuth metadata document are outside it.
 

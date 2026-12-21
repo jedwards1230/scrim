@@ -942,3 +942,42 @@ func TestCallToolCopyCanvasEndToEnd(t *testing.T) {
 		t.Error("copy onto existing target: want a tool error")
 	}
 }
+
+// TestReadFilePlainTextReturnsTheFileOnce proves a plain-text read_file
+// carries the file in its text content only: the structured result keeps the
+// id and path and no second copy, which doubled every response.
+func TestReadFilePlainTextReturnsTheFileOnce(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	srv := NewServer(cfg, "test", nil)
+	session := connectInMemory(t, srv)
+	dir := filepath.Join(cfg.CanvasesDir(), "c1")
+	_ = os.MkdirAll(dir, 0o755)
+	const body = "<h1>hello</h1>"
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "read_file",
+		Arguments: map[string]any{"id": "c1", "path": "index.html"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("read_file: err=%v result=%v", err, res)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("content blocks = %d, want 1", len(res.Content))
+	}
+	if txt, ok := res.Content[0].(*mcp.TextContent); !ok || txt.Text != body {
+		t.Fatalf("text content = %#v, want the file", res.Content[0])
+	}
+	sc, ok := res.StructuredContent.(map[string]any)
+	if !ok {
+		t.Fatalf("StructuredContent type = %T, want map", res.StructuredContent)
+	}
+	if sc["id"] != "c1" || sc["path"] != "index.html" {
+		t.Errorf("structured = %v, want id and path", sc)
+	}
+	if _, dup := sc["content"]; dup {
+		t.Errorf("structured result carries the file a second time: %v", sc)
+	}
+}

@@ -66,9 +66,10 @@ func IsLoopbackAddr(addr string) bool {
 // whose token validates is registered with the hub AT CONNECT rather than on
 // its first tool call (agentreg.go). Local mode has no remote hub and gets none.
 //
-// /mcp sits behind admission control (admission.go): a body cap checked before
-// any of it is read, and bounds on concurrent requests and on concurrent large
-// ones. /healthz and the metadata endpoint are outside it.
+// /mcp sits behind admission control (admission.go): a body cap, a body read
+// deadline, and bounds on concurrent requests, on concurrent large ones, on
+// concurrent file-tool calls and, with OAuth, per subject. /healthz and the
+// metadata endpoint are outside it.
 //
 // The handler is stateless: every POST gets a temporary session, no
 // Mcp-Session-Id is issued, and GET/DELETE /mcp answer 405. go-sdk serves MCP
@@ -80,7 +81,17 @@ func IsLoopbackAddr(addr string) bool {
 // resolved per request from the bearer (oauth.go) or the signed headers
 // (identity.go).
 func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator) http.Handler {
+	return newHTTPHandlerWith(cfg, ver, hub, oauth, defaultAdmissionLimits, nil)
+}
+
+// newHTTPHandlerWith is newHTTPHandler with the admission limits and the
+// writer admission refusals are logged to (nil: not logged).
+func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator, limits admissionLimits, logTo io.Writer) http.Handler {
 	srv, b := newServerWithBackend(cfg, ver, hub)
+	adm := newAdmission(limits, logTo)
+	// File tools take a heavy slot that is held until their response is
+	// written (admission.go).
+	srv.AddReceivingMiddleware(adm.heavyToolMiddleware)
 	mux := http.NewServeMux()
 	var mcpHandler http.Handler = mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
@@ -105,11 +116,17 @@ func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthV
 		// The metadata endpoint is deliberately mounted OUTSIDE the bearer gate:
 		// a client fetches it precisely because it holds no token yet.
 		mux.HandleFunc("GET "+protectedResourceMetadataPath, oauth.handleMetadata)
-		mcpHandler = oauth.middleware(mcpHandler)
+		// Order: authenticate (headers only) -> per-subject limit ->
+		// admission (slots, then the body read) -> scope pre-check -> SDK.
+		// A request is authenticated before it takes a slot, and one account
+		// cannot hold every slot.
+		mcpHandler = oauth.authenticate(
+			newSubjectLimiter(maxPerSubject, limits.wait, adm.log).wrap(
+				adm.wrap(oauth.scopePrecheck(mcpHandler))))
+	} else {
+		mcpHandler = adm.wrap(mcpHandler)
 	}
-	// Admission control is outermost, so it bounds every /mcp request --
-	// including the OAuth scope pre-check's read of the body (admission.go).
-	mux.Handle(mcpPath, newAdmission(maxInFlight, maxLargeInFlight, admissionWait).wrap(mcpHandler))
+	mux.Handle(mcpPath, mcpHandler)
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "ok\n")
@@ -170,7 +187,7 @@ func ServeHTTP(ctx context.Context, addr string, cfg config.Config, ver string, 
 		}
 	}
 
-	httpSrv := newHTTPServer(addr, newHTTPHandler(cfg, ver, hub, validator))
+	httpSrv := newHTTPServer(addr, newHTTPHandlerWith(cfg, ver, hub, validator, defaultAdmissionLimits, stderr))
 
 	// Bind synchronously up front so a bind failure (port in use, bad addr)
 	// is returned to the caller BEFORE the "serving on ..." banner prints —

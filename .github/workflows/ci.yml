@@ -359,15 +359,16 @@ jobs:
           expect_fail "imports the attestor Secret" -f "$ex" --set secrets.attestorSecret=scrim-attestor --set 'mcp.envFrom[0].secretRef.name=scrim-attestor'
           echo "guards fired as expected"
 
-      - name: GOMEMLIMIT follows each container's memory limit
-        # Both workloads read GOMEMLIMIT from their own limits.memory through
-        # the downward API; with no limit, or an operator-set GOMEMLIMIT, the
+      - name: SCRIM_MEMORY_LIMIT_BYTES follows each container's memory limit
+        # Both workloads read SCRIM_MEMORY_LIMIT_BYTES from their own
+        # limits.memory through the downward API (scrim sets the Go memory
+        # limit to 90% of it); with no limit, or an operator-set value, the
         # chart renders none.
         run: |
           set -euo pipefail
           ref() {
             yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
-              | .spec.template.spec.containers[0].env[] | select(.name == \"GOMEMLIMIT\") \
+              | .spec.template.spec.containers[0].env[] | select(.name == \"SCRIM_MEMORY_LIMIT_BYTES\") \
               | .valueFrom.resourceFieldRef.containerName + \"/\" + .valueFrom.resourceFieldRef.resource"
           }
           # Every lookup is captured first so a yq failure fails the step
@@ -381,18 +382,18 @@ jobs:
             got=$(deployments <<<"$out") || { echo "FAIL: yq"; exit 1; }
             [ "$got" = "scrim-hub scrim-mcp " ] || { echo "FAIL: expected both Deployments, got '$got'"; exit 1; }
             got=$(ref scrim-hub <<<"$out") || { echo "FAIL: yq"; exit 1; }
-            [ "$got" = "$want_hub" ] || { echo "FAIL: hub GOMEMLIMIT is '$got', want '$want_hub'"; exit 1; }
+            [ "$got" = "$want_hub" ] || { echo "FAIL: hub SCRIM_MEMORY_LIMIT_BYTES is '$got', want '$want_hub'"; exit 1; }
             got=$(ref scrim-mcp <<<"$out") || { echo "FAIL: yq"; exit 1; }
-            [ "$got" = "$want_mcp" ] || { echo "FAIL: mcp GOMEMLIMIT is '$got', want '$want_mcp'"; exit 1; }
+            [ "$got" = "$want_mcp" ] || { echo "FAIL: mcp SCRIM_MEMORY_LIMIT_BYTES is '$got', want '$want_mcp'"; exit 1; }
           }
           out=$(helm template scrim deploy/charts/scrim --namespace scrim)
           check "$out" hub/limits.memory mcp/limits.memory
-          # No mcp memory limit, and an operator-set hub GOMEMLIMIT: neither
-          # Deployment gets the downward-API value.
+          # No mcp memory limit, and an operator-set hub value: neither
+          # Deployment gets the downward-API one.
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
-            --set mcp.resources=null --set hub.extraEnv.GOMEMLIMIT=100MiB)
+            --set mcp.resources=null --set hub.extraEnv.SCRIM_MEMORY_LIMIT_BYTES=100000000)
           check "$out" "" ""
-          echo "GOMEMLIMIT tracks the memory limit"
+          echo "SCRIM_MEMORY_LIMIT_BYTES tracks the memory limit"
 
       - name: Empty NetworkPolicy peers deny rather than allow
         # An ingress rule with an empty `from` admits EVERY source. With no
