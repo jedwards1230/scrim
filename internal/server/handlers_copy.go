@@ -85,7 +85,7 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// A new target is a create, which the admin token may not make on an
 	// Accounts hub, and must not inherit stored data left under its id; an
 	// overwritten one has its data purged once the copy lands (below).
-	if !targetExists && (s.refuseAdminCreate(w, r) || !s.clearStorageForCreate(w, to)) {
+	if !targetExists && (s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, to)) {
 		return
 	}
 
@@ -194,7 +194,9 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, stagingRoot string, stagingOwned *bool, metaErr *error) bool {
 	targetDir := canvas.Dir(s.canvasesDir, to)
 	err := s.withStorageHeld(to, func(d heldData) error {
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, to)
+		// Strict: a target owner that cannot be read must fail the copy, not
+		// read as "" and be recorded as admin.
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, to)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to read target canvas owner")
 			return errResponded

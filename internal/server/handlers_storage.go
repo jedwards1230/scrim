@@ -597,7 +597,14 @@ func (s *Server) reconcileViewerStorage(id string) error {
 		if err != nil || !found {
 			return false
 		}
-		return identity.CanView(owner, grants, identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, "")
+		// The same stopgap the gate applies (claimsWithoutForeignEmail): an
+		// account whose current address is bound to another account is not
+		// matched by it.
+		c := identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}
+		if s.emailBoundElsewhere(rec.Subject, rec.Email) {
+			c.Email = ""
+		}
+		return identity.CanView(owner, grants, c, "")
 	})
 }
 

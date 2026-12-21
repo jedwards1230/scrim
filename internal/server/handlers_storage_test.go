@@ -2019,3 +2019,62 @@ func TestStorageViewerSubjectAnyCharacters(t *testing.T) {
 		t.Error("revoking uma's grant kept her data")
 	}
 }
+
+// TestStorageTransferStampFailurePurgesNothing: a legacy canvas (no owner on
+// record) is stamped "admin" BEFORE its data is purged, so a stamp that fails
+// aborts the transfer with the data still there -- not purged for a move that
+// never happened.
+func TestStorageTransferStampFailurePurgesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "bare", "")
+	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
+	if err := f.s.canvasData.Set("bare", shared, "k", []byte(`1`), nil); err != nil {
+		t.Fatal(err)
+	}
+	// Writing <meta>/bare.json needs write on the meta dir; the data file
+	// lives in a subdirectory, which stays writable.
+	if err := os.Chmod(f.s.metaDir, 0o555); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o755) })
+	if rec := f.admin.do(t, f.s, http.MethodPost, "/api/canvases/bare/transfer", transferTo("bob@example.com")); rec.Code != http.StatusInternalServerError {
+		t.Errorf("transfer whose stamp fails = %d %s, want 500", rec.Code, rec.Body)
+	}
+	if err := os.Chmod(f.s.metaDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok, err := f.s.canvasData.Get("bare", shared, "k"); err != nil || !ok {
+		t.Errorf("shared data after a transfer that failed to stamp: ok=%v err=%v, want it kept", ok, err)
+	}
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "bare"); o != "" {
+		t.Errorf("owner = %q, want none recorded", o)
+	}
+}
+
+// TestStorageReconcileIgnoresForeignEmail: reconciling viewer data after a
+// grant change matches an account by its address only when that address is
+// bound to it. An account that asserts an address bound to another account
+// (the #208 stopgap) loses data it kept only through a grant to that address.
+func TestStorageReconcileIgnoresForeignEmail(t *testing.T) {
+	f := newStorageFixture(t)
+	// bob's address is bound to sub-bob; mallory signed in asserting it,
+	// unverified.
+	hubLogin(t, f.s, f.idp, "sub-bob", "bob@example.com", true, nil)
+	hubLogin(t, f.s, f.idp, "sub-mallory", "bob@example.com", false, nil)
+	for _, sub := range []string{"sub-bob", "sub-mallory"} {
+		if err := f.s.canvasData.Set("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}, "v", []byte(`1`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Any grant DELETE reconciles, even one that matches nothing (404).
+	f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/nobody@example.com", "")
+	if !viewerHas(t, f.s, "notes", "sub-bob", "v") {
+		t.Error("the bound holder's data was dropped")
+	}
+	if viewerHas(t, f.s, "notes", "sub-mallory", "v") {
+		t.Error("an account kept data through a grant to an address bound to another account")
+	}
+}

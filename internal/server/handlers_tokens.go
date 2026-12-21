@@ -82,7 +82,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// On an Accounts hub a device comes from the person it acts as (#192);
-	// the gate refuses this already (adminRecoveryOnly), this is the second
+	// the gate refuses this already (recoveryOnlyRefusal), this is the second
 	// guard.
 	if s.HubMode() == HubModeAccounts {
 		writeNeedsLogin(w, http.StatusForbidden, adminMintRefusal)

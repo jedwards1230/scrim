@@ -32,6 +32,14 @@ type migrationFailure struct {
 	Error string `json:"error"`
 }
 
+// adminDevice is a live device whose owner is "admin": one the admin push
+// token minted with no owner before #192. The migration lists them, id and
+// name only, for the operator to revoke.
+type adminDevice struct {
+	ID   string `json:"id"`
+	Name string `json:"name"`
+}
+
 // operatorMigrationResponse is POST /api/operator-migration's body.
 type operatorMigrationResponse struct {
 	DryRun   bool              `json:"dry_run"`
@@ -40,6 +48,11 @@ type operatorMigrationResponse struct {
 	// dry run, the ones that would be.
 	Canvases []migratedCanvas   `json:"canvases"`
 	Failed   []migrationFailure `json:"failed"`
+	// AdminDevices are the live devices owned by "admin", for the operator to
+	// revoke (DELETE /api/tokens/{id}). The migration does not revoke them:
+	// a CI job may still depend on one. Until revoked, each still writes the
+	// canvases left admin-owned, and on an Accounts hub creates nothing.
+	AdminDevices []adminDevice `json:"admin_devices"`
 }
 
 // handleOperatorMigration serves POST /api/operator-migration (hub mode,
@@ -54,6 +67,8 @@ type operatorMigrationResponse struct {
 //   - Grants are kept: only the owner changes.
 //   - It is idempotent: a canvas it moved is no longer admin-owned, so a
 //     re-run moves nothing.
+//   - It lists the live devices owned by "admin" for the operator to revoke;
+//     it does not revoke them itself.
 //   - It purges no canvas storage. A change of author purges (see transfer)
 //     because a new author could rewrite the script to read what viewers gave
 //     the old one; here the new author is the operator, who held the admin
@@ -86,6 +101,12 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
+	devices, err := s.adminDevices()
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "device store unavailable")
+		return
+	}
+
 	infos, err := canvas.List(s.canvasesDir, s.metaDir)
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("operator migration: listing canvases failed"))
@@ -93,10 +114,11 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	resp := operatorMigrationResponse{
-		DryRun:   dryRun,
-		Operator: migrationOperator{Subject: rec.Subject, Email: rec.Email},
-		Canvases: []migratedCanvas{},
-		Failed:   []migrationFailure{},
+		DryRun:       dryRun,
+		Operator:     migrationOperator{Subject: rec.Subject, Email: rec.Email},
+		Canvases:     []migratedCanvas{},
+		Failed:       []migrationFailure{},
+		AdminDevices: devices,
 	}
 	for _, info := range infos {
 		var moved bool
@@ -119,6 +141,25 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		status = http.StatusInternalServerError
 	}
 	writeJSON(w, status, resp)
+}
+
+// adminDevices returns the live devices whose owner is "admin" (see
+// adminDevice). An error is the device store's fail-closed state.
+func (s *Server) adminDevices() ([]adminDevice, error) {
+	out := []adminDevice{}
+	if s.devices == nil {
+		return out, nil
+	}
+	all, err := s.devices.List("admin")
+	if err != nil {
+		return nil, err
+	}
+	for _, d := range all {
+		if !d.Revoked && !s.devices.Expired(d) {
+			out = append(out, adminDevice{ID: d.ID, Name: d.Name})
+		}
+	}
+	return out, nil
 }
 
 // adminOwned reports whether canvas id is admin-owned, reading its owner

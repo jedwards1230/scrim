@@ -92,11 +92,18 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		// The admin token creates nothing on an Accounts hub, decided here
 		// under the lock as well as at the gate; and a new canvas must not
 		// inherit stored data left under its id.
-		if s.refuseAdminCreate(w, r) || !s.clearStorageForCreate(w, body.ID) {
+		if s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, body.ID) {
 			return
 		}
 	}
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, body.ID, body.Title, body.Description, body.Icon, owner); err != nil {
+	// A hub reads the existing record strictly (CreateStrict): a corrupt one
+	// fails the create rather than reading as "no owner yet". The default
+	// daemon keeps its lenient read.
+	create := canvas.Create
+	if s.isHub() {
+		create = canvas.CreateStrict
+	}
+	if _, err := create(s.canvasesDir, s.metaDir, body.ID, body.Title, body.Description, body.Icon, owner); err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: writing canvas failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to create canvas")
 		return

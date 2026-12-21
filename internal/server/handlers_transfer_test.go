@@ -162,14 +162,21 @@ func TestTransferOnOpenHubIsRefused(t *testing.T) {
 }
 
 // TestTransferRecordsPreviousOwnerAndKeepsGrants: a transfer records who owned
-// the canvas, keeps its sharing, uses the account's own spelling of the
-// address (ownership still matches on it exactly), is a no-op when repeated,
-// and with "from" refuses a canvas that has changed hands.
+// the canvas, keeps its user/group/everyone sharing but drops its share links
+// (a bearer credential the previous owner holds), lists the surviving grants,
+// uses the account's own spelling of the address (ownership still matches on
+// it exactly), is a no-op when repeated, and with "from" refuses a canvas that
+// has changed hands.
 func TestTransferRecordsPreviousOwnerAndKeepsGrants(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "c", "admin")
-	if err := canvas.AddGrant(s.metaDir, "c", canvas.Grant{Kind: "user", Target: "bob@example.com"}); err != nil {
-		t.Fatal(err)
+	for _, g := range []canvas.Grant{
+		{Kind: canvas.GrantUser, Target: "bob@example.com"},
+		{Kind: canvas.GrantLink, LinkID: "old-link", LinkSecretHash: canvas.HashLinkSecret("old-secret")},
+	} {
+		if err := canvas.AddGrant(s.metaDir, "c", g); err != nil {
+			t.Fatal(err)
+		}
 	}
 	bindAccount(t, s, "sub-alice", "alice@example.com", true)
 	bindAccount(t, s, "sub-bob", "bob@example.com", true)
@@ -182,8 +189,11 @@ func TestTransferRecordsPreviousOwnerAndKeepsGrants(t *testing.T) {
 	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
 		t.Fatal(err)
 	}
-	if got != (transferResponse{ID: "c", Owner: "alice@example.com", PreviousOwner: "admin", Transferred: true}) {
+	if got.ID != "c" || got.Owner != "alice@example.com" || got.PreviousOwner != "admin" || !got.Transferred {
 		t.Errorf("response = %+v", got)
+	}
+	if len(got.Grants) != 1 || got.Grants[0].Kind != canvas.GrantUser || got.Grants[0].Target != "bob@example.com" {
+		t.Errorf("response grants = %+v, want only bob's user grant (the link dropped)", got.Grants)
 	}
 	info, err := canvas.Get(s.canvasesDir, s.metaDir, "c")
 	if err != nil {
@@ -193,7 +203,11 @@ func TestTransferRecordsPreviousOwnerAndKeepsGrants(t *testing.T) {
 		t.Errorf("stored owner/previous = %q/%q, want alice@example.com/admin", info.Owner, info.PreviousOwner)
 	}
 	if _, grants, _ := canvas.GetOwnerGrants(s.metaDir, "c"); len(grants) != 1 || grants[0].Target != "bob@example.com" {
-		t.Errorf("grants after transfer = %+v, want bob's grant kept", grants)
+		t.Errorf("grants after transfer = %+v, want bob's grant kept and the link dropped", grants)
+	}
+	// The previous owner's link no longer reads the canvas.
+	if rec := apiRequest(t, s, http.MethodGet, "/api/canvases/c/files/index.html?k=old-secret", apiCreds{}, ""); rec.Code == http.StatusOK {
+		t.Errorf("read through the dropped link = %d, want refused", rec.Code)
 	}
 
 	// A canvas with no owner on record is admin-owned, and its transfer
@@ -403,5 +417,230 @@ func TestOperatorEmailOption(t *testing.T) {
 	}
 	if s.hubCfg.operatorEmail != "op@example.com" {
 		t.Errorf("operatorEmail = %q, want op@example.com", s.hubCfg.operatorEmail)
+	}
+}
+
+// TestTransferRechecksTheAccountUnderTheLock: the target account is resolved
+// again once the transfer holds the canvas's locks, so an account disabled
+// between the request's check and the move does not receive the canvas, and
+// nothing is purged.
+func TestTransferRechecksTheAccountUnderTheLock(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "c", "admin")
+	bindAccount(t, s, "sub-bob", "bob@example.com", true)
+	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
+	if err := s.canvasData.Set("c", shared, "k", []byte(`1`), nil); err != nil {
+		t.Fatal(err)
+	}
+	raced := false
+	s.hubCfg.beforeWriteLock = func([]string) {
+		raced = true
+		setDisabled(t, s, "sub-bob", true)
+	}
+	rec := transferReq(t, s, "c", adminCreds, `{"to":"bob@example.com"}`)
+	s.hubCfg.beforeWriteLock = nil
+	if !raced {
+		t.Fatalf("the transfer never reached the lock (%d %q)", rec.Code, rec.Body.String())
+	}
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "disabled") {
+		t.Errorf("transfer to an account disabled under the lock = %d (%q), want 409 naming it disabled", rec.Code, rec.Body.String())
+	}
+	if got := ownerOf(t, s, "c"); got != "admin" {
+		t.Errorf("owner = %q, want admin (not moved)", got)
+	}
+	if _, ok, err := s.canvasData.Get("c", shared, "k"); err != nil || !ok {
+		t.Errorf("shared data after a refused transfer: ok=%v err=%v, want it kept", ok, err)
+	}
+}
+
+// TestOperatorMigrationListsAdminDevices: the migration (dry run included)
+// lists the live devices owned by "admin" -- id and name, nothing else -- for
+// the operator to revoke. A revoked one is not listed, and the migration
+// revokes nothing itself.
+func TestOperatorMigrationListsAdminDevices(t *testing.T) {
+	s, _, _ := operatorHub(t)
+	_, live, err := s.devices.Mint("old-ci", "admin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, gone, err := s.devices.Mint("retired", "admin", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.devices.Revoke(gone.ID, "admin"); err != nil {
+		t.Fatal(err)
+	}
+	mintDevice(t, s, "alices", "alice@example.com")
+
+	for _, q := range []string{"?dry_run=true", ""} {
+		rec := apiRequest(t, s, http.MethodPost, operatorMigrationPath+q, adminCreds, "")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("migration%s = %d (%q)", q, rec.Code, rec.Body.String())
+		}
+		var raw struct {
+			AdminDevices []map[string]any `json:"admin_devices"`
+		}
+		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
+			t.Fatal(err)
+		}
+		if len(raw.AdminDevices) != 1 || raw.AdminDevices[0]["id"] != live.ID || raw.AdminDevices[0]["name"] != "old-ci" || len(raw.AdminDevices[0]) != 2 {
+			t.Errorf("migration%s admin_devices = %v, want only %s/old-ci, id and name", q, raw.AdminDevices, live.ID)
+		}
+	}
+	if d, ok, err := s.devices.Get(live.ID); err != nil || !ok || d.Revoked {
+		t.Errorf("the migration revoked the admin device: %+v ok=%v err=%v", d, ok, err)
+	}
+}
+
+// TestForeignEmailClaimantIsNotTheOwner is the stopgap for #208: an account
+// that asserts an address bound to another account (an IdP that let it sign in
+// with email_verified=false) is not matched by that address -- not by its
+// session, not by a device pinned to it, not as a forwarded actor naming its
+// subject. The operator's migrated canvas, and a grant to the operator's
+// address, stay the operator's. A forwarded actor whose id is no account here
+// (an HMAC gateway's user id) keeps its email.
+func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	withAttestor(t, s)
+	holder := hubLogin(t, s, idp, "sub-op", "op@example.com", true, nil)
+	claimant := hubLogin(t, s, idp, "sub-mallory", "op@example.com", false, nil)
+	ownedCanvas(t, s, "migrated", "op@example.com")
+	ownedCanvas(t, s, "bobs", "bob@example.com")
+	if err := canvas.AddGrant(s.metaDir, "bobs", canvas.Grant{Kind: canvas.GrantUser, Target: "op@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	claimantDevice, _, err := s.devices.Mint("laptop", "op@example.com", "sub-mallory")
+	if err != nil {
+		t.Fatal(err)
+	}
+	read := func(id string, do func(method, path, body string) *httptest.ResponseRecorder) int {
+		return do(http.MethodGet, "/api/canvases/"+id+"/files/index.html", "").Code
+	}
+	via := func(creds apiCreds) func(method, path, body string) *httptest.ResponseRecorder {
+		return func(method, path, body string) *httptest.ResponseRecorder {
+			return apiRequest(t, s, method, path, creds, body)
+		}
+	}
+	attestor := func(sub string) func(method, path, body string) *httptest.ResponseRecorder {
+		return func(method, path, body string) *httptest.ResponseRecorder {
+			return attestorRequest(t, s, method, path, actorOf(sub, "op@example.com"), body)
+		}
+	}
+
+	for _, id := range []string{"migrated", "bobs"} {
+		if code := read(id, via(apiCreds{cookie: holder})); code != http.StatusOK {
+			t.Errorf("holder's session reading %s = %d, want 200", id, code)
+		}
+		if code := read(id, attestor("gw-op")); code != http.StatusOK {
+			t.Errorf("forwarded actor with an id that is no account, reading %s = %d, want 200 (email kept)", id, code)
+		}
+	}
+	claimants := map[string]func(method, path, body string) *httptest.ResponseRecorder{
+		"session":                             via(apiCreds{cookie: claimant}),
+		"device pinned to the claimant":       via(apiCreds{bearer: claimantDevice}),
+		"forwarded actor naming the claimant": attestor("sub-mallory"),
+	}
+	for name, do := range claimants {
+		for _, id := range []string{"migrated", "bobs"} {
+			if code := read(id, do); code == http.StatusOK {
+				t.Errorf("claimant's %s reading %s = 200, want refused", name, id)
+			}
+		}
+		if rec := do(http.MethodDelete, "/api/canvases/migrated", ""); rec.Code < 400 {
+			t.Errorf("claimant's %s deleting the migrated canvas = %d, want refused", name, rec.Code)
+		}
+		if rec := do(http.MethodPost, "/api/canvases", `{"id":"as-op-`+strings.ReplaceAll(name, " ", "-")+`"}`); rec.Code != http.StatusForbidden {
+			t.Errorf("claimant's %s creating a canvas = %d (%q), want 403", name, rec.Code, rec.Body.String())
+		}
+	}
+	if !canvas.Exists(s.canvasesDir, "migrated") {
+		t.Fatal("the claimant deleted the migrated canvas")
+	}
+	if got := ownerOf(t, s, "migrated"); got != "op@example.com" {
+		t.Errorf("migrated owner = %q, want op@example.com", got)
+	}
+}
+
+// TestRecoveryRefusalsHappenAtTheGate pins the gate's half of the two
+// recovery-only rules, which the handlers' own checks would otherwise mask:
+// a refused create never reaches a handler (no write lock is taken, a push
+// body is never extracted), and a transfer from any credential but the admin
+// token is the gate's refusal, not the handler's.
+func TestRecoveryRefusalsHappenAtTheGate(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "legacy", "admin")
+	ownedCanvas(t, s, "alices", "alice@example.com")
+	adminDevice := mintDevice(t, s, "old-ci", "admin")
+	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
+	admin := apiCreds{bearer: "test-push-token"}
+	adminActor := apiCreds{bearer: "test-push-token", actorSub: "sub-victim", actorEmail: "victim@example.com"}
+	rows := []struct {
+		name, path, body string
+		creds            apiCreds
+	}{
+		{"admin create", "/api/canvases", `{"id":"n1"}`, admin},
+		{"admin push of a new id", "/api/push/n2", tarBody, admin},
+		{"admin copy to a new id", "/api/canvases/legacy/copy", `{"to":"n3"}`, admin},
+		{"admin bearer with an actor, create", "/api/canvases", `{"id":"n4"}`, adminActor},
+		{"device owned by admin, push of a new id", "/api/push/n5", tarBody, apiCreds{bearer: adminDevice}},
+	}
+	for _, c := range rows {
+		t.Run(c.name, func(t *testing.T) {
+			locked := false
+			s.hubCfg.beforeWriteLock = func([]string) { locked = true }
+			rec := apiRequest(t, s, http.MethodPost, c.path, c.creds, c.body)
+			s.hubCfg.beforeWriteLock = nil
+			if rec.Code != http.StatusForbidden {
+				t.Fatalf("%s = %d (%q), want 403", c.name, rec.Code, rec.Body.String())
+			}
+			if locked {
+				t.Errorf("%s reached the handler's write lock: the gate did not refuse it", c.name)
+			}
+		})
+	}
+
+	aliceDevice, _, err := s.devices.Mint("laptop", "alice@example.com", "sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	rec := transferReq(t, s, "alices", apiCreds{bearer: aliceDevice}, `{"to":"bob@example.com"}`)
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "requires the admin push token") {
+		t.Fatalf("owner's device transferring its canvas = %d (%q), want 403", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); strings.HasPrefix(ct, "application/json") {
+		t.Errorf("the transfer refusal came from the handler (Content-Type %q), want the gate's", ct)
+	}
+}
+
+// TestHubOwnerReadsFailClosed: on a hub, a create on an existing id and an
+// overwrite copy read the canvas's recorded owner strictly. Metadata that
+// cannot be read fails the request (500) and is left as it was, rather than
+// reading as "no owner" and being re-recorded as admin's.
+func TestHubOwnerReadsFailClosed(t *testing.T) {
+	const corrupt = "{corrupt"
+	setup := func(t *testing.T) *Server {
+		t.Helper()
+		s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+		ownedCanvas(t, s, "src", "admin")
+		ownedCanvas(t, s, "c", "alice@example.com")
+		if err := os.WriteFile(filepath.Join(s.metaDir, "c.json"), []byte(corrupt), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	for _, c := range []struct{ name, path, body string }{
+		{"create on an existing id", "/api/canvases", `{"id":"c","title":"T"}`},
+		{"overwrite copy", "/api/canvases/src/copy", `{"to":"c","overwrite":true}`},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			s := setup(t)
+			rec := apiRequest(t, s, http.MethodPost, c.path, adminCreds, c.body)
+			if rec.Code != http.StatusInternalServerError {
+				t.Errorf("%s over unreadable metadata = %d (%q), want 500", c.name, rec.Code, rec.Body.String())
+			}
+			if got, err := os.ReadFile(filepath.Join(s.metaDir, "c.json")); err != nil || string(got) != corrupt {
+				t.Errorf("metadata after a refused %s = %q (err %v), want it untouched", c.name, got, err)
+			}
+		})
 	}
 }

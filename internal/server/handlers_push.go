@@ -131,6 +131,15 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 
+	// The recorded owner, read strictly and before anything is swapped: a
+	// metadata file that cannot be read must fail the push with the canvas
+	// untouched, not read as "no owner" and be re-recorded under the pusher.
+	existingOwner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	if err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+		return
+	}
+
 	// Swap-then-delete: move any existing canvas aside, rename the freshly
 	// staged copy into place, then delete the aside copy. This ordering
 	// means the one failure-prone step (rename staging -> canvasDir) can be
@@ -160,7 +169,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		writeJSONError(w, http.StatusInternalServerError, "checking existing canvas: "+err.Error())
 		return
-	} else if s.refuseAdminCreate(w, r) || !s.clearStorageForCreate(w, id) {
+	} else if s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, id) {
 		// A new canvas: the admin token may not create one on an Accounts hub,
 		// and it must not inherit stored data left under its id.
 		return
@@ -196,11 +205,10 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// grants, so this also records metadata even when no title/description/icon
 	// is given.
 	owner := ownerFromClaims(claimsFrom(r.Context()))
-	existingOwner, _, _ := canvas.GetOwnerGrants(s.metaDir, id)
 	if existingOwner != "" {
 		owner = existingOwner
 	}
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, id, title, description, icon, owner); err != nil {
+	if _, err := canvas.CreateStrict(s.canvasesDir, s.metaDir, id, title, description, icon, owner); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "writing canvas metadata: "+err.Error())
 		return
 	}

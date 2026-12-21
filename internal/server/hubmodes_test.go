@@ -258,6 +258,57 @@ func TestAccountsHubAdminTokenIsRecoveryOnly(t *testing.T) {
 	}
 }
 
+// TestAccountsHubRecoveryOnlyCredentials extends the recovery-only rule past
+// the bare admin token: on an Accounts hub the admin bearer carrying an actor
+// (asserted by whoever holds the token, so it could name anyone) creates
+// nothing, and neither does a device whose owner is "admin" (the admin
+// token's default mint before #192), which would record what it creates as
+// admin-owned. Each refusal is a 403 with the `scrim login` hint, and nothing
+// is created. The admin-owned device still fixes what is admin-owned; the
+// attestor plane is unaffected (TestAdminTokenUnchangedByAttestor).
+func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "legacy", "admin")
+	adminDevice := mintDevice(t, s, "old-ci", "admin")
+	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
+	creds := []struct {
+		name               string
+		creds              apiCreds
+		createMsg, mintMsg string
+	}{
+		{"admin bearer with an actor", apiCreds{bearer: "test-push-token", actorSub: "sub-victim", actorEmail: "victim@example.com"}, adminCreateRefusal, adminMintRefusal},
+		{"device owned by admin", apiCreds{bearer: adminDevice}, ownerlessCreateRefusal, ownerlessMintRefusal},
+	}
+	for _, cr := range creds {
+		n := 0
+		for _, c := range []struct{ what, path, body, wantMsg string }{
+			{"create", "/api/canvases", `{"id":"%s"}`, cr.createMsg},
+			{"push of a new id", "/api/push/%s", tarBody, cr.createMsg},
+			{"copy to a new id", "/api/canvases/legacy/copy", `{"to":"%s"}`, cr.createMsg},
+			{"device mint", "/api/tokens", `{"name":"x","owner_email":"victim@example.com"}`, cr.mintMsg},
+		} {
+			n++
+			id := "new-" + strings.ReplaceAll(cr.name, " ", "-") + "-" + string(rune('a'+n))
+			path, body := strings.Replace(c.path, "%s", id, 1), strings.Replace(c.body, "%s", id, 1)
+			t.Run(cr.name+"/"+c.what, func(t *testing.T) {
+				rec := apiRequest(t, s, http.MethodPost, path, cr.creds, body)
+				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), c.wantMsg) || !strings.Contains(rec.Body.String(), "scrim login") {
+					t.Errorf("%s = %d (%q), want 403 %q with the `scrim login` hint", c.what, rec.Code, rec.Body.String(), c.wantMsg)
+				}
+				if canvas.Exists(s.canvasesDir, id) {
+					t.Errorf("refused %s created %q", c.what, id)
+				}
+			})
+		}
+	}
+	if devs, err := s.devices.List("victim@example.com"); err != nil || len(devs) != 0 {
+		t.Errorf("devices for the named actor after refused mints = %v (err %v), want none", devs, err)
+	}
+	if rec := apiRequest(t, s, http.MethodPost, "/api/push/legacy", apiCreds{bearer: adminDevice}, tarBody); rec.Code != http.StatusOK {
+		t.Errorf("admin-owned device fixing an admin-owned canvas = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
+}
+
 // TestAccountsHubAdminCreateRefusedUnderLock covers the window between the
 // gate and the write lock: the gate saw an existing canvas and let the admin
 // token through as a fix, then the canvas vanished before the lock was taken.

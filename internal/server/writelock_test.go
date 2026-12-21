@@ -28,6 +28,7 @@ type raceCaller struct {
 
 func aliceCallers(t *testing.T, s *Server, cookie *http.Cookie) []raceCaller {
 	t.Helper()
+	withAttestor(t, s)
 	tok, _, err := s.devices.Mint("alice", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
@@ -38,8 +39,11 @@ func aliceCallers(t *testing.T, s *Server, cookie *http.Cookie) []raceCaller {
 			r.Header.Set("Authorization", "Bearer "+tok)
 			return r
 		}},
+		// The attestor plane: on an Accounts hub the admin bearer carrying an
+		// actor creates nothing (#192), and several races create.
 		{name: "forwarded actor", req: func(method, path string, body []byte) *http.Request {
 			r := adminReq(method, path, body)
+			r.Header.Set("Authorization", "Bearer "+testAttestorToken)
 			r.Header.Set(actorHeaderID, "sub-alice")
 			r.Header.Set(actorHeaderEmail, "alice@example.com")
 			return r

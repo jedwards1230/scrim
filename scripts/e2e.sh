@@ -1961,6 +1961,13 @@ if [[ "$BODY" == *" 403" ]] && grep -q 'scrim login' <<<"$BODY"; then
 else
   bad "recovery scenario: an admin-token create is 403 with the scrim login hint (got: $BODY)"
 fi
+BODY=$(curl -s -w ' %{http_code}' "${ADMIN_H[@]}" -H 'X-Scrim-Actor-Id: sub-victim' -H 'X-Scrim-Actor-Email: victim@e2e.example' \
+  -H 'Content-Type: application/json' -d '{"id":"actor-new"}' "$LHUB/api/canvases")
+if [[ "$BODY" == *" 403" ]] && grep -q 'scrim login' <<<"$BODY" && [ ! -d "$LHUB_DATA/canvases/actor-new" ]; then
+  ok "recovery scenario: the admin token carrying a forwarded actor creates nothing either (403)"
+else
+  bad "recovery scenario: admin token + actor create refused (got: $BODY)"
+fi
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' "${ADMIN_H[@]}" -H 'Content-Type: application/json' \
   -d '{"name":"x","owner_email":"person@e2e.example"}' "$LHUB/api/tokens")
 if [ "$STATUS" = "403" ]; then
@@ -1989,7 +1996,7 @@ fi
 OUT=$(curl -s -X POST "${ADMIN_H[@]}" "$LHUB/api/operator-migration?dry_run=true")
 B_OWNER=$(curl -s "${ADMIN_H[@]}" "$LHUB/api/canvases/legacy-b/grants")
 if grep -q '"dry_run":true' <<<"$OUT" && grep -q '"id":"legacy-b"' <<<"$OUT" && ! grep -q '"id":"legacy-a"' <<<"$OUT" \
-  && grep -q '"owner":"admin"' <<<"$B_OWNER"; then
+  && grep -q '"owner":"admin"' <<<"$B_OWNER" && grep -q '"admin_devices":\[\]' <<<"$OUT"; then
   ok "recovery scenario: the migration's dry run lists the admin-owned canvas and moves nothing"
 else
   bad "recovery scenario: migration dry run (got: $OUT / $B_OWNER)"

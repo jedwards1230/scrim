@@ -340,8 +340,9 @@ func TestAttestorAgentConnectionsAreRecordedAndRevocable(t *testing.T) {
 
 // TestAdminTokenUnchangedByAttestor: configuring an attestor changes nothing
 // about the admin push token -- bare, it is still the superuser; with actor
-// headers it still speaks for the actor; partial actor headers are still
-// refused -- and the two credentials never stand in for each other.
+// headers it still speaks for the actor, and on an Accounts hub creates
+// nothing even then (#192); partial actor headers are still refused -- and
+// the two credentials never stand in for each other.
 func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
@@ -358,7 +359,8 @@ func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 		{"bare admin does not mint on an Accounts hub", apiCreds{bearer: "test-push-token"}, http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`, http.StatusForbidden},
 		{"admin+actor is not admin", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodGet, accountsPath, "", http.StatusForbidden},
 		{"admin+partial actor refused", apiCreds{bearer: "test-push-token", actorEmail: "alice@example.com"}, http.MethodGet, "/api/status", "", http.StatusForbidden},
-		{"admin+actor creates", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusCreated},
+		{"admin+actor does not create on an Accounts hub", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusForbidden},
+		{"attestor+actor creates", apiCreds{bearer: testAttestorToken, actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-attestor"}`, http.StatusCreated},
 		{"attestor-plus-admin-suffix is nothing", apiCreds{bearer: testAttestorToken + "test-push-token"}, http.MethodGet, "/api/status", "", http.StatusUnauthorized},
 	}
 	for _, c := range cases {
@@ -368,8 +370,11 @@ func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 			}
 		})
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-admin"); owner != "alice@example.com" {
-		t.Errorf("admin+actor canvas owner = %q, want alice@example.com", owner)
+	if canvas.Exists(s.canvasesDir, "via-admin") {
+		t.Error("admin+actor created a canvas on an Accounts hub")
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-attestor"); owner != "alice@example.com" {
+		t.Errorf("attestor+actor canvas owner = %q, want alice@example.com", owner)
 	}
 }
 

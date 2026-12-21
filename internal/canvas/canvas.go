@@ -200,25 +200,49 @@ func Dir(canvasesDir, id string) string {
 // nor a re-push can transfer a canvas (ownership moves only through SetOwnerIf,
 // i.e. an admin transfer or the operator migration). The check runs under the same per-id metadata lock as the
 // write, so two racing creates of a new id cannot both take it. Existing grants
-// are always preserved -- Create never drops a canvas's sharing state.
+// are always preserved -- Create never drops a canvas's sharing state -- and
+// so is the recorded previous owner.
 func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (string, error) {
+	return create(canvasesDir, metaDir, id, title, description, icon, owner, false)
+}
+
+// CreateStrict is Create for a hub, where the recorded owner decides who may
+// see and write the canvas: an existing metadata file that cannot be read or
+// parsed is an error wrapping ErrMetaUnreadable rather than a fresh start, so
+// a corrupt record never reads as "no owner yet" and is never written over
+// with the creator as owner. The local daemon keeps Create's lenient read.
+func CreateStrict(canvasesDir, metaDir, id, title, description, icon, owner string) (string, error) {
+	return create(canvasesDir, metaDir, id, title, description, icon, owner, true)
+}
+
+func create(canvasesDir, metaDir, id, title, description, icon, owner string, strict bool) (string, error) {
 	if err := ValidateID(id); err != nil {
 		return "", err
+	}
+	// Serialize the metadata read->mutate->write against every other writer of
+	// this id, so a concurrent grant op (or another Create) can't clobber it.
+	defer metaLocks.lock(id)()
+	var existing meta
+	if strict {
+		m, err := readMetaStrict(metaDir, id)
+		if err != nil {
+			return "", err
+		}
+		existing = m
+	} else {
+		existing = readMeta(metaDir, id)
 	}
 	dir := Dir(canvasesDir, id)
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // canvas dirs are user-owned working files, not sensitive
 		return "", fmt.Errorf("creating canvas dir %s: %w", id, err)
 	}
-	// Serialize the metadata read->mutate->write against every other writer of
-	// this id, so a concurrent grant op (or another Create) can't clobber it.
-	defer metaLocks.lock(id)()
-	existing := readMeta(metaDir, id)
 	m := meta{
-		Title:       title,
-		Description: description,
-		Icon:        icon,
-		Owner:       owner,
-		Grants:      existing.Grants,
+		Title:         title,
+		Description:   description,
+		Icon:          icon,
+		Owner:         owner,
+		PreviousOwner: existing.PreviousOwner,
+		Grants:        existing.Grants,
 	}
 	if existing.Owner != "" {
 		m.Owner = existing.Owner
@@ -226,7 +250,7 @@ func Create(canvasesDir, metaDir, id, title, description, icon, owner string) (s
 	// Nothing worth persisting (a bare canvas with no metadata, no owner, no
 	// grants) leaves no metadata file at all -- matching the pre-owner
 	// behavior, so a delete of such a canvas has nothing to remove.
-	if m.Title == "" && m.Description == "" && m.Icon == "" && m.Owner == "" && len(m.Grants) == 0 {
+	if m.Title == "" && m.Description == "" && m.Icon == "" && m.Owner == "" && m.PreviousOwner == "" && len(m.Grants) == 0 {
 		return dir, nil
 	}
 	if err := writeMeta(metaDir, id, m); err != nil {
@@ -290,8 +314,36 @@ func SetOwner(metaDir, id, owner string) error {
 // the owner records the one it replaced as the canvas's previous owner. Every
 // other metadata field is preserved, and the write is atomic.
 func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (previous string, swapped bool, err error) {
+	previous, swapped, _, err = setOwnerIf(metaDir, id, newOwner, allow, nil)
+	return previous, swapped, err
+}
+
+// TransferOwnerIf is SetOwnerIf for a change of author (an admin transfer):
+// in the same locked, atomic write that changes the owner it drops the
+// canvas's link grants, and it returns the grants that remain. A share link
+// is a bearer read credential its creator holds, so a link the previous owner
+// made must not keep reading the new owner's content. User, group and
+// everyone grants name who may see the canvas, not who made it, and stay. When
+// allow refuses, nothing is written and the current grants are returned.
+func TransferOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (grants []Grant, swapped bool, err error) {
+	_, swapped, grants, err = setOwnerIf(metaDir, id, newOwner, allow, func(m *meta) {
+		kept := m.Grants[:0:0]
+		for _, g := range m.Grants {
+			if g.Kind != GrantLink {
+				kept = append(kept, g)
+			}
+		}
+		m.Grants = kept
+	})
+	return grants, swapped, err
+}
+
+// setOwnerIf is SetOwnerIf with an optional further change (also) applied to
+// the metadata in the same write; it also returns the grants as written (or,
+// when allow refuses, as read).
+func setOwnerIf(metaDir, id, newOwner string, allow func(current string) bool, also func(*meta)) (previous string, swapped bool, grants []Grant, err error) {
 	if err := ValidateID(id); err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	defer metaLocks.lock(id)()
 	// Read strictly: readMeta's zero value on ANY failure would present an
@@ -299,20 +351,23 @@ func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (
 	// not be made on that. Only a missing file is genuinely ownerless.
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
-		return "", false, err
+		return "", false, nil, err
 	}
 	if !allow(m.Owner) {
-		return m.Owner, false, nil
+		return m.Owner, false, m.Grants, nil
 	}
 	prev := m.Owner
 	if prev != newOwner {
 		m.PreviousOwner = prev
 	}
 	m.Owner = newOwner
-	if err := writeMeta(metaDir, id, m); err != nil {
-		return prev, false, err
+	if also != nil {
+		also(&m)
 	}
-	return prev, true, nil
+	if err := writeMeta(metaDir, id, m); err != nil {
+		return prev, false, nil, err
+	}
+	return prev, true, m.Grants, nil
 }
 
 // AddGrant appends g to canvas id's grants, preserving every other metadata
@@ -481,8 +536,9 @@ func Files(canvasesDir, id string) ([]FileMeta, error) {
 
 // CopyMeta duplicates canvas from's external metadata onto canvas to. It
 // copies the raw metadata FILE verbatim, so every field recorded in it is
-// carried onto to: authored title/description/icon, and `owner`, `grants` and
-// `previous_owner` along with them. A derived default icon stays derived from to's own id
+// carried onto to: authored title/description/icon, and `owner` and `grants`
+// along with them -- except `previous_owner`, which is from's own history (an
+// ownership move that happened to from, not to to) and is cleared on the copy. A derived default icon stays derived from to's own id
 // rather than being baked in from the source (Get would otherwise return the
 // source's derived icon, the wrong default for a differently-named canvas). If
 // from has no metadata file, any existing metadata for to is removed, so an
@@ -505,6 +561,15 @@ func CopyMeta(metaDir, from, to string) error {
 			return nil
 		}
 		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
+	}
+	// Only a source that records a previous owner is rewritten; every other
+	// source (an unparseable one included) is still copied byte for byte.
+	var m meta
+	if json.Unmarshal(data, &m) == nil && m.PreviousOwner != "" {
+		m.PreviousOwner = ""
+		if data, err = json.Marshal(m); err != nil {
+			return fmt.Errorf("encoding canvas metadata %s: %w", to, err)
+		}
 	}
 	if err := os.MkdirAll(metaDir, 0o755); err != nil { //nolint:gosec // metadata dir is user-owned working state, not sensitive
 		return fmt.Errorf("creating metadata dir: %w", err)

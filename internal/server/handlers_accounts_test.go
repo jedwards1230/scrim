@@ -435,7 +435,16 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	claimant := hubLogin(t, s, idp, "sub-mallory", "alice@example.com", false, nil)
 
 	holderToken, holderMeta := mintViaSession(t, s, idp, holder, "sub-alice", "alice@example.com")
-	claimantToken, claimantMeta := mintViaSession(t, s, idp, claimant, "sub-mallory", "alice@example.com")
+	// The claimant's session is not matched by alice's bound address
+	// (claimsWithoutForeignEmail), so it cannot start a mint for it. Her
+	// token is the shape one minted before that stopgap has: pinned to her.
+	if begin := beginMint(t, s, claimant, url.Values{"name": {"laptop"}}, nil); begin.Code != http.StatusForbidden {
+		t.Errorf("claimant of a bound address starting a mint = %d, want 403", begin.Code)
+	}
+	claimantToken, claimantMeta, mintErr := s.devices.Mint("laptop", "alice@example.com", "sub-mallory")
+	if mintErr != nil {
+		t.Fatal(mintErr)
+	}
 	if holderMeta.OwnerSubject != "sub-alice" || claimantMeta.OwnerSubject != "sub-mallory" {
 		t.Fatalf("OwnerSubject = %q / %q, want sub-alice / sub-mallory", holderMeta.OwnerSubject, claimantMeta.OwnerSubject)
 	}
