@@ -26,10 +26,24 @@ func (s *Server) handleCanvasFavicon(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	// An authored favicon.ico is canvas bytes like any other deep path, so a
+	// hub serves it the same way (see handleCanvas): sandboxed and unsniffable.
+	// Without this, a host with no ".ico" MIME mapping (the distroless image)
+	// would let ServeContent sniff HTML in a "favicon.ico" into text/html on
+	// the hub's origin. The local daemon is unchanged.
+	if s.isHub() {
+		w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
+
 	if target, err := resolveStaticPath(root, "favicon.ico"); err == nil {
 		if f, openErr := os.Open(target); openErr == nil { //nolint:gosec // target is resolved+validated by resolveStaticPath
 			defer f.Close() //nolint:errcheck // read-only handle, close error not actionable
 			if fi, statErr := f.Stat(); statErr == nil && !fi.IsDir() {
+				if s.isHub() {
+					// Declared, never sniffed: ServeContent keeps a preset type.
+					w.Header().Set("Content-Type", "image/x-icon")
+				}
 				http.ServeContent(w, r, target, fi.ModTime(), f)
 				return
 			}

@@ -194,8 +194,9 @@ func TestCanvasRawRootRedirectsToShell(t *testing.T) {
 	}
 }
 
-// TestCanvasDeepPathsBypassTheShell pins the "only the exact root" rule: a
-// deeper path is still served raw, with no chrome around it.
+// TestCanvasDeepPathsBypassTheShell pins the local daemon's "only the exact
+// root" rule: a deeper path is still served raw, with no chrome around it. A
+// hub frames or sandboxes deep paths instead (handlers_deep_path_test.go).
 func TestCanvasDeepPathsBypassTheShell(t *testing.T) {
 	s, ts := newTestServer(t)
 	writeCanvas(t, s, "deep", "<html><body>root</body></html>")

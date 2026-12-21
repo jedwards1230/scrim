@@ -30,9 +30,26 @@ scrim hub --push-token "$(openssl rand -hex 32)" --allow 192.168.1.0/24
 | Content source | Files you edit on disk (live)     | Whatever was last `push`ed, or authored directly over the machine API (`PUT`/`PATCH .../files/...`, `POST .../copy`) |
 | Lifecycle      | Idles out after `--idle-timeout`  | Long-lived (idle-exit disabled)         |
 | mDNS           | On when bound beyond loopback     | Off by default                          |
+| Deep canvas paths | Served directly (`/c/<id>/page2.html`) | Never on the hub's origin: a page navigation is redirected into the shell, anything else is CSP-sandboxed |
 
 Both run happily on one box — separate data dirs and ports by design. `push` is
 the only bridge between the two, and it's explicit per-canvas.
+
+### Canvas pages on a hub
+
+Every canvas a hub serves runs on an opaque origin, so canvas script can never
+act as the signed-in viewer. The shell at `/c/<id>/` frames the canvas in a
+sandboxed iframe. A browser opening a deeper page directly (`/c/<id>/page2.html`)
+is redirected to `/c/<id>/?page=page2.html`, and the shell frames that page
+instead of the root. Links between a canvas's pages keep working inside the
+frame. Any other request for a deep path, such as `curl` or an agent reading
+back its own output (no `Sec-Fetch-Dest: document`), gets the file's bytes with
+`Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. The
+shell sends `Content-Security-Policy: frame-src 'self'`, so its frame only ever
+holds this hub's pages. An authored `favicon.ico` and the machine API's file
+read (`GET /api/canvases/<id>/files/<path>`, which a browser session may also
+call) are sandboxed the same way. The local daemon keeps serving deep paths directly.
+Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
 ## Hub modes
 

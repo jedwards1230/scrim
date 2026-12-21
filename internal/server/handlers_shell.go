@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"os"
 	"strconv"
+	"strings"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -101,17 +102,25 @@ type shellData struct {
 // the sandbox), allow-modals (alert/confirm/prompt/print), and allow-downloads
 // (a canvas offering an export). NOT granted, on purpose: allow-same-origin
 // (the whole point), allow-top-navigation (canvas script could otherwise send
-// the tab to a deeper /c/{id}/page.html, which still runs unsandboxed on the
-// hub's origin), and allow-popups-to-escape-sandbox (the same escape through a
+// the tab to a deeper /c/{id}/page.html, which the local daemon still serves
+// unsandboxed), and allow-popups-to-escape-sandbox (the same escape through a
 // new window).
 //
 // The shell itself carries no live-reload SCRIPT injection: it is rendered with
 // html/template exactly like the gallery index is, and never touches writeHTML.
 //
-// Only the EXACT canvas root gets the shell: /c/{id}/report.pdf and
-// /c/{id}/page2.html keep serving raw, unchanged and unsandboxed. That is the
-// remaining gap against docs/PRD.md's sandboxing intent: a deeper HTML path
-// opened directly (a link someone was sent) still runs on the hub's origin.
+// Deep pages. On a hub, a browser navigating straight to a deeper HTML path
+// (/c/{id}/page2.html, a link someone was sent) is redirected here with
+// ?page=page2.html (see handleCanvas), and the shell frames that page instead
+// of the canvas root. Inside the frame, a multi-page canvas needs nothing:
+// its relative links resolve under the same /c/{id}/__raw/{token}/ prefix.
+// The local daemon ignores the parameter and keeps serving deep paths raw.
+//
+// On a hub the shell also sends Content-Security-Policy: frame-src 'self', so
+// the frame -- whatever the canvas navigates it to -- can only ever hold a
+// page from this origin, never a third-party page sitting under the shell's
+// postMessage relay. object-src and base-uri are closed because the shell
+// uses neither.
 func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -127,7 +136,14 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// did before the shell existed -- resolving here (rather than letting the
 	// iframe discover it) keeps the "no index, no page" contract intact instead
 	// of framing a 404 in chrome.
-	if _, _, err := resolveServablePath(canvas.Dir(s.canvasesDir, id), ""); err != nil {
+	//
+	// The same holds for a requested page: a page that does not exist 404s,
+	// exactly as the deep path it came from would have.
+	page, pageQuery := "", ""
+	if s.isHub() {
+		page, pageQuery = splitShellPage(r.URL.Query().Get(shellPageParam))
+	}
+	if _, _, err := resolveServablePath(canvas.Dir(s.canvasesDir, id), page); err != nil {
 		if os.IsNotExist(err) || errors.Is(err, errOutsideRoot) {
 			http.NotFound(w, r)
 			return
@@ -157,7 +173,10 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	rawURL := base + framePathSegment + "/" + frameTok + "/"
+	rawURL := base + framePathSegment + "/" + frameTok + "/" + escapePagePath(page)
+	if pageQuery != "" {
+		rawURL += "?" + pageQuery
+	}
 	eventsURL := base + "__events"
 	// A link-grant viewer authenticated the shell request with ?k=<secret>;
 	// the SSE request is gated the same way, so the secret has to ride along
@@ -209,11 +228,55 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if s.isHub() {
+		w.Header().Set("Content-Security-Policy", shellCSP)
+	}
 	// Same reasoning as the canvas itself: the shell names a canvas and its
 	// owner, so it must not be retained by any cache.
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	_, _ = w.Write(buf.Bytes())
+}
+
+// shellPageParam is the shell's query parameter naming the canvas page to
+// frame in place of the canvas root (hub only; see handleCanvasShell).
+const shellPageParam = "page"
+
+// shellCSP is the hub shell's Content-Security-Policy (see handleCanvasShell).
+// It restricts only what the shell does not use: its own inline script and
+// styles are untouched.
+const shellCSP = "frame-src 'self'; object-src 'none'; base-uri 'none'"
+
+// splitShellPage splits a ?page= value into the canvas sub-path and the
+// page's own query string. The query is re-encoded rather than copied, so
+// nothing but well-formed parameters reaches the frame URL; a malformed one is
+// dropped.
+func splitShellPage(v string) (page, query string) {
+	page, rawQuery, _ := strings.Cut(v, "?")
+	// The page is relative to the canvas root, which the frame URL already
+	// ends in; a leading slash would only double it.
+	page = strings.TrimLeft(page, "/")
+	if rawQuery == "" {
+		return page, ""
+	}
+	q, err := url.ParseQuery(rawQuery)
+	if err != nil {
+		return page, ""
+	}
+	return page, q.Encode()
+}
+
+// escapePagePath percent-encodes a canvas sub-path segment by segment, for
+// appending to the frame URL. Callers pass only a path resolveServablePath
+// has accepted, so it holds no dot segment and cannot climb out of the frame
+// prefix; escaping each segment keeps a "?" or "#" in a file name from being
+// read as a query or fragment.
+func escapePagePath(page string) string {
+	segs := strings.Split(page, "/")
+	for i, seg := range segs {
+		segs[i] = url.PathEscape(seg)
+	}
+	return strings.Join(segs, "/")
 }
 
 // relativeAge renders a coarse "how long ago" label for the shell's ownership
