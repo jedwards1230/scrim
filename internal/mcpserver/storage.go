@@ -80,8 +80,8 @@ type listCanvasDataOutput struct {
 
 func (s *server) handleListCanvasData(ctx context.Context, req *mcp.CallToolRequest, in listCanvasDataInput) (*mcp.CallToolResult, listCanvasDataOutput, error) {
 	ctx = s.actorContext(ctx, req)
-	if err := canvas.ValidateID(in.ID); err != nil {
-		return errorResult(err.Error()), listCanvasDataOutput{}, nil
+	if canvas.ValidateID(in.ID) != nil {
+		return errorResult(errInvalidCanvasID.Error()), listCanvasDataOutput{}, nil
 	}
 	keys, err := s.data.ListData(ctx, in.ID)
 	if err != nil {
@@ -164,13 +164,18 @@ func (s *server) handleDeleteCanvasData(ctx context.Context, req *mcp.CallToolRe
 
 // ── shared helpers ──────────────────────────────────────────────────────────
 
+// errInvalidCanvasID is the storage tools' refusal of a malformed canvas id.
+// canvas.ValidateID's own error quotes the id back; this one names the
+// grammar only, so no storage error carries a canvas id.
+var errInvalidCanvasID = fmt.Errorf("%w: must be 1-128 characters of A-Z a-z 0-9 _ -, starting with a letter or digit", canvas.ErrInvalidID)
+
 // validateDataKey checks a canvas id and storage key up front, so a bad one is
 // a clear tool error before any request is built. The backend re-checks both
 // (it is the choke point that keeps every path in the shared scope); this is
-// for the message. Neither message echoes the key.
+// for the message. Neither message echoes the id or the key.
 func validateDataKey(id, key string) string {
-	if err := canvas.ValidateID(id); err != nil {
-		return err.Error()
+	if canvas.ValidateID(id) != nil {
+		return errInvalidCanvasID.Error()
 	}
 	if err := canvasdata.ValidateKey(key); err != nil {
 		return err.Error()

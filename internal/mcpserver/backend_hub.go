@@ -623,8 +623,8 @@ func capExcerpt(s string) string {
 // grammars here -- neither can hold a "/" or start with "." -- so the result
 // always has exactly the shape /api/canvases/<id>/data/shared[/<key>].
 func dataPath(id, key string) (string, error) {
-	if err := canvas.ValidateID(id); err != nil {
-		return "", err
+	if canvas.ValidateID(id) != nil {
+		return "", errInvalidCanvasID
 	}
 	p := "/api/canvases/" + url.PathEscape(id) + "/data/" + string(canvasdata.Shared)
 	if key == "" {
@@ -769,18 +769,25 @@ func newHubStorageError(resp *http.Response, body []byte) *hubStorageError {
 		e.Code, e.Message = je.Code, capExcerpt(je.Error)
 		return e
 	}
-	e.Message = statusDescription(resp.StatusCode)
+	method := ""
+	if resp.Request != nil {
+		method = resp.Request.Method
+	}
+	e.Message = statusDescription(resp.StatusCode, method)
 	return e
 }
 
 // statusDescription is the fixed text a storage refusal with no hub error
 // body is reported with. It never comes from the response.
-func statusDescription(status int) string {
+func statusDescription(status int, method string) string {
 	switch status {
 	case http.StatusUnauthorized:
 		return "the hub did not accept this server's credential"
 	case http.StatusForbidden:
-		return "forbidden: the identity this call acts for may not do this on this canvas (writing shared data needs write access)"
+		if method == http.MethodPut || method == http.MethodDelete {
+			return "forbidden: the identity this call acts for may not write this canvas's shared data (that needs write access to the canvas)"
+		}
+		return "forbidden: the identity this call acts for may not read this canvas's shared data"
 	case http.StatusNotFound:
 		return "not found: no such canvas, or it is not visible to the identity this call acts for"
 	case http.StatusTooManyRequests:

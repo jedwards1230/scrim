@@ -591,7 +591,17 @@ func TestCanvasDataErrorsLeakNothing(t *testing.T) {
 		mode.Store("echo")
 		check(t, b.SetData(ctx, id, key, []byte(value)), "502")
 		mode.Store("json-no-code")
-		check(t, b.SetData(ctx, id, key, []byte(value)), "403")
+		err := b.SetData(ctx, id, key, []byte(value))
+		check(t, err, "403")
+		if !strings.Contains(err.Error(), "write") {
+			t.Errorf("a refused write %q does not say it needed write access", err)
+		}
+		// A refused read is described as a read.
+		_, err = b.GetData(ctx, id, key)
+		check(t, err, "403")
+		if strings.Contains(err.Error(), "write") {
+			t.Errorf("a refused read %q talks about write access", err)
+		}
 	})
 	t.Run("a refused redirect", func(t *testing.T) {
 		mode.Store("redirect")
@@ -758,5 +768,28 @@ func TestRedactTransportEdgeCases(t *testing.T) {
 	_, err := b.GetData(context.Background(), "idcanvas", "key-x")
 	if err == nil || strings.Contains(err.Error(), "idcanvas") || strings.Contains(err.Error(), "key-x") {
 		t.Errorf("malformed hub base -> %v, want an error naming no canvas id or key", err)
+	}
+}
+
+// TestCanvasDataInvalidIDNotEchoed: a malformed canvas id is refused without
+// quoting it back, by the tools and by the backend.
+func TestCanvasDataInvalidIDNotEchoed(t *testing.T) {
+	const bad = "../secret-id"
+	session := connectInMemory(t, NewServer(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: "http://127.0.0.1:1", Token: "tok"}))
+	for _, tool := range dataTools {
+		args := map[string]any{"id": bad}
+		if tool != "list_canvas_data" {
+			args["key"] = "k"
+		}
+		if tool == "set_canvas_data" {
+			args["value"] = `1`
+		}
+		text := wantToolError(t, callToolRaw(t, session, tool, args), "invalid id")
+		if strings.Contains(text, "secret-id") {
+			t.Errorf("%s error %q echoes the canvas id", tool, text)
+		}
+	}
+	if _, err := newHubBackend("http://127.0.0.1:1", "", "tok").ListData(context.Background(), bad); err == nil || strings.Contains(err.Error(), "secret-id") {
+		t.Errorf("backend error %v, want one that does not echo the canvas id", err)
 	}
 }
