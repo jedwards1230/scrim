@@ -787,14 +787,18 @@ func TestHubEditFileBatchCap(t *testing.T) {
 		return b
 	}
 
-	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, batch(fileedit.MaxEdits+1))
-	msg, _ := io.ReadAll(resp.Body)
-	_ = resp.Body.Close()
-	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(msg), "more than 256") {
-		t.Errorf("over-cap batch = %d %s, want 400 naming the cap", resp.StatusCode, msg)
+	for _, file := range []string{"index.html", "missing.html"} {
+		// Refused before the lock and the file read: a missing file is the
+		// same 400, not a 404.
+		resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/"+file, hubToken, batch(fileedit.MaxEdits+1))
+		msg, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(msg), "more than 256") {
+			t.Errorf("over-cap batch on %s = %d %s, want 400 naming the cap", file, resp.StatusCode, msg)
+		}
 	}
 	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, batch(fileedit.MaxEdits))
-	msg, _ = io.ReadAll(resp.Body)
+	msg, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		t.Errorf("batch at the cap = %d %s, want 200", resp.StatusCode, msg)
