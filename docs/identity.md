@@ -122,6 +122,43 @@ to mint a new one. A share-link viewer's secret no longer appears in the frame
 URL, where canvas script could read it; it rides only on the shell's own SSE
 connection.
 
+### Canvas storage: who reads and writes
+
+The framed canvas has no credential of its own, so its `scrim.storage` calls
+(see [hub.md](hub.md#canvas-storage)) are made by the shell with the viewer's.
+They are authorized like any other request from that viewer:
+
+| Caller | `shared`: read | `shared`: write | `viewer` (own data) |
+|---|---|---|---|
+| Owner, browser session | yes | yes | yes |
+| View grantee, browser session | yes | no (`403`) | yes |
+| Signed in, no access | `404` | `404` | `404` |
+| Share-link visitor (`?k=`, no sign-in) | yes | no (`401`) | no (`401 login_required`) |
+| Anonymous | `401` | `401` | `401` |
+| Admin push token | yes | yes | no (`403 viewer_unavailable`) |
+| User token / forwarded agent | as its owner | as its owner | no (`403 viewer_unavailable`) |
+
+A `viewer` scope is keyed by the session's email, the same principal id
+ownership and grants use, and only a browser session has one. A machine
+credential is not a person at a browser, and a share-link visitor or a visitor
+to an Open hub has no principal to key it by, so neither gets one. Such a canvas
+should use `shared` for data everyone sees and treat `login_required` as "no
+private storage here".
+
+Browser writes ride the `SameSite=Lax` session cookie, the same reason grant
+mutation and canvas deletion from the shell are CSRF-safe.
+
+**Why storage writes skip the canvas write lock.** Writes to a canvas's files
+and metadata take its per-canvas lock through `lockForWrite`, which re-checks
+`CanWrite` under it. Storage writes do not take that lock: the data is neither
+files nor metadata, and the lock would queue every `scrim.storage.set` behind a
+whole push or copy of the canvas. Each storage write instead re-checks under the
+canvas's own **data** lock, against the canvas's current existence, owner and
+grants: write access for `shared`, view access for `viewer`. Deleting a canvas
+removes its files first and then purges its data under that data lock, so a
+write racing the delete either lands before the purge and is purged, or
+re-checks after the files are gone and is refused.
+
 ### Browser sessions (devices)
 
 Every login is recorded server-side, in a whole-file JSON registry

@@ -106,7 +106,17 @@ access to the canvas it already is, which is nothing new.
   page while signed in.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
   and `document.cookie` throw, fetches by absolute path or to other hub URLs
-  fail (relative URLs work), and pages opened from a canvas stay sandboxed.
+  fail (relative URLs work), and pages opened from a canvas stay sandboxed. On
+  a hub, `scrim.storage` replaces the lost storage (see
+  [hub.md](hub.md#canvas-storage)).
+- **The storage bridge is the one channel back.** The shell answers
+  `scrim.storage` messages from its own frame window, for its own canvas id,
+  with the viewer's session. So canvas script can read and write the viewer's
+  `viewer` data for that canvas, and its `shared` data if the viewer may write
+  the canvas. That is the feature. It cannot name another canvas, reach any
+  other endpoint, or see the credential. A third-party page the canvas
+  navigates its frame to becomes that frame window and gets the same narrow
+  access, which the canvas script already had.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
@@ -190,7 +200,17 @@ access to the canvas it already is, which is nothing new.
   canvases from a separate origin.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
   and `document.cookie` throw, fetches by absolute path or to other hub URLs
-  fail (relative URLs work), and pages opened from a canvas stay sandboxed.
+  fail (relative URLs work), and pages opened from a canvas stay sandboxed. On
+  a hub, `scrim.storage` replaces the lost storage (see
+  [hub.md](hub.md#canvas-storage)).
+- **The storage bridge is the one channel back.** The shell answers
+  `scrim.storage` messages from its own frame window, for its own canvas id,
+  with the viewer's session. So canvas script can read and write the viewer's
+  `viewer` data for that canvas, and its `shared` data if the viewer may write
+  the canvas. That is the feature. It cannot name another canvas, reach any
+  other endpoint, or see the credential. A third-party page the canvas
+  navigates its frame to becomes that frame window and gets the same narrow
+  access, which the canvas script already had.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
@@ -224,5 +244,10 @@ re-checking it.
   rather than widening it, and the claimer can claim again. An ownership change
   that can move a canvas away from a non-admin writer, such as an admin
   transfer, must take the lock.
+- **Canvas storage is outside this lock, deliberately.** `scrim.storage`
+  writes touch neither files nor metadata, so they re-check under the canvas's
+  own data lock instead (current existence, owner and grants), and canvas
+  deletion purges the data under that lock after removing the files. See
+  [identity.md](identity.md#canvas-storage-who-reads-and-writes).
 - **Unchanged otherwise:** with no change in the window, the re-check admits
   exactly what the gate admitted. It can only narrow a decision, never widen it.

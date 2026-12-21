@@ -1766,6 +1766,75 @@ else
   bad "hub scenario: hub 2 stopped cleanly on SIGTERM"
 fi
 
+log "Scenario 23: canvas storage (#200) survives a hub restart and goes with its canvas"
+HUB3_DATA="$WORKDIR/hub3-data"
+alloc_port
+HUB3_PORT=$PORT
+HUB3="http://127.0.0.1:$HUB3_PORT"
+start_hub3() {
+  "$BIN" hub --data "$HUB3_DATA" --port "$HUB3_PORT" --push-token "$HUB_PUSH_TOKEN" --allow 127.0.0.0/8 >>"$WORKDIR/hub3.log" 2>&1 &
+  HUB3_PID=$!
+  wait_for_file "$HUB3_DATA/daemon.json" 10
+}
+stop_hub3() {
+  kill -TERM "$HUB3_PID" 2>/dev/null || true
+  wait_for_file_gone "$HUB3_DATA/daemon.json" 5
+}
+if start_hub3; then
+  ok "storage scenario: hub started"
+else
+  bad "storage scenario: hub started"
+fi
+"$BIN" push hub-push-test --to "$HUB3" --token "$HUB_PUSH_TOKEN" --dir "$DIR_PUSH_SRC" >/dev/null 2>&1 || true
+DATA_URL="$HUB3/api/canvases/hub-push-test/data/shared/score"
+
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H "Authorization: Bearer $HUB_PUSH_TOKEN" \
+  -H 'Content-Type: application/json' --data '{"best": 42}' "$DATA_URL")
+if [ "$STATUS" = "204" ]; then
+  ok "storage scenario: the admin push token writes a canvas's shared data"
+else
+  bad "storage scenario: the admin push token writes a canvas's shared data (got $STATUS)"
+fi
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X PUT -H 'Content-Type: application/json' --data '1' "$DATA_URL")
+if [ "$STATUS" = "401" ]; then
+  ok "storage scenario: a browser with no credential cannot write shared data on an Open hub"
+else
+  bad "storage scenario: a browser with no credential cannot write shared data on an Open hub (got $STATUS)"
+fi
+FRAME=$(fetch_frame "$WORKDIR/hub3-jar.txt" "$HUB3/c/hub-push-test/")
+if echo "$FRAME" | grep -q "window.scrim.storage"; then
+  ok "storage scenario: the hub's framed canvas carries the scrim.storage client"
+else
+  bad "storage scenario: the hub's framed canvas carries the scrim.storage client"
+fi
+
+stop_hub3 || true
+if start_hub3; then
+  ok "storage scenario: hub restarted on the same data dir"
+else
+  bad "storage scenario: hub restarted on the same data dir"
+fi
+BODY=$(curl -s "$DATA_URL" || true)
+if [ "$BODY" = '{"key":"score","value":{"best":42}}' ]; then
+  ok "storage scenario: shared data survives a hub restart (read by a CIDR-allowed browser)"
+else
+  bad "storage scenario: shared data survives a hub restart (got: $BODY)"
+fi
+
+curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $HUB_PUSH_TOKEN" "$HUB3/api/canvases/hub-push-test"
+"$BIN" push hub-push-test --to "$HUB3" --token "$HUB_PUSH_TOKEN" --dir "$DIR_PUSH_SRC" >/dev/null 2>&1 || true
+BODY=$(curl -s "$DATA_URL" || true)
+if echo "$BODY" | grep -q '"code":"key_not_found"'; then
+  ok "storage scenario: deleting a canvas deletes its data (a recreated id starts empty)"
+else
+  bad "storage scenario: deleting a canvas deletes its data (got: $BODY)"
+fi
+if stop_hub3; then
+  ok "storage scenario: hub stopped cleanly"
+else
+  bad "storage scenario: hub stopped cleanly"
+fi
+
 # --- Summary ---
 log "Summary"
 echo "passed: $PASS"

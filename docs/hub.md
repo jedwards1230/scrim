@@ -178,10 +178,80 @@ For Kubernetes, use the Helm chart at
 (`helm install scrim oci://ghcr.io/jedwards1230/charts/scrim`). The hub itself
 stays fully usable standalone, chart or no chart.
 
+## Canvas storage
+
+A canvas framed by the shell runs on an opaque origin, so `localStorage`,
+`sessionStorage`, IndexedDB and cookies all throw inside it. On a hub, a canvas
+gets **`scrim.storage`** instead: a small promise API injected at the top of the
+framed page.
+
+```js
+await scrim.storage.set("prefs", { theme: "dark" });           // viewer scope
+const prefs = await scrim.storage.get("prefs");                 // null when unset
+await scrim.storage.set("board", cells, { scope: "shared" });
+const keys = await scrim.storage.list({ scope: "shared" });    // [{key, size}]
+await scrim.storage.delete("prefs");
+```
+
+The canvas never holds a credential. Its client posts each call to the shell
+page, which checks the message came from its own frame, makes the call against
+`/api/canvases/<its own id>/data/...` with the viewer's session, and posts the
+result back. Canvas script can reach its own canvas's data and nothing else.
+
+There are two scopes:
+
+- **`viewer`** (the default) is private to the signed-in viewer, one copy per
+  person per canvas. It is the replacement for `localStorage`. Only a browser
+  session has one: a share-link visitor and every visitor to an **Open** hub
+  have no principal, so calls reject with code `login_required`.
+- **`shared`** is one copy per canvas. Anyone who can view the canvas reads it.
+  Writing it needs write access to the canvas, so on an Open hub, where the
+  browser plane is read-only, a browser can read it but not write it.
+
+Who may do what in each scope is in
+[identity.md](identity.md#canvas-storage-who-reads-and-writes).
+
+**Limits.** Keys are 1-128 characters of `A-Z a-z 0-9 . _ : -`, starting with a
+letter or digit. A value is any JSON document up to 64 KiB. A scope holds at most
+256 keys and 512 KiB, and a canvas at most 4 MiB across all its scopes. Each
+caller gets a burst of 120 requests, refilling at 20 a second; past that the hub
+answers `429` with `Retry-After`. Failures reject with an `Error` whose `.code`
+names the reason (`quota_exceeded`, `forbidden`, `rate_limited`, ...).
+
+**Lifecycle.** Data belongs to the canvas id:
+
+- Deleting the canvas deletes its data, every scope and every viewer.
+- A **copy** starts with no data. An overwriting copy replaces the target's
+  files but keeps the target's own data.
+- **Snapshots** and **revert** cover files only. Data is not versioned, and a
+  revert leaves it as it is.
+- A **push** replaces files and leaves data alone.
+- A viewer who loses access keeps their `viewer` data on disk but cannot reach
+  it. Re-sharing with them brings it back.
+
+**Storage.** Each canvas's data is one JSON file,
+`<dir>/meta/canvas-data/<id>.json` (mode `0600`), written atomically and cached
+in memory. It fails closed per canvas: a file that exists but cannot be read
+answers `503 storage_unavailable` for that canvas until it is repaired and the
+hub restarts, or the canvas is deleted. A missing file is empty data. At startup
+the hub removes data whose canvas no longer exists, so a canvas deleted out of
+band never hands its data to a later canvas with the same id.
+
+**Machine API.** An agent reads and writes a canvas's `shared` data with the
+credential it already pushes with (`GET`/`PUT`/`DELETE
+/api/canvases/{id}/data/shared/{key}`, `GET /api/canvases/{id}/data/shared` to
+list), for example to seed a canvas before a person opens it. The `viewer` scope
+is browser-only. There is no MCP tool for it yet (#201).
+
+**The local daemon has none of this.** Its frames get no `scrim.storage`
+client and it serves no storage routes, so a canvas meant for both should
+feature-detect `window.scrim?.storage` and fall back to memory.
+
 ## Machine API reference
 
 The hub's machine API — the bearer-gated HTTP surface `scrim mcp --hub` drives
-(canvas CRUD, per-file read/write/edit, push, copy, and snapshots) — is
+(canvas CRUD, per-file read/write/edit, push, copy, snapshots, and canvas
+storage) — is
 documented as a hand-authored OpenAPI 3.1 spec at
 [`../api/openapi.yaml`](../api/openapi.yaml). It is the canonical route
 reference and is kept current with the handlers (a CI `vacuum lint` gate guards
