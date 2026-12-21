@@ -72,6 +72,12 @@ const bearerPrefix = "Bearer "
 // isn't itself permitted to browse from).
 func (s *Server) withHubGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every canvas storage response is inert data -- including the
+		// gate's own refusals below, not only what the handlers write.
+		if _, _, _, ok := storagePathOf(r.URL.Path); ok {
+			storageHeaders(w)
+		}
+
 		// The OpenAPI spec is public (committed in the repo, carries no canvas
 		// content) and must be fetchable by a non-browser OpenAPI tool without a
 		// session or token -- exempt it from the gate entirely, regardless of
@@ -781,8 +787,8 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// token, forwarded actor -- handled above) reaches the same routes through
 	// the ordinary write rule below, which covers the shared scope; the handler
 	// refuses it the viewer scope.
-	if id, scope, ok := storageScopeOf(r.URL.Path); ok && c.Email != "" && tok == nil && !machineActor {
-		s.serveStorageSessionWrite(w, r, next, c, id, scope)
+	if id, scope, key, ok := storagePathOf(r.URL.Path); ok && c.Email != "" && tok == nil && !machineActor {
+		s.serveStorageSessionWrite(w, r, next, c, id, scope, key)
 		return
 	}
 

@@ -110,9 +110,11 @@ type Server struct {
 	// Non-nil only for a hub (set in NewHub): the default daemon has no storage
 	// routes and frames canvases without the storage client.
 	canvasData *canvasdata.Store
-	// storageLimiter rate-limits storage requests per caller. Hub-only, like
+	// storageLimiter rate-limits storage requests per (caller, canvas), and
+	// storageCanvasLimiter per canvas across all callers. Hub-only, like
 	// canvasData.
-	storageLimiter *rateLimiter
+	storageLimiter       *rateLimiter
+	storageCanvasLimiter *rateLimiter
 	// storageBridgeKey keys the per-frame storage bridge nonce (see
 	// storageBridgeNonce). Random per process, hub-only, never persisted.
 	storageBridgeKey []byte

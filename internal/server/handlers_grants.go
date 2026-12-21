@@ -239,6 +239,14 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to remove grant")
 		return
 	}
+	// Viewers the removal leaves unable to view the canvas lose what they
+	// stored in it (#200). Run on every request, a 404 included, so a retry
+	// after a failed cleanup finishes it.
+	if err := s.reconcileViewerStorage(id); err != nil {
+		logging.Error(logging.CategoryHTTP, errors.New("delete grant: clearing revoked viewers' canvas storage failed"))
+		writeJSONError(w, http.StatusInternalServerError, "grant removed, but clearing the stored data of viewers who lost access failed; retry the request")
+		return
+	}
 	if removed == 0 {
 		writeJSONError(w, http.StatusNotFound, "no matching grant")
 		return

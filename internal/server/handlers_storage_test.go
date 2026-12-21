@@ -21,16 +21,21 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
 	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // storageCaller is one way of presenting a storage request: a session cookie,
-// a bearer, a share-link secret, or nothing at all.
+// a bearer, a share-link secret, forwarded-actor headers, or nothing at all. A
+// caller with a cookie sends Sec-Fetch-Site: same-origin, as the shell's
+// fetch() does, unless site overrides it ("-" sends no Fetch Metadata at all).
 type storageCaller struct {
 	name    string
 	cookie  *http.Cookie
 	bearer  string
 	linkKey string
+	site    string
+	headers map[string]string
 }
 
 func (c storageCaller) do(t *testing.T, s *Server, method, path, body string) *httptest.ResponseRecorder {
@@ -51,6 +56,16 @@ func (c storageCaller) do(t *testing.T, s *Server, method, path, body string) *h
 	if c.bearer != "" {
 		r.Header.Set("Authorization", "Bearer "+c.bearer)
 	}
+	switch {
+	case c.site == "-":
+	case c.site != "":
+		r.Header.Set("Sec-Fetch-Site", c.site)
+	case c.cookie != nil:
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+	}
+	for k, v := range c.headers {
+		r.Header.Set(k, v)
+	}
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, r)
 	return rec
@@ -67,21 +82,33 @@ func storageCode(rec *httptest.ResponseRecorder) string {
 }
 
 // storageFixture is an OIDC hub with one canvas, "notes", owned by alice and
-// shared with bob (user grant) and by link, plus a canvas "other" owned by
-// alice with nothing shared. It returns the callers the authz matrix runs.
+// shared with bob (user grant), the "team" group and by link, plus a canvas
+// "other" owned by alice with nothing shared. It returns the callers the authz
+// matrix runs. Browser callers sign in through the hub's own login, so each has
+// an account record, as every real session does.
 type storageFixture struct {
 	s                                       *Server
+	idp                                     *oidctest.IdP
+	linkID, linkSecret                      string
 	owner, grantee, stranger, link, anon    storageCaller
 	admin, ownerToken, granteeToken, forged storageCaller
+	groupMember, strangerWithLink           storageCaller
+	ownerActor, granteeActor                storageCaller
+	ownerCookieBobToken, ownerCookieAdmin   storageCaller
 }
 
 func newStorageFixture(t *testing.T) storageFixture {
 	t.Helper()
-	s, auth, idp := newOIDCHub(t)
+	s, _, idp := newOIDCHub(t)
 	ownedCanvas(t, s, "notes", "alice@example.com")
 	ownedCanvas(t, s, "other", "alice@example.com")
-	if err := canvas.AddGrant(s.metaDir, "notes", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
-		t.Fatal(err)
+	for _, g := range []canvas.Grant{
+		{Kind: canvas.GrantUser, Target: "bob@example.com"},
+		{Kind: canvas.GrantGroup, Target: "team"},
+	} {
+		if err := canvas.AddGrant(s.metaDir, "notes", g); err != nil {
+			t.Fatal(err)
+		}
 	}
 	linkID, secret, err := canvas.NewLink()
 	if err != nil {
@@ -100,17 +127,33 @@ func newStorageFixture(t *testing.T) storageFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	actor := func(name, email string) storageCaller {
+		return storageCaller{name: name, bearer: "test-push-token", headers: map[string]string{
+			actorHeaderID: "sub-" + email, actorHeaderEmail: email,
+		}}
+	}
+	ownerCookie := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
+	strangerCookie := hubLogin(t, s, idp, "sub-carol", "carol@example.com", true, nil)
 	return storageFixture{
-		s:            s,
-		owner:        storageCaller{name: "owner", cookie: sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)},
-		grantee:      storageCaller{name: "grantee", cookie: sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)},
-		stranger:     storageCaller{name: "stranger", cookie: sessionFor(t, auth, idp, "sub-carol", "carol@example.com", nil)},
-		link:         storageCaller{name: "link viewer", linkKey: secret},
-		anon:         storageCaller{name: "anonymous"},
-		admin:        storageCaller{name: "admin bearer", bearer: "test-push-token"},
-		ownerToken:   storageCaller{name: "owner user token", bearer: aliceTok},
-		granteeToken: storageCaller{name: "grantee user token", bearer: bobTok},
-		forged:       storageCaller{name: "forged bearer", bearer: "not-a-token"},
+		s:                   s,
+		idp:                 idp,
+		linkID:              linkID,
+		linkSecret:          secret,
+		owner:               storageCaller{name: "owner", cookie: ownerCookie},
+		grantee:             storageCaller{name: "grantee", cookie: hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)},
+		stranger:            storageCaller{name: "stranger", cookie: strangerCookie},
+		link:                storageCaller{name: "link viewer", linkKey: secret},
+		anon:                storageCaller{name: "anonymous"},
+		admin:               storageCaller{name: "admin bearer", bearer: "test-push-token"},
+		ownerToken:          storageCaller{name: "owner user token", bearer: aliceTok},
+		granteeToken:        storageCaller{name: "grantee user token", bearer: bobTok},
+		forged:              storageCaller{name: "forged bearer", bearer: "not-a-token"},
+		groupMember:         storageCaller{name: "group grantee", cookie: hubLogin(t, s, idp, "sub-dave", "dave@example.com", true, []string{"team"})},
+		strangerWithLink:    storageCaller{name: "signed-in link viewer", cookie: strangerCookie, linkKey: secret},
+		ownerActor:          actor("owner forwarded actor", "alice@example.com"),
+		granteeActor:        actor("grantee forwarded actor", "bob@example.com"),
+		ownerCookieBobToken: storageCaller{name: "owner cookie + grantee token", cookie: ownerCookie, bearer: bobTok},
+		ownerCookieAdmin:    storageCaller{name: "owner cookie + admin bearer", cookie: ownerCookie, bearer: "test-push-token"},
 	}
 }
 
@@ -126,33 +169,47 @@ func TestStorageAuthzMatrix(t *testing.T) {
 	}
 
 	const (
-		sharedKey = "/api/canvases/notes/data/shared/seed"
-		sharedW   = "/api/canvases/notes/data/shared/written"
-		viewerKey = "/api/canvases/notes/data/viewer/pref"
+		sharedKey  = "/api/canvases/notes/data/shared/seed"
+		sharedW    = "/api/canvases/notes/data/shared/written"
+		viewerKey  = "/api/canvases/notes/data/viewer/pref"
+		sharedList = "/api/canvases/notes/data/shared"
+		viewerList = "/api/canvases/notes/data/viewer"
 	)
-	type want struct{ readShared, writeShared, readViewer, writeViewer int }
+	type want struct{ readShared, writeShared, readViewer, writeViewer, listShared, listViewer int }
 	cases := []struct {
 		caller storageCaller
 		want   want
 	}{
 		// owner: everything. Its own viewer key starts unset, hence 404 then.
-		{f.owner, want{200, 204, 404, 204}},
+		{f.owner, want{200, 204, 404, 204, 200, 200}},
 		// view grant: reads shared, may not write it, has its own viewer scope.
-		{f.grantee, want{200, 403, 404, 204}},
+		{f.grantee, want{200, 403, 404, 204, 200, 200}},
+		// a view grant through a group, and the same through an everyone grant
+		// (TestStorageEveryoneGrantee), behave exactly like a user grant.
+		{f.groupMember, want{200, 403, 404, 204, 200, 200}},
 		// signed in, no access: the canvas does not exist as far as it knows.
-		{f.stranger, want{404, 404, 404, 404}},
+		{f.stranger, want{404, 404, 404, 404, 404, 404}},
+		// signed in and holding the share link: a viewer like any grantee.
+		{f.strangerWithLink, want{200, 403, 404, 204, 200, 200}},
 		// share link, no sign-in: reads shared; no principal, so no viewer scope,
 		// and the browser plane writes nothing without a session.
-		{f.link, want{200, 401, 401, 401}},
+		{f.link, want{200, 401, 401, 401, 200, 401}},
 		// nobody.
-		{f.anon, want{401, 401, 401, 401}},
+		{f.anon, want{401, 401, 401, 401, 401, 401}},
 		// admin push token: shared read/write (the machine API); it is not a
 		// person at a browser, so no viewer scope.
-		{f.admin, want{200, 204, 403, 403}},
+		{f.admin, want{200, 204, 403, 403, 200, 403}},
 		// a user token acts as its owner on the machine plane -- shared only.
-		{f.ownerToken, want{200, 204, 403, 403}},
-		{f.granteeToken, want{200, 403, 403, 403}},
-		{f.forged, want{401, 401, 401, 401}},
+		{f.ownerToken, want{200, 204, 403, 403, 200, 403}},
+		{f.granteeToken, want{200, 403, 403, 403, 200, 403}},
+		// a forwarded actor (an OAuth agent through scrim mcp) likewise.
+		{f.ownerActor, want{200, 204, 403, 403, 200, 403}},
+		{f.granteeActor, want{200, 403, 403, 403, 200, 403}},
+		// A bearer beside a cookie is the credential: the request is the
+		// token's, never the session's, so it gets no viewer scope.
+		{f.ownerCookieBobToken, want{200, 403, 403, 403, 200, 403}},
+		{f.ownerCookieAdmin, want{200, 204, 403, 403, 200, 403}},
+		{f.forged, want{401, 401, 401, 401, 401, 401}},
 	}
 	for _, c := range cases {
 		t.Run(c.caller.name, func(t *testing.T) {
@@ -169,6 +226,8 @@ func TestStorageAuthzMatrix(t *testing.T) {
 			check("read viewer", http.MethodGet, viewerKey, "", c.want.readViewer)
 			check("write viewer", http.MethodPut, viewerKey, `1`, c.want.writeViewer)
 			check("delete viewer", http.MethodDelete, viewerKey, "", c.want.writeViewer)
+			check("list shared", http.MethodGet, sharedList, "", c.want.listShared)
+			check("list viewer", http.MethodGet, viewerList, "", c.want.listViewer)
 		})
 	}
 
@@ -280,7 +339,7 @@ func claimsFromSession(t *testing.T, s *Server, cookie *http.Cookie) identity.Cl
 
 // TestStorageDeletedWithCanvasAndNotCopied pins the lifecycle decisions: a
 // canvas's data goes with it, a copy starts with none, and an overwriting copy
-// leaves the target's own data alone.
+// -- new content, so a new author's script -- wipes the target's data.
 func TestStorageDeletedWithCanvasAndNotCopied(t *testing.T) {
 	f := newStorageFixture(t)
 	put := func(path, body string) {
@@ -292,6 +351,7 @@ func TestStorageDeletedWithCanvasAndNotCopied(t *testing.T) {
 	put("/api/canvases/notes/data/shared/k", `1`)
 	put("/api/canvases/notes/data/viewer/k", `1`)
 	put("/api/canvases/other/data/shared/k", `"target"`)
+	put("/api/canvases/other/data/viewer/k", `"target"`)
 
 	// Copy to a new id: no data comes along.
 	if rec := f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"notes-copy"}`); rec.Code != http.StatusOK {
@@ -302,12 +362,15 @@ func TestStorageDeletedWithCanvasAndNotCopied(t *testing.T) {
 			t.Errorf("copy's %s data = %d %s, want empty", scope, rec.Code, rec.Body)
 		}
 	}
-	// Overwriting copy: the target keeps its own data.
+	// Overwriting copy: the target's data goes, every scope, and none of the
+	// source's comes along.
 	if rec := f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"other","overwrite":true}`); rec.Code != http.StatusOK {
 		t.Fatalf("overwrite copy = %d %s", rec.Code, rec.Body)
 	}
-	if rec := f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/data/shared/k", ""); !strings.Contains(rec.Body.String(), `"target"`) {
-		t.Errorf("overwritten target's data = %d %s, want its own value kept", rec.Code, rec.Body)
+	for _, scope := range []string{"shared", "viewer"} {
+		if rec := f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/data/"+scope+"/k", ""); storageCode(rec) != "key_not_found" {
+			t.Errorf("overwritten target's %s data = %d %s, want wiped", scope, rec.Code, rec.Body)
+		}
 	}
 
 	// Delete, then recreate the same id: nothing is inherited.
@@ -547,6 +610,10 @@ func TestStorageViewerScopeKeysOnSubject(t *testing.T) {
 	if rec := impostor.do(t, s, http.MethodGet, "/api/canvases/notes/data/viewer", ""); strings.Contains(rec.Body.String(), "diary") {
 		t.Errorf("same-email impostor listed alice's viewer keys: %s", rec.Body)
 	}
+	// Stored under the typed subject key.
+	if _, ok, err := s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: "sub:sub-alice"}, "diary"); err != nil || !ok {
+		t.Errorf("alice's value is not under sub:sub-alice: %v %v", ok, err)
+	}
 }
 
 // TestStorageRevokedGrantCutsOffImmediately proves access is decided per
@@ -708,62 +775,6 @@ func TestStorageDisabledAccountIsRefused(t *testing.T) {
 	}
 }
 
-// TestStorageOrphanSweepNeverEatsLiveData: the startup sweep moves aside only
-// the data of a canvas confirmed gone. A canvases directory that cannot be
-// listed (an unmounted volume) sweeps nothing, and a canvas whose directory
-// stat fails for another reason is kept.
-func TestStorageOrphanSweepNeverEatsLiveData(t *testing.T) {
-	f := newStorageFixture(t)
-	for _, id := range []string{"notes", "other"} {
-		if rec := f.admin.do(t, f.s, http.MethodPut, "/api/canvases/"+id+"/data/shared/k", `1`); rec.Code != http.StatusNoContent {
-			t.Fatalf("seed %s = %d", id, rec.Code)
-		}
-	}
-	dataFile := func(id string) string { return filepath.Join(f.s.metaDir, canvasdata.DirName, id+".json") }
-
-	// "other" stats with ELOOP, not ENOENT: kept.
-	otherDir := canvas.Dir(f.s.canvasesDir, "other")
-	if err := os.RemoveAll(otherDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.Symlink(otherDir, otherDir); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.pruneOrphanedCanvasData(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(dataFile("other")); err != nil {
-		t.Errorf("a canvas whose stat failed (not ENOENT) lost its data: %v", err)
-	}
-
-	// The whole canvases directory missing: nothing is swept, even though no
-	// canvas would stat.
-	moved := f.s.canvasesDir + ".unmounted"
-	if err := os.Rename(f.s.canvasesDir, moved); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.pruneOrphanedCanvasData(); err == nil {
-		t.Error("sweep over an unreadable canvases directory reported success")
-	}
-	if _, err := os.Stat(dataFile("notes")); err != nil {
-		t.Errorf("an unreadable canvases directory swept live data: %v", err)
-	}
-	if err := os.Rename(moved, f.s.canvasesDir); err != nil {
-		t.Fatal(err)
-	}
-
-	// Truly gone: moved aside.
-	if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, "notes")); err != nil {
-		t.Fatal(err)
-	}
-	if err := f.s.pruneOrphanedCanvasData(); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(dataFile("notes")); !errors.Is(err, fs.ErrNotExist) {
-		t.Errorf("a deleted canvas's data was not swept: %v", err)
-	}
-}
-
 // TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails: once the canvas
 // directory is gone its data goes too, even if removing the metadata then
 // fails, so a canvas recreated under the id cannot inherit it.
@@ -788,4 +799,435 @@ func TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(f.s.metaDir, canvasdata.DirName, "notes.json")); !errors.Is(err, fs.ErrNotExist) {
 		t.Errorf("data survived a delete that removed the canvas directory: %v", err)
 	}
+}
+
+// viewerHas reports whether viewer sub has key k stored on canvas id.
+func viewerHas(t *testing.T, s *Server, id, sub, k string) bool {
+	t.Helper()
+	_, ok, err := s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: "sub:" + sub}, k)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return ok
+}
+
+// mustStatus fails the test unless rec answered want.
+func mustStatus(t *testing.T, what string, rec *httptest.ResponseRecorder, want int) {
+	t.Helper()
+	if rec.Code != want {
+		t.Fatalf("%s = %d %s, want %d", what, rec.Code, rec.Body, want)
+	}
+}
+
+// TestStorageEveryoneGrantee is the authz matrix's everyone-grant cell: any
+// signed-in viewer of an everyone-shared canvas reads shared and has a viewer
+// scope, and still may not write shared.
+func TestStorageEveryoneGrantee(t *testing.T) {
+	f := newStorageFixture(t)
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+	}{
+		{http.MethodGet, "/api/canvases/other/data/shared/k", "", 200},
+		{http.MethodGet, "/api/canvases/other/data/shared", "", 200},
+		{http.MethodPut, "/api/canvases/other/data/shared/k", `2`, 403},
+		{http.MethodPut, "/api/canvases/other/data/viewer/k", `2`, 204},
+		{http.MethodGet, "/api/canvases/other/data/viewer", "", 200},
+	} {
+		if rec := f.stranger.do(t, f.s, c.method, c.path, c.body); rec.Code != c.want {
+			t.Errorf("everyone grantee %s %s = %d %s, want %d", c.method, c.path, rec.Code, rec.Body, c.want)
+		}
+	}
+	// An everyone grant is for signed-in principals: a share-link-less
+	// anonymous caller still gets nothing.
+	if rec := f.anon.do(t, f.s, http.MethodGet, "/api/canvases/other/data/shared/k", ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("anonymous on an everyone-shared canvas = %d, want 401", rec.Code)
+	}
+}
+
+// TestStorageRevokingAccessPurgesViewerData proves a viewer's stored data lives
+// only as long as their access (M2): removing the grant a viewer reached the
+// canvas through drops their scope, and only theirs -- a viewer who can still
+// view (another grant, a share link they used that still exists, the owner)
+// keeps it. Re-granting does not bring the data back.
+func TestStorageRevokingAccessPurgesViewerData(t *testing.T) {
+	f := newStorageFixture(t)
+	for _, c := range []storageCaller{f.owner, f.grantee, f.groupMember, f.strangerWithLink} {
+		mustStatus(t, c.name+" PUT", c.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
+	}
+	mustStatus(t, "shared PUT", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/s", `1`), 204)
+	revoke := func(ref string) {
+		t.Helper()
+		mustStatus(t, "revoke "+ref, f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/"+url.PathEscape(ref), ""), 204)
+	}
+	state := func() string {
+		var b strings.Builder
+		for _, sub := range []string{"sub-alice", "sub-bob", "sub-dave", "sub-carol"} {
+			if viewerHas(t, f.s, "notes", sub, "v") {
+				b.WriteString(sub + " ")
+			}
+		}
+		return strings.TrimSpace(b.String())
+	}
+
+	revoke("bob@example.com")
+	if got := state(); got != "sub-alice sub-dave sub-carol" {
+		t.Fatalf("after revoking bob: viewers with data = %q", got)
+	}
+	revoke(f.linkID)
+	if got := state(); got != "sub-alice sub-dave" {
+		t.Fatalf("after revoking the link: viewers with data = %q", got)
+	}
+	revoke("team")
+	if got := state(); got != "sub-alice" {
+		t.Fatalf("after revoking the group: viewers with data = %q", got)
+	}
+	if _, ok, _ := f.s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+		t.Error("revoking grants touched the shared scope")
+	}
+
+	// Re-granted: access is back, the data is not.
+	mustStatus(t, "re-grant", f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/grants", `{"kind":"user","target":"bob@example.com"}`), 201)
+	if rec := f.grantee.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/viewer/v", ""); storageCode(rec) != "key_not_found" {
+		t.Errorf("re-granted viewer's old key = %d %s, want gone", rec.Code, rec.Body)
+	}
+}
+
+// TestStorageLinkViewerKeptWhileTheirLinkLives proves the link a viewer's
+// writes came through is what keeps their data: removing an unrelated grant
+// leaves it alone.
+func TestStorageLinkViewerKeptWhileTheirLinkLives(t *testing.T) {
+	f := newStorageFixture(t)
+	mustStatus(t, "PUT", f.strangerWithLink.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
+	mustStatus(t, "revoke", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/grants/bob@example.com", ""), 204)
+	if !viewerHas(t, f.s, "notes", "sub-carol", "v") {
+		t.Fatal("removing someone else's grant dropped a link viewer's data")
+	}
+}
+
+// TestStorageClaimWipesData proves a canvas that changes hands starts with no
+// stored data: the new owner's script must not inherit what viewers gave the
+// old one (M2).
+func TestStorageClaimWipesData(t *testing.T) {
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "admin seeds shared", f.admin.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/shared/s", `1`), 204)
+	mustStatus(t, "dave stores", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"dave's"`), 204)
+	mustStatus(t, "claim", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 200)
+	if viewerHas(t, f.s, "legacy", "sub-dave", "v") {
+		t.Error("another viewer's data survived the canvas changing hands")
+	}
+	if _, ok, _ := f.s.canvasData.Get("legacy", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+		t.Error("shared data survived the canvas changing hands")
+	}
+	// An idempotent re-claim changes nothing and wipes nothing.
+	mustStatus(t, "bob stores", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `1`), 204)
+	mustStatus(t, "re-claim", f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", ""), 200)
+	if !viewerHas(t, f.s, "legacy", "sub-bob", "v") {
+		t.Error("a no-op re-claim wiped data")
+	}
+}
+
+// TestStorageNewCanvasNeverInheritsData proves every way of creating a canvas
+// moves aside data left under its id (a canvas removed out of band, a failed
+// purge) before the new canvas exists, and refuses the create when it cannot.
+// This replaced the startup sweep (#202 review): it is decided per id, at the
+// moment of creation, under the id's write lock.
+func TestStorageNewCanvasNeverInheritsData(t *testing.T) {
+	f := newStorageFixture(t)
+	stale := func(id string) {
+		t.Helper()
+		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: "sub:sub-old"}, "v", []byte(`"old"`), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"old"`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
+	creators := map[string]func(id string) *httptest.ResponseRecorder{
+		"create": func(id string) *httptest.ResponseRecorder {
+			return f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"`+id+`"}`)
+		},
+		"push": func(id string) *httptest.ResponseRecorder {
+			return f.admin.do(t, f.s, http.MethodPost, "/api/push/"+id, tarBody)
+		},
+		"copy": func(id string) *httptest.ResponseRecorder {
+			return f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"`+id+`"}`)
+		},
+	}
+	for name, create := range creators {
+		t.Run(name, func(t *testing.T) {
+			id := "fresh-" + name
+			stale(id)
+			if rec := create(id); rec.Code >= 300 {
+				t.Fatalf("%s = %d %s", name, rec.Code, rec.Body)
+			}
+			if viewerHas(t, f.s, id, "sub-old", "v") {
+				t.Error("new canvas inherited viewer data")
+			}
+			if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+				t.Error("new canvas inherited shared data")
+			}
+			moved, _ := filepath.Glob(filepath.Join(f.s.metaDir, canvasdata.DirName, canvasdata.OrphanedDirName, id+".*.json"))
+			if len(moved) != 1 {
+				t.Errorf("stale data not moved aside: %v", moved)
+			}
+		})
+	}
+
+	t.Run("refused when the data cannot be moved aside", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		stale("stuck")
+		dir := filepath.Join(f.s.metaDir, canvasdata.DirName)
+		if err := os.Chmod(dir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		for name, create := range creators {
+			if rec := create("stuck"); rec.Code != http.StatusInternalServerError {
+				t.Errorf("%s over unmovable data = %d %s, want 500", name, rec.Code, rec.Body)
+			}
+			if canvas.Exists(f.s.canvasesDir, "stuck") {
+				t.Fatalf("%s created the canvas over data it could not clear", name)
+			}
+		}
+	})
+}
+
+// TestStorageStartupNeverSweeps proves a hub restart decides nothing about
+// which data is live (#202 review): a canvases directory that comes up EMPTY
+// (a volume not yet populated) leaves every data file in place. Only abandoned
+// temp files are cleaned.
+func TestStorageStartupNeverSweeps(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0, IdleTimeout: time.Hour, NoAuth: true}
+	opts := HubOptions{PushToken: "test-push-token", AllowCIDRs: []string{"0.0.0.0/0"}}
+	s1, err := NewHub(cfg, opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	ownedCanvas(t, s1, "keep", "admin")
+	admin := storageCaller{name: "admin", bearer: "test-push-token"}
+	mustStatus(t, "PUT", admin.do(t, s1, http.MethodPut, "/api/canvases/keep/data/shared/k", `1`), 204)
+	dataDir := filepath.Join(s1.metaDir, canvasdata.DirName)
+	stray := filepath.Join(dataDir, ".keep-1.json.tmp")
+	if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	aside := s1.canvasesDir + ".aside"
+	if err := os.Rename(s1.canvasesDir, aside); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(s1.canvasesDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+
+	if _, err := NewHub(cfg, opts); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dataDir, "keep.json")); err != nil {
+		t.Fatalf("a restart over an empty canvases directory moved live data: %v", err)
+	}
+	if _, err := os.Stat(stray); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("abandoned temp file survived startup: %v", err)
+	}
+}
+
+// TestStoragePurgeViewers covers DELETE /api/canvases/{id}/data/viewers (M1):
+// the owner's session and the bare admin token clear every viewer scope and
+// keep shared; nobody else may, and it never answers with contents.
+func TestStoragePurgeViewers(t *testing.T) {
+	const path = "/api/canvases/notes/data/viewers"
+	seed := func(f storageFixture) {
+		t.Helper()
+		mustStatus(t, "shared", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/s", `1`), 204)
+		mustStatus(t, "bob", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `"bob's"`), 204)
+	}
+	f := newStorageFixture(t)
+	seed(f)
+	for _, c := range []struct {
+		caller storageCaller
+		want   int
+	}{
+		{f.grantee, 403},
+		{f.groupMember, 403},
+		{f.stranger, 404},
+		{f.strangerWithLink, 403},
+		{f.link, 401},
+		{f.anon, 401},
+		{f.ownerToken, 403},
+		{f.ownerActor, 403},
+		{f.ownerCookieBobToken, 403},
+		{f.forged, 401},
+		{storageCaller{name: "owner, cross-site", cookie: f.owner.cookie, site: "same-site"}, 403},
+	} {
+		rec := c.caller.do(t, f.s, http.MethodDelete, path, "")
+		if rec.Code != c.want {
+			t.Errorf("%s purge = %d %s, want %d", c.caller.name, rec.Code, rec.Body, c.want)
+		}
+		if strings.Contains(rec.Body.String(), "bob's") {
+			t.Errorf("%s purge response carried stored data", c.caller.name)
+		}
+	}
+	if !viewerHas(t, f.s, "notes", "sub-bob", "v") {
+		t.Fatal("a refused purge removed data")
+	}
+
+	for _, pick := range []func(storageFixture) storageCaller{
+		func(f storageFixture) storageCaller { return f.owner },
+		func(f storageFixture) storageCaller { return f.admin },
+	} {
+		f := newStorageFixture(t)
+		seed(f)
+		purger := pick(f)
+		rec := purger.do(t, f.s, http.MethodDelete, path, "")
+		if rec.Code != http.StatusNoContent || rec.Body.Len() != 0 {
+			t.Fatalf("%s purge = %d %q, want an empty 204", purger.name, rec.Code, rec.Body)
+		}
+		if viewerHas(t, f.s, "notes", "sub-bob", "v") {
+			t.Errorf("%s purge left viewer data", purger.name)
+		}
+		if _, ok, _ := f.s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+			t.Errorf("%s purge removed shared data", purger.name)
+		}
+	}
+	// "viewers" is not a scope of its own for anything else.
+	if rec := f.owner.do(t, f.s, http.MethodGet, path, ""); rec.Code != http.StatusBadRequest {
+		t.Errorf("GET %s = %d, want 400", path, rec.Code)
+	}
+	if rec := f.owner.do(t, f.s, http.MethodPut, path+"/k", `1`); rec.Code != http.StatusBadRequest {
+		t.Errorf("PUT %s/k = %d, want 400", path, rec.Code)
+	}
+}
+
+// TestStorageSessionWritesNeedSameOrigin proves a cookie-authenticated storage
+// write must show it came from the hub's own origin -- SameSite=Lax alone lets
+// a sibling subdomain's page through -- and that a request with no proof at
+// all is refused.
+func TestStorageSessionWritesNeedSameOrigin(t *testing.T) {
+	f := newStorageFixture(t)
+	const p = "/api/canvases/notes/data/viewer/v"
+	host := httptest.NewRequest(http.MethodGet, "/", nil).Host
+	for _, c := range []struct {
+		name, site, origin string
+		want               int
+	}{
+		{"same-origin", "same-origin", "", 204},
+		{"same-site", "same-site", "", 403},
+		{"cross-site", "cross-site", "", 403},
+		{"user-initiated", "none", "", 403},
+		{"no metadata, matching Origin", "-", "http://" + host, 204},
+		{"no metadata, other Origin", "-", "http://evil." + host, 403},
+		{"no metadata, null Origin", "-", "null", 403},
+		{"no metadata, no Origin", "-", "", 403},
+	} {
+		caller := storageCaller{name: c.name, cookie: f.owner.cookie, site: c.site}
+		if c.origin != "" {
+			caller.headers = map[string]string{"Origin": c.origin}
+		}
+		for _, method := range []string{http.MethodPut, http.MethodDelete} {
+			rec := caller.do(t, f.s, method, p, `1`)
+			if rec.Code != c.want {
+				t.Errorf("%s %s = %d %s, want %d", c.name, method, rec.Code, rec.Body, c.want)
+			}
+		}
+	}
+	// Reads are unaffected: a navigation or a cross-origin GET changes nothing.
+	if rec := (storageCaller{name: "read", cookie: f.owner.cookie, site: "-"}).do(t, f.s, http.MethodGet, "/api/canvases/notes/data/shared", ""); rec.Code != http.StatusOK {
+		t.Errorf("read without metadata = %d, want 200", rec.Code)
+	}
+	// The machine plane carries no cookie and is not subject to it.
+	if rec := f.admin.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/k", `1`); rec.Code != http.StatusNoContent {
+		t.Errorf("admin bearer write = %d, want 204", rec.Code)
+	}
+}
+
+// TestStorageGateRefusalsAreInert proves the inert-response headers cover the
+// gate's own refusals of a storage path, not only what the handlers write.
+func TestStorageGateRefusalsAreInert(t *testing.T) {
+	f := newStorageFixture(t)
+	for _, c := range []struct {
+		caller storageCaller
+		method string
+		want   int
+	}{
+		{f.anon, http.MethodGet, 401},
+		{f.forged, http.MethodPut, 401},
+		{f.stranger, http.MethodGet, 404},
+	} {
+		rec := c.caller.do(t, f.s, c.method, "/api/canvases/notes/data/shared/k", `1`)
+		h := rec.Header()
+		if rec.Code != c.want || h.Get("X-Content-Type-Options") != "nosniff" || h.Get("Cache-Control") != "no-store" ||
+			!strings.Contains(h.Get("Content-Security-Policy"), "sandbox") {
+			t.Errorf("%s %s = %d, headers nosniff=%q cache=%q csp=%q", c.caller.name, c.method, rec.Code,
+				h.Get("X-Content-Type-Options"), h.Get("Cache-Control"), h.Get("Content-Security-Policy"))
+		}
+	}
+}
+
+// TestStorageRateLimitKeys pins who shares a rate limit (M5): one caller's
+// limit is per canvas; every caller of a canvas shares its overall limit; and
+// anonymous callers are one caller, whatever address they come from.
+func TestStorageRateLimitKeys(t *testing.T) {
+	frozen := time.Unix(1_700_000_000, 0)
+	freeze := func(s *Server) {
+		s.storageLimiter.now = func() time.Time { return frozen }
+		s.storageCanvasLimiter.now = func() time.Time { return frozen }
+	}
+
+	t.Run("per caller per canvas", func(t *testing.T) {
+		f := newStorageFixture(t)
+		freeze(f.s)
+		for range storageRateBurst {
+			f.owner.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/shared", "")
+		}
+		mustStatus(t, "owner on notes", f.owner.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/shared", ""), 429)
+		mustStatus(t, "owner on other", f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/data/shared", ""), 200)
+	})
+
+	t.Run("per canvas across callers", func(t *testing.T) {
+		f := newStorageFixture(t)
+		f.s.storageCanvasLimiter = newRateLimiter(3, 1, storageLimiterKeys)
+		freeze(f.s)
+		callers := []storageCaller{f.owner, f.grantee, f.groupMember, f.admin}
+		for i, c := range callers {
+			want := 200
+			if i == len(callers)-1 {
+				want = 429
+			}
+			mustStatus(t, c.name, c.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/shared", ""), want)
+		}
+		mustStatus(t, "another canvas", f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/data/shared", ""), 200)
+	})
+
+	t.Run("anonymous is one caller", func(t *testing.T) {
+		s, _ := newHubTestServer(t, []string{"0.0.0.0/0"}, "")
+		writeCanvas(t, s, "demo", "x")
+		freeze(s)
+		get := func(addr string) int {
+			r := httptest.NewRequest(http.MethodGet, "/api/canvases/demo/data/shared", nil)
+			r.RemoteAddr = addr
+			rec := httptest.NewRecorder()
+			s.routes().ServeHTTP(rec, r)
+			return rec.Code
+		}
+		for range storageRateBurst {
+			get("192.0.2.1:1234")
+		}
+		if code := get("192.0.2.99:1234"); code != http.StatusTooManyRequests {
+			t.Fatalf("a fresh address = %d, want 429: anonymous callers must not get a limit per address", code)
+		}
+	})
 }

@@ -160,6 +160,9 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		writeJSONError(w, http.StatusInternalServerError, "checking existing canvas: "+err.Error())
 		return
+	} else if !s.clearStorageForCreate(w, id) {
+		// A new canvas: it must not inherit stored data left under its id.
+		return
 	}
 
 	if err := renameStagedSwap(staging, canvasDir); err != nil {

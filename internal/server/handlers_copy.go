@@ -92,6 +92,11 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
 		return
 	}
+	// A new target must not inherit stored data left under its id; an
+	// overwritten one has its data purged once the copy lands (below).
+	if !targetExists && !s.clearStorageForCreate(w, to) {
+		return
+	}
 
 	stagingRoot := filepath.Join(s.cfg.Dir, "push-staging")
 	if err := os.MkdirAll(stagingRoot, 0o755); err != nil { //nolint:gosec // staging dir lives under the hub's owner-only data dir
@@ -197,6 +202,16 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	if err := copyMeta(); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
+		return
+	}
+	// An overwrite replaced the target's content -- its script -- and its
+	// grants, so the data its viewers stored goes too (#200): the new script
+	// must not read what they gave the old one. After the swap and metadata,
+	// so a storage write racing it is purged or re-checked against the new
+	// grants (see handlers_storage.go). Never the source's data: a copy does
+	// not carry stored data.
+	if targetExists && s.purgeStorageForNewAuthor(to) != nil {
+		writeJSONError(w, http.StatusInternalServerError, "canvas copied, but the target's stored data could not be removed")
 		return
 	}
 

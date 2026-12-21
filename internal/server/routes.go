@@ -97,6 +97,7 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}/{key}", s.handleGetStorage)
 		mux.HandleFunc("PUT /api/canvases/{id}/data/{scope}/{key}", s.handlePutStorage)
 		mux.HandleFunc("DELETE /api/canvases/{id}/data/{scope}/{key}", s.handleDeleteStorage)
+		mux.HandleFunc("DELETE /api/canvases/{id}/data/viewers", s.handlePurgeViewerStorage)
 
 		// Per-canvas sharing grants (#52). GET is a read (visibility-gated like
 		// any other per-canvas read); POST/DELETE are writes authorized in

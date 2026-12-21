@@ -7,9 +7,8 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
-	"io/fs"
 	"net/http"
-	"os"
+	"net/url"
 	"strconv"
 	"strings"
 	"sync"
@@ -27,6 +26,7 @@ import (
 //	GET    /api/canvases/{id}/data/{scope}/{key}   read one value
 //	PUT    /api/canvases/{id}/data/{scope}/{key}   write one value (the JSON body)
 //	DELETE /api/canvases/{id}/data/{scope}/{key}   remove one value
+//	DELETE /api/canvases/{id}/data/viewers         clear every viewer's scope
 //
 // Hub-only (routes.go), like every other per-canvas machine-API route. The
 // canvas itself never calls these: it runs on an opaque origin, so a request it
@@ -41,9 +41,10 @@ import (
 //     CanWrite for a browser session (serveWrite's storage branch), and the
 //     usual machine-plane rule for the admin push token, a user token or a
 //     forwarded actor. That is the machine API: an agent can seed or read a
-//     canvas's shared data with the credential it already pushes with.
-//   - viewer: one private key space per signed-in viewer, keyed by the
-//     session's IdP subject (`sub`), NOT its email: a subject is the IdP's
+//     canvas's shared data with the credential it already pushes with. It is
+//     last-write-wins: there is no compare-and-swap.
+//   - viewer: one private key space per signed-in viewer, keyed by the typed
+//     principal "sub:<IdP subject>", NOT the email: a subject is the IdP's
 //     stable, never-reassigned id, while an email can be reused or (with an
 //     IdP that lets users edit it) claimed by someone else. It is the same key
 //     the account record (internal/account) uses, so the data already belongs
@@ -53,51 +54,57 @@ import (
 //     credential that is not a person at a browser (the admin push token, a
 //     user token, a forwarded agent) is refused, and so is a viewer with no
 //     principal at all (a share-link visitor, every visitor to a hub without
-//     OIDC). Reading or writing it needs view access to the canvas.
+//     OIDC). Reading or writing it needs view access to the canvas. It is
+//     private from every other viewer -- not from the canvas's author, whose
+//     script runs in the viewer's browser and can read it, nor from the hub's
+//     operator.
+//   - viewers (DELETE only): clears every viewer's scope without reading it,
+//     so an owner whose viewers filled the canvas's viewer quota can free it.
+//     The canvas's owner in a browser session, or the bare admin push token;
+//     no user token or forwarded agent.
+//
+// A viewer's scope lives exactly as long as their access. Removing a grant
+// drops the scope of every viewer it leaves unable to view the canvas
+// (reconcileViewerStorage), and a canvas that changes hands (claim) or has
+// its content replaced by an overwrite-copy starts with no stored data at all:
+// a new author's script must not inherit data viewers gave the old one.
 //
 // Storage writes do NOT take the per-canvas write lock (lockForWrite). That lock
 // serializes changes to a canvas's FILES and metadata; this data is neither, and
 // taking it would queue every scrim.storage.set behind a whole push or copy of
 // the canvas. Instead each write re-decides its authorization under the
-// canvas's DATA lock (canvasdata's per-canvas mutex, via the authorize
-// callback), against the canvas's current owner, grants and existence. Canvas
-// deletion removes the files first and then purges the data under that same
-// data lock, so a write racing a delete either lands before the purge (and is
-// purged with it) or runs its re-check after the files are gone (and is
-// refused): no write can leave data behind for a later canvas with the same id.
+// canvas's DATA lock (canvasdata's per-canvas mutex, via the Authorize
+// callback), against the canvas's current owner, grants and existence. Every
+// change that narrows access -- deletion, a grant removed, a new owner -- makes
+// its metadata change first and then purges under that same data lock, so a
+// write racing it either lands before the purge (and is purged with it) or runs
+// its re-check after the change (and is refused): no write can leave data
+// behind for someone who no longer has access.
 
 // storageSegment is the path segment that marks a storage request under a
 // canvas: /api/canvases/{id}/data/...
 const storageSegment = "data"
 
-// storageScopeOf parses a storage path, /api/canvases/{id}/data/{scope}[/{key}],
-// returning the canvas id and the raw scope segment. ok is false for any path
-// that is not a storage path.
-func storageScopeOf(p string) (id, scope string, ok bool) {
+// viewersScope is the pseudo-scope DELETE /api/canvases/{id}/data/viewers
+// addresses: every viewer's scope at once.
+const viewersScope = "viewers"
+
+// storagePathOf parses a storage path, /api/canvases/{id}/data/{scope}[/{key}],
+// returning the canvas id, the raw scope segment and the key ("" when the path
+// has none). ok is false for any path that is not a storage path.
+func storagePathOf(p string) (id, scope, key string, ok bool) {
 	rest, found := strings.CutPrefix(p, "/api/canvases/")
 	if !found {
-		return "", "", false
+		return "", "", "", false
 	}
 	parts := strings.Split(rest, "/")
 	if len(parts) < 3 || len(parts) > 4 || parts[1] != storageSegment || canvas.ValidateID(parts[0]) != nil {
-		return "", "", false
+		return "", "", "", false
 	}
-	return parts[0], parts[2], true
-}
-
-// pruneOrphanedCanvasData moves aside the stored data of canvases that are
-// confirmed gone (see canvasdata.Store.PruneOrphans). It sweeps nothing when
-// the canvases directory cannot be listed -- an unmounted or unreadable volume
-// at boot must not read as "every canvas was deleted" -- and a canvas whose
-// directory stat fails for any reason other than not-existing is kept.
-func (s *Server) pruneOrphanedCanvasData() error {
-	if _, err := os.ReadDir(s.canvasesDir); err != nil {
-		return errors.New("canvas data: canvases directory unreadable; orphan sweep skipped")
+	if len(parts) == 4 {
+		key = parts[3]
 	}
-	return s.canvasData.PruneOrphans(func(id string) bool {
-		_, err := os.Stat(canvas.Dir(s.canvasesDir, id))
-		return !errors.Is(err, fs.ErrNotExist)
-	})
+	return parts[0], parts[2], key, true
 }
 
 // storageBridgeNonce is the secret a frame's storage client must present to the
@@ -157,7 +164,13 @@ func (s *Server) storageBucket(w http.ResponseWriter, r *http.Request) (canvasda
 		storageError(w, http.StatusForbidden, "viewer_unavailable", "viewer storage is only available to a signed-in browser session")
 		return canvasdata.Bucket{}, false
 	}
-	return canvasdata.Bucket{Scope: scope, Viewer: c.Subject}, true
+	return canvasdata.Bucket{Scope: scope, Viewer: viewerKey(c)}, true
+}
+
+// viewerKey is the typed key a session's viewer scope is stored under. Typed
+// so principals that are not an IdP subject (#188) get their own namespace.
+func viewerKey(c identity.Claims) string {
+	return "sub:" + c.Subject
 }
 
 // storagePrelude runs the checks every storage handler shares: a valid id, a
@@ -170,17 +183,35 @@ func (s *Server) storagePrelude(w http.ResponseWriter, r *http.Request) (id stri
 		storageError(w, http.StatusBadRequest, "invalid_id", "invalid canvas id")
 		return "", canvasdata.Bucket{}, false
 	}
-	if wait, allowed := s.storageLimiter.allow(storageRateKey(r)); !allowed {
-		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
-		storageError(w, http.StatusTooManyRequests, "rate_limited", "too many storage requests; slow down")
-		return "", canvasdata.Bucket{}, false
-	}
-	if !canvas.Exists(s.canvasesDir, id) {
-		storageError(w, http.StatusNotFound, "not_found", "canvas not found")
+	if !s.storageRateAllowed(w, r, id) || !s.storageCanvasExists(w, id) {
 		return "", canvasdata.Bucket{}, false
 	}
 	b, ok = s.storageBucket(w, r)
 	return id, b, ok
+}
+
+// storageRateAllowed spends one request from both of the canvas's rate limits
+// -- the caller's own on this canvas, and the canvas's overall -- writing the
+// 429 itself when either is empty.
+func (s *Server) storageRateAllowed(w http.ResponseWriter, r *http.Request, id string) bool {
+	wait, allowed := s.storageLimiter.allow(storagePrincipal(r) + "|" + id)
+	if allowed {
+		wait, allowed = s.storageCanvasLimiter.allow(id)
+	}
+	if !allowed {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait.Round(time.Second)/time.Second)+1))
+		storageError(w, http.StatusTooManyRequests, "rate_limited", "too many storage requests; slow down")
+	}
+	return allowed
+}
+
+// storageCanvasExists writes the 404 itself when canvas id does not exist.
+func (s *Server) storageCanvasExists(w http.ResponseWriter, id string) bool {
+	if !canvas.Exists(s.canvasesDir, id) {
+		storageError(w, http.StatusNotFound, "not_found", "canvas not found")
+		return false
+	}
+	return true
 }
 
 // handleListStorage serves GET /api/canvases/{id}/data/{scope}.
@@ -286,30 +317,46 @@ var (
 // still exist, and the caller must still have the access the gate granted --
 // write access for shared, view access for viewer -- against the canvas's
 // CURRENT owner and grants. It decides exactly as the gate did when nothing
-// changed, so it only ever narrows.
-func (s *Server) storageWriteCheck(r *http.Request, id string, scope canvasdata.Scope, c identity.Claims) func() error {
+// changed, so it only ever narrows. For a viewer whose only access is the share
+// link they presented, it names that link, so the store can record it.
+func (s *Server) storageWriteCheck(r *http.Request, id string, scope canvasdata.Scope, c identity.Claims) canvasdata.Authorize {
 	linkKey := linkSecretFrom(r)
-	return func() error {
+	return func() (string, error) {
 		if !canvas.Exists(s.canvasesDir, id) {
-			return errStorageCanvasGone
+			return "", errStorageCanvasGone
 		}
 		owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
 		if err != nil {
-			return err
+			return "", err
 		}
 		owner = ownerOrAdmin(owner)
-		switch scope {
-		case canvasdata.Shared:
+		if scope == canvasdata.Shared {
 			if !identity.CanWrite(owner, c) {
-				return errStorageForbidden
+				return "", errStorageForbidden
 			}
-		default:
-			if !identity.CanView(owner, grants, c, linkKey) {
-				return errStorageCanvasGone
-			}
+			return "", nil
 		}
-		return nil
+		if identity.CanView(owner, grants, c, "") {
+			return "", nil
+		}
+		if link := matchingLink(grants, linkKey); link != "" {
+			return link, nil
+		}
+		return "", errStorageCanvasGone
 	}
+}
+
+// matchingLink returns the id of the link grant secret opens, or "".
+func matchingLink(grants []canvas.Grant, secret string) string {
+	if secret == "" {
+		return ""
+	}
+	for _, g := range grants {
+		if g.Kind == canvas.GrantLink && g.LinkID != "" && identity.CanView("", []canvas.Grant{g}, identity.Claims{}, secret) {
+			return g.LinkID
+		}
+	}
+	return ""
 }
 
 // storageFailure maps a store or re-check error to its response.
@@ -343,13 +390,20 @@ func (s *Server) storageFailure(w http.ResponseWriter, err error) {
 
 // serveStorageSessionWrite authorizes a storage write (PUT/DELETE under
 // /api/canvases/{id}/data/) from a browser session -- serveWrite's storage
-// branch. Like grant mutation and canvas deletion it is CSRF-safe because the
-// session cookie is HttpOnly + SameSite=Lax: no cross-site PUT/DELETE carries
-// it. And like a read, a canvas the session may not view answers 404, so a
+// branch. Like a read, a canvas the session may not view answers 404, so a
 // write never reveals that a canvas exists.
-func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, id, rawScope string) {
+//
+// It is not left to SameSite=Lax alone to keep these cross-site-proof: a
+// same-SITE page on another origin (a sibling subdomain) still sends a Lax
+// cookie. So a write must also prove it came from this origin (sameOrigin).
+func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, id, rawScope, key string) {
+	if !sameOrigin(r) {
+		storageError(w, http.StatusForbidden, "cross_origin", "storage writes must come from this hub's own pages")
+		return
+	}
+	purge := rawScope == viewersScope && key == "" && r.Method == http.MethodDelete
 	scope, ok := canvasdata.ParseScope(rawScope)
-	if !ok {
+	if !ok && !purge {
 		storageError(w, http.StatusBadRequest, "invalid_scope", `scope must be "shared" or "viewer"`)
 		return
 	}
@@ -363,37 +417,182 @@ func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request
 		storageError(w, http.StatusNotFound, "not_found", "canvas not found")
 		return
 	}
-	if scope == canvasdata.Shared && !identity.CanWrite(owner, c) {
+	if (purge || scope == canvasdata.Shared) && !identity.CanWrite(owner, c) {
 		storageError(w, http.StatusForbidden, "forbidden", "you may not write this canvas's shared data")
 		return
 	}
 	next.ServeHTTP(w, r)
 }
 
-// storageRateKey is who a storage request is rate-limited as: the principal
-// when there is one, the admin push token as one caller, and otherwise the
-// client address.
-func storageRateKey(r *http.Request) string {
-	c := claimsFrom(r.Context())
-	switch {
-	case c.Email != "":
-		return "p:" + c.Email
-	case c.Admin:
-		return "admin"
+// sameOrigin reports whether a cookie-authenticated write provably comes from
+// this hub's own origin: Fetch Metadata says so, or -- from a browser too old
+// to send it -- an Origin header naming this host does. A request carrying
+// neither is refused (fail closed): every browser that runs the shell sends
+// at least one of them on a fetch() PUT or DELETE.
+func sameOrigin(r *http.Request) bool {
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
+		return site == "same-origin"
 	}
-	if ip, err := clientIP(r); err == nil {
-		return "ip:" + ip.String()
+	origin := r.Header.Get("Origin")
+	if origin == "" || origin == "null" {
+		return false
 	}
-	return "ip:?"
+	u, err := url.Parse(origin)
+	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
 }
 
-// Storage rate limit: a token bucket per caller. A canvas that saves on every
-// keystroke or reads a dozen keys on load stays well inside it; a script
-// hammering the bridge in a loop does not.
+// handlePurgeViewerStorage serves DELETE /api/canvases/{id}/data/viewers: it
+// clears every viewer's scope of the canvas, leaving shared, and never returns
+// what was in them. Allowed to the canvas's owner in a browser session and to
+// the bare admin push token -- not to a user token or a forwarded agent, which
+// act for a person on the machine plane and have no business erasing other
+// people's data in bulk. Answers 204 whether or not there was any.
+func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request) {
+	storageHeaders(w)
+	id := r.PathValue("id")
+	if err := canvas.ValidateID(id); err != nil {
+		storageError(w, http.StatusBadRequest, "invalid_id", "invalid canvas id")
+		return
+	}
+	if !s.storageRateAllowed(w, r, id) || !s.storageCanvasExists(w, id) {
+		return
+	}
+	c := claimsFrom(r.Context())
+	session := sessionIDFrom(r.Context()) != "" && tokenFrom(r.Context()) == nil && !c.Admin
+	if !c.Admin && !session {
+		storageError(w, http.StatusForbidden, "forbidden", "only the canvas's owner, signed in, or the hub's admin token may clear viewer storage")
+		return
+	}
+	err := s.canvasData.PurgeViewers(id, func() error {
+		if !canvas.Exists(s.canvasesDir, id) {
+			return errStorageCanvasGone
+		}
+		owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
+		if err != nil {
+			return err
+		}
+		if !identity.CanWrite(ownerOrAdmin(owner), c) {
+			return errStorageForbidden
+		}
+		return nil
+	})
+	if err != nil {
+		s.storageFailure(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// reconcileViewerStorage drops the stored scope of every viewer of canvas id
+// who can no longer view it, after its grants shrank. A viewer is kept while
+// they can view the canvas on their account's current identity (owner, user,
+// group or everyone grant) or while a share link their writes came through
+// still exists. The account record is read for that identity; a viewer with no
+// record left is dropped. The caller holds id's write lock, after committing
+// the grant change, so a racing write re-checks against the new grants.
+func (s *Server) reconcileViewerStorage(id string) error {
+	if s.canvasData == nil {
+		return nil
+	}
+	if s.accounts != nil {
+		if err := s.accounts.Err(); err != nil {
+			return err
+		}
+	}
+	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	if err != nil {
+		return err
+	}
+	owner = ownerOrAdmin(owner)
+	return s.canvasData.ReconcileViewers(id, func(viewer string, links []string) bool {
+		for _, l := range links {
+			for _, g := range grants {
+				if g.Kind == canvas.GrantLink && g.LinkID == l {
+					return true
+				}
+			}
+		}
+		sub, ok := strings.CutPrefix(viewer, "sub:")
+		if !ok || s.accounts == nil {
+			return false
+		}
+		rec, found, err := s.accounts.Lookup(sub)
+		if err != nil || !found {
+			return false
+		}
+		return identity.CanView(owner, grants, identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, "")
+	})
+}
+
+// clearStorageForCreate makes sure a canvas about to be created as id starts
+// with no stored data, answering 500 itself (and returning false) when stale
+// data could not be moved aside: the create must not go ahead, or the new
+// canvas -- quite possibly someone else's -- would inherit it. The caller
+// holds id's write lock and has seen no canvas directory for id. A no-op on
+// the default daemon, which has no store.
+func (s *Server) clearStorageForCreate(w http.ResponseWriter, id string) bool {
+	if s.canvasData == nil {
+		return true
+	}
+	if err := s.canvasData.ClearForCreate(id); err != nil {
+		logging.Error(logging.CategoryConfig, err)
+		writeJSONError(w, http.StatusInternalServerError, "clearing stored data left under this canvas id failed")
+		return false
+	}
+	return true
+}
+
+// purgeStorageForNewAuthor removes every byte stored for canvas id when its
+// author changes -- it changed hands, or an overwrite-copy replaced its
+// content -- so the new author's script never sees data viewers gave the old
+// one. The caller holds id's write lock and has committed the change. It
+// reports a failure in the log; the data is then left unreadable (fail closed)
+// rather than readable.
+func (s *Server) purgeStorageForNewAuthor(id string) error {
+	if s.canvasData == nil {
+		return nil
+	}
+	if err := s.canvasData.Purge(id); err != nil {
+		logging.Error(logging.CategoryConfig, err)
+		return err
+	}
+	return nil
+}
+
+// storagePrincipal is who a storage request is rate-limited as on one canvas:
+// the account behind a browser session, the user token, the forwarded actor,
+// the admin push token -- and every anonymous caller (a share-link visitor, a
+// visitor to a hub without OIDC) as ONE caller. Anonymous callers are
+// deliberately not told apart by client address: behind a reverse proxy every
+// request has the proxy's address, and an address is cheap to vary anyway.
+// The per-canvas limit bounds them all together.
+func storagePrincipal(r *http.Request) string {
+	c := claimsFrom(r.Context())
+	switch tok := tokenFrom(r.Context()); {
+	case c.Admin:
+		return "admin"
+	case tok != nil:
+		return "tok:" + tok.ID
+	case sessionIDFrom(r.Context()) != "" && c.Subject != "":
+		return "sub:" + c.Subject
+	case c.Subject != "":
+		return "actor:" + c.Subject
+	case c.Email != "":
+		return "actor-email:" + c.Email
+	}
+	return "anon"
+}
+
+// Storage rate limits: a token bucket per (caller, canvas), and one per canvas
+// across every caller. A canvas that saves on every keystroke or reads a dozen
+// keys on load stays well inside both; a script hammering the bridge in a loop
+// does not, and neither do many callers (or one anonymous crowd) at once.
 const (
-	storageRateBurst   = 120
-	storageRatePerSec  = 20
-	storageLimiterKeys = 4096
+	storageRateBurst    = 120
+	storageRatePerSec   = 20
+	storageCanvasBurst  = 600
+	storageCanvasPerSec = 100
+	storageLimiterKeys  = 4096
 )
 
 // rateLimiter is a per-key token bucket. Safe for concurrent use.

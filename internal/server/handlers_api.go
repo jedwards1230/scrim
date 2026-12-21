@@ -92,6 +92,9 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 	// A create is idempotent, so apply auto-share only for a genuinely new
 	// canvas (checked before Create), never on a repeat POST for an existing id.
 	isNew := !canvas.Exists(s.canvasesDir, body.ID)
+	if isNew && !s.clearStorageForCreate(w, body.ID) {
+		return
+	}
 	if _, err := canvas.Create(s.canvasesDir, s.metaDir, body.ID, body.Title, body.Description, body.Icon, owner); err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: writing canvas failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to create canvas")
@@ -153,10 +156,12 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 	// storage write racing this delete either lands before the purge (and is
 	// purged) or re-checks after the canvas is gone (and is refused) -- see
 	// handlers_storage.go. Purged whenever the directory is gone, even when
-	// Delete then failed on the metadata: a canvas later recreated under this
-	// id must start empty. Hub-only: the default daemon has no store.
+	// Delete then failed on the metadata. Should the purge fail, the data stays
+	// unreadable and a canvas later created under this id moves it aside
+	// before it can inherit it (ClearForCreate). Hub-only: the default daemon
+	// has no store.
 	if s.canvasData != nil && !canvas.Exists(s.canvasesDir, id) {
-		if err := s.canvasData.DeleteCanvas(id); err != nil {
+		if err := s.canvasData.Purge(id); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its stored data could not be removed")
 			return
 		}

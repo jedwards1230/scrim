@@ -77,5 +77,13 @@ func (s *Server) handleClaimCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "canvas is already owned")
 		return
 	}
+	// A new owner is a new author: whatever viewers stored for the old one's
+	// script goes, before the new owner can change the script to read it
+	// (#200). After the owner change, so a storage write racing the claim is
+	// purged with the rest or re-checked against the new owner.
+	if s.purgeStorageForNewAuthor(id) != nil {
+		writeJSONError(w, http.StatusInternalServerError, "canvas claimed, but its stored data could not be removed")
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "owner": c.Email})
 }

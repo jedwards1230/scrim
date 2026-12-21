@@ -221,16 +221,19 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 
 	// Per-canvas storage for sandboxed canvases (#200). Nothing is read until a
 	// canvas's data is first touched, and each canvas fails closed on its own,
-	// so there is nothing to report here. Data a canvas removed out of band
-	// left behind is swept now, so a canvas later created with that id starts
-	// empty rather than inheriting it.
+	// so there is nothing to report here. Which data belongs to a live canvas
+	// is never decided by a startup sweep (a canvases volume briefly missing
+	// at boot would read as "every canvas is gone"): data left under an id is
+	// moved aside when a canvas with that id is created (ClearForCreate). Only
+	// temp files a crashed write abandoned are cleaned now.
 	s.canvasData = canvasdata.New(s.metaDir)
 	s.storageLimiter = newRateLimiter(storageRateBurst, storageRatePerSec, storageLimiterKeys)
+	s.storageCanvasLimiter = newRateLimiter(storageCanvasBurst, storageCanvasPerSec, storageLimiterKeys)
 	s.storageBridgeKey = make([]byte, 32)
 	if _, err := rand.Read(s.storageBridgeKey); err != nil {
 		return nil, fmt.Errorf("generating the storage bridge key: %w", err)
 	}
-	if err := s.pruneOrphanedCanvasData(); err != nil {
+	if err := s.canvasData.CleanTemp(); err != nil {
 		logging.Error(logging.CategoryConfig, err)
 	}
 

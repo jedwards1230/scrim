@@ -6,14 +6,15 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
 	"testing"
 )
 
 var (
 	shared = Bucket{Scope: Shared}
-	alice  = Bucket{Scope: Viewer, Viewer: "alice@example.com"}
-	bob    = Bucket{Scope: Viewer, Viewer: "bob@example.com"}
+	alice  = Bucket{Scope: Viewer, Viewer: "sub:alice"}
+	bob    = Bucket{Scope: Viewer, Viewer: "sub:bob"}
 )
 
 func mustSet(t *testing.T, s *Store, id string, b Bucket, key, value string) {
@@ -32,6 +33,24 @@ func get(t *testing.T, s *Store, id string, b Bucket, key string) (string, bool)
 	return string(v), ok
 }
 
+// deny returns an Authorize that refuses with err.
+func deny(err error) Authorize { return func() (string, error) { return "", err } }
+
+// via returns an Authorize that admits through share link link.
+func via(link string) Authorize { return func() (string, error) { return link, nil } }
+
+func dataFile(meta, id string) string { return filepath.Join(meta, DirName, id+".json") }
+
+func writeRaw(t *testing.T, meta, id, content string) {
+	t.Helper()
+	if err := os.MkdirAll(filepath.Join(meta, DirName), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(dataFile(meta, id), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+}
+
 func TestMissingFileIsEmpty(t *testing.T) {
 	s := New(t.TempDir())
 	if _, ok := get(t, s, "demo", shared, "k"); ok {
@@ -46,15 +65,34 @@ func TestMissingFileIsEmpty(t *testing.T) {
 func TestRoundTripPersistsAcrossRestart(t *testing.T) {
 	dir := t.TempDir()
 	s := New(dir)
-	mustSet(t, s, "demo", shared, "title", `{ "a" : [1, 2] }`)
+	mustSet(t, s, "demo", shared, "title", `{ "b" : [1, 2], "a": "<x>" }`)
 	mustSet(t, s, "demo", alice, "theme", `"dark"`)
 
 	s2 := New(dir) // a hub restart: nothing in memory
-	if v, ok := get(t, s2, "demo", shared, "title"); !ok || v != `{"a":[1,2]}` {
-		t.Fatalf("shared title after restart = %q, %v; want the compacted value", v, ok)
+	if v, ok := get(t, s2, "demo", shared, "title"); !ok || v != `{"a":"\u003cx\u003e","b":[1,2]}` {
+		t.Fatalf("shared title after restart = %q, %v; want the canonical value", v, ok)
 	}
 	if v, ok := get(t, s2, "demo", alice, "theme"); !ok || v != `"dark"` {
 		t.Fatalf("alice theme after restart = %q, %v", v, ok)
+	}
+}
+
+// TestDocumentIsVersioned pins the on-disk shape: a format version, and viewer
+// scopes under their typed key.
+func TestDocumentIsVersioned(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	if err := s.Set("demo", alice, "k", []byte(`2`), via("Lnk_1")); err != nil {
+		t.Fatal(err)
+	}
+	data, err := os.ReadFile(dataFile(meta, "demo"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := `{"v":1,"shared":{"k":1},"viewers":{"sub:alice":{"data":{"k":2},"links":["Lnk_1"]}}}`
+	if string(data) != want {
+		t.Fatalf("data file = %s\nwant        %s", data, want)
 	}
 }
 
@@ -88,9 +126,7 @@ func TestCorruptFileFailsClosedForThatCanvasOnly(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
 	mustSet(t, s, "good", shared, "k", `1`)
-	if err := os.WriteFile(filepath.Join(meta, DirName, "bad.json"), []byte("{not json"), 0o600); err != nil {
-		t.Fatal(err)
-	}
+	writeRaw(t, meta, "bad", "{not json")
 
 	s = New(meta)
 	if _, _, err := s.Get("bad", shared, "k"); !IsUnavailable(err) {
@@ -100,36 +136,96 @@ func TestCorruptFileFailsClosedForThatCanvasOnly(t *testing.T) {
 		t.Fatalf("Set on a corrupt file err = %v, want the fail-closed error", err)
 	}
 	// The corrupt file was not overwritten by the refused write.
-	if data, _ := os.ReadFile(filepath.Join(meta, DirName, "bad.json")); string(data) != "{not json" {
+	if data, _ := os.ReadFile(dataFile(meta, "bad")); string(data) != "{not json" {
 		t.Fatalf("corrupt file was rewritten to %q", data)
 	}
 	if v, ok := get(t, s, "good", shared, "k"); !ok || v != "1" {
 		t.Fatalf("an unrelated canvas was affected: %q, %v", v, ok)
 	}
 
-	// Deleting the canvas is the recovery: the error clears with the file.
-	if err := s.DeleteCanvas("bad"); err != nil {
-		t.Fatalf("DeleteCanvas: %v", err)
+	// Purging the canvas's data is the recovery: the error clears with the file.
+	if err := s.Purge("bad"); err != nil {
+		t.Fatalf("Purge: %v", err)
 	}
 	if _, ok := get(t, s, "bad", shared, "k"); ok {
-		t.Fatal("data survived DeleteCanvas")
+		t.Fatal("data survived Purge")
 	}
 }
 
-func TestUnreadableFileFailsClosed(t *testing.T) {
+// TestLoadRevalidates proves a file on disk is held to the API's grammar and
+// caps: anything Set would refuse, the loader refuses too (fail closed).
+func TestLoadRevalidates(t *testing.T) {
+	big := `"` + strings.Repeat("x", MaxValueBytes-2) + `"`
+	var overShared strings.Builder
+	overShared.WriteString(`{"v":1,"shared":{`)
+	for i := range MaxSharedBytes/MaxValueBytes + 1 {
+		if i > 0 {
+			overShared.WriteString(",")
+		}
+		overShared.WriteString(`"k` + itoa(i) + `":` + big)
+	}
+	overShared.WriteString(`}}`)
+
+	cases := map[string]string{
+		"no version":          `{"shared":{"k":1}}`,
+		"future version":      `{"v":2,"shared":{"k":1}}`,
+		"unknown field":       `{"v":1,"shared":{"k":1},"extra":true}`,
+		"duplicate key":       `{"v":1,"shared":{"k":1,"k":2}}`,
+		"duplicate top key":   `{"v":1,"shared":{"k":1},"shared":{"k":2}}`,
+		"non-canonical value": `{"v":1,"shared":{"k":{"b":1,"a":2}}}`,
+		"unescaped html":      `{"v":1,"shared":{"k":"<script>"}}`,
+		"bad key":             `{"v":1,"shared":{"../k":1}}`,
+		"untyped viewer":      `{"v":1,"viewers":{"alice@example.com":{"data":{"k":1}}}}`,
+		"null viewer":         `{"v":1,"viewers":{"sub:alice":null}}`,
+		"bad link":            `{"v":1,"viewers":{"sub:alice":{"data":{"k":1},"links":["a/b"]}}}`,
+		"lone surrogate":      `{"v":1,"shared":{"k":"\ud800"}}`,
+		"out of range":        `{"v":1,"shared":{"k":1e400}}`,
+		"too deep":            `{"v":1,"shared":{"k":` + strings.Repeat("[", MaxValueDepth+1) + strings.Repeat("]", MaxValueDepth+1) + `}}`,
+		"over shared cap":     overShared.String(),
+		"trailing data":       `{"v":1,"shared":{"k":1}} {}`,
+	}
+	for name, content := range cases {
+		t.Run(name, func(t *testing.T) {
+			meta := t.TempDir()
+			writeRaw(t, meta, "demo", content)
+			if _, _, err := New(meta).Get("demo", shared, "k"); !IsUnavailable(err) {
+				t.Fatalf("Get err = %v, want the fail-closed error", err)
+			}
+		})
+	}
+	t.Run("valid document loads", func(t *testing.T) {
+		meta := t.TempDir()
+		writeRaw(t, meta, "demo", `{"v":1,"shared":{"k":{"a":2,"b":1}},"viewers":{"sub:alice":{"data":{"k":1},"links":["Lnk_1"]}}}`)
+		if v, ok := get(t, New(meta), "demo", alice, "k"); !ok || v != "1" {
+			t.Fatalf("Get = %q, %v", v, ok)
+		}
+	})
+}
+
+// TestUnreadableFileIsTransient proves a read error fails the request without
+// sticking: once the file is readable again, so is the canvas's data.
+func TestUnreadableFileIsTransient(t *testing.T) {
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
 	}
 	meta := t.TempDir()
-	if err := os.MkdirAll(filepath.Join(meta, DirName), 0o700); err != nil {
+	writeRaw(t, meta, "flaky", `{"v":1,"shared":{"k":1}}`)
+	p := dataFile(meta, "flaky")
+	if err := os.Chmod(p, 0o000); err != nil {
 		t.Fatal(err)
 	}
-	p := filepath.Join(meta, DirName, "locked.json")
-	if err := os.WriteFile(p, []byte(`{}`), 0o000); err != nil {
-		t.Fatal(err)
-	}
-	if _, _, err := New(meta).Get("locked", shared, "k"); !IsUnavailable(err) {
+	s := New(meta)
+	if _, _, err := s.Get("flaky", shared, "k"); !IsUnavailable(err) {
 		t.Fatalf("Get on an unreadable file err = %v, want the fail-closed error", err)
+	}
+	if err := s.Set("flaky", shared, "k", []byte(`2`), nil); !IsUnavailable(err) {
+		t.Fatalf("Set on an unreadable file err = %v, want the fail-closed error", err)
+	}
+	if err := os.Chmod(p, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if v, ok := get(t, s, "flaky", shared, "k"); !ok || v != "1" {
+		t.Fatalf("after the file became readable Get = %q, %v; want the stored 1", v, ok)
 	}
 }
 
@@ -137,33 +233,48 @@ func TestValidation(t *testing.T) {
 	s := New(t.TempDir())
 	cases := []struct {
 		name    string
-		id      string
 		b       Bucket
 		key     string
 		value   string
 		wantErr error
 	}{
-		{"ok", "demo", shared, "a.b:c-d_e", `1`, nil},
-		{"empty key", "demo", shared, "", `1`, ErrInvalidKey},
-		{"dot key", "demo", shared, ".", `1`, ErrInvalidKey},
-		{"dotdot key", "demo", shared, "..", `1`, ErrInvalidKey},
-		{"slash key", "demo", shared, "a/b", `1`, ErrInvalidKey},
-		{"space key", "demo", shared, "a b", `1`, ErrInvalidKey},
-		{"long key", "demo", shared, strings.Repeat("k", MaxKeyLen+1), `1`, ErrInvalidKey},
-		{"max key", "demo", shared, strings.Repeat("k", MaxKeyLen), `1`, nil},
-		{"bad scope", "demo", Bucket{Scope: "global"}, "k", `1`, ErrInvalidScope},
-		{"viewer without viewer", "demo", Bucket{Scope: Viewer}, "k", `1`, ErrInvalidScope},
-		{"not json", "demo", shared, "k", `{`, ErrInvalidValue},
-		{"empty value", "demo", shared, "k", ``, ErrInvalidValue},
-		{"too large", "demo", shared, "k", `"` + strings.Repeat("x", MaxValueBytes) + `"`, ErrValueTooLarge},
-		{"max depth", "demo", shared, "k", strings.Repeat("[", MaxValueDepth) + strings.Repeat("]", MaxValueDepth), nil},
-		{"too deep", "demo", shared, "k", strings.Repeat("[", MaxValueDepth+1) + strings.Repeat("]", MaxValueDepth+1), ErrInvalidValue},
-		{"too deep objects", "demo", shared, "k", strings.Repeat(`{"a":`, MaxValueDepth+1) + `1` + strings.Repeat("}", MaxValueDepth+1), ErrInvalidValue},
-		{"brackets in strings are not depth", "demo", shared, "k", `"\"` + strings.Repeat("[{", 100) + `"`, nil},
+		{"ok", shared, "a.b:c-d_e", `1`, nil},
+		{"empty key", shared, "", `1`, ErrInvalidKey},
+		{"dot key", shared, ".", `1`, ErrInvalidKey},
+		{"dotdot key", shared, "..", `1`, ErrInvalidKey},
+		{"slash key", shared, "a/b", `1`, ErrInvalidKey},
+		{"space key", shared, "a b", `1`, ErrInvalidKey},
+		{"long key", shared, strings.Repeat("k", MaxKeyLen+1), `1`, ErrInvalidKey},
+		{"max key", shared, strings.Repeat("k", MaxKeyLen), `1`, nil},
+		{"bad scope", Bucket{Scope: "global"}, "k", `1`, ErrInvalidScope},
+		{"viewer without viewer", Bucket{Scope: Viewer}, "k", `1`, ErrInvalidScope},
+		{"untyped viewer", Bucket{Scope: Viewer, Viewer: "alice@example.com"}, "k", `1`, ErrInvalidScope},
+		{"viewer with space", Bucket{Scope: Viewer, Viewer: "sub:a b"}, "k", `1`, ErrInvalidScope},
+		{"not json", shared, "k", `{`, ErrInvalidValue},
+		{"empty value", shared, "k", ``, ErrInvalidValue},
+		{"two values", shared, "k", `1 2`, ErrInvalidValue},
+		{"too large", shared, "k", `"` + strings.Repeat("x", MaxValueBytes) + `"`, ErrValueTooLarge},
+		{"max depth", shared, "k", strings.Repeat("[", MaxValueDepth) + strings.Repeat("]", MaxValueDepth), nil},
+		{"too deep", shared, "k", strings.Repeat("[", MaxValueDepth+1) + strings.Repeat("]", MaxValueDepth+1), ErrInvalidValue},
+		{"too deep objects", shared, "k", strings.Repeat(`{"a":`, MaxValueDepth+1) + `1` + strings.Repeat("}", MaxValueDepth+1), ErrInvalidValue},
+		{"brackets in strings are not depth", shared, "k", `"\"` + strings.Repeat("[{", 100) + `"`, nil},
+		{"duplicate key", shared, "k", `{"a":1,"a":2}`, ErrInvalidValue},
+		{"nested duplicate key", shared, "k", `[{"x":{"a":1,"a":1}}]`, ErrInvalidValue},
+		{"same key in sibling objects", shared, "k", `[{"a":1},{"a":1}]`, nil},
+		{"number out of range", shared, "k", `1e400`, ErrInvalidValue},
+		{"negative out of range", shared, "k", `[-1e309]`, ErrInvalidValue},
+		{"big but in range", shared, "k", `1.7e308`, nil},
+		{"lone high surrogate", shared, "k", `"\ud800"`, ErrInvalidValue},
+		{"lone low surrogate", shared, "k", `"\udc00"`, ErrInvalidValue},
+		{"high then non-low", shared, "k", `"\ud800\u0041"`, ErrInvalidValue},
+		{"lone surrogate in a key", shared, "k", `{"\ud83d":1}`, ErrInvalidValue},
+		{"surrogate pair", shared, "k", `"\ud83d\ude00"`, nil},
+		{"escaped backslash then u", shared, "k", `"\\ud800"`, nil},
+		{"invalid utf-8", shared, "k", "\"\xff\"", ErrInvalidValue},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := s.Set(c.id, c.b, c.key, []byte(c.value), nil)
+			err := s.Set("demo", c.b, c.key, []byte(c.value), nil)
 			if !errors.Is(err, c.wantErr) {
 				t.Fatalf("Set err = %v, want %v", err, c.wantErr)
 			}
@@ -174,7 +285,21 @@ func TestValidation(t *testing.T) {
 	}
 }
 
+// TestValuesAreCanonical proves two spellings of one value store identically.
+func TestValuesAreCanonical(t *testing.T) {
+	s := New(t.TempDir())
+	mustSet(t, s, "demo", shared, "a", ` { "z": 1, "a": [ true, null, 1.50 ] , "h":"<&>"} `)
+	mustSet(t, s, "demo", shared, "b", `{"a":[true,null,1.50],"h":"\u003c\u0026\u003e","z":1}`)
+	a, _ := get(t, s, "demo", shared, "a")
+	b, _ := get(t, s, "demo", shared, "b")
+	if a != b || a != `{"a":[true,null,1.50],"h":"\u003c\u0026\u003e","z":1}` {
+		t.Fatalf("canonical forms differ or are wrong:\n a=%s\n b=%s", a, b)
+	}
+}
+
 func TestQuotas(t *testing.T) {
+	big := `"` + strings.Repeat("x", MaxValueBytes-2) + `"`
+
 	t.Run("keys per bucket", func(t *testing.T) {
 		s := New(t.TempDir())
 		for i := range MaxKeysPerBucket {
@@ -185,44 +310,52 @@ func TestQuotas(t *testing.T) {
 		}
 		// Overwriting an existing key is not a new key.
 		mustSet(t, s, "demo", shared, "k0", `2`)
-		// The cap is per bucket: another viewer is unaffected.
+		// The cap is per bucket: a viewer is unaffected.
 		mustSet(t, s, "demo", alice, "one-more", `1`)
 	})
 
-	t.Run("bytes per bucket", func(t *testing.T) {
+	t.Run("shared bytes", func(t *testing.T) {
 		s := New(t.TempDir())
-		big := `"` + strings.Repeat("x", MaxValueBytes-2) + `"`
-		n := MaxBucketBytes / (MaxValueBytes + 2)
+		n := MaxSharedBytes / (MaxValueBytes + 2)
 		for i := range n {
 			mustSet(t, s, "demo", shared, "b"+itoa(i), big)
 		}
 		if err := s.Set("demo", shared, "overflow", []byte(big), nil); !errors.Is(err, ErrQuota) {
-			t.Fatalf("bucket overflow err = %v, want ErrQuota", err)
+			t.Fatalf("shared overflow err = %v, want ErrQuota", err)
 		}
 		// Shrinking a value always fits.
 		mustSet(t, s, "demo", shared, "b0", `1`)
 	})
 
-	t.Run("bytes per canvas", func(t *testing.T) {
+	t.Run("bytes per viewer", func(t *testing.T) {
 		s := New(t.TempDir())
-		big := `"` + strings.Repeat("x", MaxValueBytes-2) + `"`
-		perBucket := MaxBucketBytes / (MaxValueBytes + 2)
+		half := `"` + strings.Repeat("x", MaxViewerBytes/2) + `"`
+		mustSet(t, s, "demo", alice, "a", half)
+		if err := s.Set("demo", alice, "b", []byte(half), nil); !errors.Is(err, ErrQuota) {
+			t.Fatalf("viewer overflow err = %v, want ErrQuota", err)
+		}
+		// Another viewer has its own allowance.
+		mustSet(t, s, "demo", bob, "b", half)
+	})
+
+	// Viewers filling their scopes can never lock the owner out of the shared
+	// one: the two are budgeted apart.
+	t.Run("viewers cannot exhaust shared", func(t *testing.T) {
+		s := New(t.TempDir())
+		chunk := `"` + strings.Repeat("x", MaxViewerBytes-200) + `"`
 		var err error
-		total := 0
-		for v := 0; err == nil && v < 100; v++ {
-			b := Bucket{Scope: Viewer, Viewer: "v" + itoa(v) + "@example.com"}
-			for i := 0; i < perBucket; i++ {
-				if err = s.Set("demo", b, "k"+itoa(i), []byte(big), nil); err != nil {
-					break
-				}
-				total += MaxValueBytes + len("k"+itoa(i))
-			}
+		viewers := 0
+		for ; err == nil && viewers < 1000; viewers++ {
+			err = s.Set("demo", Bucket{Scope: Viewer, Viewer: "sub:v" + itoa(viewers)}, "k", []byte(chunk), nil)
 		}
-		if !errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), "canvas") {
-			t.Fatalf("canvas overflow err = %v, want the per-canvas ErrQuota", err)
+		if !errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), "all viewers") {
+			t.Fatalf("viewers overflow err = %v, want the all-viewers ErrQuota", err)
 		}
-		if total > MaxCanvasBytes {
-			t.Fatalf("stored %d bytes, over the %d canvas cap", total, MaxCanvasBytes)
+		if viewers > MaxViewersBytes/(MaxViewerBytes-200)+1 {
+			t.Fatalf("%d viewers fit, over the %d-byte viewers cap", viewers, MaxViewersBytes)
+		}
+		for i := range MaxSharedBytes / (MaxValueBytes + 2) {
+			mustSet(t, s, "demo", shared, "s"+itoa(i), big)
 		}
 	})
 }
@@ -231,23 +364,26 @@ func TestAuthorizeRefusalWritesNothing(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
 	mustSet(t, s, "demo", shared, "k", `1`)
-	deny := errors.New("denied")
-	if err := s.Set("demo", shared, "k", []byte(`2`), func() error { return deny }); !errors.Is(err, deny) {
+	refused := errors.New("denied")
+	if err := s.Set("demo", shared, "k", []byte(`2`), deny(refused)); !errors.Is(err, refused) {
 		t.Fatalf("Set err = %v, want the authorize error", err)
 	}
-	if _, err := s.Delete("demo", shared, "k", func() error { return deny }); !errors.Is(err, deny) {
+	if _, err := s.Delete("demo", shared, "k", deny(refused)); !errors.Is(err, refused) {
 		t.Fatalf("Delete err = %v, want the authorize error", err)
 	}
 	// A refused delete of a MISSING key is refused too, not a silent no-op.
-	if _, err := s.Delete("demo", shared, "missing", func() error { return deny }); !errors.Is(err, deny) {
+	if _, err := s.Delete("demo", shared, "missing", deny(refused)); !errors.Is(err, refused) {
 		t.Fatalf("Delete(missing) err = %v, want the authorize error", err)
+	}
+	if err := s.PurgeViewers("demo", func() error { return refused }); !errors.Is(err, refused) {
+		t.Fatalf("PurgeViewers err = %v, want the authorize error", err)
 	}
 	if v, _ := get(t, New(meta), "demo", shared, "k"); v != "1" {
 		t.Fatalf("value after refused writes = %q, want 1", v)
 	}
 }
 
-func TestDeleteKeyAndCanvas(t *testing.T) {
+func TestDeleteKeyAndPurge(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
 	mustSet(t, s, "demo", shared, "k", `1`)
@@ -261,14 +397,87 @@ func TestDeleteKeyAndCanvas(t *testing.T) {
 		t.Fatal("second Delete reported a removal")
 	}
 
-	if err := s.DeleteCanvas("demo"); err != nil {
+	if err := s.Purge("demo"); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(meta, DirName, "demo.json")); !errors.Is(err, os.ErrNotExist) {
-		t.Fatalf("data file still present after DeleteCanvas: %v", err)
+	if _, err := os.Stat(dataFile(meta, "demo")); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("data file still present after Purge: %v", err)
 	}
 	if _, ok := get(t, New(meta), "demo", alice, "k"); ok {
-		t.Fatal("viewer data survived DeleteCanvas")
+		t.Fatal("viewer data survived Purge")
+	}
+}
+
+// TestPurgeViewersKeepsShared proves the owner's quota-freeing purge clears
+// every viewer scope and nothing else.
+func TestPurgeViewersKeepsShared(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	mustSet(t, s, "demo", alice, "k", `2`)
+	mustSet(t, s, "demo", bob, "k", `3`)
+	if err := s.PurgeViewers("demo", nil); err != nil {
+		t.Fatal(err)
+	}
+	s = New(meta)
+	if v, ok := get(t, s, "demo", shared, "k"); !ok || v != "1" {
+		t.Fatalf("shared after PurgeViewers = %q, %v", v, ok)
+	}
+	for _, b := range []Bucket{alice, bob} {
+		if _, ok := get(t, s, "demo", b, "k"); ok {
+			t.Fatalf("%s survived PurgeViewers", b.Viewer)
+		}
+	}
+}
+
+// TestReconcileViewers proves a viewer's scope is dropped exactly when keep
+// says so, and that keep sees the links recorded with it.
+func TestReconcileViewers(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	if err := s.Set("demo", alice, "k", []byte(`1`), via("L1")); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Set("demo", alice, "k2", []byte(`1`), via("L2")); err != nil {
+		t.Fatal(err)
+	}
+	mustSet(t, s, "demo", bob, "k", `1`)
+	mustSet(t, s, "demo", shared, "k", `1`)
+
+	seen := map[string][]string{}
+	err := s.ReconcileViewers("demo", func(viewer string, links []string) bool {
+		seen[viewer] = links
+		return viewer == "sub:bob"
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !slices.Equal(seen["sub:alice"], []string{"L1", "L2"}) || len(seen["sub:bob"]) != 0 {
+		t.Fatalf("keep saw links %v", seen)
+	}
+	s = New(meta)
+	if _, ok := get(t, s, "demo", alice, "k"); ok {
+		t.Fatal("a dropped viewer's data survived")
+	}
+	if _, ok := get(t, s, "demo", bob, "k"); !ok {
+		t.Fatal("a kept viewer's data was dropped")
+	}
+	if _, ok := get(t, s, "demo", shared, "k"); !ok {
+		t.Fatal("ReconcileViewers touched the shared scope")
+	}
+}
+
+func TestLinksAreBounded(t *testing.T) {
+	s := New(t.TempDir())
+	for i := range maxLinksPerViewer + 5 {
+		if err := s.Set("demo", alice, "k", []byte(`1`), via("L"+itoa(i))); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var got []string
+	_ = s.ReconcileViewers("demo", func(_ string, links []string) bool { got = links; return true })
+	if len(got) != maxLinksPerViewer || got[len(got)-1] != "L"+itoa(maxLinksPerViewer+4) {
+		t.Fatalf("links = %v, want the newest %d", got, maxLinksPerViewer)
 	}
 }
 
@@ -279,7 +488,7 @@ func TestLastKeyRemovesFile(t *testing.T) {
 	if _, err := s.Delete("demo", alice, "k", nil); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(meta, DirName, "demo.json")); !errors.Is(err, os.ErrNotExist) {
+	if _, err := os.Stat(dataFile(meta, "demo")); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("empty canvas data left a file behind: %v", err)
 	}
 }
@@ -290,7 +499,7 @@ func TestFileIsOwnerOnly(t *testing.T) {
 	}
 	meta := t.TempDir()
 	mustSet(t, New(meta), "demo", alice, "k", `1`)
-	fi, err := os.Stat(filepath.Join(meta, DirName, "demo.json"))
+	fi, err := os.Stat(dataFile(meta, "demo"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -299,43 +508,135 @@ func TestFileIsOwnerOnly(t *testing.T) {
 	}
 }
 
-func TestPruneOrphans(t *testing.T) {
+// TestWritesAreSynced proves a write fsyncs the file before renaming it into
+// place and then the directory, so an acknowledged write survives a crash.
+func TestWritesAreSynced(t *testing.T) {
+	var synced []string
+	orig := fsync
+	fsync = func(f *os.File) error {
+		synced = append(synced, filepath.Base(f.Name()))
+		return orig(f)
+	}
+	t.Cleanup(func() { fsync = orig })
+
+	mustSet(t, New(t.TempDir()), "demo", shared, "k", `1`)
+	if len(synced) != 2 || !strings.HasSuffix(synced[0], ".tmp") || synced[1] != DirName {
+		t.Fatalf("synced %v, want the temp file then %s", synced, DirName)
+	}
+}
+
+func TestCleanTempRemovesOnlyTempFiles(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
-	mustSet(t, s, "kept", shared, "k", `1`)
-	mustSet(t, s, "gone", shared, "k", `1`)
-	stray := filepath.Join(meta, DirName, ".gone-123.json.tmp")
+	mustSet(t, s, "demo", shared, "k", `1`)
+	stray := filepath.Join(meta, DirName, ".demo-123.json.tmp")
 	if err := os.WriteFile(stray, []byte("x"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-
-	s = New(meta)
-	if err := s.PruneOrphans(func(id string) bool { return id == "kept" }); err != nil {
+	if err := s.CleanTemp(); err != nil {
 		t.Fatal(err)
-	}
-	if _, ok := get(t, s, "kept", shared, "k"); !ok {
-		t.Fatal("PruneOrphans removed a live canvas's data")
-	}
-	if _, ok := get(t, s, "gone", shared, "k"); ok {
-		t.Fatal("PruneOrphans kept an orphan's data")
-	}
-	// Moved aside, not destroyed: the orphan's bytes are still on disk.
-	moved, err := filepath.Glob(filepath.Join(meta, DirName, orphanedDir, "gone.*.json"))
-	if err != nil || len(moved) != 1 {
-		t.Fatalf("orphaned data not quarantined: %v %v", moved, err)
-	}
-	if data, err := os.ReadFile(moved[0]); err != nil || !strings.Contains(string(data), `"k":1`) {
-		t.Fatalf("quarantined data = %q, %v", data, err)
-	}
-	// A second sweep leaves the quarantine alone.
-	if err := s.PruneOrphans(func(id string) bool { return id == "kept" }); err != nil {
-		t.Fatal(err)
-	}
-	if again, _ := filepath.Glob(filepath.Join(meta, DirName, orphanedDir, "*")); len(again) != 1 {
-		t.Fatalf("quarantine changed on a second sweep: %v", again)
 	}
 	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("PruneOrphans left a temp file behind")
+		t.Fatal("CleanTemp left a temp file behind")
+	}
+	if _, ok := get(t, New(meta), "demo", shared, "k"); !ok {
+		t.Fatal("CleanTemp touched a canvas's data")
+	}
+}
+
+// TestClearForCreate proves a new canvas never inherits data left under its id
+// -- and that the leftover is moved aside, not destroyed.
+func TestClearForCreate(t *testing.T) {
+	meta := t.TempDir()
+	mustSet(t, New(meta), "demo", alice, "k", `"stale"`)
+
+	s := New(meta) // a restart: the old canvas was removed out of band
+	if err := s.ClearForCreate("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := get(t, s, "demo", alice, "k"); ok {
+		t.Fatal("a new canvas inherited the old one's data")
+	}
+	moved, err := filepath.Glob(filepath.Join(meta, DirName, OrphanedDirName, "demo.*.json"))
+	if err != nil || len(moved) != 1 {
+		t.Fatalf("leftover data not moved aside: %v %v", moved, err)
+	}
+	if data, _ := os.ReadFile(moved[0]); !strings.Contains(string(data), `"stale"`) {
+		t.Fatalf("moved-aside data = %q", data)
+	}
+	// No data is a no-op.
+	if err := s.ClearForCreate("other"); err != nil {
+		t.Fatal(err)
+	}
+	// A corrupt leftover clears too (and the canvas is usable again).
+	writeRaw(t, meta, "bad", "{")
+	if _, _, err := s.Get("bad", shared, "k"); !IsUnavailable(err) {
+		t.Fatalf("Get = %v, want unavailable", err)
+	}
+	if err := s.ClearForCreate("bad"); err != nil {
+		t.Fatal(err)
+	}
+	mustSet(t, s, "bad", shared, "k", `1`)
+}
+
+// TestPurgeFallsBackToMovingAside proves a data file that cannot be removed is
+// moved aside instead, so the id still starts empty (#202 review).
+func TestPurgeFallsBackToMovingAside(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	// Swap the file for a non-empty directory: os.Remove fails on it, a rename
+	// does not.
+	p := dataFile(meta, "demo")
+	if err := os.Remove(p); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(filepath.Join(p, "x"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Purge("demo"); err != nil {
+		t.Fatalf("Purge = %v, want the move-aside fallback to succeed", err)
+	}
+	if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
+		t.Fatalf("data path still present after Purge: %v", err)
+	}
+	if _, ok := get(t, s, "demo", shared, "k"); ok {
+		t.Fatal("data survived Purge")
+	}
+}
+
+// TestPurgeFailureFailsClosed proves data that can be neither removed nor
+// moved aside is not left readable, and that a later create of the id is
+// refused until it can be cleared.
+func TestPurgeFailureFailsClosed(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	dir := filepath.Join(meta, DirName)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := s.Purge("demo"); err == nil {
+		t.Fatal("Purge reported success for a file it could not remove")
+	}
+	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
+		t.Fatalf("Get after a failed purge = %v, want unavailable", err)
+	}
+	if err := New(meta).ClearForCreate("demo"); err == nil {
+		t.Fatal("ClearForCreate succeeded with the old data still in place")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearForCreate("demo"); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := get(t, s, "demo", shared, "k"); ok {
+		t.Fatal("data survived ClearForCreate")
 	}
 }
 
@@ -356,26 +657,4 @@ func TestListSortedWithSizes(t *testing.T) {
 func itoa(i int) string {
 	b, _ := json.Marshal(i)
 	return string(b)
-}
-
-// TestDeleteCanvasFailureFailsClosed proves a data file that cannot be removed
-// does not leave the cached document readable: the canvas fails closed.
-func TestDeleteCanvasFailureFailsClosed(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-	meta := t.TempDir()
-	s := New(meta)
-	mustSet(t, s, "demo", shared, "k", `1`)
-	dir := filepath.Join(meta, DirName)
-	if err := os.Chmod(dir, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if err := s.DeleteCanvas("demo"); err == nil {
-		t.Fatal("DeleteCanvas reported success for a file it could not remove")
-	}
-	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
-		t.Fatalf("Get after a failed delete = %v, want unavailable", err)
-	}
 }

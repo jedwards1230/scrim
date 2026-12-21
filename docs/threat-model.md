@@ -100,9 +100,15 @@ access to the canvas it already is, which is nothing new.
 - **Still exposed on deep paths:** everything else the session plane allows. A
   canvas page opened directly can share, duplicate, or delete canvases the
   viewer may write, claim admin-owned canvases the viewer can see, revoke the
-  viewer's tokens, sign out their browsers or agent connections, and read or
-  write the `scrim.storage` data of any canvas the viewer can see. A canvas
-  can also make the IdP ask the person to sign in again. Open a deep link to a
+  viewer's tokens, sign out their browsers or agent connections, and reach the
+  storage API directly: read and write the viewer's own `viewer` data and the
+  `shared` data of every canvas the viewer can see (writing `shared` where they
+  may write), and clear every viewer's data on canvases the viewer owns. That is
+  wider than the frame's bridge, which is pinned to its own canvas: on a deep
+  path the storage the sandbox protects is reachable for all of the viewer's
+  canvases at once. It is never another viewer's `viewer` data, which no
+  credential reads. This closes when deep paths are sandboxed too (#184). A
+  canvas can also make the IdP ask the person to sign in again. Open a deep link to a
   canvas from an agent you don't trust the way you would open any untrusted
   page while signed in.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
@@ -114,8 +120,12 @@ access to the canvas it already is, which is nothing new.
   `scrim.storage` messages from its own frame window, for its own canvas id,
   with the viewer's session. So canvas script can read and write the viewer's
   `viewer` data for that canvas, and its `shared` data if the viewer may write
-  the canvas. That is the feature. It cannot name another canvas, reach any
-  other endpoint, or see the credential. The shell also requires a per-frame
+  the canvas. That is the feature, and it is why a viewer's `viewer` data is
+  private from other viewers but not from the canvas's author, whose script
+  this is (see [identity.md](identity.md#canvas-storage-who-reads-and-writes)
+  for what the hub does about that: the data goes when the viewer's access
+  does, and when the canvas gets a new author). It cannot name another canvas,
+  reach any other endpoint, or see the credential. The shell also requires a per-frame
   nonce that only the HTML the hub served into the frame carries (keyed by a
   per-process secret, derived from the frame token). That matters because the
   frame's window stays the same object when the frame navigates: a third-party
@@ -165,69 +175,6 @@ own test.
   (every existing cookie's HMAC then fails to verify). Setting a stable secret
   (≥32 bytes) is still what lets sessions survive a restart.
 
-## Canvas script is sandboxed in the shell, not on deep paths
-
-Canvas content is agent-authored HTML and is never trusted. Before #138 the
-canvas shell framed it in a same-origin iframe, so canvas script ran with the
-viewer's hub session: it could call `/api/*` as the viewer, including minting
-a user token for itself.
-
-The shell's iframe is now sandboxed **without `allow-same-origin`**
-(`allow-scripts allow-forms allow-popups allow-modals allow-downloads`, and no
-top navigation or popup escape), so the framed canvas runs on an opaque origin:
-
-- its requests to the hub are cross-origin and carry **no cookie** (the session
-  and capability cookies are `SameSite=Lax`, which a browser withholds from an
-  opaque origin), so a call to `/api/tokens` or any other endpoint is
-  unauthenticated, and CORS stops it reading any response;
-- it cannot reach `parent.document`, so it cannot read or rewrite the shell;
-- a window it opens inherits the sandbox, and it cannot navigate the tab, so it
-  cannot hand its script to a page that runs on the hub's origin.
-
-Because the frame sends no cookie, its own files are authorized by a **frame
-token** in the frame URL (`/c/{id}/__raw/{token}/`) rather than by the session.
-The token is random, held in memory, read-only (GET/HEAD), and valid for one
-canvas. The gate re-checks, on every framed request, the credential that loaded
-the shell: the session must still be live, a user token or agent connection
-must still be unrevoked, and on an OIDC hub the canvas's current grants must
-still admit the viewer. The local daemon's capability token and a non-OIDC
-hub's `--read-token` are not re-checked per request: both are fixed for the
-process's lifetime, so rotating either means a restart, which forgets every
-frame token. Framed responses send `Access-Control-Allow-Origin: *` without
-credentials, so the canvas can `fetch()` its own files, and
-`Content-Security-Policy: sandbox`, so the frame URL opened in a tab of its own
-is opaque too. Canvas script can read its own frame token. That gives it read
-access to the canvas it already is, which is nothing new.
-
-- **Residual gap:** only the canvas root is framed. A deeper path opened
-  directly — `/c/{id}/page2.html` from a link someone sent — is still served
-  unsandboxed on the hub's origin, with the viewer's session. Treat a link to a
-  deep canvas path from someone you don't trust like any other link to their
-  code. Closing this means framing every HTML document navigation, or serving
-  canvases from a separate origin.
-- **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
-  and `document.cookie` throw, fetches by absolute path or to other hub URLs
-  fail (relative URLs work), and pages opened from a canvas stay sandboxed. On
-  a hub, `scrim.storage` replaces the lost storage (see
-  [hub.md](hub.md#canvas-storage)).
-- **The storage bridge is the one channel back.** The shell answers
-  `scrim.storage` messages from its own frame window, for its own canvas id,
-  with the viewer's session. So canvas script can read and write the viewer's
-  `viewer` data for that canvas, and its `shared` data if the viewer may write
-  the canvas. That is the feature. It cannot name another canvas, reach any
-  other endpoint, or see the credential. The shell also requires a per-frame
-  nonce that only the HTML the hub served into the frame carries (keyed by a
-  per-process secret, derived from the frame token). That matters because the
-  frame's window stays the same object when the frame navigates: a third-party
-  page the canvas links to, opened inside the frame, passes the window check
-  but lacks the nonce and is ignored. What is left: a reply to a call that was
-  already in flight when the frame navigated away reaches the new page. Only the
-  canvas's own navigation opens that window, and the canvas could have sent the
-  same data there itself.
-- **Recovery:** frame tokens do not survive a restart. The shell sees a frame
-  that never reports `ready` after a reload and reloads itself, which mints a
-  new token.
-
 ## Writes are re-authorized under the canvas lock
 
 The request gate decides whether a caller may write a canvas before the handler
@@ -259,8 +206,12 @@ re-checking it.
   transfer, must take the lock.
 - **Canvas storage is outside this lock, deliberately.** `scrim.storage`
   writes touch neither files nor metadata, so they re-check under the canvas's
-  own data lock instead (current existence, owner and grants), and canvas
-  deletion purges the data under that lock after removing the files. See
+  own data lock instead (current existence, owner and grants). Each change that
+  narrows who may see the data (deleting the canvas, removing a grant, a claim,
+  an overwriting copy) holds this lock, commits its change, and then purges
+  under the data lock, so a racing write is either purged or refused. A new
+  canvas id moves aside any data left under it, under this lock, before the
+  canvas exists. See
   [identity.md](identity.md#canvas-storage-who-reads-and-writes).
 - **Unchanged otherwise:** with no change in the window, the re-check admits
   exactly what the gate admitted. It can only narrow a decision, never widen it.

@@ -128,28 +128,48 @@ The framed canvas has no credential of its own, so its `scrim.storage` calls
 (see [hub.md](hub.md#canvas-storage)) are made by the shell with the viewer's.
 They are authorized like any other request from that viewer:
 
-| Caller | `shared`: read | `shared`: write | `viewer` (own data) |
-|---|---|---|---|
-| Owner, browser session | yes | yes | yes |
-| View grantee, browser session | yes | no (`403`) | yes |
-| Signed in, no access | `404` | `404` | `404` |
-| Share-link visitor (`?k=`, no sign-in) | yes | no (`401`) | no (`401 login_required`) |
-| Anonymous | `401` | `401` | `401` |
-| Admin push token | yes | yes | no (`403 viewer_unavailable`) |
-| User token / forwarded agent | as its owner | as its owner | no (`403 viewer_unavailable`) |
+| Caller | `shared`: read | `shared`: write | `viewer` (own data) | Clear all viewers' data |
+|---|---|---|---|---|
+| Owner, browser session | yes | yes | yes | yes |
+| View grantee (user, group or everyone grant), browser session | yes | no (`403`) | yes | no (`403`) |
+| Signed in, holding the share link (`?k=`) | yes | no (`403`) | yes | no (`403`) |
+| Signed in, no access | `404` | `404` | `404` | `404` |
+| Share-link visitor (`?k=`, no sign-in) | yes | no (`401`) | no (`401 login_required`) | no (`401`) |
+| Anonymous | `401` | `401` | `401` | `401` |
+| Admin push token | yes | yes | no (`403 viewer_unavailable`) | yes |
+| User token / forwarded agent | as its owner | as its owner | no (`403 viewer_unavailable`) | no (`403`) |
 
-A `viewer` scope is keyed by the session's IdP subject (`sub`), not its email.
-A subject is stable and never reassigned; an email can be reused for a new
-person or, at an IdP that lets users edit it, claimed by someone else, and
-neither should inherit another person's private data. Only a browser session
-has one. A machine
-credential is not a person at a browser, and a share-link visitor or a visitor
-to an Open hub has no principal to key it by, so neither gets one. Such a canvas
-should use `shared` for data everyone sees and treat `login_required` as "no
-private storage here".
+Listing a scope (`GET .../data/{scope}`) is authorized exactly like reading
+one of its keys. A request carrying both a session cookie and a bearer is the
+bearer's: it gets the bearer's row, never the session's `viewer` scope.
 
-Browser writes ride the `SameSite=Lax` session cookie, the same reason grant
-mutation and canvas deletion from the shell are CSRF-safe.
+A `viewer` scope is keyed by the session's IdP subject, as the typed key
+`sub:<subject>`, not by its email. A subject is stable and never reassigned; an
+email can be reused for a new person or, at an IdP that lets users edit it,
+claimed by someone else, and neither should inherit another person's private
+data. The `sub:` prefix leaves room for principals that are not an IdP subject
+(#188). Only a browser session has one. A machine credential is not a person at
+a browser, and a share-link visitor or a visitor to an Open hub has no
+principal to key it by, so neither gets one. Such a canvas should use `shared`
+for data everyone sees and treat `login_required` as "no private storage here".
+
+**The privacy contract.** A viewer's scope is private from every other viewer.
+It is not private from the canvas's author, whose script runs in the viewer's
+browser and reads it, nor from the hub's operator. What the hub guarantees is
+that the data does not outlive the access it was stored under: removing a grant
+drops the scope of every viewer the change leaves unable to view the canvas
+(kept: the owner, viewers with another grant, and viewers whose writes came
+through a share link that still exists), and a claim or an overwriting copy, which
+put a new author's script in front of the same viewers, drops all of the
+canvas's data. Group membership is read from the viewer's account record as of
+their last sign-in. A viewer the IdP removes from a group loses access at once
+(the gate reads the session's groups) but keeps their stored data until the
+canvas's grants next change.
+
+Browser writes must prove they come from the hub's own origin
+(`Sec-Fetch-Site: same-origin`, or a matching `Origin` from a browser without
+Fetch Metadata, refused when neither is sent). `SameSite=Lax` alone keeps out a
+cross-site page but not a same-site one on another origin.
 
 **Why storage writes skip the canvas write lock.** Writes to a canvas's files
 and metadata take its per-canvas lock through `lockForWrite`, which re-checks
@@ -157,10 +177,11 @@ and metadata take its per-canvas lock through `lockForWrite`, which re-checks
 files nor metadata, and the lock would queue every `scrim.storage.set` behind a
 whole push or copy of the canvas. Each storage write instead re-checks under the
 canvas's own **data** lock, against the canvas's current existence, owner and
-grants: write access for `shared`, view access for `viewer`. Deleting a canvas
-removes its files first and then purges its data under that data lock, so a
-write racing the delete either lands before the purge and is purged, or
-re-checks after the files are gone and is refused.
+grants: write access for `shared`, view access for `viewer`. Every change that
+narrows access (deleting the canvas, removing a grant, a new owner, an
+overwriting copy) commits its own change first and then purges under that data
+lock, so a write racing it either lands before the purge and is purged, or
+re-checks after the change and is refused.
 
 ### Browser sessions (devices)
 

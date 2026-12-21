@@ -206,53 +206,107 @@ viewer can see, like the rest of the session plane. See
 
 There are two scopes:
 
-- **`viewer`** (the default) is private to the signed-in viewer, one copy per
-  person per canvas, keyed by their IdP subject (`sub`) rather than their
-  email. It is the replacement for `localStorage`. Only a browser
-  session has one: a share-link visitor and every visitor to an **Open** hub
-  have no principal, so calls reject with code `login_required`.
+- **`viewer`** (the default) is one copy per person per canvas, keyed by their
+  IdP subject (stored as the typed key `sub:<subject>`) rather than their
+  email. It is the replacement for `localStorage`. Only a browser session has
+  one: a share-link visitor and every visitor to an **Open** hub have no
+  principal, so calls reject with code `login_required`.
 - **`shared`** is one copy per canvas. Anyone who can view the canvas reads it.
   Writing it needs write access to the canvas, so on an Open hub, where the
-  browser plane is read-only, a browser can read it but not write it.
+  browser plane is read-only, a browser can read it but not write it. Writes
+  are last-write-wins: there is no compare-and-swap, so two writers of one key
+  overwrite each other.
+
+**Who can read a viewer's data.** A viewer's scope is private from every
+*other viewer* of the canvas. It is **not** private from the canvas's author:
+the author's script runs in the viewer's browser and reads the viewer's scope
+like `localStorage`, so it can send it anywhere it likes. It is not private
+from the hub's operator either, who can read the files on disk. Treat it as
+data you hand to the canvas, not as a vault. The hub does keep it from
+outliving the trust it was given in:
+
+- Removing a grant drops the `viewer` data of every viewer it leaves unable to
+  view the canvas. A viewer who can still view it keeps theirs: through another
+  grant, as the owner, or through a share link their writes came through that
+  still exists. Re-sharing restores access, not the data.
+- A canvas that changes hands (a claim) starts with no stored data, `shared`
+  and every `viewer` scope, so a new author never inherits what viewers gave
+  the old one.
 
 Who may do what in each scope is in
 [identity.md](identity.md#canvas-storage-who-reads-and-writes).
 
 **Limits.** Keys are 1-128 characters of `A-Z a-z 0-9 . _ : -`, starting with a
-letter or digit. A value is any JSON document up to 64 KiB, nested at most 32
-levels deep. A scope holds at most
-256 keys and 512 KiB, and a canvas at most 4 MiB across all its scopes. Each
-caller gets a burst of 120 requests, refilling at 20 a second; past that the hub
-answers `429` with `Retry-After`. Failures reject with an `Error` whose `.code`
-names the reason (`quota_exceeded`, `forbidden`, `rate_limited`, ...).
+letter or digit. A value is one strict JSON document up to 64 KiB: nested at
+most 32 levels deep, with no duplicate object keys, no number outside the
+float64 range, valid UTF-8 and no lone UTF-16 surrogate escape. It is stored
+canonically re-encoded (object keys sorted, insignificant whitespace dropped),
+so `get` may return a different spelling of the same value. The two scopes are
+budgeted apart, so viewers can never crowd the owner out of `shared`:
+
+| Budget | Keys | Bytes |
+|---|---|---|
+| `shared` | 256 | 512 KiB |
+| one viewer's `viewer` scope | 256 | 64 KiB |
+| every `viewer` scope of a canvas together | | 4 MiB |
+
+When the viewers' 4 MiB is full, new `viewer` writes reject with
+`quota_exceeded`. The owner clears every viewer scope at once, without reading
+any of it, with `DELETE /api/canvases/{id}/data/viewers` (from their signed-in
+browser, or with the bare admin push token; not with a user token or a
+forwarded agent). Requests are rate-limited twice: each caller gets a burst of
+120 requests per canvas, refilling at 20 a second, and each canvas a burst of
+600 across all its callers, refilling at 100 a second. Every anonymous caller
+of a canvas (a share-link visitor, a visitor to an Open hub) counts as one
+caller, so it can't be dodged by varying the client address. Past either
+limit the hub answers `429` with `Retry-After`. Failures reject with an `Error`
+whose `.code` names the reason (`quota_exceeded`, `forbidden`, `rate_limited`,
+...).
+
+A storage write from a browser session must come from the hub's own origin:
+`Sec-Fetch-Site: same-origin`, or, from a browser that sends no Fetch Metadata,
+an `Origin` naming the hub. A write with neither is refused (`403
+cross_origin`). The shell's own requests always qualify; `SameSite=Lax` alone
+would still let a page on a sibling subdomain write.
 
 **Lifecycle.** Data belongs to the canvas id:
 
 - Deleting the canvas deletes its data, every scope and every viewer.
-- A **copy** starts with no data. An overwriting copy replaces the target's
-  files but keeps the target's own data.
+- A **copy** starts with no data. An **overwriting copy** replaces the target's
+  files and grants, so it also deletes the target's data, every scope.
 - **Snapshots** and **revert** cover files only. Data is not versioned, and a
   revert leaves it as it is.
-- A **push** replaces files and leaves data alone.
-- A viewer who loses access keeps their `viewer` data on disk but cannot reach
-  it. Re-sharing with them brings it back.
+- A **push** to an existing canvas replaces files and leaves data alone.
+- A **new canvas** (create, push or copy to an unused id) never inherits data
+  left under its id: before the canvas exists, the hub moves any such data
+  aside into `<dir>/meta/canvas-data/orphaned/<id>.<unix-nanos>.json`. If it
+  can't, the create fails with `500` rather than hand the data on.
+- Removing a grant, or the canvas changing hands, drops data as described
+  above.
 
-**Storage.** Each canvas's data is one JSON file,
-`<dir>/meta/canvas-data/<id>.json` (mode `0600`), written atomically and cached
-in memory. It fails closed per canvas: a file that exists but cannot be read
-answers `503 storage_unavailable` for that canvas until it is repaired and the
-hub restarts, or the canvas is deleted. A missing file is empty data. At startup
-the hub moves aside data whose canvas directory is confirmed gone, into
-`<dir>/meta/canvas-data/orphaned/<id>.<unix-nanos>.json`, so a canvas deleted out
-of band never hands its data to a later canvas with the same id. It moves rather
-than deletes, and sweeps nothing when the canvases directory can't be listed, so
-a volume that is missing or unreadable at boot costs no data.
+**Storage.** Each canvas's data is one JSON document,
+`<dir>/meta/canvas-data/<id>.json` (mode `0600`, format version `"v": 1`),
+written atomically and durably (temp file, `fsync`, rename, `fsync` of the
+directory) and cached in memory. A file read back is held to the same grammar
+and limits as a write. It fails closed per canvas: a file that does not parse
+or validate answers `503 storage_unavailable` for that canvas until it is
+repaired and the hub restarts, or the canvas's data is purged (deleting the
+canvas, or creating one under the id). A file that can't be *read* (an I/O
+error, too many open files) fails only that request and is retried on the
+next. A missing file is empty data. When deleting a canvas can't remove its
+data file, the hub moves the file into `orphaned/` instead; if even that fails,
+the data stays unreadable and the next canvas created under the id tries
+again. Nothing reads `orphaned/` back, and an operator may delete it. The hub
+decides nothing about stored data at startup beyond removing temp files a
+crashed write left behind, so a canvases volume that comes up missing or empty
+costs no data.
 
 **Machine API.** An agent reads and writes a canvas's `shared` data with the
 credential it already pushes with (`GET`/`PUT`/`DELETE
 /api/canvases/{id}/data/shared/{key}`, `GET /api/canvases/{id}/data/shared` to
 list), for example to seed a canvas before a person opens it. The `viewer` scope
-is browser-only. There is no MCP tool for it yet (#201).
+is browser-only, and clearing it is the bare admin push token's or the owner's
+browser session's. There is no MCP tool for it yet (#201).
 
 **The local daemon has none of this.** Its frames get no `scrim.storage`
 client and it serves no storage routes, so a canvas meant for both should
