@@ -18,10 +18,13 @@ to any person (a transfer, or the operator migration), and with a transfer it
 drops that canvas's stored data.
 
 - **Narrowed on Accounts hubs:** there it is recovery-only. It creates no canvas
-  and mints no device (`403`), so a leaked push token cannot plant canvases or
-  credentials in anyone's name; it can still read, rewrite, delete and move
-  what exists. An Open hub has no people, so there it stays the root write
-  credential.
+  and mints no device (`403`) -- also when it carries `X-Scrim-Actor-*`
+  headers, which its holder can fill with any name -- so a leaked push token
+  cannot plant canvases or credentials in anyone's name; it can still read,
+  rewrite, delete and move what exists. A device owned by `admin` (the admin
+  token's mint before this) is held to the same rule; the operator migration
+  lists those devices for revoking. An Open hub has no people, so there it
+  stays the root write credential.
 
 - **Mitigation:** don't distribute it to the MCP workload at all: give
   `scrim mcp` the [attestor](identity.md#the-attestor-credential) instead, which

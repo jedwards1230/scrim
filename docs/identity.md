@@ -376,16 +376,28 @@ a person:
 The claim is read strictly: a JSON `true`, or the string `"true"` that some IdPs
 send, is verified. A missing claim, `false`, or anything else is unverified.
 
-> **Not enforced yet.** Request-time checks do not consult the bindings. A
-> session's identity is still the email the ID token claims, verified or not,
-> and owner and user-grant checks compare that string, as they always have. So
-> **today** someone who registers at the IdP with another person's address,
-> unverified, *does* match that person's email-targeted grants and owned
-> canvases. The binding rule above is the record enforcement moves onto
-> ([#208](https://github.com/jedwards1230/scrim/issues/208)); until then, the
-> protection is an IdP that verifies addresses or does not allow
-> self-registration. Ownership moves already use it: a transfer or the operator
-> migration never sends a canvas to an unbound or unverified address.
+> **Partly enforced.** Owner and user-grant checks still compare the email
+> string; moving them onto the account `sub` is
+> [#208](https://github.com/jedwards1230/scrim/issues/208). Until then an
+> Accounts hub applies a stopgap: when a credential's email is **bound to a
+> different account**, the credential is not matched by that address. That
+> covers a browser session (its IdP `sub`), a device minted from a session (the
+> `sub` it is pinned to), and a forwarded actor whose id is itself another
+> account on this hub. Such a credential keeps its subject and groups, so group
+> and `everyone` grants still apply, but it owns nothing and matches no user
+> grant through the address, and on an Accounts hub it creates nothing (it
+> would record the canvas as admin's). The hub logs a constant-string warning
+> when it withholds an address. Viewer data kept through a grant to the address
+> is dropped at the next reconcile, by the same rule.
+>
+> What the stopgap does **not** cover: an address that is bound to nobody yet
+> (an unverified claimant of it still matches grants to it), a device minted
+> for an address with no `sub` on record, and a forwarded actor whose id is no
+> account here -- an HMAC gateway's own user id, or an OAuth subject that has
+> never signed in to the hub. Those still match by email until #208; the
+> protection for them is an IdP that verifies addresses or does not allow
+> self-registration. Ownership moves use the bindings too: a transfer or the
+> operator migration never sends a canvas to an unbound or unverified address.
 
 **Disabling an account.** Disabling a person in the IdP does not revoke what
 the hub already issued: their sessions, user tokens, and agent connections would
@@ -593,8 +605,11 @@ changes hands mid-request is refused rather than written (see
 ### The admin push token is recovery-only on an Accounts hub
 
 On an Accounts (OIDC) hub a canvas belongs to the person who creates it, and a
-device to the person it acts as, so the admin push token creates neither. It
-**reads, fixes, transfers and migrates**:
+device to the person it acts as, so the admin push token creates neither --
+bare, or carrying a forwarded actor in `X-Scrim-Actor-*` headers (whoever holds
+the token asserts that actor, so it could name anyone; the attestor is the
+plane that speaks for a person, and it is unaffected). It **reads, fixes,
+transfers and migrates**:
 
 | With the admin push token, on an Accounts hub | |
 |---|---|
@@ -611,6 +626,14 @@ rather than failing silently. The gate refuses it before a push body is read,
 and the handler decides again under the canvas lock, so a canvas deleted between
 the two is not re-created. An Open hub is unchanged: there, the admin token is
 the root write credential and keeps create and mint.
+
+Two other credentials are held to the same create and mint refusal, because
+what they created would be recorded as admin-owned: a **device whose owner is
+`admin`** (what `POST /api/tokens` minted with no owner before this change),
+and a credential whose address is withheld because it is bound to another
+account (above). An admin-owned device still fixes admin-owned canvases until
+the operator migration moves them; the migration lists every live one so the
+operator can revoke it.
 
 ### Transfer and the operator migration
 
@@ -630,16 +653,29 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   the canvas's stored data (`shared` and every viewer scope) under the canvas's
   data lock **before** it changes the owner, and a purge that fails aborts it
   with owner and data untouched (`500`). Transferring to the current owner is a
-  `200` no-op that drops nothing. Grants are kept, and the previous owner is
-  recorded on the canvas (`previous_owner`).
+  `200` no-op that drops nothing. The target account is checked again once the
+  transfer holds the canvas's locks, so an account disabled in between gets
+  nothing. A canvas with no owner on record is stamped `admin` before the purge,
+  so a failed stamp also aborts with the data intact. One failure is not
+  undone: if recording the new owner fails *after* the purge, the stored data is
+  gone but the canvas keeps its old owner (`500`) -- data is lost, nothing
+  leaks. The transfer drops the canvas's **share links** in the same write that
+  changes the owner: a link is a read credential the previous owner holds. User,
+  group and `everyone` grants are kept, and the response lists the surviving
+  grants. The previous owner is recorded on the canvas (`previous_owner`); a
+  re-push or re-create keeps it, and a copy does not carry it to the new canvas.
 - **Operator migration**, `POST /api/operator-migration` (`?dry_run=true`
   lists without moving). It moves every admin-owned canvas -- owner `admin`, or
   no owner on record -- to the operator account named by `--operator-email`
   (`SCRIM_OPERATOR_EMAIL`, chart value `hub.operatorEmail`). It refuses (`409`,
   changing nothing) when no operator is configured or the operator's address is
   not bound to an enabled account, so canvases never go to a typo. Each moved
-  canvas records `admin` as its previous owner and keeps its grants. It is
-  idempotent: a re-run finds nothing admin-owned and moves nothing. It **does
+  canvas records `admin` as its previous owner and keeps all its grants, share
+  links included (the operator is the same person who made them). It is
+  idempotent: a re-run finds nothing admin-owned and moves nothing. The response
+  (dry run included) lists the live devices owned by `admin` under
+  `admin_devices`, id and name only; the migration does not revoke them, so the
+  operator revokes each (`DELETE /api/tokens/{id}`) once nothing depends on it. It **does
   not drop stored data**: the operator held the admin token, so was already the
   author of every canvas it moves, and their viewers' data stays with it.
 

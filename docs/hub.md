@@ -279,7 +279,9 @@ own account, once. Run it when upgrading such a hub:
    provider must report the address verified, which binds it to your account;
    the migration refuses an address no account has bound, so canvases never go
    to a typo.
-3. **Dry run**, which lists what would move and changes nothing:
+3. **Dry run**, which lists what would move and changes nothing. It also lists,
+   under `admin_devices`, every live device owned by `admin` (minted by the
+   admin token with no owner):
 
    ```bash
    curl -X POST -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
@@ -293,6 +295,14 @@ own account, once. Run it when upgrading such a hub:
    run `scrim login --hub https://scrim.example`, and drop `SCRIM_PUSH_TOKEN`
    (or `--token`) from its pushes, so new canvases are owned by a person. An
    agent that still creates with the admin token gets a `403` that says this.
+6. **Revoke the admin-owned devices** the migration listed, once whatever used
+   each one has moved to `scrim login`. On an Accounts hub they create nothing
+   already; revoking them ends their write access too:
+
+   ```bash
+   curl -X DELETE -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
+     https://scrim.example/api/tokens/<id>
+   ```
 
 To move a single canvas to someone, admin-owned or not, use a transfer:
 
@@ -302,8 +312,9 @@ curl -X POST -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" -H 'Content-Type: appl
   https://scrim.example/api/canvases/report/transfer
 ```
 
-A transfer is a change of author, so it drops the canvas's stored data first;
-`from` makes it a compare-and-set. Both are described in
+A transfer is a change of author, so it drops the canvas's stored data first,
+and its share links with it (user, group and `everyone` grants stay; the
+response lists them); `from` makes it a compare-and-set. Both are described in
 [identity.md](identity.md#transfer-and-the-operator-migration). The gallery's
 Claim button, and `POST /api/canvases/{id}/claim`, are gone.
 

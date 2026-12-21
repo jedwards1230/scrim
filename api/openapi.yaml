@@ -45,11 +45,13 @@ info:
     privilege there.
 
     **Hub modes.** On an **Accounts** hub (OIDC configured) the admin push token is a recovery
-    credential: it reads, fixes, transfers and migrates, but it creates nothing. A create, a push of
-    an id that does not exist, a copy to an id that does not exist, and `POST /api/tokens` are
-    refused `403` with a `text/plain` body that says to run `scrim login` (or use a device token
-    from the Devices & access page). A canvas belongs to the person who creates it, so it is
-    created with that person's device token or browser session. Moving ownership is the admin
+    credential: it reads, fixes, transfers and migrates, but it creates nothing -- bare, or carrying
+    `X-Scrim-Actor-*` headers. A create, a push of an id that does not exist, a copy to an id that
+    does not exist, and `POST /api/tokens` are refused `403` with a `text/plain` body that says to
+    run `scrim login` (or use a device token from the Devices & access page). The same refusal
+    applies to a device whose owner is `admin`, and to a credential whose email is bound to another
+    account (it is not matched by that address). A canvas belongs to the person who creates it, so
+    it is created with that person's device token or browser session, or through the attestor. Moving ownership is the admin
     token's alone: `POST /api/canvases/{id}/transfer` and `POST /api/operator-migration`. On an
     **Open** hub (no OIDC) none of that applies and the admin push token is the root write
     credential.
@@ -793,9 +795,14 @@ paths:
         already owned by the account is a `200` no-op with `transferred: false`. Otherwise the
         canvas's stored data (`shared` and every viewer scope) is purged first, under the canvas's
         data lock, and then the owner changes: a new owner is a new author, whose script must not
-        read what viewers stored for the old one. A purge that fails is `500` and the canvas keeps
-        its owner and data. Grants are kept, and the previous owner is recorded on the canvas. An
-        Open hub has no accounts: `409`. A canvas with no owner on record is admin-owned.
+        read what viewers stored for the old one. The account is checked again under the canvas's
+        locks, so one disabled in between gets nothing (`409`). A purge that fails is `500` and the
+        canvas keeps its owner and data. If recording the new owner fails after the purge, the
+        response is `500`: the stored data is gone but the canvas has not moved. The canvas's share
+        links are dropped in the same write that changes the owner (a link is a read credential the
+        previous owner holds); user, group and everyone grants are kept and listed in `grants`. The
+        previous owner is recorded on the canvas. An Open hub has no accounts: `409`. A canvas with
+        no owner on record is admin-owned.
       security:
         - pushToken: []
       parameters:
@@ -835,7 +842,14 @@ paths:
                   transferred:
                     type: boolean
                     description: False when the canvas already belonged to the account.
-                required: [id, owner, transferred]
+                  grants:
+                    type: array
+                    description: >-
+                      The canvas's grants after the call: share links are gone after a transfer,
+                      user, group and everyone grants remain.
+                    items:
+                      $ref: '#/components/schemas/Grant'
+                required: [id, owner, transferred, grants]
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -875,7 +889,8 @@ paths:
         changing nothing, when no operator is configured, when the operator's address is not bound
         to an enabled account (the operator signs in once, with the address verified, before
         migrating), or on an Open hub. Each moved canvas records `admin` as its previous owner and
-        keeps its grants. It purges no stored data: the operator held the admin token, so was
+        keeps all its grants. The response, dry run included, lists the live devices owned by
+        `admin` under `admin_devices` for the operator to revoke; the migration revokes none. It purges no stored data: the operator held the admin token, so was
         already the author of every one of these canvases. It is idempotent: a re-run moves
         nothing. Each canvas moves under its own write lock; a canvas whose metadata cannot be read
         or written is listed under `failed`, the rest still move, and the response is `500`, so
@@ -915,7 +930,7 @@ paths:
               schema:
                 $ref: '#/components/schemas/OperatorMigration'
         '503':
-          description: The account registry cannot be read (fail closed).
+          description: The account registry or the device store cannot be read (fail closed).
           content:
             application/json:
               schema:
@@ -2146,7 +2161,20 @@ components:
               error:
                 type: string
             required: [id, error]
-      required: [dry_run, operator, canvases, failed]
+        admin_devices:
+          type: array
+          description: >-
+            Live devices owned by `admin` (minted by the admin token with no owner), id and name
+            only, for the operator to revoke with `DELETE /api/tokens/{id}`.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+            required: [id, name]
+      required: [dry_run, operator, canvases, failed, admin_devices]
 
     StorageError:
       type: object
