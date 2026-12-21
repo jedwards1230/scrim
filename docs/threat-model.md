@@ -4,7 +4,8 @@ scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
 surface, and it makes four deliberate trade-offs worth stating plainly. Each is
-a conscious choice with a mitigation, not an oversight.
+a conscious choice with a mitigation, not an oversight. One invariant of its
+write path closes the document.
 
 ## Push token is admin (read+write)
 
@@ -109,12 +110,11 @@ must still be unrevoked, and on an OIDC hub the canvas's current grants must
 still admit the viewer. The local daemon's capability token and a non-OIDC
 hub's `--read-token` are not re-checked per request: both are fixed for the
 process's lifetime, so rotating either means a restart, which forgets every
-frame token. Framed
-responses send `Access-Control-Allow-Origin: *` without credentials, so the
-canvas can `fetch()` its own files, and `Content-Security-Policy: sandbox`, so
-the frame URL opened in a tab of its own is opaque too. Canvas script can read
-its own frame token. That gives it read access to the canvas it already is,
-which is nothing new.
+frame token. Framed responses send `Access-Control-Allow-Origin: *` without
+credentials, so the canvas can `fetch()` its own files, and
+`Content-Security-Policy: sandbox`, so the frame URL opened in a tab of its own
+is opaque too. Canvas script can read its own frame token. That gives it read
+access to the canvas it already is, which is nothing new.
 
 - **Residual gap:** only the canvas root is framed. A deeper path opened
   directly — `/c/{id}/page2.html` from a link someone sent — is still served
@@ -128,3 +128,35 @@ which is nothing new.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
+
+## Writes are re-authorized under the canvas lock
+
+The request gate decides whether a caller may write a canvas before the handler
+runs, and the handler takes that canvas's lock later, after it has read and
+staged the request body. In between, the canvas can change hands: another
+principal can create the id the gate saw as free, or an ownership change can
+move it away from the caller. A write authorized against the old state would
+then land on a canvas the caller may no longer write.
+
+**Invariant:** every handler that mutates a canvas re-decides the gate's write
+check while holding that canvas's lock, and refuses with the gate's own `403`
+if the answer changed. This covers push, file write and edit, snapshot create
+and revert, create, copy (source and target), delete, and grant add and remove.
+One helper, `lockForWrite` in `internal/server/writelock.go`, is the only code
+allowed to take the per-canvas lock, and a test fails if a handler takes it
+directly. So a new mutating handler cannot serialize its write without also
+re-checking it.
+
+- **Scope:** the guarantee holds against every change that takes the same lock.
+  Creating a canvas (create, push, copy) does. Claim does not take it, and for
+  authorization it does not need to: it only moves an `admin`-owned canvas,
+  which only the admin push token may write, and that token passes every write
+  check. It does leave a lost update: an admin push, or an admin copy over an
+  existing canvas, reads the owner under the lock and writes it back
+  (`handlePush`, `CopyMetaKeepOwner`), so one already in flight when a claim
+  returns 200 can restore `admin` and undo the claim. That narrows access
+  rather than widening it, and the claimer can claim again. An ownership change
+  that can move a canvas away from a non-admin writer, such as an admin
+  transfer, must take the lock.
+- **Unchanged otherwise:** with no change in the window, the re-check admits
+  exactly what the gate admitted. It can only narrow a decision, never widen it.

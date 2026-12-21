@@ -209,7 +209,7 @@ the local daemon path gets no new behavior or HTTP surface from it. See:
 - **[docs/hub.md](docs/hub.md)** — running a hub, `scrim push`, the CIDR/read-token gate, the container image, and the machine API.
 - **[docs/mcp.md](docs/mcp.md)** — the `scrim mcp` server: tools, local vs hub mode, streamable HTTP, OAuth resource mode.
 - **[docs/identity.md](docs/identity.md)** — OIDC login, ownership/sharing/tokens, the trusted-gateway identity plane, and the Authentik feeder.
-- **[docs/threat-model.md](docs/threat-model.md)** — the hub's three documented security trade-offs and their mitigations.
+- **[docs/threat-model.md](docs/threat-model.md)** — the hub's four documented security trade-offs and their mitigations, plus the write-path invariant.
 - **[docs/stability.md](docs/stability.md)** — the pre-1.0 stability policy and on-disk/`/data` upgrade story.
 
 ## Contributing

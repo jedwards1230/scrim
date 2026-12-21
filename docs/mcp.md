@@ -150,6 +150,26 @@ insufficient scope is `403`; both carry a `WWW-Authenticate`
 challenge pointing at the metadata document. stdio is unaffected — it carries no
 inbound HTTP request for this layer to check.
 
+The challenge names the scope to request (SEP-835). A `401` names the set a
+normal connection needs, `scrim:read scrim:write`, which is also the metadata
+document's `scopes_supported`. A `403` names only the scope the refused call
+needed:
+
+```http
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer scope="scrim:read scrim:write", resource_metadata="https://scrim-mcp.example/.well-known/oauth-protected-resource"
+
+HTTP/1.1 401 Unauthorized
+WWW-Authenticate: Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="https://scrim-mcp.example/.well-known/oauth-protected-resource"
+
+HTTP/1.1 403 Forbidden
+WWW-Authenticate: Bearer error="insufficient_scope", scope="scrim:write", resource_metadata="https://scrim-mcp.example/.well-known/oauth-protected-resource"
+```
+
+The first is a request with no bearer, the second a bearer that is invalid,
+expired, or lacks a `sub` or `email` claim, and the third a `scrim:read` token
+calling a write tool.
+
 ```bash
 scrim mcp --http 0.0.0.0:9797 \
   --oauth-issuer https://auth.example.com/application/o/scrim-mcp/ \
