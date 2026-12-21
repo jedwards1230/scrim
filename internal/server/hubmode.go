@@ -129,6 +129,8 @@ type hubConfig struct {
 	// storeLogEvery is how often Run logs a state store the hub cannot read
 	// (storeLogInterval; a test shortens it).
 	storeLogEvery time.Duration
+	// readyz caches /readyz's store check (handlers_readyz.go).
+	readyz readyzCache
 }
 
 // keyedMutex hands out a distinct mutex per string key, so callers can
@@ -223,6 +225,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		secureCookies: opts.SecureCookies,
 		allowedNets:   nets,
 		storeLogEvery: storeLogInterval,
+		readyz:        readyzCache{ttl: readyzCacheTTL},
 	}
 	// Cap concurrent SSE (live-reload) connections in hub mode only: a hub
 	// binds beyond loopback, so an allowed client could otherwise open

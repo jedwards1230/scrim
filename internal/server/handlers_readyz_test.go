@@ -146,17 +146,25 @@ func TestReadyzNamesACorruptStore(t *testing.T) {
 }
 
 // TestReadyzRecoversWhenTokensRestored proves a restored tokens.json reads as
-// ready again without a restart, since the device store retries its load.
+// ready again without a restart (the device store retries its load), once the
+// cached check expires, and not before: within the TTL /readyz does not
+// re-check the store.
 func TestReadyzRecoversWhenTokensRestored(t *testing.T) {
 	s := newHubWithMetaFiles(t, map[string]string{"tokens.json": corruptMarker}, nil)
+	const ttl = 200 * time.Millisecond
+	s.hubCfg.readyz.ttl = ttl
 	if rec := probe(t, s, readyzPath); rec.Code != http.StatusServiceUnavailable {
 		t.Fatalf("GET /readyz = %d, want 503 while tokens.json is corrupt", rec.Code)
 	}
 	if err := os.WriteFile(filepath.Join(s.metaDir, "tokens.json"), []byte("[]"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	if rec := probe(t, s, readyzPath); rec.Code != http.StatusServiceUnavailable {
+		t.Fatalf("GET /readyz = %d within the cache TTL, want the cached 503", rec.Code)
+	}
+	time.Sleep(ttl + 50*time.Millisecond)
 	if rec := probe(t, s, readyzPath); rec.Code != http.StatusOK {
-		t.Fatalf("GET /readyz = %d, want 200 once tokens.json is restored", rec.Code)
+		t.Fatalf("GET /readyz = %d after the TTL, want 200 once tokens.json is restored", rec.Code)
 	}
 }
 

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"net/http"
+	"sync"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -19,6 +20,34 @@ const readyzPath = "/readyz"
 // read. NewHub logs a broken store once at startup; without a reminder, an
 // operator who missed that line sees only 503s afterwards.
 const storeLogInterval = 5 * time.Minute
+
+// readyzCacheTTL is how long /readyz reuses its last store check. The route is
+// unauthenticated, and while tokens.json is broken each check re-reads and
+// re-parses it under the device store's lock, which every device bearer's
+// authentication waits on. Caching bounds that to one check per TTL however
+// often /readyz is called, and a restored store still reads as ready within it.
+const readyzCacheTTL = 2 * time.Second
+
+// readyzCache holds the last /readyz store check.
+type readyzCache struct {
+	ttl    time.Duration
+	mu     sync.Mutex
+	at     time.Time
+	broken []storeFailure
+}
+
+// get returns the cached check while it is younger than ttl, else runs check
+// and caches its result. Concurrent callers wait on one check rather than
+// each running their own.
+func (c *readyzCache) get(check func() []storeFailure) []storeFailure {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if c.at.IsZero() || time.Since(c.at) >= c.ttl {
+		c.broken = check()
+		c.at = time.Now()
+	}
+	return c.broken
+}
 
 // storeCheck is one fail-closed state store the hub depends on: its file name
 // under the meta dir, which is what an operator restores, and its current
@@ -77,11 +106,12 @@ type readyzResponse struct {
 // /healthz stays the liveness probe and stays 200: restarting the pod does not
 // repair a corrupt file, and the bare admin push token still works on a hub
 // with a broken store, which is how an operator recovers it (docs/hub.md).
-// Gate-exempt like /healthz, so a kubelet probe needs no credential.
+// Gate-exempt like /healthz, so a probe needs no credential; the store check
+// is cached for readyzCacheTTL, since anyone who can reach the hub can call it.
 func (s *Server) handleReadyz(w http.ResponseWriter, _ *http.Request) {
 	resp := readyzResponse{Status: "ready"}
 	status := http.StatusOK
-	if broken := s.brokenStores(); len(broken) > 0 {
+	if broken := s.hubCfg.readyz.get(s.brokenStores); len(broken) > 0 {
 		resp.Status = "unavailable"
 		for _, b := range broken {
 			resp.FailedStores = append(resp.FailedStores, b.name)
