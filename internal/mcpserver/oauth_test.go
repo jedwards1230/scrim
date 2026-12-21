@@ -259,7 +259,7 @@ func TestOAuthMiddleware(t *testing.T) {
 			if reached || rec.Code != http.StatusUnauthorized {
 				t.Fatalf("code = %d reached = %v, want 401 and not reached", rec.Code, reached)
 			}
-			assertChallenge(t, rec, "invalid_token", "", wantMeta)
+			assertExactChallenge(t, rec, `Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="`+wantMeta+`"`)
 			if !strings.Contains(rec.Body.String(), "email") {
 				t.Errorf("body = %q, want it to name the missing email claim", rec.Body.String())
 			}
@@ -295,7 +295,8 @@ func TestOAuthMiddleware(t *testing.T) {
 		if rec.Code != http.StatusForbidden {
 			t.Fatalf("code = %d, want 403", rec.Code)
 		}
-		assertChallenge(t, rec, "insufficient_scope", scopeWrite, wantMeta)
+		// The 403 names only the scope this call needed, not the full set.
+		assertExactChallenge(t, rec, `Bearer error="insufficient_scope", scope="scrim:write", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("no scopes on a read tool is 403", func(t *testing.T) {
@@ -303,7 +304,7 @@ func TestOAuthMiddleware(t *testing.T) {
 		if reached || rec.Code != http.StatusForbidden {
 			t.Fatalf("code = %d reached = %v, want 403", rec.Code, reached)
 		}
-		assertChallenge(t, rec, "insufficient_scope", scopeRead, wantMeta)
+		assertExactChallenge(t, rec, `Bearer error="insufficient_scope", scope="scrim:read", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("absent token is 401", func(t *testing.T) {
@@ -311,11 +312,9 @@ func TestOAuthMiddleware(t *testing.T) {
 		if reached || rec.Code != http.StatusUnauthorized {
 			t.Fatalf("code = %d reached = %v, want 401", rec.Code, reached)
 		}
-		// No credentials: bare challenge, resource_metadata only, no error code.
-		wa := rec.Header().Get("WWW-Authenticate")
-		if !strings.Contains(wa, "resource_metadata="+quote(wantMeta)) || strings.Contains(wa, "error=") {
-			t.Errorf("WWW-Authenticate = %q, want a bare resource_metadata challenge", wa)
-		}
+		// No credentials: no error code, but the scope a normal connection
+		// needs (SEP-835) so the client requests a correctly scoped token.
+		assertExactChallenge(t, rec, `Bearer scope="scrim:read scrim:write", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("malformed token is 401 invalid_token", func(t *testing.T) {
@@ -323,7 +322,7 @@ func TestOAuthMiddleware(t *testing.T) {
 		if reached || rec.Code != http.StatusUnauthorized {
 			t.Fatalf("code = %d reached = %v, want 401", rec.Code, reached)
 		}
-		assertChallenge(t, rec, "invalid_token", "", wantMeta)
+		assertExactChallenge(t, rec, `Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("expired token is 401", func(t *testing.T) {
@@ -457,6 +456,15 @@ func assertChallenge(t *testing.T, rec *httptest.ResponseRecorder, wantErr, want
 	}
 	if !strings.Contains(wa, "resource_metadata="+quote(wantMeta)) {
 		t.Errorf("WWW-Authenticate = %q, want resource_metadata=%q", wa, wantMeta)
+	}
+}
+
+// assertExactChallenge pins the whole WWW-Authenticate header, so a dropped or
+// extra parameter (the SEP-835 scope on a 401, say) fails the test.
+func assertExactChallenge(t *testing.T, rec *httptest.ResponseRecorder, want string) {
+	t.Helper()
+	if got := rec.Header().Get("WWW-Authenticate"); got != want {
+		t.Errorf("WWW-Authenticate = %q, want %q", got, want)
 	}
 }
 
