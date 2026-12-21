@@ -193,6 +193,25 @@ jobs:
       - name: Build binary
         run: make build
 
+      - name: Static linux builds
+        # Mirrors the release build (CGO_ENABLED=0): the published linux
+        # binaries must run on musl hosts such as Alpine, so they must not
+        # depend on glibc.
+        env:
+          CGO_ENABLED: "0"
+        run: |
+          set -euo pipefail
+          for arch in amd64 arm64; do
+            out="/tmp/scrim-linux-${arch}"
+            GOOS=linux GOARCH="$arch" go build -o "$out" .
+            info=$(file -b "$out")
+            echo "${out}: ${info}"
+            case "$info" in
+              *"statically linked"*) ;;
+              *) echo "::error::linux/${arch} build is not statically linked"; exit 1 ;;
+            esac
+          done
+
       - name: Verify binary
         run: |
           ./scrim --version
