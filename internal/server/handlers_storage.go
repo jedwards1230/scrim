@@ -398,7 +398,7 @@ func matchingLink(grants []canvas.Grant, secret string) string {
 		return ""
 	}
 	for _, g := range grants {
-		if g.Kind == canvas.GrantLink && g.LinkID != "" && identity.CanView("", []canvas.Grant{g}, identity.Claims{}, secret) {
+		if g.Kind == canvas.GrantLink && g.LinkID != "" && identity.CanView(canvas.Ref{}, []canvas.Grant{g}, identity.Claims{}, secret) {
 			return g.LinkID
 		}
 	}

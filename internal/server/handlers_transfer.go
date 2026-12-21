@@ -178,9 +178,9 @@ type errAccountUnusable struct{ msg string }
 func (e errAccountUnusable) Error() string { return e.msg }
 
 // accountOwner resolves the address a canvas is being moved to into the
-// account that will own it, and returns the owner string to record: the
-// account's email exactly as its sign-ins carry it, since ownership is still
-// matched on email (moving it onto the account `sub` is #208). The address
+// account that will own it. The owner recorded is the account's email exactly
+// as its sign-ins carry it, since ownership is still matched on email, with the
+// account's `sub` as its subject (enforcement moves onto it in #208). The address
 // must be BOUND to the account (a verified sign-in claimed it, see
 // internal/account), the account must be enabled, and the address must still
 // be the one it signs in with -- otherwise the canvas would go to a typo or to
@@ -220,11 +220,11 @@ func (s *Server) accountOwner(email string) (account.Record, error) {
 // records "admin" as the previous owner rather than nothing. The hub's startup
 // sweep stamps every such canvas, but a canvas can arrive on disk after it, or
 // the sweep can fail. The caller holds the canvas's write lock.
-func (s *Server) stampLegacyOwner(id, stored string) error {
-	if stored != "" {
+func (s *Server) stampLegacyOwner(id string, stored canvas.Ref) error {
+	if stored.Address != "" {
 		return nil
 	}
-	return canvas.SetOwner(s.metaDir, id, "admin")
+	return canvas.SetOwner(s.metaDir, id, canvas.Ref{Address: adminLabel})
 }
 
 // writeAccountOwnerError answers accountOwner's error: a refusal is a 409
@@ -337,7 +337,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 			return err
 		}
 		grants = curGrants
-		current = ownerOrAdmin(cur)
+		current = ownerOrAdmin(cur).Address
 		if body.From != nil && current != *body.From {
 			mismatch = true
 			return nil
@@ -347,8 +347,8 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 			ownerErr = err
 			return nil
 		}
-		newOwner := rec.Email
-		if current == newOwner {
+		newOwner := canvas.Ref{Subject: rec.Subject, Address: rec.Email}
+		if current == newOwner.Address {
 			return nil
 		}
 		if err := s.stampLegacyOwner(id, cur); err != nil {
@@ -359,8 +359,8 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		}
 		// Both locks are held, so nothing can have moved the owner since it was
 		// read; the compare-and-set keeps that true by construction.
-		grants, transferred, err = canvas.TransferOwnerIf(s.metaDir, id, newOwner, func(c string) bool {
-			return ownerOrAdmin(c) == current
+		grants, transferred, err = canvas.TransferOwnerIf(s.metaDir, id, newOwner, func(c canvas.Ref) bool {
+			return ownerOrAdmin(c).Address == current
 		})
 		return err
 	})
@@ -390,8 +390,8 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	writeJSON(w, http.StatusOK, transferResponse{
 		ID:            id,
-		Owner:         ownerOrAdmin(info.Owner),
-		PreviousOwner: info.PreviousOwner,
+		Owner:         ownerOrAdmin(info.Owner).Address,
+		PreviousOwner: info.PreviousOwner.Address,
 		Transferred:   transferred,
 		Grants:        pub,
 	})

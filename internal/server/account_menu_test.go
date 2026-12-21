@@ -89,7 +89,7 @@ func TestAccountMenuShowsFullIdentity(t *testing.T) {
 // menu -- and in particular no logout form on a server that has no sessions.
 func TestAccountMenuAbsentWithoutOIDC(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "plain", "", "", "", ""); err != nil {
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "plain", "", "", "", canvas.Ref{}); err != nil {
 		t.Fatal(err)
 	}
 	writeCanvas(t, s, "plain", "<html><body>x</body></html>")

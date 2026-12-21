@@ -427,7 +427,9 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 			fc := forwardedActorClaims(r)
 			c := s.claimsWithoutForeignEmail(fc, fc.Subject)
 			s.observeCFActor(c)
-			return c, nil, nil
+			// The legacy plane: the actor is asserted by whoever holds the
+			// admin token, so it is never taken for an account.
+			return s.withAccount(c, ""), nil, nil
 		}
 		// Incomplete actor headers never become Admin. withHubGate
 		// refuses such a request before it gets here; this keeps resolveClaims
@@ -449,7 +451,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		fc := forwardedActorClaims(r)
 		c := s.claimsWithoutForeignEmail(fc, fc.Subject)
 		s.observeCFActor(c)
-		return c, nil, nil
+		return s.withAccount(c, s.attestedAccount(r, fc.Subject)), nil, nil
 	}
 
 	// 2. A live device token acts AS its owner. Looked up ABOVE the session
@@ -467,7 +469,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 				// admin-owned device it was minted as.
 				c = withoutAdminEmail(c, d.OwnerSubject)
 			}
-			return s.claimsWithoutForeignEmail(c, d.OwnerSubject), &d, nil
+			return s.withAccount(s.claimsWithoutForeignEmail(c, d.OwnerSubject), d.AccountSubject()), &d, nil
 		}
 	}
 
@@ -478,12 +480,12 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// left and authenticates nothing).
 	if s.oidcAuth != nil {
 		if sess, ok := s.oidcAuth.SessionFromRequest(r); ok && s.sessionLive(sess.ID) {
-			return s.claimsWithoutForeignEmail(withoutAdminEmail(identity.Claims{
+			return s.withAccount(s.claimsWithoutForeignEmail(withoutAdminEmail(identity.Claims{
 				Subject: sess.Subject,
 				Email:   sess.Email,
 				Name:    sess.Name,
 				Groups:  sess.Groups,
-			}, sess.Subject), sess.Subject), nil, &sess
+			}, sess.Subject), sess.Subject), sess.Subject), nil, &sess
 		}
 	}
 
@@ -1183,11 +1185,12 @@ func isAgentConnPath(path string) bool {
 	return path == agentConnsPath || strings.HasPrefix(path, agentConnsPath+"/")
 }
 
-// isOwnershipAdminPath reports whether path is one of the two routes that move
-// canvas ownership -- a transfer (POST /api/canvases/{id}/transfer) or the
-// operator migration -- which only the bare admin push token may reach.
+// isOwnershipAdminPath reports whether path is one of the routes that move or
+// re-record canvas ownership -- a transfer (POST /api/canvases/{id}/transfer),
+// the operator migration, or the identity migration -- which only the bare
+// admin push token may reach.
 func isOwnershipAdminPath(path string) bool {
-	if path == operatorMigrationPath {
+	if path == operatorMigrationPath || path == identityMigrationPath {
 		return true
 	}
 	rest, ok := strings.CutPrefix(path, "/api/canvases/")

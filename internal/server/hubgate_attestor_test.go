@@ -89,7 +89,7 @@ func TestAttestorActsAsForwardedActor(t *testing.T) {
 			if got.Owner != "alice@example.com" {
 				t.Errorf("owner in response = %q, want alice@example.com", got.Owner)
 			}
-			if owner, _, err := canvas.GetOwnerGrants(s.metaDir, "alices"); err != nil || owner != "alice@example.com" {
+			if owner, _, err := canvas.GetOwnerGrants(s.metaDir, "alices"); err != nil || owner.Address != "alice@example.com" {
 				t.Errorf("stored owner = %q (%v), want alice@example.com, never admin", owner, err)
 			}
 
@@ -259,7 +259,7 @@ func TestAttestorIsNeverAdmin(t *testing.T) {
 	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
 		t.Errorf("the attestor minted %d device(s) (%v)", len(devs), err)
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "admins"); ownerOrAdmin(owner) != "admin" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "admins"); ownerOrAdmin(owner).Address != "admin" {
 		t.Errorf("admin-owned canvas changed hands to %q", owner)
 	}
 }
@@ -368,7 +368,7 @@ func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 	if canvas.Exists(s.canvasesDir, "via-admin") {
 		t.Error("admin+actor created a canvas on an Accounts hub")
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-attestor"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-attestor"); owner.Address != "alice@example.com" {
 		t.Errorf("attestor+actor canvas owner = %q, want alice@example.com", owner)
 	}
 }
@@ -433,7 +433,7 @@ func TestAttestorCannotAssertTheAdminOwner(t *testing.T) {
 	// create one on an Accounts hub any more, so it is seeded on disk.
 	ownedCanvas(t, s, "legacy", "")
 	owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "legacy")
-	if ownerOrAdmin(owner) != "admin" {
+	if ownerOrAdmin(owner).Address != "admin" {
 		t.Fatalf("legacy canvas owner = %q, want it to resolve to admin", owner)
 	}
 	for _, email := range []string{"admin", "ADMIN", " admin "} {

@@ -253,7 +253,7 @@ func TestAccountsHubAdminTokenIsRecoveryOnly(t *testing.T) {
 			}
 		})
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner.Address != "alice@example.com" {
 		t.Errorf("alices owner after admin fixes = %q, want alice@example.com kept", owner)
 	}
 }

@@ -2,8 +2,11 @@ package device
 
 import (
 	"bytes"
+	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
+	"reflect"
 	"strings"
 	"testing"
 	"time"
@@ -539,5 +542,176 @@ func TestMintRequiresOwner(t *testing.T) {
 	s := New(t.TempDir(), DefaultIdleTTL, DefaultMaxLifetime)
 	if _, _, err := s.Mint("x", "", ""); err == nil {
 		t.Error("Mint with no owner email succeeded")
+	}
+}
+
+func TestPin(t *testing.T) {
+	dir := t.TempDir()
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	s := newTestStore(t, dir, clock)
+	raw, unpinned, err := s.Mint("ci", "alice@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, minted, err := s.Mint("laptop", "alice@example.com", "sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, fileName)
+	before := readFile(t, path)
+
+	if _, err := s.Pin(unpinned.ID, ""); err == nil {
+		t.Fatal("Pin with an empty subject succeeded, want an error")
+	}
+	if _, err := s.Pin("no-such-id", "sub-alice"); err == nil {
+		t.Fatal("Pin of an unknown id succeeded, want an error")
+	}
+	if !bytes.Equal(before, readFile(t, path)) {
+		t.Fatal("a refused Pin wrote the file")
+	}
+
+	changed, err := s.Pin(unpinned.ID, "sub-alice")
+	if err != nil || !changed {
+		t.Fatalf("Pin = %v, %v; want true, nil", changed, err)
+	}
+	d, ok, err := s.Authenticate(raw)
+	if err != nil || !ok || d.PinnedSubject != "sub-alice" || d.OwnerSubject != "" || d.PinnedAt == nil || !d.PinnedAt.Equal(clock.t) {
+		t.Fatalf("pinned device = %+v (%v, %v), want pinned subject sub-alice, pinned now, owner subject untouched", d, ok, err)
+	}
+	if got := d.AccountSubject(); got != "sub-alice" {
+		t.Fatalf("AccountSubject of a pinned device = %q, want sub-alice", got)
+	}
+	// The pin is on disk: a fresh store reads it.
+	if d, _, _ := newTestStore(t, dir, clock).Get(unpinned.ID); d.PinnedSubject != "sub-alice" || d.PinnedAt == nil {
+		t.Fatalf("reloaded device = %+v, want the pin persisted", d)
+	}
+
+	// Idempotent: the same subject again writes nothing.
+	after := readFile(t, path)
+	clock.advance(time.Hour)
+	if changed, err := s.Pin(unpinned.ID, "sub-alice"); err != nil || changed {
+		t.Fatalf("re-Pin = %v, %v; want false, nil", changed, err)
+	}
+	if !bytes.Equal(after, readFile(t, path)) {
+		t.Fatal("an idempotent Pin rewrote the file")
+	}
+
+	// Never re-pinned to someone else, and a device minted with an account
+	// is never pinned at all, even to that account.
+	for _, c := range []struct{ id, sub string }{{unpinned.ID, "sub-mallory"}, {minted.ID, "sub-mallory"}, {minted.ID, "sub-alice"}} {
+		if _, err := s.Pin(c.id, c.sub); !errors.Is(err, ErrPinConflict) {
+			t.Fatalf("Pin(%s, %s) = %v, want ErrPinConflict", c.id, c.sub, err)
+		}
+	}
+	if d, _, _ := s.Get(minted.ID); d.OwnerSubject != "sub-alice" || d.PinnedSubject != "" || d.PinnedAt != nil {
+		t.Fatalf("device minted pinned = %+v, want untouched", d)
+	}
+}
+
+func TestPinFailsClosed(t *testing.T) {
+	dir := t.TempDir()
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	s := newTestStore(t, dir, clock)
+	_, d, err := s.Mint("ci", "alice@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, fileName)
+	if err := os.WriteFile(path, []byte(`[{`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s = newTestStore(t, dir, clock)
+	if _, err := s.Pin(d.ID, "sub-alice"); err == nil {
+		t.Fatal("Pin on a corrupt store succeeded, want its load error")
+	}
+	if got := readFile(t, path); string(got) != `[{` {
+		t.Fatalf("Pin wrote over a corrupt store: %q", got)
+	}
+}
+
+func TestUnpin(t *testing.T) {
+	dir := t.TempDir()
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	s := newTestStore(t, dir, clock)
+	_, pinLater, err := s.Mint("ci", "alice@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, minted, err := s.Mint("laptop", "alice@example.com", "sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	path := filepath.Join(dir, fileName)
+	before := readFile(t, path)
+	if _, err := s.Pin(pinLater.ID, "sub-alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	// A device minted pinned is never unpinned, nor one under another subject.
+	if changed, err := s.Unpin(minted.ID, "sub-alice"); err != nil || changed {
+		t.Fatalf("Unpin(minted pinned) = %v, %v; want false, nil", changed, err)
+	}
+	if changed, err := s.Unpin(pinLater.ID, "sub-other"); err != nil || changed {
+		t.Fatalf("Unpin(other subject) = %v, %v; want false, nil", changed, err)
+	}
+	if changed, err := s.Unpin(pinLater.ID, "sub-alice"); err != nil || !changed {
+		t.Fatalf("Unpin = %v, %v; want true, nil", changed, err)
+	}
+	// Pin then Unpin restores the file byte for byte.
+	if got := readFile(t, path); !bytes.Equal(got, before) {
+		t.Fatalf("file after Pin+Unpin:\n%s\nwant:\n%s", got, before)
+	}
+	if _, err := s.Unpin("no-such-id", "sub-alice"); err == nil {
+		t.Fatal("Unpin of an unknown id succeeded, want an error")
+	}
+}
+
+// preMigrationDevice is Device as a binary from before the identity migration
+// (#208) knows it: no pinned_subject, no pinned_at.
+type preMigrationDevice struct {
+	ID           string     `json:"id"`
+	Name         string     `json:"name"`
+	OwnerEmail   string     `json:"owner_email"`
+	OwnerSubject string     `json:"owner_subject,omitempty"`
+	Hash         string     `json:"hash"`
+	CreatedAt    time.Time  `json:"created_at"`
+	LastUsed     *time.Time `json:"last_used,omitempty"`
+	Revoked      bool       `json:"revoked,omitempty"`
+}
+
+// TestPinDoesNotSurviveARollback: an older binary that loads and rewrites the
+// store drops the whole pin, so the device is exactly what it was before the
+// migration -- no subject left that would read as one it was minted with.
+func TestPinDoesNotSurviveARollback(t *testing.T) {
+	dir := t.TempDir()
+	clock := &fakeClock{t: time.Date(2026, 12, 21, 0, 0, 0, 0, time.UTC)}
+	s := newTestStore(t, dir, clock)
+	_, before, err := s.Mint("ci", "alice@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := s.Pin(before.ID, "sub-alice"); err != nil {
+		t.Fatal(err)
+	}
+
+	path := filepath.Join(dir, fileName)
+	var old []preMigrationDevice
+	if err := json.Unmarshal(readFile(t, path), &old); err != nil {
+		t.Fatal(err)
+	}
+	rewritten, err := json.Marshal(old)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, rewritten, 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	after, ok, err := newTestStore(t, dir, clock).Get(before.ID)
+	if err != nil || !ok {
+		t.Fatalf("Get after the rollback = %v, %v", ok, err)
+	}
+	if !reflect.DeepEqual(after, before) {
+		t.Fatalf("device after the rollback = %+v, want the pre-migration %+v", after, before)
 	}
 }

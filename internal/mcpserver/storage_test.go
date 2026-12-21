@@ -46,7 +46,7 @@ type storageHub struct {
 // token creates nothing, even for an actor).
 func (h *storageHub) seed(t *testing.T, id, owner string) {
 	t.Helper()
-	dir, err := canvas.Create(h.cfg.CanvasesDir(), h.cfg.MetaDir(), id, "", "", "", owner)
+	dir, err := canvas.Create(h.cfg.CanvasesDir(), h.cfg.MetaDir(), id, "", "", "", canvas.Ref{Address: owner})
 	if err != nil {
 		t.Fatal(err)
 	}

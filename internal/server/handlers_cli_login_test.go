@@ -186,7 +186,7 @@ func TestCLILoginFlow(t *testing.T) {
 	if push.Code != http.StatusOK {
 		t.Fatalf("push with the login token = %d (body %q)", push.Code, push.Body.String())
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "from-cli"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "from-cli"); owner.Address != "alice@example.com" {
 		t.Errorf("pushed canvas owner = %q, want alice@example.com", owner)
 	}
 

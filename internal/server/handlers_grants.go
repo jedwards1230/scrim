@@ -55,7 +55,7 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return
 	}
-	if !canSeeACL(ownerOrAdmin(owner), grants, claimsFrom(r.Context())) {
+	if !canSeeACL(ownerOrAdmin(owner).Address, grants, claimsFrom(r.Context())) {
 		writeJSONError(w, http.StatusForbidden, "not permitted to view this canvas's sharing list")
 		return
 	}
@@ -63,7 +63,7 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 	if pub == nil {
 		pub = []apiclient.CanvasGrant{}
 	}
-	writeJSON(w, http.StatusOK, grantsResponse{Owner: ownerOrAdmin(owner), Grants: pub})
+	writeJSON(w, http.StatusOK, grantsResponse{Owner: ownerOrAdmin(owner).Address, Grants: pub})
 }
 
 // canSeeACL reports whether claims may enumerate a canvas's full sharing list
@@ -166,10 +166,11 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	}
 
 	g := canvas.Grant{
-		Kind:      body.Kind,
-		Target:    body.Target,
-		CreatedBy: grantCreator(c),
-		CreatedAt: time.Now(),
+		Kind:          body.Kind,
+		Target:        body.Target,
+		TargetSubject: s.boundSubject(body.Kind, body.Target),
+		CreatedBy:     grantCreator(c),
+		CreatedAt:     time.Now(),
 	}
 	resp := createGrantResponse{Kind: body.Kind, Target: body.Target}
 	if body.Kind == canvas.GrantLink {
@@ -193,6 +194,23 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		_ = s.principals.Observe(body.Target, "", nil, principal.SourceGrantTarget)
 	}
 	writeJSON(w, http.StatusCreated, resp)
+}
+
+// boundSubject is the subject to record on a new grant (#208): for a user
+// grant on an Accounts hub, the account its target address is bound to, if
+// any. An address bound to nobody records none -- it is a pending grant until
+// a verified sign-in binds it -- and so does the admin label, and an account
+// store that cannot be read (the identity migration fills it in later).
+// Nothing decides on it yet.
+func (s *Server) boundSubject(kind, target string) string {
+	if kind != canvas.GrantUser || s.HubMode() != HubModeAccounts || s.accounts == nil || isAdminOwner(target) {
+		return ""
+	}
+	rec, ok, err := s.accounts.ResolveEmail(target)
+	if err != nil || !ok {
+		return ""
+	}
+	return rec.Subject
 }
 
 // handleDeleteGrant serves DELETE /api/canvases/{id}/grants/{grantRef} (hub

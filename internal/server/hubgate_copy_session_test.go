@@ -79,7 +79,7 @@ func TestCopyBearerPathsUnchanged(t *testing.T) {
 		[]byte(`{"to":"dans","overwrite":true}`))); rec.Code != http.StatusOK {
 		t.Fatalf("admin POST copy over an existing canvas = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "dans"); owner != "dan@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "dans"); owner.Address != "dan@example.com" {
 		t.Errorf("overwritten canvas owner = %q, want it kept as dan@example.com", owner)
 	}
 

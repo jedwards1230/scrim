@@ -60,7 +60,7 @@ func readIndex(t *testing.T, s *Server, id string) string {
 // recorded owner -- not even for the admin push token.
 func TestCreateCannotTakeOverExistingCanvas(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "alices", "Alice's", "", "", "alice@example.com"); err != nil {
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "alices", "Alice's", "", "", canvas.Ref{Address: "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -80,7 +80,7 @@ func TestCreateCannotTakeOverExistingCanvas(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if info.Owner != "alice@example.com" || info.Title != "Alice's" {
+			if info.Owner.Address != "alice@example.com" || info.Title != "Alice's" {
 				t.Errorf("after bob's create: owner=%q title=%q, want alice@example.com / Alice's", info.Owner, info.Title)
 			}
 
@@ -89,7 +89,7 @@ func TestCreateCannotTakeOverExistingCanvas(t *testing.T) {
 			if rec := do(t, s, c.req(http.MethodPost, "/api/canvases", []byte(`{"id":"`+newID+`"}`))); rec.Code != http.StatusCreated {
 				t.Fatalf("bob's create of a new canvas = %d, want 201", rec.Code)
 			}
-			if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, newID); owner != "bob@example.com" {
+			if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, newID); owner.Address != "bob@example.com" {
 				t.Errorf("new canvas owner = %q, want bob@example.com", owner)
 			}
 		})
@@ -111,7 +111,7 @@ func TestCreateCannotTakeOverExistingCanvas(t *testing.T) {
 	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"alices"}`))); rec.Code != http.StatusCreated {
 		t.Fatalf("admin create on existing = %d, want 201", rec.Code)
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner.Address != "alice@example.com" {
 		t.Errorf("owner after re-creates = %q, want alice@example.com", owner)
 	}
 }
@@ -137,7 +137,7 @@ func TestCopyOverwriteCannotTakeOverTarget(t *testing.T) {
 				t.Errorf("bob's copy over alice's canvas = %d %q, want the forbidden-write response %d %q",
 					rec.Code, rec.Body.String(), forbiddenWrite.Code, forbiddenWrite.Body.String())
 			}
-			if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner != "alice@example.com" {
+			if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner.Address != "alice@example.com" {
 				t.Errorf("target owner after refused copy = %q, want alice@example.com", owner)
 			}
 			if got := readIndex(t, s, "alices"); got != "<!doctype html><title>alices</title>hi" {
@@ -159,7 +159,7 @@ func TestCopyOverwriteCannotTakeOverTarget(t *testing.T) {
 	if got := readIndex(t, s, "alices"); got != "<!doctype html><title>carols</title>hi" {
 		t.Errorf("target content after admin overwrite = %q, want carol's", got)
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner.Address != "alice@example.com" {
 		t.Errorf("target owner after admin overwrite = %q, want alice@example.com kept", owner)
 	}
 }
@@ -177,7 +177,7 @@ func TestSessionCopyOverwriteCannotTakeOverTarget(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("session copy over another's canvas = %d, want 403 (body %q)", rec.Code, rec.Body.String())
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "alices"); owner.Address != "alice@example.com" {
 		t.Errorf("target owner = %q, want alice@example.com", owner)
 	}
 	if got := readIndex(t, s, "alices"); got != "<!doctype html><title>alices</title>hi" {
@@ -209,7 +209,7 @@ func TestCreateRechecksTargetUnderLock(t *testing.T) {
 		t.Fatalf("create returned %d while the canvas's lock was held; it must serialize with push/copy/revert", rec.Code)
 	case <-time.After(200 * time.Millisecond):
 	}
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "contested", "Alice's", "", "", "alice@example.com"); err != nil {
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "contested", "Alice's", "", "", canvas.Ref{Address: "alice@example.com"}); err != nil {
 		unlock()
 		t.Fatal(err)
 	}
@@ -223,7 +223,7 @@ func TestCreateRechecksTargetUnderLock(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Owner != "alice@example.com" || info.Title != "Alice's" {
+	if info.Owner.Address != "alice@example.com" || info.Title != "Alice's" {
 		t.Errorf("contested canvas = owner %q title %q, want alice / Alice's", info.Owner, info.Title)
 	}
 }
@@ -251,7 +251,7 @@ func TestCopyRechecksTargetUnderLock(t *testing.T) {
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("bob's racing copy = %d %q, want 403", rec.Code, rec.Body.String())
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "contested"); owner != "alice@example.com" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "contested"); owner.Address != "alice@example.com" {
 		t.Errorf("contested owner = %q, want alice@example.com", owner)
 	}
 	if got := readIndex(t, s, "contested"); got != "<!doctype html><title>contested</title>hi" {

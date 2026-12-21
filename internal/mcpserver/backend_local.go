@@ -318,7 +318,7 @@ func (b *localBackend) ListGrants(_ context.Context, id string) (GrantsResult, e
 	if err != nil {
 		return GrantsResult{}, err
 	}
-	out := GrantsResult{Owner: owner, Grants: make([]GrantEntry, 0, len(grants))}
+	out := GrantsResult{Owner: owner.Address, Grants: make([]GrantEntry, 0, len(grants))}
 	for _, g := range grants {
 		out.Grants = append(out.Grants, GrantEntry{Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
 	}

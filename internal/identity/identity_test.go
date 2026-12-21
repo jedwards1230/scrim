@@ -62,7 +62,7 @@ func TestCanView(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanView(tc.owner, tc.grants, tc.claims, tc.presentedKey); got != tc.want {
+			if got := CanView(canvas.Ref{Address: tc.owner}, tc.grants, tc.claims, tc.presentedKey); got != tc.want {
 				t.Errorf("CanView(owner=%q, grants=%+v, claims=%+v, key=%q) = %v, want %v",
 					tc.owner, tc.grants, tc.claims, tc.presentedKey, got, tc.want)
 			}
@@ -88,7 +88,7 @@ func TestCanWrite(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanWrite(tc.owner, tc.claims); got != tc.want {
+			if got := CanWrite(canvas.Ref{Address: tc.owner}, tc.claims); got != tc.want {
 				t.Errorf("CanWrite(owner=%q, claims=%+v) = %v, want %v", tc.owner, tc.claims, got, tc.want)
 			}
 		})
@@ -112,5 +112,96 @@ func TestAuthenticated(t *testing.T) {
 				t.Errorf("Authenticated(%+v) = %v, want %v", tc.claims, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestIs(t *testing.T) {
+	alice := Claims{Subject: "sub-alice", Email: "alice@example.com"}
+	tests := []struct {
+		name   string
+		claims Claims
+		ref    canvas.Ref
+		want   bool
+	}{
+		{"the label equal to the email matches", alice, canvas.Ref{Address: "alice@example.com"}, true},
+		{"a different label does not match", alice, canvas.Ref{Address: "bob@example.com"}, false},
+		{"the label is compared exactly", alice, canvas.Ref{Address: "Alice@example.com"}, false},
+		{"an empty label never matches an empty email", Claims{}, canvas.Ref{}, false},
+		{"admin is the admin push token", Claims{Admin: true}, canvas.Ref{Address: "admin"}, true},
+		{"admin is still the email admin", Claims{Email: "admin"}, canvas.Ref{Address: "admin"}, true},
+		{"the admin push token is no one else", Claims{Admin: true}, canvas.Ref{Address: "alice@example.com"}, false},
+		{"a matching subject alone does not match", Claims{Account: "sub-alice", Email: "x@example.com"}, canvas.Ref{Subject: "sub-alice", Address: "alice@example.com"}, false},
+		{"a different subject does not stop a label match", Claims{Account: "sub-bob", Email: "alice@example.com"}, canvas.Ref{Subject: "sub-alice", Address: "alice@example.com"}, true},
+		{"a bound address is not matched yet", Claims{Account: "sub-alice", Addresses: []string{"alice@example.com"}}, canvas.Ref{Address: "alice@example.com"}, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.claims.Is(tc.ref); got != tc.want {
+				t.Errorf("Is(%+v) for %+v = %v, want %v", tc.ref, tc.claims, got, tc.want)
+			}
+		})
+	}
+}
+
+// TestDecisionsIgnoreSubjects is #208 PR A's guarantee: recording subjects on
+// owners and grants, and account fields on claims, changes no decision. Every
+// case of the CanView/CanWrite matrices is re-run with subjects that point the
+// other way -- the owner and every grant target carry a subject the claims'
+// account matches when the label does not, and a foreign one when it does --
+// and must decide as the label alone does.
+func TestDecisionsIgnoreSubjects(t *testing.T) {
+	owner := "alice@example.com"
+	claimsSet := []Claims{
+		{Admin: true},
+		{Subject: "sub-alice", Email: owner},
+		{Subject: "sub-bob", Email: "bob@example.com", Groups: []string{"eng"}},
+		{Email: "admin"},
+		{Subject: "s"},
+		{},
+	}
+	owners := []string{owner, "admin", "", "bob@example.com"}
+	grantSets := [][]canvas.Grant{
+		nil,
+		{{Kind: canvas.GrantUser, Target: "bob@example.com"}},
+		{{Kind: canvas.GrantUser, Target: "carol@example.com"}},
+		{{Kind: canvas.GrantUser, Target: ""}},
+		{{Kind: canvas.GrantGroup, Target: "eng"}},
+		{{Kind: canvas.GrantEveryone}},
+		{linkGrant(linkSecret)},
+	}
+	keys := []string{"", linkSecret}
+	for _, c := range claimsSet {
+		for _, o := range owners {
+			for _, gs := range grantSets {
+				for _, k := range keys {
+					base := CanView(canvas.Ref{Address: o}, gs, c, k)
+					baseW := CanWrite(canvas.Ref{Address: o}, c)
+					for _, acct := range []string{"sub-x", "sub-y"} {
+						sc := c
+						sc.Account = acct
+						sc.Addresses = []string{o, "bob@example.com", "carol@example.com"}
+						sc.EmailMatch = acct == "sub-y"
+						// The owner's subject is the claims' account exactly when
+						// the label does NOT match, and foreign when it does.
+						subj := acct
+						if base {
+							subj = "sub-foreign"
+						}
+						sgs := make([]canvas.Grant, len(gs))
+						copy(sgs, gs)
+						for i := range sgs {
+							sgs[i].TargetSubject = subj
+						}
+						ref := canvas.Ref{Subject: subj, Address: o}
+						if got := CanView(ref, sgs, sc, k); got != base {
+							t.Errorf("CanView(%+v, %+v, %+v, %q) = %v, want %v (label-only decision)", ref, sgs, sc, k, got, base)
+						}
+						if got := CanWrite(ref, sc); got != baseW {
+							t.Errorf("CanWrite(%+v, %+v) = %v, want %v (label-only decision)", ref, sc, got, baseW)
+						}
+					}
+				}
+			}
+		}
 	}
 }

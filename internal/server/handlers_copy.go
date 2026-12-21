@@ -11,6 +11,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/dircopy"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
@@ -152,6 +153,9 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		}
 		stagingOwned = false
 		metaErr = canvas.CopyMeta(s.metaDir, from, to)
+		if metaErr == nil {
+			metaErr = s.recordCopyOwnerSubject(to, claimsFrom(r.Context()))
+		}
 	}
 	if metaErr != nil {
 		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
@@ -167,6 +171,27 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		resp.Visibility = &o.Visibility
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// recordCopyOwnerSubject gives a new copy an owner subject when CopyMeta
+// carried none across (#208): the copy's owner is the source's, and when the
+// copying credential is that owner by today's rule (identity.Claims.Is) and
+// acts as an account, that account is the copy's owner subject. A source that
+// records a subject already passed it on; an admin-token copy acts as no
+// account and records none. Accounts hubs only. The caller holds to's write
+// lock.
+func (s *Server) recordCopyOwnerSubject(to string, c identity.Claims) error {
+	if s.HubMode() != HubModeAccounts || c.Account == "" {
+		return nil
+	}
+	_, err := canvas.UpdateSubjects(s.metaDir, to, func(sub *canvas.Subjects) bool {
+		if sub.Owner.Subject != "" || isAdminOwner(sub.Owner.Address) || !c.Is(sub.Owner) {
+			return false
+		}
+		sub.Owner.Subject = c.Account
+		return true
+	})
+	return err
 }
 
 // overwriteCopy swaps the staged copy of canvas from over the existing canvas
@@ -251,10 +276,10 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		// On a hub, copying over someone else's canvas keeps the target's own
 		// grants: the source owner's links and shares are not carried onto a
 		// canvas they do not own (see CopyMetaKeepOwner).
-		var keepTargetGrants func(string) bool
+		var keepTargetGrants func(canvas.Ref) bool
 		if s.isHub() {
-			keepTargetGrants = func(sourceOwner string) bool {
-				return ownerOrAdmin(sourceOwner) != ownerOrAdmin(owner)
+			keepTargetGrants = func(sourceOwner canvas.Ref) bool {
+				return ownerOrAdmin(sourceOwner).Address != ownerOrAdmin(owner).Address
 			}
 		}
 		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner), keepTargetGrants)

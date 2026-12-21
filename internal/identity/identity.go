@@ -35,6 +35,36 @@ type Claims struct {
 	// Admin is true ONLY for the global push token (the machine/bootstrap
 	// credential); it is a visibility superuser and may write any canvas.
 	Admin bool
+
+	// Account is the `sub` of the hub account the credential acts as: set on
+	// an Accounts hub, from the account store, for a browser session, a device
+	// pinned to an account, and an attestor-forwarded actor whose id is an
+	// account. Empty otherwise.
+	Account string
+	// Addresses are Account's bound email addresses (normalized, see
+	// account.NormalizeEmail): the addresses a verified sign-in proved it holds.
+	Addresses []string
+	// EmailMatch is true only on an Open hub, which has no accounts, for a
+	// credential that names a person: there the email string is the identity.
+	EmailMatch bool
+	// Account, Addresses and EmailMatch are recorded for the move of
+	// enforcement onto the account (#208); no decision reads them yet.
+}
+
+// adminOwner is the label the admin push token's canvases are recorded with
+// (and what an empty, legacy owner is treated as).
+const adminOwner = "admin"
+
+// Is reports whether the principal r names is c. Today it decides on the
+// label alone, exactly as ownership and user grants always have: r's address
+// equals c's email, and the "admin" label is also the admin push token. r's
+// Subject and c's account fields are not consulted yet (#208 moves the match
+// onto the account).
+func (c Claims) Is(r canvas.Ref) bool {
+	if c.Admin && r.Address == adminOwner {
+		return true
+	}
+	return r.Address != "" && r.Address == c.Email
 }
 
 // Authenticated reports whether the claims identify any principal at all --
@@ -46,7 +76,7 @@ func (c Claims) Authenticated() bool {
 }
 
 // CanView reports whether claims may view a canvas with the given owner and
-// grants. presentedLinkSecret is the raw secret from a share-link URL (?k=…),
+// grants (an empty owner is no owner; callers pass "admin" for a legacy one). presentedLinkSecret is the raw secret from a share-link URL (?k=…),
 // or "" when none was presented.
 //
 // Rules, in order: admin sees everything; the owner sees their own canvas; then
@@ -54,11 +84,11 @@ func (c Claims) Authenticated() bool {
 // match), group (group membership), link (the presented secret hashes to the
 // grant's stored hash, compared in constant time). An anonymous caller (empty
 // email, no matching link) can view only via a valid link secret.
-func CanView(owner string, grants []canvas.Grant, c Claims, presentedLinkSecret string) bool {
+func CanView(owner canvas.Ref, grants []canvas.Grant, c Claims, presentedLinkSecret string) bool {
 	if c.Admin {
 		return true
 	}
-	if owner != "" && owner == c.Email {
+	if c.Is(owner) {
 		return true
 	}
 	for _, g := range grants {
@@ -71,7 +101,7 @@ func CanView(owner string, grants []canvas.Grant, c Claims, presentedLinkSecret 
 				return true
 			}
 		case canvas.GrantUser:
-			if c.Email != "" && c.Email == g.Target {
+			if c.Is(canvas.Ref{Subject: g.TargetSubject, Address: g.Target}) {
 				return true
 			}
 		case canvas.GrantGroup:
@@ -91,8 +121,8 @@ func CanView(owner string, grants []canvas.Grant, c Claims, presentedLinkSecret 
 // Grants give view access only, so only admin and the owner may write. (A
 // canvas changes owner only through the hub operator's transfer or migration,
 // never through a grant.)
-func CanWrite(owner string, c Claims) bool {
-	return c.Admin || (owner != "" && owner == c.Email)
+func CanWrite(owner canvas.Ref, c Claims) bool {
+	return c.Admin || c.Is(owner)
 }
 
 // linkSecretMatches reports whether sha256hex(presented) equals the stored hash,

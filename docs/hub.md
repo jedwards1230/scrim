@@ -324,6 +324,105 @@ response lists them); `from` makes it a compare-and-set. Both are described in
 [identity.md](identity.md#transfer-and-the-operator-migration). The gallery's
 Claim button, and `POST /api/canvases/{id}/claim`, are gone.
 
+### Identity migration
+
+An Accounts hub records ownership and sharing by email address. A later release
+decides them by account instead (the IdP `sub`), so that an address changing
+hands cannot carry a canvas with it. To get there without a flag day, the hub
+now records the account next to each address, and the identity migration fills
+that in for everything written before this release.
+
+**Access is still decided by address in this release.** The recorded accounts
+change no access decision, and the API does not return them. Running the
+migration now only prepares the hub for the release that switches over.
+
+New writes record the account themselves: a canvas created, pushed or copied by
+a credential that acts as an account, a transfer, the operator migration, and a
+user grant to an address bound to an account. An agent forwarded by `scrim mcp`
+counts as an account only when its OAuth token was issued by the hub's own OIDC
+issuer. The identity migration covers the rest. It takes a required `mode`
+(`dry_run`, `apply` or `revert`); any other query parameter, or a missing or
+unknown mode, is a `400`, so a mistyped preview never applies. One run goes at
+a time; a second concurrent call gets `409`. It is safe to run more than once:
+
+1. **Let people sign in.** An address is resolved through the account it is
+   bound to, which a verified sign-in creates. An address nobody has signed in
+   with stays unresolved, and is left as it is.
+2. **Dry run**, which lists every change an apply would make and everything it
+   would leave, and changes nothing:
+
+   ```bash
+   curl -X POST -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
+     'https://scrim.example/api/identity-migration?mode=dry_run'
+   ```
+
+   - `changes` lists each record the apply would pin: canvas or device id, the
+     field (`owner`, `previous_owner`, `grant_target` or `device`), the address
+     and the account it resolves to. `pinned` counts them.
+   - `unresolved` lists the owners, grant targets and devices whose address is
+     bound to no account.
+   - `ambiguous` lists the records whose address is bound but not safe to pin:
+     another account has also signed in with that address, verified or not
+     (`claimed_by_another_account`), or the bound account is disabled
+     (`account_disabled`).
+
+   The `admin` label names no account and is never listed.
+3. **Apply**, the same request with `mode=apply`. Under each canvas's write
+   lock it records the account for every owner, previous owner and user-grant
+   target that has none yet, and it pins every live device that has none to its
+   owner's account. It never changes an account already recorded, and it
+   leaves everything unresolved or ambiguous as it is, so a second run records
+   nothing new.
+4. **Deal with what is left.**
+   - Unresolved: ask the person to sign in once with that address, then run
+     the migration again, or revoke the grant or device, or transfer the
+     canvas to someone with an account.
+   - Ambiguous: the migration does not guess. Revoke each ambiguous device and
+     have its person mint a new one from a sign-in (`scrim login`, or the
+     Devices & access page), which records their account. Ambiguous canvas
+     records stay as they are until the release that moves access onto
+     accounts gives the operator a way to assign them.
+
+To undo it, run `mode=revert`. A revert removes an account from a canvas only
+where the address still resolves to that same account and is not ambiguous,
+and counts the rest under `kept`. So an account recorded before its address
+became ambiguous, or before its account was disabled, is kept: an apply could
+not record it again. A canvas does not record which write recorded an account,
+so a revert also removes one that a later transfer or grant recorded, as long
+as the address still resolves to it unambiguously; applying again records it
+again. A revert unpins only the devices the migration pinned, under the same
+rule, so a device minted from a browser sign-in keeps its account. Applying and
+then reverting, with no other change in between, restores the hub's metadata
+files exactly as they were.
+
+Each record is checked against the accounts as they are when the migration
+reaches it. An account that signs in while a run is going counts from the next
+record on, so run a dry run again afterwards if sign-ins were happening.
+
+A canvas whose metadata has a field this version of scrim does not know (one a
+newer scrim wrote, or a hand edit) is listed under `failed` in every mode and
+left untouched, so no run drops that field. The response is then `500`. A scrim
+that knows the field has to migrate that canvas.
+
+A device pin is recorded apart from the account a device is minted with
+(`pinned_subject`, not `owner_subject`). Nothing decides on it yet: a pinned
+device is refused by its owner address when an account is disabled, answers
+`whoami`, and is held to the recovery-only rule exactly as before.
+
+**Rolling back to an older binary** is safe. An older hub ignores the new
+fields, and drops them from a file the next time it rewrites it: a device's
+`pinned_subject` and `pinned_at` together, so the device is exactly what it
+was before the migration, and a canvas's `owner_subject`,
+`previous_owner_subject` and `target_subject` whenever it rewrites that
+canvas's metadata. One thing a rollback does not undo: a canvas created by a
+pinned device records the pinned account as its owner, and that canvas keeps
+it after the device's pin is gone, until the older hub rewrites that canvas's
+metadata. After upgrading again, run the migration again: it records
+what was dropped, resolving each address through the bindings as they are then.
+
+The hub never runs this on its own at startup. An Open hub has no accounts and
+refuses it with `409`.
+
 ## Container image
 
 A multi-arch (amd64/arm64) container image running `scrim hub` against a

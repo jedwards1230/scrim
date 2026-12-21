@@ -1,0 +1,474 @@
+package server
+
+import (
+	"errors"
+	"net/http"
+	"net/url"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
+)
+
+// identityMigrationPath is the identity migration's route, shared by
+// routes.go, the gate and the tests so they cannot drift.
+const identityMigrationPath = "/api/identity-migration"
+
+// The identity migration's modes, passed as ?mode= (required).
+const (
+	migrationDryRun = "dry_run"
+	migrationApply  = "apply"
+	migrationRevert = "revert"
+)
+
+// The fields a subject is recorded on, as the response names them.
+const (
+	fieldOwner         = "owner"
+	fieldPreviousOwner = "previous_owner"
+	fieldGrantTarget   = "grant_target"
+	fieldDevice        = "device"
+)
+
+// Why an address is ambiguous (see identityMigration.resolve).
+const (
+	ambiguousClaimed  = "claimed_by_another_account"
+	ambiguousDisabled = "account_disabled"
+)
+
+// subjectCounts counts subject fields by the kind of record they qualify.
+type subjectCounts struct {
+	Owners         int `json:"owners"`
+	PreviousOwners int `json:"previous_owners"`
+	GrantTargets   int `json:"grant_targets"`
+	Devices        int `json:"devices"`
+}
+
+// add counts one subject on field.
+func (c *subjectCounts) add(field string) {
+	switch field {
+	case fieldOwner:
+		c.Owners++
+	case fieldPreviousOwner:
+		c.PreviousOwners++
+	case fieldGrantTarget:
+		c.GrantTargets++
+	case fieldDevice:
+		c.Devices++
+	}
+}
+
+// subjectChange is one subject the migration records (apply, dry run) or
+// removes (revert): on canvas id or device id, which field, the address it
+// qualifies and the subject.
+type subjectChange struct {
+	Kind    string `json:"kind"` // "canvas" | "device"
+	ID      string `json:"id"`
+	Field   string `json:"field"`
+	Address string `json:"address"`
+	Subject string `json:"subject"`
+}
+
+// ambiguousRecord is a record with no subject whose address is bound to an
+// account but is not safe to pin to it: another account has asserted the
+// address, or the bound account is disabled. It is left as it is.
+type ambiguousRecord struct {
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Field   string `json:"field"`
+	Address string `json:"address"`
+	Reason  string `json:"reason"`
+}
+
+// unresolvedAddress is one canvas owner or user-grant target whose address is
+// bound to no account.
+type unresolvedAddress struct {
+	Canvas  string `json:"canvas"`
+	Address string `json:"address"`
+}
+
+// unresolvedDevice is one live device with no subject whose owner address is
+// bound to no account.
+type unresolvedDevice struct {
+	ID      string `json:"id"`
+	Name    string `json:"name"`
+	Address string `json:"address"`
+}
+
+// unresolvedRecords lists what the migration could not pin, left untouched.
+type unresolvedRecords struct {
+	Owners       []unresolvedAddress `json:"owners"`
+	GrantTargets []unresolvedAddress `json:"grant_targets"`
+	Devices      []unresolvedDevice  `json:"devices"`
+}
+
+// identityMigrationFailure is one record the migration could not read or
+// write.
+type identityMigrationFailure struct {
+	Kind  string `json:"kind"` // "canvas" | "device"
+	ID    string `json:"id"`
+	Error string `json:"error"`
+}
+
+// identityMigrationResponse is POST /api/identity-migration's body.
+type identityMigrationResponse struct {
+	Mode string `json:"mode"`
+	// Pinned counts the subjects recorded (on a dry run, that would be). Zero
+	// on a revert.
+	Pinned subjectCounts `json:"pinned"`
+	// Unpinned counts the subjects a revert removed. Zero otherwise.
+	Unpinned subjectCounts `json:"unpinned"`
+	// Kept counts the subjects a revert left because their address no longer
+	// resolves to the account they name, or is ambiguous. Zero otherwise.
+	Kept subjectCounts `json:"kept"`
+	// Changes lists every subject counted under Pinned or Unpinned.
+	Changes []subjectChange `json:"changes"`
+	// Unresolved lists the owners, user-grant targets and devices with no
+	// subject whose address is bound to no account. Empty on a revert.
+	Unresolved unresolvedRecords `json:"unresolved"`
+	// Ambiguous lists the records with no subject whose address is bound but
+	// not safe to pin (ambiguousRecord). Empty on a revert.
+	Ambiguous []ambiguousRecord          `json:"ambiguous"`
+	Failed    []identityMigrationFailure `json:"failed"`
+}
+
+// handleIdentityMigration serves POST /api/identity-migration (hub mode,
+// Accounts hubs, bare admin push token only): it records the account subject
+// behind every address already on disk (#208), so that enforcement can move
+// onto the account without a flag day. ?mode= is required:
+//
+//   - apply records, under each canvas's write lock, the subject of the
+//     account an address is bound to (account.Store.ResolveEmailContested) on the
+//     owner, the previous owner and every user-grant target that has none yet,
+//     and pins every live device with no subject whose owner address is bound
+//     (device.Store.Pin, which records it apart from the device's own
+//     OwnerSubject). The admin label names no account and is skipped.
+//   - It is additive and idempotent: it only fills a subject that is empty,
+//     never changes one, so a second run records nothing new.
+//   - An address bound to nobody is listed under unresolved, and one that is
+//     bound but that another account has asserted, or whose account is
+//     disabled, under ambiguous; both are left as they are. (A previous owner
+//     is provenance only, so an unbound one is just left.)
+//   - dry_run reports exactly what apply would do, every change listed, and
+//     writes nothing.
+//   - revert strips the canvas subjects again, but only where the label still
+//     resolves, unambiguously, to the account the subject names: one whose
+//     label is now bound elsewhere or to nobody, ambiguous or held by a
+//     disabled account is kept (counted under kept), because an apply could
+//     not record it again. A canvas records no marker of who wrote a subject,
+//     so this also strips one a later write recorded (a transfer, a new
+//     grant) when its label resolves that way -- one an apply would record
+//     again. Devices are unpinned only where the migration pinned them, under
+//     the same rule. Applying and then reverting, with no other change in
+//     between, restores the files byte for byte.
+//   - A canvas whose metadata carries a field this version does not model
+//     (written by a newer scrim, or by hand) is listed under failed and left
+//     unwritten in every mode, so no run drops that field; a scrim that knows
+//     the field has to migrate it.
+//
+// A query that does not parse, any other parameter, or a missing, repeated or
+// unknown mode is a 400, so a mistyped preview never applies. One run at a time: a second concurrent call
+// is a 409. No access decision changes: nothing decides on the subjects yet.
+// There is no startup sweep: the operator runs it. One record failing does not
+// stop the rest; the response lists it and answers 500, and re-running
+// finishes the job (except for the unknown-field case above).
+func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request) {
+	if !s.requireOwnershipAdmin(w, r) {
+		return
+	}
+	mode, msg := identityMigrationMode(r)
+	if msg != "" {
+		writeJSONError(w, http.StatusBadRequest, msg)
+		return
+	}
+	if !s.hubCfg.identityMigrationMu.TryLock() {
+		writeJSONError(w, http.StatusConflict, "an identity migration is already running")
+		return
+	}
+	defer s.hubCfg.identityMigrationMu.Unlock()
+	// Fail closed: an unreadable account store would report every address as
+	// bound to nobody.
+	if err := s.accounts.Err(); err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "account registry unavailable")
+		return
+	}
+	if s.devices != nil && s.devices.Err() != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "device store unavailable")
+		return
+	}
+	infos, err := canvas.List(s.canvasesDir, s.metaDir)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, errors.New("identity migration: listing canvases failed"))
+		writeJSONError(w, http.StatusInternalServerError, "listing canvases failed")
+		return
+	}
+
+	m := &identityMigration{
+		s:      s,
+		dryRun: mode == migrationDryRun,
+		revert: mode == migrationRevert,
+	}
+	m.resp = identityMigrationResponse{
+		Mode:    mode,
+		Changes: []subjectChange{},
+		Unresolved: unresolvedRecords{
+			Owners:       []unresolvedAddress{},
+			GrantTargets: []unresolvedAddress{},
+			Devices:      []unresolvedDevice{},
+		},
+		Ambiguous: []ambiguousRecord{},
+		Failed:    []identityMigrationFailure{},
+	}
+	for _, info := range infos {
+		if err := m.canvas(info.ID); err != nil {
+			msg := "the canvas's metadata could not be read or written"
+			if errors.Is(err, canvas.ErrMetaUnknownFields) {
+				msg = "the canvas's metadata has fields this version of scrim does not know; left unchanged"
+			}
+			m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "canvas", ID: info.ID, Error: msg})
+		}
+	}
+	m.devices()
+
+	status := http.StatusOK
+	if len(m.resp.Failed) > 0 {
+		logging.Error(logging.CategoryHTTP, errors.New("identity migration: some records could not be migrated"))
+		status = http.StatusInternalServerError
+	}
+	writeJSON(w, status, m.resp)
+}
+
+// identityMigrationMode reads the required ?mode=, refusing (with the 400
+// message) a missing, empty, repeated or unknown one and any other parameter.
+func identityMigrationMode(r *http.Request) (string, string) {
+	// URL.Query drops a pair it cannot parse and keeps the rest, so a
+	// malformed query could still apply.
+	q, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", "malformed query"
+	}
+	for k := range q {
+		if k != "mode" {
+			return "", "unknown query parameter: the only parameter is mode"
+		}
+	}
+	if v := q["mode"]; len(v) == 1 {
+		switch v[0] {
+		case migrationDryRun, migrationApply, migrationRevert:
+			return v[0], ""
+		}
+	}
+	return "", "mode is required, once: dry_run, apply or revert"
+}
+
+// identityMigration is one run of the identity migration.
+type identityMigration struct {
+	s              *Server
+	dryRun, revert bool
+	resp           identityMigrationResponse
+}
+
+// resolve returns the subject of the account address is bound to, and, when
+// it is bound, why it is ambiguous (empty when it is not): the bound account
+// is disabled, or another account has asserted the address (its current email
+// or any address it has signed in with, verified or not). Both are read from
+// the account store as it is now, for each record, so an account that signs
+// in during a run counts from the next record on. The admin label names no
+// account.
+func (m *identityMigration) resolve(address string) (sub string, bound bool, ambiguous string, err error) {
+	if address == "" || isAdminOwner(address) {
+		return "", false, "", nil
+	}
+	rec, ok, contested, err := m.s.accounts.ResolveEmailContested(address)
+	if err != nil || !ok {
+		return "", false, "", err
+	}
+	switch {
+	case rec.Disabled:
+		ambiguous = ambiguousDisabled
+	case contested:
+		ambiguous = ambiguousClaimed
+	}
+	return rec.Subject, true, ambiguous, nil
+}
+
+// canvasField is one subject-bearing field of a canvas, as canvas() walks
+// them.
+type canvasField struct {
+	field string
+	ref   *canvas.Ref
+	// listUnresolved reports whether an unbound address is listed under
+	// unresolved (owners and grant targets; not a previous owner).
+	listUnresolved bool
+}
+
+// canvas migrates canvas id under its write lock. Everything it reports is
+// added only once its write (if any) has succeeded.
+func (m *identityMigration) canvas(id string) error {
+	unlock, err := m.s.lockAuthorized(identity.Claims{Admin: true}, id)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	if !canvas.Exists(m.s.canvasesDir, id) {
+		return nil
+	}
+	var (
+		counts, kept subjectCounts
+		changes      []subjectChange
+		ambiguous    []ambiguousRecord
+		owners       []unresolvedAddress
+		targets      []unresolvedAddress
+		resolveErr   error
+	)
+	edit := func(sub *canvas.Subjects) bool {
+		// The grants' refs are copies, written back below.
+		grantRefs := make([]canvas.Ref, len(sub.Grants))
+		fields := []canvasField{
+			{fieldOwner, &sub.Owner, true},
+			{fieldPreviousOwner, &sub.PreviousOwner, false},
+		}
+		for i, g := range sub.Grants {
+			if g.Kind != canvas.GrantUser || g.Target == "" {
+				continue
+			}
+			grantRefs[i] = canvas.Ref{Subject: g.TargetSubject, Address: g.Target}
+			fields = append(fields, canvasField{fieldGrantTarget, &grantRefs[i], true})
+		}
+		changed := false
+		for _, f := range fields {
+			want, bound, why, err := m.resolve(f.ref.Address)
+			if err != nil {
+				resolveErr = err
+				return false
+			}
+			switch {
+			case m.revert:
+				if f.ref.Subject == "" {
+					continue
+				}
+				if !bound || want != f.ref.Subject || why != "" {
+					kept.add(f.field)
+					continue
+				}
+				changes = append(changes, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: f.ref.Subject})
+				counts.add(f.field)
+				f.ref.Subject = ""
+				changed = true
+			case f.ref.Subject != "":
+				// Already recorded: never changed.
+			case !bound:
+				if f.listUnresolved && f.ref.Address != "" && !isAdminOwner(f.ref.Address) {
+					u := unresolvedAddress{Canvas: id, Address: f.ref.Address}
+					if f.field == fieldOwner {
+						owners = append(owners, u)
+					} else {
+						targets = append(targets, u)
+					}
+				}
+			case why != "":
+				ambiguous = append(ambiguous, ambiguousRecord{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Reason: why})
+			default:
+				changes = append(changes, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
+				counts.add(f.field)
+				f.ref.Subject = want
+				changed = true
+			}
+		}
+		for i := range sub.Grants {
+			if grantRefs[i].Address != "" {
+				sub.Grants[i].TargetSubject = grantRefs[i].Subject
+			}
+		}
+		return changed && !m.dryRun
+	}
+	if _, err := canvas.UpdateSubjects(m.s.metaDir, id, edit); err != nil {
+		return err
+	}
+	if resolveErr != nil {
+		return resolveErr
+	}
+	m.record(counts, kept, changes)
+	m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguous...)
+	m.resp.Unresolved.Owners = append(m.resp.Unresolved.Owners, owners...)
+	m.resp.Unresolved.GrantTargets = append(m.resp.Unresolved.GrantTargets, targets...)
+	return nil
+}
+
+// record adds one record's counts and changes to the response.
+func (m *identityMigration) record(counts, kept subjectCounts, changes []subjectChange) {
+	total := &m.resp.Pinned
+	if m.revert {
+		total = &m.resp.Unpinned
+	}
+	total.Owners += counts.Owners
+	total.PreviousOwners += counts.PreviousOwners
+	total.GrantTargets += counts.GrantTargets
+	total.Devices += counts.Devices
+	m.resp.Kept.Owners += kept.Owners
+	m.resp.Kept.PreviousOwners += kept.PreviousOwners
+	m.resp.Kept.GrantTargets += kept.GrantTargets
+	m.resp.Kept.Devices += kept.Devices
+	m.resp.Changes = append(m.resp.Changes, changes...)
+}
+
+// devices migrates the device store. Apply pins every live device with no
+// subject whose owner address is bound and unambiguous; revert unpins every
+// device the migration pinned whose address still resolves, unambiguously, to
+// the same account. Devices owned by the admin label are the operator migration's to
+// report.
+func (m *identityMigration) devices() {
+	if m.s.devices == nil {
+		return
+	}
+	all, err := m.s.devices.All()
+	if err != nil {
+		m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "device", Error: "the device store could not be read"})
+		return
+	}
+	fail := func(id string) {
+		m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "device", ID: id, Error: "the device could not be read or written"})
+	}
+	one := subjectCounts{Devices: 1}
+	for _, d := range all {
+		if m.revert {
+			if d.PinnedSubject == "" {
+				continue
+			}
+			want, bound, why, err := m.resolve(d.OwnerEmail)
+			switch {
+			case err != nil:
+				fail(d.ID)
+			case !bound || want != d.PinnedSubject || why != "":
+				m.record(subjectCounts{}, one, nil)
+			default:
+				if changed, err := m.s.devices.Unpin(d.ID, d.PinnedSubject); err != nil {
+					fail(d.ID)
+				} else if changed {
+					m.record(one, subjectCounts{}, []subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: d.PinnedSubject}})
+				}
+			}
+			continue
+		}
+		if d.AccountSubject() != "" || d.Revoked || m.s.devices.Expired(d) || isAdminOwner(d.OwnerEmail) {
+			continue
+		}
+		want, bound, why, err := m.resolve(d.OwnerEmail)
+		change := []subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: want}}
+		switch {
+		case err != nil:
+			fail(d.ID)
+		case !bound:
+			m.resp.Unresolved.Devices = append(m.resp.Unresolved.Devices, unresolvedDevice{ID: d.ID, Name: d.Name, Address: d.OwnerEmail})
+		case why != "":
+			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: why})
+		case m.dryRun:
+			m.record(one, subjectCounts{}, change)
+		default:
+			if changed, err := m.s.devices.Pin(d.ID, want); err != nil {
+				fail(d.ID)
+			} else if changed {
+				m.record(one, subjectCounts{}, change)
+			}
+		}
+	}
+}

@@ -96,6 +96,8 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		// The operator's ownership moves (#192): transfer and the migration.
 		{http.MethodPost, "/api/canvases/foo/transfer"},
 		{http.MethodPost, operatorMigrationPath},
+		// The identity migration (#208).
+		{http.MethodPost, identityMigrationPath},
 	} {
 		req := httptest.NewRequest(mr.method, mr.path, nil)
 		rec := httptest.NewRecorder()

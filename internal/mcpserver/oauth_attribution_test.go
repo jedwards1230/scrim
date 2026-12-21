@@ -115,6 +115,11 @@ func TestActorFromToken(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := verifyToken(t, v, as.mint(t, tc.opts))
+			// The verified issuer rides along for the hub (#208).
+			if got.Issuer != as.server.URL {
+				t.Errorf("actor.Issuer = %q, want the token's iss %q", got.Issuer, as.server.URL)
+			}
+			got.Issuer = ""
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("actorFromToken = %+v, want %+v", got, tc.want)
 			}
@@ -215,6 +220,8 @@ type capturedActor struct {
 	// on the HMAC plane), and any token issued-at header -- which scrim mcp no
 	// longer sends.
 	clientID, issuedAt string
+	// issuer is X-Scrim-Actor-Issuer: the validated token's iss (#208).
+	issuer string
 }
 
 // runListOverHTTP stands up the full streamable-HTTP stack (newHTTPHandler with
@@ -241,6 +248,7 @@ func runListOverHTTP(t *testing.T, as *fakeAS, v *oauthValidator, hmacSecret, to
 
 			clientID: r.Header.Get(hdrActorClientID),
 			issuedAt: r.Header.Get("X-Scrim-Actor-Token-Issued-At"),
+			issuer:   r.Header.Get(hdrActorIssuer),
 		}
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -320,6 +328,11 @@ func TestOAuthAttributionEndToEnd(t *testing.T) {
 	}
 	if got.issuedAt != "" {
 		t.Errorf("X-Scrim-Actor-Token-Issued-At = %q, want it not sent", got.issuedAt)
+	}
+	// The issuer the hub will check before taking the actor id for one of its
+	// accounts' subjects (#208).
+	if got.issuer != as.server.URL {
+		t.Errorf("X-Scrim-Actor-Issuer = %q, want the token's iss %q", got.issuer, as.server.URL)
 	}
 }
 

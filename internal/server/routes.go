@@ -115,6 +115,9 @@ func (s *Server) routes() http.Handler {
 		// check again.
 		mux.HandleFunc("POST /api/canvases/{id}/transfer", s.handleTransferCanvas)
 		mux.HandleFunc("POST "+operatorMigrationPath, s.handleOperatorMigration)
+		// The identity migration (#208): records the account subject behind
+		// every address on disk. Same credential rule as the two above.
+		mux.HandleFunc("POST "+identityMigrationPath, s.handleIdentityMigration)
 
 		// User-token management (#50). Hub-only. DELETE is authorized in
 		// withHubGate for a browser session (or admin); POST is the admin's

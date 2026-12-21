@@ -296,7 +296,11 @@ it on that page; a refreshed or re-authorized token for the same client id does
 not lift it, while a client that registers again under a new id is a new
 connection. The HMAC
 forwarded-identity plane has no JWT, so it forwards no client id, and its
-connection is the principal's empty-client row.
+connection is the principal's empty-client row. The OAuth path also sends the
+validated token's issuer (`iss`) as `X-Scrim-Actor-Issuer`. The hub takes the
+actor for its account only when that issuer is the hub's own OIDC issuer;
+otherwise it records no account for what the actor writes. No access decision
+reads it yet ([#208](https://github.com/jedwards1230/scrim/issues/208)).
 
 The connection is registered **at connect, not at first use**. The hub records a
 connection inside its own request gate, so before this it only appeared once a

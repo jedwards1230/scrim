@@ -47,7 +47,7 @@ func TestCFActorOwnsCreatedCanvas(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner != "alice@example.com" {
+	if owner.Address != "alice@example.com" {
 		t.Errorf("stored owner = %q, want alice@example.com (not admin)", owner)
 	}
 }
@@ -168,7 +168,7 @@ func TestPartialForwardedActorIsRefused(t *testing.T) {
 	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"bare-admin"}`))); rec.Code != http.StatusCreated {
 		t.Fatalf("bare admin create = %d, want 201", rec.Code)
 	}
-	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "bare-admin"); owner != "admin" {
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "bare-admin"); owner.Address != "admin" {
 		t.Errorf("bare admin canvas owner = %q, want admin", owner)
 	}
 }

@@ -74,13 +74,17 @@ func ownerFromClaims(c identity.Claims) string {
 	return "admin"
 }
 
+// adminLabel is the owner label recorded for what the admin push token made,
+// and what an empty (legacy) owner is treated as.
+const adminLabel = "admin"
+
 // ownerOrAdmin normalizes a stored owner for an enforcement decision: an empty
 // owner (a legacy canvas whose meta predates ownership, before the #55 startup
 // migration writes it) is treated as admin-owned, matching the post-migration
 // state so enforcement is correct even before that sweep runs.
-func ownerOrAdmin(owner string) string {
-	if owner == "" {
-		return "admin"
+func ownerOrAdmin(owner canvas.Ref) canvas.Ref {
+	if owner.Address == "" {
+		return canvas.Ref{Address: adminLabel}
 	}
 	return owner
 }
@@ -90,7 +94,70 @@ func ownerOrAdmin(owner string) string {
 // the admin principal too wherever it is refused or held to the recovery
 // rule, so a near-miss spelling cannot slip past either.
 func isAdminOwner(owner string) bool {
-	return strings.EqualFold(strings.TrimSpace(owner), ownerOrAdmin(""))
+	return strings.EqualFold(strings.TrimSpace(owner), adminLabel)
+}
+
+// actorHeaderIssuer carries the issuer (`iss`) of the token scrim mcp
+// validated for a forwarded actor (OAuth plane only). It is deliberately not
+// in actorHeaders: it never makes a request a forwarded one, and on its own it
+// changes nothing.
+const actorHeaderIssuer = "X-Scrim-Actor-Issuer"
+
+// attestedAccount returns subject when an attestor-forwarded actor may be
+// taken for that account (#208): only on the OAuth plane -- a client id is
+// present -- and only when the token's issuer is this hub's own OIDC issuer,
+// compared exactly, as OIDC compares issuers, and named once. Any other actor (an HMAC-plane
+// one, a token from another issuer, or one with no issuer) is no account, so
+// nothing records a subject for it.
+func (s *Server) attestedAccount(r *http.Request, subject string) string {
+	if s.hubCfg == nil || s.hubCfg.oidcIssuer == "" {
+		return ""
+	}
+	if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) == "" {
+		return ""
+	}
+	// Exactly one issuer: with several, which one the token carried is not
+	// known.
+	if iss := r.Header.Values(actorHeaderIssuer); len(iss) != 1 || iss[0] != s.hubCfg.oidcIssuer {
+		return ""
+	}
+	return subject
+}
+
+// withAccount fills the account fields of a person's claims (#208): on an
+// Accounts hub, Account and Addresses from the account store's record for
+// subject -- the session's IdP subject, the account a device was minted from
+// or pinned to (device.Device.AccountSubject), or an attested forwarded
+// actor's id (attestedAccount) -- when it has one; on an Open hub,
+// EmailMatch. Nothing decides on these fields yet, so a store that cannot be
+// read leaves them empty (admitAccount answers such a request 503 anyway).
+func (s *Server) withAccount(c identity.Claims, subject string) identity.Claims {
+	if s.HubMode() != HubModeAccounts {
+		c.EmailMatch = true
+		return c
+	}
+	if subject == "" || s.accounts == nil {
+		return c
+	}
+	rec, ok, err := s.accounts.Lookup(subject)
+	if err != nil || !ok {
+		return c
+	}
+	c.Account = rec.Subject
+	c.Addresses = rec.BoundEmails
+	return c
+}
+
+// ownerRef is the owner to record on a canvas the given claims create: the
+// label ownerFromClaims derives and, on an Accounts hub, the account the
+// credential acts as (identity.Claims.Account) -- never on an Open hub, which
+// records no subjects, and never for the admin label, which names no account.
+func (s *Server) ownerRef(c identity.Claims) canvas.Ref {
+	ref := canvas.Ref{Address: ownerFromClaims(c)}
+	if s.HubMode() == HubModeAccounts && c.Account != "" && !isAdminOwner(ref.Address) {
+		ref.Subject = c.Account
+	}
+	return ref
 }
 
 // maxLinkSecretLen bounds the `?k=` value scrim will treat as a share-link
