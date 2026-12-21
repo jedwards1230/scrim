@@ -49,8 +49,10 @@ const bearerPrefix = "Bearer "
 // session. serveWrite dispatches by PATH before credential, so the bound each
 // one carries varies: claim is open to ANY authenticated caller (session, user
 // token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself along with visibility; /api/tokens* is session-only (a user token or the
-// machine plane gets 403); grant mutation, canvas duplication, and
+// handler enforces itself along with visibility; /api/tokens* lists and revokes
+// for a session only (a user token or the machine plane gets 403), while
+// POST /api/tokens mints for the admin push token only -- a session mints by
+// starting the OIDC step-up at /tokens/mint, also session-only; grant mutation, canvas duplication, and
 // whole-canvas deletion each need a session that OWNS the canvas;
 // and every other write needs a bearer, bounded by userTokenMayWrite.
 //
