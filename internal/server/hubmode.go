@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -224,6 +225,10 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// empty rather than inheriting it.
 	s.canvasData = canvasdata.New(s.metaDir)
 	s.storageLimiter = newRateLimiter(storageRateBurst, storageRatePerSec, storageLimiterKeys)
+	s.storageBridgeKey = make([]byte, 32)
+	if _, err := rand.Read(s.storageBridgeKey); err != nil {
+		return nil, fmt.Errorf("generating the storage bridge key: %w", err)
+	}
 	if err := s.canvasData.PruneOrphans(func(id string) bool { return canvas.Exists(s.canvasesDir, id) }); err != nil {
 		logging.Error(logging.CategoryConfig, err)
 	}

@@ -194,14 +194,16 @@ await scrim.storage.delete("prefs");
 ```
 
 The canvas never holds a credential. Its client posts each call to the shell
-page, which checks the message came from its own frame, makes the call against
+page, which checks the message came from its own frame and carries that frame's
+bridge nonce (so a page navigated into the frame can't use it), makes the call against
 `/api/canvases/<its own id>/data/...` with the viewer's session, and posts the
 result back. Canvas script can reach its own canvas's data and nothing else.
 
 There are two scopes:
 
 - **`viewer`** (the default) is private to the signed-in viewer, one copy per
-  person per canvas. It is the replacement for `localStorage`. Only a browser
+  person per canvas, keyed by their IdP subject (`sub`) rather than their
+  email. It is the replacement for `localStorage`. Only a browser
   session has one: a share-link visitor and every visitor to an **Open** hub
   have no principal, so calls reject with code `login_required`.
 - **`shared`** is one copy per canvas. Anyone who can view the canvas reads it.
@@ -212,7 +214,8 @@ Who may do what in each scope is in
 [identity.md](identity.md#canvas-storage-who-reads-and-writes).
 
 **Limits.** Keys are 1-128 characters of `A-Z a-z 0-9 . _ : -`, starting with a
-letter or digit. A value is any JSON document up to 64 KiB. A scope holds at most
+letter or digit. A value is any JSON document up to 64 KiB, nested at most 32
+levels deep. A scope holds at most
 256 keys and 512 KiB, and a canvas at most 4 MiB across all its scopes. Each
 caller gets a burst of 120 requests, refilling at 20 a second; past that the hub
 answers `429` with `Retry-After`. Failures reject with an `Error` whose `.code`

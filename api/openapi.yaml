@@ -1269,7 +1269,7 @@ paths:
       operationId: putStorageValue
       summary: Write one value.
       description: >-
-        The body is the value itself: any JSON document, stored compacted, at most 64 KiB. `shared`
+        The body is the value itself: any JSON document, stored compacted, at most 64 KiB and nested at most 32 levels deep. `shared`
         needs WRITE access to the canvas (its owner, the admin push token, or a user token / browser
         session acting as the owner); `viewer` needs a signed-in browser session with VIEW access.
         Caps: 256 keys and 512 KiB per scope, 4 MiB per canvas across every scope; exceeding one is

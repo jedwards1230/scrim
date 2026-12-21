@@ -114,9 +114,15 @@ access to the canvas it already is, which is nothing new.
   with the viewer's session. So canvas script can read and write the viewer's
   `viewer` data for that canvas, and its `shared` data if the viewer may write
   the canvas. That is the feature. It cannot name another canvas, reach any
-  other endpoint, or see the credential. A third-party page the canvas
-  navigates its frame to becomes that frame window and gets the same narrow
-  access, which the canvas script already had.
+  other endpoint, or see the credential. The shell also requires a per-frame
+  nonce that only the HTML the hub served into the frame carries (keyed by a
+  per-process secret, derived from the frame token). That matters because the
+  frame's window stays the same object when the frame navigates: a third-party
+  page the canvas links to, opened inside the frame, passes the window check
+  but lacks the nonce and is ignored. What is left: a reply to a call that was
+  already in flight when the frame navigated away reaches the new page. Only the
+  canvas's own navigation opens that window, and the canvas could have sent the
+  same data there itself.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
@@ -208,9 +214,15 @@ access to the canvas it already is, which is nothing new.
   with the viewer's session. So canvas script can read and write the viewer's
   `viewer` data for that canvas, and its `shared` data if the viewer may write
   the canvas. That is the feature. It cannot name another canvas, reach any
-  other endpoint, or see the credential. A third-party page the canvas
-  navigates its frame to becomes that frame window and gets the same narrow
-  access, which the canvas script already had.
+  other endpoint, or see the credential. The shell also requires a per-frame
+  nonce that only the HTML the hub served into the frame carries (keyed by a
+  per-process secret, derived from the frame token). That matters because the
+  frame's window stays the same object when the frame navigates: a third-party
+  page the canvas links to, opened inside the frame, passes the window check
+  but lacks the nonce and is ignored. What is left: a reply to a call that was
+  already in flight when the frame navigated away reaches the new page. Only the
+  canvas's own navigation opens that window, and the canvas could have sent the
+  same data there itself.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.

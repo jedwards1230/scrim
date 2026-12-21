@@ -85,7 +85,7 @@
   }
 </style>
 </head>
-<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}"{{end}}>
+<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}" data-storage-bridge="{{.StorageBridge}}"{{end}}>
 <header class="bar">
   <!-- The bar is split on purpose. Sharing is the one action a viewer reaches
        for often enough to deserve its own control, so it sits at the right as
@@ -398,6 +398,10 @@
   // What keeps it narrow:
   //   - only the frame's own window is answered (e.source), never a popup,
   //     another tab, or a window the canvas opened;
+  //   - and only a message carrying this frame's bridge nonce, which only the
+  //     HTML the hub served into the frame has: the frame's window is the same
+  //     object after it navigates, so the source check alone would also answer
+  //     a foreign page the canvas linked to and the viewer followed in-frame;
   //   - the canvas id is this page's, never taken from the message, so a
   //     canvas can reach its own data and nothing else -- no other canvas, no
   //     other API;
@@ -407,6 +411,7 @@
   var frame = document.getElementById("canvas-frame");
   var base = document.body.getAttribute("data-storage-url");
   var query = document.body.getAttribute("data-storage-query") || "";
+  var bridge = document.body.getAttribute("data-storage-bridge") || "";
   var MAX_IN_FLIGHT = 16;
   var MAX_VALUE_CHARS = 65536;
   var KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
@@ -467,6 +472,8 @@
     if (e.source !== frame.contentWindow) return;
     var d = e.data;
     if (!d || d.scrim !== "storage" || typeof d.id !== "number") return;
+    // Silently ignored, not refused: a page without the nonce learns nothing.
+    if (!bridge || d.bridge !== bridge) return;
     var reply = function (msg) {
       msg.scrim = "storage-result";
       msg.id = d.id;

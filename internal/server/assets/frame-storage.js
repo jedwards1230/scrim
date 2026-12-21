@@ -23,6 +23,9 @@
   if (window.scrim && window.scrim.storage) return;
 
   var TIMEOUT_MS = 15000;
+  // Filled in by the hub per frame token; the shell answers only messages that
+  // carry it (see storageBridgeNonce).
+  var BRIDGE = "__SCRIM_BRIDGE_NONCE__";
   var pending = {};
   var seq = 0;
   var framed = window.parent !== window;
@@ -68,7 +71,7 @@
       pending[id] = { resolve: resolve, reject: reject, timer: timer };
       // "*" because the shell's origin is not ours to name from an opaque
       // origin; the message carries only this request.
-      window.parent.postMessage({ scrim: "storage", id: id, op: op, scope: scope, key: key, value: value }, "*");
+      window.parent.postMessage({ scrim: "storage", bridge: BRIDGE, id: id, op: op, scope: scope, key: key, value: value }, "*");
     });
   }
 

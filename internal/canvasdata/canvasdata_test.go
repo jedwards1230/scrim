@@ -156,6 +156,10 @@ func TestValidation(t *testing.T) {
 		{"not json", "demo", shared, "k", `{`, ErrInvalidValue},
 		{"empty value", "demo", shared, "k", ``, ErrInvalidValue},
 		{"too large", "demo", shared, "k", `"` + strings.Repeat("x", MaxValueBytes) + `"`, ErrValueTooLarge},
+		{"max depth", "demo", shared, "k", strings.Repeat("[", MaxValueDepth) + strings.Repeat("]", MaxValueDepth), nil},
+		{"too deep", "demo", shared, "k", strings.Repeat("[", MaxValueDepth+1) + strings.Repeat("]", MaxValueDepth+1), ErrInvalidValue},
+		{"too deep objects", "demo", shared, "k", strings.Repeat(`{"a":`, MaxValueDepth+1) + `1` + strings.Repeat("}", MaxValueDepth+1), ErrInvalidValue},
+		{"brackets in strings are not depth", "demo", shared, "k", `"\"` + strings.Repeat("[{", 100) + `"`, nil},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {

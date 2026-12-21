@@ -177,7 +177,7 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	if !looksLikeCompleteHTMLDocument(data) {
 		data = wrapInSkeleton(data)
 	}
-	s.writeHTML(w, id, data, framed)
+	s.writeHTML(w, r, id, data, framed)
 }
 
 // serveMarkdownIndex renders an index.md (reached via directory-index
@@ -194,21 +194,24 @@ func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, 
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.writeHTML(w, id, wrapInSkeleton(rendered), framed)
+	s.writeHTML(w, r, id, wrapInSkeleton(rendered), framed)
 }
 
 // writeHTML injects the live-reload script into html and writes it as the
 // response body. A framed response gets the postMessage listener instead (see
 // handleCanvasFrame).
-func (s *Server) writeHTML(w http.ResponseWriter, id string, html []byte, framed bool) {
+func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, html []byte, framed bool) {
 	var injected []byte
 	if framed {
 		injected = injectFrameScript(html)
 		// A hub's frame also gets the scrim.storage client (#200), at the top
 		// of <head> so it exists before any canvas script runs. The default
 		// daemon has no storage, so its frames are left exactly as they were.
+		// The client carries this frame's bridge nonce, so the shell answers it
+		// and not a foreign page later navigated into the same frame.
 		if s.isHub() {
-			injected = injectAtHeadStart(injected, []byte("<script>\n"+frameStorageScript+"</script>\n"))
+			client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
+			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"))
 		}
 	} else {
 		injected = injectReloadScript(html, id)

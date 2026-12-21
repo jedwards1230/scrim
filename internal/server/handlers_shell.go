@@ -48,6 +48,9 @@ type shellData struct {
 	// share-link secret forward exactly as EventsURL does ("" or "?k=...").
 	StorageURL   string
 	StorageQuery string
+	// StorageBridge is the nonce the frame's storage client must present
+	// (storageBridgeNonce); the bridge ignores any message without it.
+	StorageBridge string
 	// Sandbox is the iframe's sandbox attribute value (frameSandboxPolicy).
 	Sandbox    string
 	FaviconURL string
@@ -173,28 +176,30 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		eventsURL += "?" + url.Values{"k": {linkKey}}.Encode()
 	}
 
-	var storageURL, storageQuery string
+	var storageURL, storageQuery, storageBridge string
 	if s.isHub() {
 		storageURL = "/api/canvases/" + id + "/data/"
+		storageBridge = s.storageBridgeNonce(frameTok)
 		if linkKey != "" {
 			storageQuery = "?" + url.Values{"k": {linkKey}}.Encode()
 		}
 	}
 
 	data := shellData{
-		ID:           info.ID,
-		Title:        title,
-		Icon:         info.Icon,
-		Color:        info.Color,
-		RawURL:       rawURL,
-		EventsURL:    eventsURL,
-		StorageURL:   storageURL,
-		StorageQuery: storageQuery,
-		Sandbox:      frameSandboxPolicy,
-		FaviconURL:   base + "favicon.ico",
-		Version:      version.Short(),
-		OIDC:         s.oidcAuth != nil,
-		UpdatedAgo:   relativeAge(time.Since(info.ModTime)),
+		ID:            info.ID,
+		Title:         title,
+		Icon:          info.Icon,
+		Color:         info.Color,
+		RawURL:        rawURL,
+		EventsURL:     eventsURL,
+		StorageURL:    storageURL,
+		StorageQuery:  storageQuery,
+		StorageBridge: storageBridge,
+		Sandbox:       frameSandboxPolicy,
+		FaviconURL:    base + "favicon.ico",
+		Version:       version.Short(),
+		OIDC:          s.oidcAuth != nil,
+		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
 	}
 	if data.OIDC {
 		c := claimsFrom(r.Context())

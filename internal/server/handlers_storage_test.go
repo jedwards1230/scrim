@@ -1,6 +1,8 @@
 package server
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
@@ -521,4 +523,162 @@ func writeFileString(path, s string) error {
 		return err
 	}
 	return os.WriteFile(path, []byte(s), 0o600)
+}
+
+// TestStorageViewerScopeKeysOnSubject proves the viewer scope belongs to the
+// IdP subject, not the email: a second account presenting the same email (an
+// IdP that lets users edit it, or an address reassigned to a new person) does
+// not see the first account's private data.
+func TestStorageViewerScopeKeysOnSubject(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "notes", "alice@example.com")
+	alice := storageCaller{name: "alice", cookie: sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)}
+	impostor := storageCaller{name: "impostor", cookie: sessionFor(t, auth, idp, "sub-impostor", "alice@example.com", nil)}
+
+	const key = "/api/canvases/notes/data/viewer/diary"
+	if rec := alice.do(t, s, http.MethodPut, key, `"private"`); rec.Code != http.StatusNoContent {
+		t.Fatalf("alice PUT = %d %s", rec.Code, rec.Body)
+	}
+	if rec := impostor.do(t, s, http.MethodGet, key, ""); rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "private") {
+		t.Errorf("same-email impostor read alice's viewer key: %d %s", rec.Code, rec.Body)
+	}
+	if rec := impostor.do(t, s, http.MethodGet, "/api/canvases/notes/data/viewer", ""); strings.Contains(rec.Body.String(), "diary") {
+		t.Errorf("same-email impostor listed alice's viewer keys: %s", rec.Body)
+	}
+}
+
+// TestStorageRevokedGrantCutsOffImmediately proves access is decided per
+// request from the canvas's current grants: once bob's grant or the share link
+// is removed, the very next request -- read or write, either scope -- is
+// refused, with no cache to wait out.
+func TestStorageRevokedGrantCutsOffImmediately(t *testing.T) {
+	f := newStorageFixture(t)
+	if rec := f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/s", `1`); rec.Code != http.StatusNoContent {
+		t.Fatalf("seed = %d", rec.Code)
+	}
+	if rec := f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`); rec.Code != http.StatusNoContent {
+		t.Fatalf("grantee viewer PUT before revoke = %d %s", rec.Code, rec.Body)
+	}
+	for _, c := range []storageCaller{f.grantee, f.link} {
+		if rec := c.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/shared/s", ""); rec.Code != http.StatusOK {
+			t.Fatalf("%s read before revoke = %d", c.name, rec.Code)
+		}
+	}
+
+	if _, err := canvas.RemoveGrant(f.s.metaDir, "notes", func(canvas.Grant) bool { return true }); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		caller       storageCaller
+		method, path string
+		body         string
+	}{
+		{f.grantee, http.MethodGet, "/api/canvases/notes/data/shared/s", ""},
+		{f.grantee, http.MethodGet, "/api/canvases/notes/data/viewer/v", ""},
+		{f.grantee, http.MethodGet, "/api/canvases/notes/data/viewer", ""},
+		{f.grantee, http.MethodPut, "/api/canvases/notes/data/viewer/v", `2`},
+		{f.grantee, http.MethodDelete, "/api/canvases/notes/data/viewer/v", ""},
+		{f.link, http.MethodGet, "/api/canvases/notes/data/shared/s", ""},
+		{f.link, http.MethodGet, "/api/canvases/notes/data/shared", ""},
+	} {
+		rec := tc.caller.do(t, f.s, tc.method, tc.path, tc.body)
+		if rec.Code < 400 {
+			t.Errorf("%s %s %s after revoke = %d %s, want refused", tc.caller.name, tc.method, tc.path, rec.Code, rec.Body)
+		}
+	}
+}
+
+// TestStorageResponsesAreInertJSON proves a stored value that looks like markup
+// is never served as a document: application/json, nosniff, a deny-all sandbox
+// CSP, no-store, and the markup itself escaped in the body.
+func TestStorageResponsesAreInertJSON(t *testing.T) {
+	f := newStorageFixture(t)
+	const payload = `"<script>alert(1)</script><img src=x onerror=alert(2)>"`
+	if rec := f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/x", payload); rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT = %d %s", rec.Code, rec.Body)
+	}
+	for _, p := range []string{
+		"/api/canvases/notes/data/shared/x",       // a value
+		"/api/canvases/notes/data/shared",         // a listing
+		"/api/canvases/notes/data/shared/missing", // an error
+	} {
+		rec := f.owner.do(t, f.s, http.MethodGet, p, "")
+		h := rec.Header()
+		if ct := h.Get("Content-Type"); ct != "application/json" {
+			t.Errorf("%s Content-Type = %q", p, ct)
+		}
+		if h.Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s missing nosniff", p)
+		}
+		if csp := h.Get("Content-Security-Policy"); !strings.Contains(csp, "default-src 'none'") || !strings.Contains(csp, "sandbox") {
+			t.Errorf("%s CSP = %q", p, csp)
+		}
+		if h.Get("Cache-Control") != "no-store" {
+			t.Errorf("%s Cache-Control = %q", p, h.Get("Cache-Control"))
+		}
+		if strings.ContainsAny(rec.Body.String(), "<>") {
+			t.Errorf("%s body carries raw markup: %s", p, rec.Body)
+		}
+	}
+}
+
+// TestStorageBridgeNonce proves the shell's bridge and the HTML served into its
+// frame share a nonce, and that nothing else can know it: it is per frame
+// token, it is never the placeholder, and the shell's bridge drops any message
+// without it. A page navigated INTO the frame keeps the frame's window (so it
+// passes the event.source check) but not this HTML, so it cannot drive the
+// bridge.
+func TestStorageBridgeNonce(t *testing.T) {
+	hub, _ := newHubTestServer(t, []string{"0.0.0.0/0"}, "")
+	writeCanvas(t, hub, "demo", "<!doctype html><html><head></head><body>x</body></html>")
+
+	shell, _ := shellGET(t, hub, "demo", nil)
+	attr := func(name string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(shell, name+`="`)
+		if !ok {
+			t.Fatalf("shell has no %s", name)
+		}
+		v, _, _ := strings.Cut(rest, `"`)
+		return v
+	}
+	nonce := attr("data-storage-bridge")
+	if len(nonce) < 40 {
+		t.Fatalf("bridge nonce %q is too short to be a secret", nonce)
+	}
+	if !strings.Contains(shell, "d.bridge !== bridge") {
+		t.Error("shell bridge does not check the nonce")
+	}
+
+	// The frame the shell points at carries the same nonce, in place of the
+	// placeholder.
+	_, rest, _ := strings.Cut(shell, `id="canvas-frame"`)
+	_, rest, _ = strings.Cut(rest, `src="`)
+	src, _, _ := strings.Cut(rest, `"`)
+	frame := storageCaller{name: "frame"}.do(t, hub, http.MethodGet, src, "").Body.String()
+	if !strings.Contains(frame, `var BRIDGE = "`+nonce+`"`) {
+		t.Errorf("frame at %s does not carry the shell's nonce", src)
+	}
+	if strings.Contains(frame, "__SCRIM_BRIDGE_NONCE__") {
+		t.Error("frame carries the unfilled placeholder")
+	}
+
+	// Another frame token, another nonce; and it is keyed, not a plain hash of
+	// the (canvas-visible) token.
+	otherTok, err := hub.mintFrameToken("demo", identity.Claims{Email: "someone-else@example.com"}, "", "", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hub.storageBridgeNonce(otherTok) == nonce {
+		t.Error("two frame tokens share a bridge nonce")
+	}
+	other := storageCaller{name: "frame"}.do(t, hub, http.MethodGet, "/c/demo/"+framePathSegment+"/"+otherTok+"/", "").Body.String()
+	if strings.Contains(other, nonce) {
+		t.Error("two frame tokens share a bridge nonce")
+	}
+	tok := strings.Split(strings.TrimSuffix(src, "/"), "/")
+	sum := sha256.Sum256([]byte(tok[len(tok)-1]))
+	if nonce == base64.RawURLEncoding.EncodeToString(sum[:]) {
+		t.Error("bridge nonce is an unkeyed hash of the frame token")
+	}
 }

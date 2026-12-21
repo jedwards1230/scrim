@@ -112,6 +112,9 @@ type Server struct {
 	// storageLimiter rate-limits storage requests per caller. Hub-only, like
 	// canvasData.
 	storageLimiter *rateLimiter
+	// storageBridgeKey keys the per-frame storage bridge nonce (see
+	// storageBridgeNonce). Random per process, hub-only, never persisted.
+	storageBridgeKey []byte
 }
 
 // New returns a Server configured from cfg. Call Run to start it.

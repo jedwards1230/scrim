@@ -65,6 +65,9 @@ const (
 	MaxKeyLen = 128
 	// MaxValueBytes is the largest single value, compact-encoded.
 	MaxValueBytes = 64 << 10
+	// MaxValueDepth is the deepest a value's arrays and objects may nest, so
+	// a hostile value cannot make a later decode recurse without bound.
+	MaxValueDepth = 32
 	// MaxKeysPerBucket is how many keys one bucket (the shared scope, or one
 	// viewer's scope) may hold.
 	MaxKeysPerBucket = 256
@@ -100,8 +103,9 @@ func ParseScope(s string) (Scope, bool) {
 // viewer's private scope.
 type Bucket struct {
 	Scope Scope
-	// Viewer is the principal a Viewer-scope bucket belongs to. Required for
-	// Viewer, ignored for Shared.
+	// Viewer is the stable principal id (the server passes the session's IdP
+	// subject) a Viewer-scope bucket belongs to. Required for Viewer, ignored
+	// for Shared.
 	Viewer string
 }
 
@@ -268,6 +272,9 @@ func (s *Store) Set(id string, b Bucket, key string, value []byte, authorize fun
 	}
 	if buf.Len() > MaxValueBytes {
 		return ErrValueTooLarge
+	}
+	if nestingDepth(buf.Bytes()) > MaxValueDepth {
+		return fmt.Errorf("%w: nested deeper than %d levels", ErrInvalidValue, MaxValueDepth)
 	}
 	compact := json.RawMessage(buf.Bytes())
 
@@ -453,6 +460,34 @@ func validate(b Bucket, key string) error {
 }
 
 // validateBucket checks b.
+// nestingDepth returns how deeply data's arrays and objects nest. data must be
+// valid JSON; brackets inside strings are skipped.
+func nestingDepth(data []byte) int {
+	depth, deepest := 0, 0
+	inString, escaped := false, false
+	for _, c := range data {
+		switch {
+		case inString:
+			switch {
+			case escaped:
+				escaped = false
+			case c == '\\':
+				escaped = true
+			case c == '"':
+				inString = false
+			}
+		case c == '"':
+			inString = true
+		case c == '[' || c == '{':
+			depth++
+			deepest = max(deepest, depth)
+		case c == ']' || c == '}':
+			depth--
+		}
+	}
+	return deepest
+}
+
 func validateBucket(b Bucket) error {
 	switch b.Scope {
 	case Shared:

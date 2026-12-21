@@ -1,6 +1,9 @@
 package server
 
 import (
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"io"
@@ -38,7 +41,9 @@ import (
 //     forwarded actor. That is the machine API: an agent can seed or read a
 //     canvas's shared data with the credential it already pushes with.
 //   - viewer: one private key space per signed-in viewer, keyed by the
-//     session's email -- the principal ownership and grants key on. Only a
+//     session's IdP subject (`sub`), NOT its email: a subject is the IdP's
+//     stable, never-reassigned id, while an email can be reused or (with an
+//     IdP that lets users edit it) claimed by someone else. Only a
 //     BROWSER SESSION has one: it is the localStorage replacement, so a
 //     credential that is not a person at a browser (the admin push token, a
 //     user token, a forwarded agent) is refused, and so is a viewer with no
@@ -75,9 +80,40 @@ func storageScopeOf(p string) (id, scope string, ok bool) {
 	return parts[0], parts[2], true
 }
 
+// storageBridgeNonce is the secret a frame's storage client must present to the
+// shell's bridge, derived from the frame token so the shell (which minted the
+// token) and the framed HTML (served under it) agree without shared state.
+//
+// The bridge cannot tell documents apart by event.source: an iframe's
+// contentWindow is the same WindowProxy after the frame navigates, and every
+// document in a sandboxed frame has the same opaque "null" origin. So a page
+// the canvas links to, loaded INTO the frame, would otherwise pass the source
+// check and read and write this canvas's storage as the viewer. Only HTML the
+// hub itself served under the frame URL carries the nonce, and the hub sends
+// Referrer-Policy: no-referrer everywhere, so a foreign page never learns the
+// frame token it is derived from.
+func (s *Server) storageBridgeNonce(frameTok string) string {
+	mac := hmac.New(sha256.New, s.storageBridgeKey)
+	mac.Write([]byte(frameTok))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// storageHeaders marks a storage response as inert data. Stored values are
+// written by canvas script, so a response must never be cached, sniffed into
+// HTML, framed, or run as a document if a browser is pointed at it directly:
+// nosniff pins application/json, and the CSP denies every fetch, framing, and
+// gives any document an opaque sandbox. JSON encoding already escapes < > &.
+func storageHeaders(w http.ResponseWriter) {
+	h := w.Header()
+	h.Set("Cache-Control", "no-store")
+	h.Set("X-Content-Type-Options", "nosniff")
+	h.Set("Content-Security-Policy", "default-src 'none'; frame-ancestors 'none'; sandbox")
+}
+
 // storageError is the JSON error body every storage response carries: a human
 // message plus a stable code the shell relays to the canvas.
 func storageError(w http.ResponseWriter, status int, code, msg string) {
+	storageHeaders(w)
 	writeJSON(w, status, map[string]string{"error": msg, "code": code})
 }
 
@@ -93,7 +129,7 @@ func (s *Server) storageBucket(w http.ResponseWriter, r *http.Request) (canvasda
 		return canvasdata.Bucket{Scope: scope}, true
 	}
 	c := claimsFrom(r.Context())
-	if sessionIDFrom(r.Context()) == "" || c.Email == "" {
+	if sessionIDFrom(r.Context()) == "" || c.Subject == "" {
 		if !c.Authenticated() {
 			storageError(w, http.StatusUnauthorized, "login_required", "viewer storage needs a signed-in viewer")
 			return canvasdata.Bucket{}, false
@@ -101,13 +137,14 @@ func (s *Server) storageBucket(w http.ResponseWriter, r *http.Request) (canvasda
 		storageError(w, http.StatusForbidden, "viewer_unavailable", "viewer storage is only available to a signed-in browser session")
 		return canvasdata.Bucket{}, false
 	}
-	return canvasdata.Bucket{Scope: scope, Viewer: c.Email}, true
+	return canvasdata.Bucket{Scope: scope, Viewer: c.Subject}, true
 }
 
 // storagePrelude runs the checks every storage handler shares: a valid id, a
 // canvas that exists, the rate limit, and a bucket. ok=false means the response
 // has been written.
 func (s *Server) storagePrelude(w http.ResponseWriter, r *http.Request) (id string, b canvasdata.Bucket, ok bool) {
+	storageHeaders(w)
 	id = r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		storageError(w, http.StatusBadRequest, "invalid_id", "invalid canvas id")
@@ -168,7 +205,6 @@ func (s *Server) handleGetStorage(w http.ResponseWriter, r *http.Request) {
 		storageError(w, http.StatusNotFound, "key_not_found", "no value stored under that key")
 		return
 	}
-	w.Header().Set("Cache-Control", "no-store")
 	writeJSON(w, http.StatusOK, storageValueResponse{Key: key, Value: val})
 }
 

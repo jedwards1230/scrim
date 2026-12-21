@@ -138,8 +138,11 @@ They are authorized like any other request from that viewer:
 | Admin push token | yes | yes | no (`403 viewer_unavailable`) |
 | User token / forwarded agent | as its owner | as its owner | no (`403 viewer_unavailable`) |
 
-A `viewer` scope is keyed by the session's email, the same principal id
-ownership and grants use, and only a browser session has one. A machine
+A `viewer` scope is keyed by the session's IdP subject (`sub`), not its email.
+A subject is stable and never reassigned; an email can be reused for a new
+person or, at an IdP that lets users edit it, claimed by someone else, and
+neither should inherit another person's private data. Only a browser session
+has one. A machine
 credential is not a person at a browser, and a share-link visitor or a visitor
 to an Open hub has no principal to key it by, so neither gets one. Such a canvas
 should use `shared` for data everyone sees and treat `login_required` as "no
