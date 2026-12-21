@@ -162,6 +162,53 @@ func TestRevokedAgentConnectionIsBlocked(t *testing.T) {
 	}
 }
 
+// TestRevocationBlocksOneClientID pins the boundary the Devices page states: a
+// revocation blocks one exact client id at the gate. The same person under a
+// sibling id (a client that re-registered, or the id spelled differently) is a
+// separate connection -- admitted, and listed live beside the revoked one -- and
+// the owner can revoke it in turn.
+func TestRevocationBlocksOneClientID(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+
+	if code := agentRead(t, s, "sub-alice", "claude-desktop"); code != http.StatusOK {
+		t.Fatalf("first read = %d, want 200", code)
+	}
+	got, _ := listAgentConns(t, s, alice)
+	if code := deleteAgentConn(t, s, alice, got[0].ID); code != http.StatusNoContent {
+		t.Fatalf("revoke = %d, want 204", code)
+	}
+	if code := agentRead(t, s, "sub-alice", "claude-desktop"); code != http.StatusForbidden {
+		t.Fatalf("revoked client = %d, want 403", code)
+	}
+	for _, sibling := range []string{"claude-desktop-2", "Claude-Desktop"} {
+		if code := agentRead(t, s, "sub-alice", sibling); code != http.StatusOK {
+			t.Errorf("sibling client id %q = %d, want 200 (a separate connection)", sibling, code)
+		}
+	}
+	got, _ = listAgentConns(t, s, alice)
+	if len(got) != 3 {
+		t.Fatalf("connections = %+v, want the revoked one and two live siblings", got)
+	}
+	var sibling string
+	for _, c := range got {
+		switch {
+		case c.ClientID == "claude-desktop" && c.RevokedAt == nil:
+			t.Error("the revoked connection is listed live")
+		case c.ClientID != "claude-desktop" && c.RevokedAt != nil:
+			t.Errorf("sibling %q is listed revoked", c.ClientID)
+		case c.ClientID == "claude-desktop-2":
+			sibling = c.ID
+		}
+	}
+	if code := deleteAgentConn(t, s, alice, sibling); code != http.StatusNoContent {
+		t.Fatalf("revoking the sibling = %d, want 204", code)
+	}
+	if code := agentRead(t, s, "sub-alice", "claude-desktop-2"); code != http.StatusForbidden {
+		t.Errorf("sibling after its own revocation = %d, want 403", code)
+	}
+}
+
 // TestRevokedAgentStaysBlockedUntilRestored pins the sticky rule end-to-end: a
 // revoked client stays blocked whatever it presents next -- including a
 // forwarded token issued-at, which the hub no longer reads -- until its

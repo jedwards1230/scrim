@@ -72,6 +72,11 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		// daemon has no OIDC, no sessions, and must gain no surface from #145.
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/abc"},
+		// The agent-connection registry is hub-only as well: list, revoke and
+		// the owner's restore.
+		{http.MethodGet, "/api/agent-connections"},
+		{http.MethodDelete, "/api/agent-connections/abc"},
+		{http.MethodPost, "/api/agent-connections/abc/restore"},
 		// Canvas storage (#200) is hub-only: the local daemon has no store, and
 		// its frames get no storage client (TestFrameStorageClientInjection).
 		{http.MethodGet, "/api/canvases/foo/data/shared"},

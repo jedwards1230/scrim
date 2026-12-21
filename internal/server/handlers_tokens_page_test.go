@@ -294,9 +294,13 @@ func TestAgentRevokeStatesItsBounds(t *testing.T) {
 	for _, want := range []string{
 		"Revoking blocks that client here, immediately",
 		"stays blocked until you restore it on this page",
-		"Authorizing scrim\n      again does not reconnect it", // line-wrapped in the template
+		"that one client registration",
+		"shows up here as a new connection", // a re-registered client is a new id
+		"which you can revoke too",
+		"To cut a person off completely, disable them",
 		"does <strong>not</strong> remove anything at your identity",
-		"authorizing it again does not reconnect it",
+		"even if it is authorized again under the same client",
+		"appears here as a new ",
 		"This does NOT ",
 	} {
 		if !strings.Contains(body, want) {
@@ -305,7 +309,9 @@ func TestAgentRevokeStatesItsBounds(t *testing.T) {
 	}
 	// A revocation is sticky (only the owner's Restore lifts it), so the page
 	// must never promise that authorizing again reconnects the client.
-	for _, gone := range []string{"re-establishes the", "will reconnect it"} {
+	// Nor that it never reconnects: a client that registers again has a new
+	// client id, which is a new connection (TestRevocationIsPerClientID).
+	for _, gone := range []string{"re-establishes the", "will reconnect it", "does not reconnect it", "again does not reconnect"} {
 		if strings.Contains(body, gone) {
 			t.Errorf("agent section still says re-authorizing reconnects the client: %q", gone)
 		}

@@ -75,7 +75,9 @@ func (s *Server) handleListAgentConns(w http.ResponseWriter, r *http.Request) {
 // that a connection it can't touch exists.
 //
 // The revocation is sticky: neither a token refresh nor authorizing scrim again
-// at the identity provider lifts it, only handleRestoreAgentConn does. What it
+// under the same client id lifts it, only handleRestoreAgentConn does. It blocks
+// that one client registration; a client that registers anew has a new id and
+// is a new connection. What it
 // does NOT do is delete anything at the identity provider -- the client keeps
 // whatever refresh token it holds, and the devices page says so: a control that
 // implies more than it did is worse than one that states its bounds.

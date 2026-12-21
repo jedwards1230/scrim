@@ -488,8 +488,9 @@ CIDR gate replacing the local capability token.
   token's client id alongside the actor; the hub keeps one record per (subject, client)
   in `internal/agentconn` and refuses a revoked one at the gate. Revocation is scrim-side only —
   it blocks the client here immediately and does **not** delete the IdP grant. It stays until
-  the owner restores it on the devices page; a refreshed or re-authorized token does not lift
-  it. The page states that bound rather than implying more. `scrim mcp` stays stateless: the hub owns the state and the
+  the owner restores it on the devices page; a refreshed or re-authorized token for the same
+  client id does not lift it. A client that registers again under a new id is a new connection,
+  revocable in turn; disabling the person is what cuts them off entirely. The page states that bound rather than implying more. `scrim mcp` stays stateless: the hub owns the state and the
   enforcement.
 - **Roles (not built).** Three roles — `admin`, `member`, `guest` — derived from an IdP claim on
   each request, never stored as a scrim-side user list (§6). `member` is today's behavior and the
@@ -1007,8 +1008,9 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
   reach a hub through `scrim mcp`'s OAuth plane are recorded per (principal, OAuth client) and
   listed on `/tokens` with a Revoke control, which blocks that client on its very next request.
   What it deliberately does not do is touch the IdP: the client keeps its refresh token, which
-  scrim keeps refusing, as it refuses a token from authorizing again, until the owner restores
-  the connection there. The page says so in as many words rather than implying an IdP-side
+  scrim keeps refusing, as it refuses a token from authorizing again under the same client id,
+  until the owner restores the connection there. A client that registers again gets a new id
+  and is listed as a new connection. The page says so in as many words rather than implying an IdP-side
   kill. The same fail-closed rules
   as the session registry apply (corrupt registry refuses the plane, missing registry is empty),
   and the bare admin push token — which carries no forwarded actor — is untouched by every

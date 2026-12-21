@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -281,6 +282,144 @@ func TestRevokeThatCannotBeSavedCanBeRetried(t *testing.T) {
 	reloaded := New(dir)
 	if ok, err := reloaded.Admit("sub-alice", "claude", "sub-alice@example.com"); ok || err != nil {
 		t.Errorf("after a restart the retried revocation admits = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// TestRevocationIsPerClientID pins the documented boundary of a revocation: it
+// blocks one exact client id. The same person under any other client id -- a
+// client that re-registered, or another spelling of the id -- is a separate
+// connection, admitted and listed, which the owner can revoke in turn. The
+// Devices page says so; cutting a person off entirely is the account disable.
+func TestRevocationIsPerClientID(t *testing.T) {
+	s, _ := newStore(t)
+	admit(t, s, "sub-alice", "claude-desktop")
+	if ok, err := s.Revoke(RecordID("sub-alice", "claude-desktop"), "sub-alice"); !ok || err != nil {
+		t.Fatalf("Revoke = (%v, %v)", ok, err)
+	}
+	if admit(t, s, "sub-alice", "claude-desktop") {
+		t.Fatal("the revoked client id was admitted")
+	}
+	for _, sibling := range []string{"claude-desktop-2", "Claude-Desktop"} {
+		if !admit(t, s, "sub-alice", sibling) {
+			t.Errorf("client id %q was refused, want it admitted as its own connection", sibling)
+		}
+	}
+	recs, err := s.List("sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]bool{}
+	for _, r := range recs {
+		live[r.ClientID] = !r.Revoked()
+	}
+	want := map[string]bool{"claude-desktop": false, "claude-desktop-2": true, "Claude-Desktop": true}
+	for id, l := range want {
+		if got, ok := live[id]; !ok || got != l {
+			t.Errorf("connection %q listed=%v live=%v, want listed and live=%v", id, ok, got, l)
+		}
+	}
+	// And the new one is revocable on its own.
+	if ok, err := s.Revoke(RecordID("sub-alice", "claude-desktop-2"), "sub-alice"); !ok || err != nil {
+		t.Fatalf("Revoke of the re-registered client = (%v, %v)", ok, err)
+	}
+	if admit(t, s, "sub-alice", "claude-desktop-2") {
+		t.Error("the re-registered client is still admitted after its own revocation")
+	}
+}
+
+// TestRevocationFromAnEarlierReleaseStaysRevoked loads a registry written
+// before revocations became sticky -- when a token issued after revoked_at
+// lifted it -- and checks the record is refused and stays revoked across the
+// next write.
+func TestRevocationFromAnEarlierReleaseStaysRevoked(t *testing.T) {
+	dir := t.TempDir()
+	id := RecordID("sub-alice", "claude-desktop")
+	old := `[{"id":"` + id + `","sub":"sub-alice","client_id":"claude-desktop","email":"alice@example.com",` +
+		`"first_seen":"2026-08-01T10:00:00Z","last_seen":"2026-08-01T10:00:00Z","revoked_at":"2026-08-02T10:00:00Z"}]`
+	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir)
+	s.now = func() time.Time { return time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC) }
+	if admit(t, s, "sub-alice", "claude-desktop") {
+		t.Fatal("a connection revoked by an earlier release was admitted")
+	}
+	// Force a write (a new connection), then read the file back fresh.
+	admit(t, s, "sub-alice", "other-client")
+	reloaded := New(dir)
+	recs, err := reloaded.List("sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range recs {
+		if r.ID == id {
+			found = true
+			if !r.Revoked() {
+				t.Error("the earlier release's revocation was lost on rewrite")
+			}
+		}
+	}
+	if !found {
+		t.Error("the earlier release's revoked record was dropped")
+	}
+	if ok, err := reloaded.Admit("sub-alice", "claude-desktop", "alice@example.com"); ok || err != nil {
+		t.Errorf("after a reload the revoked connection admits = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// TestConcurrentAdmitRevokeRestore runs the three mutating calls and List on
+// one store from many goroutines. Under -race it proves the store's locking;
+// every call must succeed, and the store must end in a consistent state.
+func TestConcurrentAdmitRevokeRestore(t *testing.T) {
+	s, _ := newStore(t)
+	clients := []string{"a", "b", "c", "d"}
+	for _, c := range clients {
+		admit(t, s, "sub-alice", c)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 1024)
+	for g := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 25 {
+				c := clients[(g+i)%len(clients)]
+				id := RecordID("sub-alice", c)
+				var err error
+				switch i % 4 {
+				case 0:
+					_, err = s.Admit("sub-alice", c, "alice@example.com")
+				case 1:
+					_, err = s.Revoke(id, "sub-alice")
+				case 2:
+					_, err = s.Restore(id, "sub-alice")
+				default:
+					_, err = s.List("sub-alice")
+				}
+				if err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent call: %v", err)
+	}
+	for _, c := range clients {
+		id := RecordID("sub-alice", c)
+		_, _ = s.Restore(id, "sub-alice")
+		if !admit(t, s, "sub-alice", c) {
+			t.Errorf("client %q refused after Restore", c)
+		}
+		if ok, err := s.Revoke(id, "sub-alice"); !ok || err != nil {
+			t.Errorf("Revoke(%q) = (%v, %v)", c, ok, err)
+		}
+		if admit(t, s, "sub-alice", c) {
+			t.Errorf("client %q admitted after Revoke", c)
+		}
 	}
 }
 

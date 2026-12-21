@@ -286,10 +286,17 @@ What revoking does, exactly:
 
 - **It blocks that client at scrim, on its very next request** (`403`). That
   half is immediate and unconditional.
-- **It stays until the owner restores it.** Nothing the client does lifts it: a
-  refreshed token, or a new one from authorizing scrim again, is still the same
+- **It stays until the owner restores it.** A refreshed token, or a new one from
+  authorizing scrim again under the same client, is still the same
   (subject, client) pair and is still refused. Only the owner's own Restore on
   the devices page (`POST /api/agent-connections/{id}/restore`) clears it.
+- **It blocks one client registration, not the person.** The record is keyed
+  on the exact client id. An app that registers again, for example a connector
+  removed and re-added under dynamic client registration, gets a new client id;
+  that is a new connection, admitted and listed on the page, where the owner can
+  revoke it too. Any other spelling of the id is a different client as well.
+  Cutting a person off completely is done by disabling them, at the identity
+  provider or on the hub (see [Account records](#account-records)).
 - **It does not touch the identity provider.** The client keeps the grant and
   the refresh token it already holds; scrim simply refuses what it presents. The
   page says so outright, because a control that looks like it did more than it

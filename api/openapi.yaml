@@ -1294,7 +1294,9 @@ paths:
         Revokes one of the calling principal's own agent connections: that client's very next
         request to the hub is refused (`403`), and so is every later one until the principal
         restores it (`POST /api/agent-connections/{id}/restore`): neither a refreshed token nor one
-        from authorizing scrim again lifts it. It does **not** delete anything at the identity
+        from authorizing scrim again under the same client id lifts it. A connection is one
+        (subject, client id) pair, so a client that registers again under a new id is a new
+        connection, listed and revocable in turn; disabling the account cuts the person off. It does **not** delete anything at the identity
         provider — the client keeps its refresh token; scrim refuses what it presents. A connection that does not exist, is already revoked, or belongs to
         another principal is `404` — never revealing that one the caller can't touch exists (the
         same semantics `DELETE /api/sessions/{id}` has). Session-authenticated only: a user token or

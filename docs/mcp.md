@@ -292,7 +292,9 @@ list this agent on its owner's "Devices & access" page and revoke it there: see
 [identity.md § Agent connections](identity.md#agent-connections). The hub owns
 both the records and the enforcement — `scrim mcp` holds no denylist and asks
 the hub nothing about revocations. A revocation stays until the owner restores
-it on that page; a refreshed or re-authorized token does not lift it. The HMAC
+it on that page; a refreshed or re-authorized token for the same client id does
+not lift it, while a client that registers again under a new id is a new
+connection. The HMAC
 forwarded-identity plane has no JWT, so it forwards no client id, and its
 connection is the principal's empty-client row.
 

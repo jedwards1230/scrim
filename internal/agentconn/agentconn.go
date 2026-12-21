@@ -25,9 +25,11 @@
 // which carries no actor headers and never consults this store at all.)
 //
 // A revocation is STICKY: it holds whatever token the client presents next --
-// a refreshed one, or one from authorizing scrim again -- until the principal
-// restores the connection from the devices page (Restore). Nothing the client
-// does on its own can lift it. What revocation does NOT do is delete anything
+// a refreshed one, or one from authorizing scrim again under the same client --
+// until the principal restores the connection from the devices page (Restore).
+// It is scoped to that exact client id: a client that registers again under a
+// new id is a new record, admitted and listed, and revocable in turn. Cutting
+// a person off entirely is the account disable, not this store. What revocation does NOT do is delete anything
 // at the identity provider: the client keeps its refresh token, and the
 // devices page says so.
 //
