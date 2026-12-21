@@ -103,6 +103,14 @@ its owner may write. Browser reads require an OIDC session when
 `--oidc-issuer` is set, and otherwise a CIDR-allowlist match (loopback-only by
 default) plus an optional read token -- the two are exclusive, not layered, and
 `scrim hub` warns that `--allow`/`--read-token` are dead config under OIDC.
+That split has a name: the hub runs in one of two **hub modes**
+(`server.HubMode`, `hubmodes.go`) -- **Open** (no OIDC: CIDR + read-token reads,
+the admin push token is the only write credential) or **Accounts** (OIDC
+sign-in, per-person ownership). The mode is derived from whether OIDC is
+configured; `--mode`/`SCRIM_HUB_MODE` only pins it, and a contradiction refuses
+to start. Mode-dependent rules key off `Server.HubMode()`, never re-derive it
+from `oidcAuth`; it is also `hub_mode` in `/api/status` (absent on the local
+daemon).
 Bearer-less writes are rejected except on the session plane: canvas claim,
 `/api/tokens*`, `/api/sessions*` (listing and signing out the viewer's own
 browser sign-ins -- session-only), and mutating a canvas's own `grants*` accept

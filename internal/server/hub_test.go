@@ -78,6 +78,15 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		}
 	}
 
+	// 1c. No hub mode: the local daemon is not a hub, so it reports none and
+	// its /api/status carries no hub_mode field at all.
+	if got := s.HubMode(); got != "" {
+		t.Errorf("server.New(cfg).HubMode() = %q, want empty", got)
+	}
+	if _, ok := statusJSON(t, s.routes(), "")["hub_mode"]; ok {
+		t.Error("default daemon /api/status has a hub_mode field, want it absent")
+	}
+
 	// 2. No CIDR gating: a request claiming a non-loopback RemoteAddr must
 	// be served identically to one from loopback -- default mode's only
 	// gate is withAuth (capability token), which NoAuth: true bypasses

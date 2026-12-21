@@ -29,6 +29,21 @@ an audience and a JWKS. This is why they need two IdP clients, not one.
 IdP migration — only `issuer` moves. Don't change it to match a new provider's
 naming.
 
+## Hub mode
+
+The hub runs in one of two [modes](../../../docs/hub.md#hub-modes), and
+`hub.oidc.issuer` selects it:
+
+- **Open** (issuer empty): no accounts. `hub.allowCidrs` and the optional read
+  token gate browser reads, and the push token is the only write credential.
+- **Accounts** (issuer set): people sign in through OIDC and own their canvases.
+
+`hub.mode` is optional. Leave it empty to follow the issuer, or set `open` or
+`accounts` to pin the mode you expect. A pinned mode that contradicts the issuer
+makes the hub refuse to start, so an issuer lost from the values can't quietly
+turn an Accounts hub into an Open one. The running mode is reported as
+`hub_mode` by `GET /api/status` and in the hub's startup log.
+
 ## Install
 
 ```bash

@@ -62,6 +62,9 @@ type StatusResponse struct {
 	IdleSeconds        float64   `json:"idle_seconds"`
 	SSEClients         int       `json:"sse_clients"`
 	Active             bool      `json:"active"`
+	// HubMode is "open" or "accounts" on a hub (see docs/hub.md, "Hub
+	// modes") and absent on the local daemon.
+	HubMode string `json:"hub_mode,omitempty"`
 }
 
 // CanvasResponse mirrors one canvas entry from /api/canvases.

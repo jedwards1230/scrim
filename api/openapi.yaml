@@ -1453,6 +1453,13 @@ components:
         active:
           type: boolean
           description: Whether the daemon considers itself active (has SSE clients, reaping disabled, or under the idle timeout).
+        hub_mode:
+          type: string
+          enum: [open, accounts]
+          description: >-
+            The hub's mode. `open`: no accounts; browser reads are gated by the CIDR allowlist and
+            optional read token, and the admin push token is the only write credential. `accounts`:
+            OIDC sign-in with per-person ownership. Absent on the local daemon, which is not a hub.
       required:
         - pid
         - host

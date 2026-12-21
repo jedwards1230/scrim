@@ -194,7 +194,15 @@ restart a real daemon on every invocation. See [docs/stability.md](docs/stabilit
 Everything above is the local product. When you want a durable, shared store
 that many machines push to and others browse — with OIDC login, per-user tokens,
 and canvas ownership/sharing — run a **hub**. It's an optional, additive layer;
-the local daemon path gets no new behavior or HTTP surface from it. See:
+the local daemon path gets no new behavior or HTTP surface from it.
+
+A hub runs in one of two [modes](docs/hub.md#hub-modes). **Open** has no
+accounts: a network allowlist (plus an optional read token) decides who can
+read, and one admin push token writes. **Accounts** adds OIDC sign-in: each
+person owns their canvases, which stay private until shared. Configuring
+`--oidc-issuer` is what makes a hub Accounts.
+
+See:
 
 - **[docs/hub.md](docs/hub.md)** — running a hub, `scrim push`, the CIDR/read-token gate, the container image, and the machine API.
 - **[docs/mcp.md](docs/mcp.md)** — the `scrim mcp` server: tools, local vs hub mode, streamable HTTP, OAuth resource mode.

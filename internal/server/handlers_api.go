@@ -45,6 +45,8 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		IdleTimeoutSeconds: s.cfg.IdleTimeout.Seconds(),
 		IdleSeconds:        idleSeconds,
 		SSEClients:         sseClients,
+		// Empty (and so omitted) on the local daemon, which is not a hub.
+		HubMode: string(s.HubMode()),
 		// With reaping disabled (idleTimeout <= 0) the daemon is always
 		// considered active — idleSeconds is otherwise always >= 0, which
 		// would make "idleSeconds < IdleTimeoutSeconds" spuriously false

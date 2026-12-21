@@ -20,6 +20,9 @@ hub:
   persistence:
     mountPath: /data
     storageClass: standard
+  # Pin Accounts mode: if the issuer below ever goes missing, the hub refuses
+  # to start instead of coming up as an Open hub.
+  mode: accounts
   oidc:
     issuer: https://sso.example.com/realms/example
     clientId: scrim-hub
