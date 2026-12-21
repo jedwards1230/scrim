@@ -380,7 +380,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
 | agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}` (session-only) |
 | principals | `GET /api/principals?q=` (autocomplete; display-only, never an authorization source) |
-| ops | `GET /healthz` (gate-exempt), `GET /api/openapi.yaml` (gate-exempt) |
+| ops | `GET /healthz` (gate-exempt), `GET /readyz` (gate-exempt; hub only), `GET /api/openapi.yaml` (gate-exempt) |
 | auth | `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` (RP-initiated: clears local cookies, then redirects to the IdP's discovered `end_session_endpoint`), `GET /logged-out` (HTML †) — present only under OIDC. `/logged-out` is gate-exempt by exact match and renders no identity, and it is currently the **only** page an anonymous visitor can reach at all, which is exactly §13.9's problem statement. |
 
 † **Outside the spec by design.** `/tokens` and `/logged-out` are server-rendered HTML pages, not

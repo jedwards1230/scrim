@@ -103,6 +103,12 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			next.ServeHTTP(w, r)
 			return
 		}
+		// The readiness probe likewise: it names an unreadable store by file
+		// name and reveals nothing else (handlers_readyz.go).
+		if r.URL.Path == readyzPath {
+			next.ServeHTTP(w, r)
+			return
+		}
 
 		// The OIDC login routes must be reachable by an unauthenticated
 		// browser -- gating them would make logging in impossible. They are

@@ -499,6 +499,120 @@ scope or the purge.
 client and it serves no storage routes, so a canvas meant for both should
 feature-detect `window.scrim?.storage` and fall back to memory.
 
+## Recovering a corrupt store
+
+### What a hub keeps on disk
+
+Everything lives under the hub's data directory (`/data/hub` in the chart):
+
+| Path | What it holds | If it is unreadable |
+|---|---|---|
+| `canvases/<id>/` | Canvas files | That canvas only |
+| `versions/<id>/` | Snapshots | That canvas's snapshots only |
+| `meta/<id>.json` | A canvas's title, icon, owner and grants | That canvas is refused (`500` or a denial), never read as unowned |
+| `meta/accounts.json` | Accounts: disable flags, email bindings | **Store failure**, see below |
+| `meta/tokens.json` | Devices (user tokens) | **Store failure** |
+| `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
+| `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
+| `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
+| `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
+| `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
+| `push-staging/` | Pushes and copies in progress | Nothing; temporary |
+| `daemon.json` | Running process state | Rewritten at start |
+
+### What failing closed means
+
+The four store files fail closed. If one exists but can't be read or parsed,
+the hub never reads it as empty and never writes over it. It still starts,
+but refuses every request that needs that store with `503`:
+
+- `accounts.json`: every session, user token and agent connection. Logins fail too.
+- `tokens.json`: every user token.
+- `sessions.json`: every browser session, and every new login.
+- `agent-connections.json`: every forwarded agent call (`scrim mcp` on behalf of a person).
+
+A *missing* file is an empty store, which is how a hub first boots.
+
+The bare admin push token consults none of these stores, so it keeps working
+and is the recovery credential. `/healthz` stays `200`, because restarting
+the pod repairs nothing. `GET /readyz` answers `503` and names the broken
+files:
+
+```json
+{"status":"unavailable","failed_stores":["accounts.json"]}
+```
+
+The body names files only. Error text and file contents stay in the log. The
+hub logs each broken store at startup and again every 5 minutes while it
+stays broken. `/readyz` reuses its answer for 2 seconds, so a fix can take
+that long to show.
+
+`/readyz` checks one thing: that the four store files can be read. It does not
+notice a volume that is read-only or full, or a `meta/` directory the hub
+can't list. Those show up as failed writes in the log, not here.
+
+Alert on `/readyz` rather than using it as a Kubernetes readiness probe while
+the hub runs as a single replica. A failing readiness probe would take the
+only hub out of its Service, so a partial failure would become a total one and
+the admin token could no longer reach it through the ingress. The chart keeps
+both probes on `/healthz`.
+
+### Restoring or resetting
+
+Prefer a restore. Put the file back from a backup (a volume snapshot or a copy
+of `meta/`), keeping the `0600` mode. The image has no shell, so edit the file
+from a helper pod that mounts the volume while the hub is scaled to zero, then
+scale it back up. Restoring with the hub stopped is the safe path. If you do
+edit a live hub, it re-reads `tokens.json` on the next request, but reads the
+other three only at start, so it needs a restart for those. A restore loses whatever changed
+after the backup was taken: tokens minted since, plus revocations and disables
+made since. Redo those.
+
+Reset (move the file aside, so the hub starts it empty) only when there is no
+backup. What a reset loses depends on the file:
+
+| File | A reset loses | What to do |
+|---|---|---|
+| `sessions.json` | Every browser sign-in. People sign in again. | Nothing; this is the safe one |
+| `tokens.json` | Every device. Every CLI and agent token stops working. | People re-run `scrim login` or re-mint tokens |
+| `agent-connections.json` | Every revocation | Read the warning below first |
+| `accounts.json` | Every disable flag and email binding | Read the warning below first |
+
+> **Resetting `agent-connections.json` re-admits revoked agents.** A revoked
+> client that still holds a valid token from the identity provider is admitted
+> on its next call, and that can happen before you get a chance to revoke it
+> again. Before you bring the hub back with an empty file:
+>
+> 1. Recover the revoked connections, the `subject` and `client_id` of every
+>    record with a `revoked_at`, from the corrupt file if any of it is legible,
+>    or from an older backup.
+> 2. At the identity provider, revoke scrim's grant for each of those clients,
+>    so they can no longer get or refresh a token.
+>
+> Only then start the hub. Revoking at scrim alone never cut a client off for
+> good ([identity.md](identity.md#agent-connections)).
+
+> **Do not reset `accounts.json` unless it is unavoidable.** An empty file
+> means nobody is disabled, so every disabled person's sessions, tokens and
+> agents work again, and you can't re-disable an account until its owner signs
+> in again (`PATCH /api/accounts/{sub}` is `404` until then). If you must:
+>
+> 1. Disable each disabled person at the identity provider first, so they can't
+>    sign in or get new agent tokens.
+> 2. Revoke what they already hold: their tokens (`DELETE /api/tokens/{id}`
+>    with the admin token; the ids are in `tokens.json`), their sessions (reset
+>    `sessions.json` too, which signs everyone out), and their agent
+>    connections (revoke scrim's grant for their clients at the identity
+>    provider, as above).
+> 3. Start the hub, and disable each account again as it reappears in
+>    `GET /api/accounts`.
+> 4. Check `bound_emails` in `GET /api/accounts`. The next person to sign in
+>    with a verified address takes its binding, and owner and grant checks
+>    still compare email strings, so a binding in the wrong account gives that
+>    person the other's canvases.
+>
+> See [identity.md](identity.md#account-records).
+
 ## Machine API reference
 
 The hub's machine API — the bearer-gated HTTP surface `scrim mcp --hub` drives

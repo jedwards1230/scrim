@@ -15,8 +15,12 @@ Two pieces of persistent state matter across an upgrade:
   (`daemon.json`). Canvas *content* is just files you authored — always yours,
   never rewritten by an upgrade. The metadata/snapshot/state **layout** is what a
   release may change.
-- **Hub `/data` state**: the same canvas + metadata + snapshot layout, plus
-  ownership/grant records, served from the hub's own directory.
+- **Hub `/data` state**: the same canvas + metadata + snapshot layout, with
+  ownership and grants in each `meta/<id>.json`, plus the hub's own stores under
+  `meta/`: `accounts.json`, `tokens.json` (devices), `sessions.json`,
+  `agent-connections.json`, `principals.json`, and per-canvas storage in
+  `canvas-data/<id>.json`. The full list, with what each file holds, is in
+  [hub.md](hub.md#what-a-hub-keeps-on-disk).
 
 A change to either layout is the kind of "breaking" this policy is about — not a
 change to a flag name (annoying, but re-runnable).

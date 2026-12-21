@@ -65,6 +65,9 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodPost, "/api/canvases/foo/copy"},
 		{http.MethodGet, "/api/canvases/foo/snapshots"},
 		{http.MethodGet, "/api/openapi.yaml"},
+		// The readiness probe is hub-only: the local daemon has no state
+		// stores to report on.
+		{http.MethodGet, readyzPath},
 		// The browser-session registry endpoints are hub-only too: the local
 		// daemon has no OIDC, no sessions, and must gain no surface from #145.
 		{http.MethodGet, "/api/sessions"},

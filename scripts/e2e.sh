@@ -1436,6 +1436,15 @@ else
   bad "hub scenario: unauthenticated GET /healthz gets 200 (got $STATUS)"
 fi
 
+# The readiness probe is gate-exempt the same way, and reports ready while
+# every state store under meta/ is readable.
+BODY=$(curl -s -w '\n%{http_code}' "http://127.0.0.1:$HUB1_PORT/readyz")
+if [ "$(tail -n1 <<<"$BODY")" = "200" ] && grep -q '"status":"ready"' <<<"$BODY"; then
+  ok "hub scenario: unauthenticated GET /readyz reports ready"
+else
+  bad "hub scenario: unauthenticated GET /readyz reports ready (got $BODY)"
+fi
+
 # --- User-minted tokens acting as their owner (#50) ---
 # The admin push token mints per-principal user tokens (owner_email); a canvas
 # created with a user token is owned by that principal, and another principal's
