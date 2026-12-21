@@ -172,14 +172,20 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// The frame token is bound to whatever authenticated THIS request -- the
 	// browser session, a user token, a forwarded agent connection, a
 	// share-link secret -- so the frame keeps exactly the shell's access and
-	// loses it the moment the shell would.
+	// loses it the moment the shell would. A secret is bound only when it
+	// opens one of this canvas's link grants, and then by the grant's id: an
+	// unmatched `?k=` authorized nothing, so it is neither stored nor passed on.
 	linkKey := linkSecretFrom(r)
+	linkID := matchingLink(info.Grants, linkKey)
+	if linkID == "" {
+		linkKey = ""
+	}
 	claims, userTok := claimsFrom(r.Context()), deviceFrom(r.Context())
 	var userTokenID string
 	if userTok != nil {
 		userTokenID = userTok.ID
 	}
-	frameTok, err := s.mintFrameToken(id, claims, sessionIDFrom(r.Context()), userTokenID, linkKey, s.agentActorOf(r, claims, userTok))
+	frameTok, err := s.mintFrameToken(id, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok))
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
