@@ -700,6 +700,65 @@ the person starts again.
   where anything granted clipboard-read access can see it. Browsers gate that
   permission behind a prompt.
 
+### scrim login
+
+`scrim login --hub URL` mints a device for the person at the keyboard without
+the copy-paste: the hub acts as the authorization server for its own device
+tokens, using the OAuth native-app pattern (RFC 8252 loopback redirect, RFC 7636
+PKCE with S256).
+
+1. The CLI listens on a random port on `127.0.0.1` (or `[::1]`), makes a PKCE
+   verifier and a `state`, and opens `GET /cli/login` with the challenge, the
+   loopback `redirect_uri`, the `state`, and the device name. The hub accepts
+   only `http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...` with an
+   explicit port and nothing else in the URL. `localhost` is refused, since a
+   hosts file or resolver can point it elsewhere.
+2. The hub shows a confirmation page: the device's name and the port the
+   sign-in goes to, with a warning not to continue if you did not just run
+   `scrim login`. Continue is a top-level form POST from that page itself:
+   Fetch Metadata must say navigation, document and `same-origin`, so another
+   site cannot auto-submit the form and skip the page.
+3. The hub redirects to the IdP with `prompt=login` and `max_age=0` and keeps
+   the request in a short-lived signed cookie, not in server memory. The shared
+   `/auth/callback` recognises that cookie, verifies the code exchange, ID token
+   and nonce as a login does, and requires an `auth_time` no earlier than the
+   moment Continue was pressed (30 seconds of skew). It creates **no browser
+   session**. A disabled account is refused here.
+4. The callback issues a random code, valid for about 60 seconds and once,
+   bound to the PKCE challenge and the `redirect_uri`, and redirects to the
+   loopback port with it and the `state`. Codes live in hub memory only (at
+   most 256 pending), keyed by their hash.
+5. The CLI checks the `state` and posts the code, its verifier and the
+   `redirect_uri` to `POST /cli/token`. The code is consumed on the first
+   attempt, right or wrong. Only when the verifier hashes to the challenge and
+   the redirect matches is the device minted, owned by the person's email and
+   pinned to their `sub`, and its token returned in the response body.
+
+The device token never appears in a URL, and the IdP's tokens never reach the
+CLI. A code that is never redeemed leaves nothing behind: no device exists
+until the exchange.
+
+**Why a fresh login, not a step-up.** Minting on the Devices page uses a
+step-up, which needs an existing browser session. A CLI login often starts in a
+browser with no hub session, so a step-up would mean signing in twice (once to
+get a session, once to step up). The fresh login holds the same bar as the mint,
+a sign-in that provably happened during this flow (`auth_time`), with one
+prompt. It also keeps nothing server-side before the person has authenticated,
+so an anonymous caller cannot fill a pending store, and it leaves no session
+behind to revoke.
+
+**What protects the exchange.** PKCE means a code read off the loopback
+redirect is useless without the verifier, which never leaves the CLI. `POST
+/cli/token` also refuses any request carrying `Origin` or a `Sec-Fetch-*`
+header, which every browser adds to a page script's request and the CLI never
+sends, so canvas script cannot complete an exchange even if it somehow held a
+code and verifier. Residual risks are in the
+[threat model](threat-model.md#scrim-login-and-the-loopback-redirect).
+
+`scrim whoami` (`GET /api/whoami`) and `scrim logout` (`POST /api/logout`) are
+the two calls a device makes about itself. Logout revokes only the presenting
+device: the route takes no id.
+
 ## The forwarded-identity plane
 
 When scrim mcp sits behind a trusted gateway, an end-user's identity reaches the

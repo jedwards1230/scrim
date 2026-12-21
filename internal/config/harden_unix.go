@@ -46,3 +46,19 @@ func hardenFile(path string) error {
 	}
 	return nil
 }
+
+// requireOwnerOnly refuses a file whose mode grants any access to group or
+// others, or that is not a regular file. See RequireOwnerOnly.
+func requireOwnerOnly(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	if perm := fi.Mode().Perm(); perm&^filePerm != 0 {
+		return fmt.Errorf("%s has permissions %#o, looser than %#o; refusing to read it (run: chmod 600 %s)", path, perm, filePerm, path)
+	}
+	return nil
+}

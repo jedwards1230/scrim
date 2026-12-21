@@ -174,6 +174,11 @@ type Config struct {
 	// that one response. Nil leaves BeginStepUp refusing with
 	// ErrStepUpUnavailable and every callback a plain login.
 	OnStepUp func(w http.ResponseWriter, r *http.Request, su StepUp)
+	// OnFreshLogin, if non-nil, enables fresh logins (see freshlogin.go) and
+	// is what a completed one hands over to, from the callback, after every
+	// check has passed and the account has been recorded. Nil leaves
+	// BeginFreshLogin refusing with ErrFreshLoginUnavailable.
+	OnFreshLogin func(w http.ResponseWriter, r *http.Request, fl FreshLogin)
 }
 
 // Profile is the identity a completed login asserts, taken from the verified
@@ -251,6 +256,9 @@ type Authenticator struct {
 	// idTokenSigner is keyed from the same secret under its own domain tag, so
 	// the retained-ID-token cookie can never verify as a session or flow cookie.
 	idTokenSigner signer
+	// freshSigner signs the fresh-login flow cookie (freshlogin.go) under its
+	// own domain, so it can never verify as a login flow cookie or vice versa.
+	freshSigner signer
 
 	// sessionTTL is the idle window and sessionMax the absolute cap from
 	// creation (non-positive = uncapped); see Config.SessionPolicy.
@@ -263,6 +271,7 @@ type Authenticator struct {
 	registerSession func(sess Session, userAgent string, expiry time.Time) error
 	endSession      func(id string)
 	onStepUp        func(w http.ResponseWriter, r *http.Request, su StepUp)
+	onFreshLogin    func(w http.ResponseWriter, r *http.Request, fl FreshLogin)
 
 	// stepUps holds the step-ups started and not yet completed (stepup.go).
 	stepUps stepUpStore
@@ -385,6 +394,7 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		sessionSigner:         signer{key: secret, domain: "session"},
 		flowSigner:            signer{key: secret, domain: "flow"},
 		idTokenSigner:         signer{key: secret, domain: "idtoken"},
+		freshSigner:           signer{key: secret, domain: "fresh"},
 		sessionTTL:            ttl,
 		sessionMax:            maxLife,
 		secure:                cfg.SecureCookies,
@@ -394,6 +404,7 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		registerSession:       cfg.RegisterSession,
 		endSession:            cfg.EndSession,
 		onStepUp:              cfg.OnStepUp,
+		onFreshLogin:          cfg.OnFreshLogin,
 		now:                   time.Now,
 	}, nil
 }
@@ -472,13 +483,22 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 //
 // The same redirect URI also completes a step-up (stepup.go): a callback whose
 // state names a pending step-up is handed to completeStepUp instead, and
-// never mints a session. Sharing the URI is deliberate -- it is the one the
+// never mints a session; so is a fresh login's (freshlogin.go). Sharing the URI is deliberate -- it is the one the
 // operator already registered with the IdP, so step-up needs no IdP-side
 // configuration change.
 func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	if a.onStepUp != nil {
 		if p, ok := a.stepUps.take(r.URL.Query().Get("state")); ok {
 			a.completeStepUp(w, r, p)
+			return
+		}
+	}
+	// A fresh login (freshlogin.go) shares the redirect URI too: its callback
+	// is recognised by a fresh-login cookie whose state the IdP returned, and
+	// it never mints a session either.
+	if a.onFreshLogin != nil {
+		if ff, ok := a.freshFlowFor(r); ok {
+			a.completeFreshLogin(w, r, ff)
 			return
 		}
 	}

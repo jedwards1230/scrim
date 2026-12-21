@@ -127,6 +127,12 @@ type Server struct {
 	// gains no behavior from it. The bare admin push token never consults it,
 	// which keeps that token the recovery path when the file is corrupt.
 	accounts *account.Store
+
+	// cliCodes holds the pending `scrim login` authorization codes
+	// (handlers_cli_login.go): in memory, single-use, a minute each. Used only
+	// on a hub with OIDC; its zero value is ready, and the default daemon never
+	// touches it.
+	cliCodes cliCodeStore
 }
 
 // New returns a Server configured from cfg. Call Run to start it.

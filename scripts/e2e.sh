@@ -1811,7 +1811,188 @@ else
   bad "hub scenario: hub 2 stopped cleanly on SIGTERM"
 fi
 
-log "Scenario 23: canvas storage (#200) survives a hub restart and goes with its canvas"
+# --- scrim login / whoami / logout (#189) ---
+# A real OIDC hub against a fake IdP (internal/oidc/oidctest/fakeidp, built
+# here; it signs every authorization in as one fixed person). `scrim login`
+# runs the real loopback + PKCE flow: it prints the sign-in URL (--no-browser),
+# curl plays the browser through the confirmation form, the IdP and the hub's
+# callback, and lands on the CLI's loopback listener, which exchanges the code
+# for a device token. Every CLI call here uses a throwaway HOME/XDG_CONFIG_HOME
+# and SCRIM_CREDENTIALS_FILE -- never the real user config dir.
+log "Scenario 23: scrim login (loopback + PKCE against an OIDC hub), whoami, push as the person, two hubs, logout"
+LOGIN_ROOT="$WORKDIR/login"
+mkdir -p "$LOGIN_ROOT/home" "$LOGIN_ROOT/xdg"
+CREDS="$LOGIN_ROOT/creds/credentials.json"
+lc() {
+  HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" SCRIM_PUSH_TOKEN="" "$BIN" "$@"
+}
+file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
+NAV=(-H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: same-origin')
+
+FAKEIDP="$WORKDIR/.e2e-fakeidp"
+if (cd "$REPO_ROOT" && go build -o "$FAKEIDP" ./internal/oidc/oidctest/fakeidp); then
+  ok "login scenario: fake IdP built"
+else
+  bad "login scenario: fake IdP built"
+fi
+alloc_port
+IDP_PORT=$PORT
+"$FAKEIDP" --addr "127.0.0.1:$IDP_PORT" --subject e2e-person-sub --email person@e2e.example >"$LOGIN_ROOT/idp.out" 2>&1 &
+IDP_PID=$!
+for _ in $(seq 1 50); do grep -q '^http' "$LOGIN_ROOT/idp.out" 2>/dev/null && break; sleep 0.1; done
+ISSUER=$(grep -m1 '^http' "$LOGIN_ROOT/idp.out")
+
+LHUB_DATA="$WORKDIR/login-hub-data"
+alloc_port
+LHUB_PORT=$PORT
+LHUB="http://127.0.0.1:$LHUB_PORT"
+"$BIN" hub --data "$LHUB_DATA" --port "$LHUB_PORT" --push-token e2e-login-admin \
+  --oidc-issuer "$ISSUER" --oidc-client-id scrim-hub-test --oidc-client-secret test-client-secret \
+  --oidc-redirect-url "$LHUB/auth/callback" --oidc-secure-cookies=false >"$WORKDIR/login-hub.log" 2>&1 &
+LHUB_PID=$!
+if [ -n "$ISSUER" ] && wait_for_file "$LHUB_DATA/daemon.json" 10; then
+  ok "login scenario: OIDC hub started against the fake IdP"
+else
+  bad "login scenario: OIDC hub started against the fake IdP"
+fi
+
+# A non-loopback redirect is refused before any sign-in starts.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' "$LHUB/cli/login?redirect_uri=http%3A%2F%2Fevil.example%2Fcallback&code_challenge=$(printf 'x%.0s' $(seq 1 43))&code_challenge_method=S256&state=s")
+if [ "$STATUS" = "400" ]; then
+  ok "login scenario: a non-loopback redirect_uri is refused (400)"
+else
+  bad "login scenario: a non-loopback redirect_uri is refused (400) (got $STATUS)"
+fi
+
+lc login --hub "$LHUB" --no-browser --name "e2e laptop" >"$LOGIN_ROOT/login.out" 2>"$LOGIN_ROOT/login.err" &
+LOGIN_PID=$!
+AUTH_URL=""
+for _ in $(seq 1 50); do
+  AUTH_URL=$(grep -m1 -o "$LHUB/cli/login?[^ ]*" "$LOGIN_ROOT/login.err" 2>/dev/null || true)
+  [ -n "$AUTH_URL" ] && break
+  sleep 0.1
+done
+if [ -n "$AUTH_URL" ] && grep -q 'redirect_uri=http%3A%2F%2F127.0.0.1%3A' <<<"$AUTH_URL" && grep -q 'code_challenge_method=S256' <<<"$AUTH_URL"; then
+  ok "login scenario: scrim login printed a sign-in URL with a loopback redirect and an S256 challenge"
+else
+  bad "login scenario: scrim login printed a sign-in URL with a loopback redirect and an S256 challenge"
+fi
+PAGE=$(curl -s "${NAV[@]}" "$AUTH_URL")
+if grep -q 'e2e laptop' <<<"$PAGE" && grep -q 'method="post"' <<<"$PAGE"; then
+  ok "login scenario: the hub's confirmation page names the device and posts a form"
+else
+  bad "login scenario: the hub's confirmation page names the device and posts a form"
+fi
+# Another site auto-submitting the form (a cross-site navigation) skips the
+# confirmation page, so the hub refuses it.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: cross-site' \
+  --data "${AUTH_URL#*\?}" "$LHUB/cli/login")
+if [ "$STATUS" = "403" ]; then
+  ok "login scenario: a cross-site form POST to /cli/login is refused (403)"
+else
+  bad "login scenario: a cross-site form POST to /cli/login is refused (403) (got $STATUS)"
+fi
+# Continue: POST the same parameters, then follow the IdP and the hub's
+# callback all the way to the CLI's loopback listener.
+LOOPBACK_BODY=$(curl -sL -c "$LOGIN_ROOT/jar" -b "$LOGIN_ROOT/jar" "${NAV[@]}" --data "${AUTH_URL#*\?}" "$LHUB/cli/login")
+wait "$LOGIN_PID"
+LOGIN_RC=$?
+if [ "$LOGIN_RC" = 0 ] && grep -q 'close this tab' <<<"$LOOPBACK_BODY" && grep -q 'person@e2e.example' "$LOGIN_ROOT/login.out"; then
+  ok "login scenario: the browser flow completes and scrim login reports the person"
+else
+  bad "login scenario: the browser flow completes and scrim login reports the person (rc $LOGIN_RC)"
+  cat "$LOGIN_ROOT/login.err" "$LOGIN_ROOT/login.out"
+fi
+if [ -f "$CREDS" ] && [ "$(file_mode "$CREDS")" = "600" ]; then
+  ok "login scenario: the credential file is mode 600"
+else
+  bad "login scenario: the credential file is mode 600"
+fi
+if grep -q 'scrim_dev_' "$LOGIN_ROOT/login.err" "$LOGIN_ROOT/login.out"; then
+  bad "login scenario: the device token never appears in scrim login's output"
+else
+  ok "login scenario: the device token never appears in scrim login's output"
+fi
+LHUB_TOKEN=$(grep -o '"token": *"scrim_dev_[^"]*"' "$CREDS" | head -1 | sed 's/.*"\(scrim_dev_[^"]*\)"/\1/')
+
+WHO=$(lc whoami 2>&1)
+if grep -q 'account: person@e2e.example (sub e2e-person-sub)' <<<"$WHO" && grep -q 'device:  e2e laptop' <<<"$WHO"; then
+  ok "login scenario: whoami shows the account (with its sub) and the device"
+else
+  bad "login scenario: whoami shows the account (with its sub) and the device"
+  echo "$WHO"
+fi
+
+LOGIN_SRC="$WORKDIR/login-src"
+mkdir -p "$LOGIN_SRC/canvases/mine"
+echo '<h1>mine</h1>' >"$LOGIN_SRC/canvases/mine/index.html"
+PUSH_ERR=$(lc push mine --dir "$LOGIN_SRC" --to "$LHUB" 2>&1 >/dev/null)
+if grep -q 'owner: person@e2e.example' <<<"$PUSH_ERR"; then
+  ok "login scenario: push with no --token/env pushes as the logged-in person"
+else
+  bad "login scenario: push with no --token/env pushes as the logged-in person"
+  echo "$PUSH_ERR"
+fi
+PUSH_ERR=$(SCRIM_PUSH_TOKEN=e2e-login-admin HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" \
+  "$BIN" push other --dir "$LOGIN_SRC" --to "$LHUB" 2>&1 >/dev/null)
+if grep -q 'SCRIM_PUSH_TOKEN overrides the stored login' <<<"$PUSH_ERR"; then
+  ok "login scenario: SCRIM_PUSH_TOKEN shadowing the stored login is announced"
+else
+  bad "login scenario: SCRIM_PUSH_TOKEN shadowing the stored login is announced"
+fi
+
+# A second (Open) hub, logged in with --token-stdin: two hubs, two logins.
+OHUB_DATA="$WORKDIR/login-open-hub-data"
+alloc_port
+OHUB_PORT=$PORT
+OHUB="http://127.0.0.1:$OHUB_PORT"
+"$BIN" hub --data "$OHUB_DATA" --port "$OHUB_PORT" --push-token e2e-open-admin >"$WORKDIR/login-open-hub.log" 2>&1 &
+OHUB_PID=$!
+wait_for_file "$OHUB_DATA/daemon.json" 10 || true
+OTOK=$(curl -s -H 'Authorization: Bearer e2e-open-admin' -H 'Content-Type: application/json' \
+  -d '{"name":"ci box","owner_email":"person@e2e.example"}' "$OHUB/api/tokens" | grep -o '"token": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
+if printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 \
+  && [ "$(grep -c '"token"' "$CREDS")" = "2" ] \
+  && lc whoami --hub "$OHUB" 2>/dev/null | grep -q 'device:  ci box' \
+  && lc whoami --hub "$LHUB" 2>/dev/null | grep -q 'device:  e2e laptop'; then
+  ok "login scenario: --token-stdin adds a second hub's login alongside the first"
+else
+  bad "login scenario: --token-stdin adds a second hub's login alongside the first"
+fi
+if printf 'not-a-token\n' | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1; then
+  bad "login scenario: --token-stdin refuses a token the hub rejects"
+else
+  ok "login scenario: --token-stdin refuses a token the hub rejects"
+fi
+
+# Logout from the reachable OIDC hub revokes the device there.
+OUT=$(lc logout --hub "$LHUB" 2>&1)
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -H "Authorization: Bearer $LHUB_TOKEN" "$LHUB/api/whoami")
+if grep -q 'revoked on the hub' <<<"$OUT" && [ "$STATUS" = "401" ] && ! grep -q "$LHUB" "$CREDS"; then
+  ok "login scenario: logout revokes the device on the hub (its token now 401) and forgets it"
+else
+  bad "login scenario: logout revokes the device on the hub (its token now 401) and forgets it (whoami $STATUS)"
+  echo "$OUT"
+fi
+
+# Logout from a hub that is down still forgets the login, and says the
+# device is still active there.
+kill -TERM "$OHUB_PID" 2>/dev/null || true
+wait_for_file_gone "$OHUB_DATA/daemon.json" 5 || true
+OUT=$(lc logout --hub "$OHUB" 2>&1)
+RC=$?
+if [ "$RC" = 0 ] && grep -q 'still active there' <<<"$OUT" && ! grep -q "$OHUB" "$CREDS"; then
+  ok "login scenario: logout with the hub unreachable removes the login locally and says so"
+else
+  bad "login scenario: logout with the hub unreachable removes the login locally and says so"
+  echo "$OUT"
+fi
+
+kill -TERM "$LHUB_PID" 2>/dev/null || true
+wait_for_file_gone "$LHUB_DATA/daemon.json" 5 || true
+kill -TERM "$IDP_PID" 2>/dev/null || true
+
+log "Scenario 24: canvas storage (#200) survives a hub restart and goes with its canvas"
 HUB3_DATA="$WORKDIR/hub3-data"
 alloc_port
 HUB3_PORT=$PORT

@@ -3,7 +3,7 @@
 scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
-surface, and it makes four deliberate trade-offs worth stating plainly. Each is
+surface, and it makes five deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight. One invariant of its
 write path closes the document.
 
@@ -181,6 +181,41 @@ own test.
   `--oidc-session-secret` remains the all-at-once lever
   (every existing cookie's HMAC then fails to verify). Setting a stable secret
   (≥32 bytes) is still what lets sessions survive a restart.
+
+## scrim login and the loopback redirect
+
+`scrim login` (see [identity.md](identity.md#scrim-login)) hands a sign-in to a
+listener on a loopback port of the machine the browser runs on. Loopback ports
+are not private to one user: any local process can listen on one or connect to
+it.
+
+- **A code on the loopback is worth little on its own.** It is single-use,
+  expires after about 60 seconds, and is bound to a PKCE challenge whose
+  verifier only the CLI that started the login holds. Reading the redirect (or
+  the browser history that records it) yields nothing redeemable.
+- **Another local user's listener.** A process that started its own `scrim
+  login` flow, with its own verifier, and got the person to approve it, would
+  receive a device for that person. That needs the person to sign in to the IdP
+  for a flow they did not start. The confirmation page shows the device name
+  and the port the sign-in will go to, and says not to continue if you did not
+  just run `scrim login`. The remaining risk is a person who approves anyway: a
+  phishing link to `/cli/login` is the same social engineering as asking them
+  to mint a device and paste it.
+- **Canvas script.** A canvas cannot redeem a code: `POST /cli/token` refuses
+  any request that carries `Origin` or a `Sec-Fetch-*` header, which a browser
+  always adds to a script's request. It also cannot start a login silently: the
+  confirmation form needs a same-origin top-level navigation (so neither a
+  script nor another site's auto-submitted form can skip the confirmation
+  page) and the IdP asks for a fresh sign-in.
+- **The stored device token.** The CLI keeps it in a `0600` file (an owner-only
+  ACL on Windows) under the user config dir and refuses a file whose
+  permissions were loosened. Anything running as that user can read it, as with
+  any CLI credential file; there is no OS keyring integration. The token's own
+  lifetime (90 days idle, a year at most) and `scrim logout` or the Devices page
+  bound the exposure.
+- **Unreachable hub on logout.** `scrim logout` removes the local copy even
+  when it cannot reach the hub, and says the device is still active there; it
+  stays valid until revoked from the Devices page or it expires.
 
 ## Writes are re-authorized under the canvas lock
 
