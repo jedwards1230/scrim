@@ -248,4 +248,12 @@ func TestHubRunLogsBrokenStores(t *testing.T) {
 	if err := <-runErr; err != nil {
 		t.Fatalf("Run: %v", err)
 	}
+
+	// Once Run has returned, the logger must have stopped with it: give it
+	// many intervals and expect no new line.
+	before := strings.Count(out.String(), "is still unreadable")
+	time.Sleep(100 * time.Millisecond)
+	if after := strings.Count(out.String(), "is still unreadable"); after != before {
+		t.Fatalf("logger kept running after Run returned: %d lines before, %d after", before, after)
+	}
 }

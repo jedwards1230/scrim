@@ -544,7 +544,12 @@ files:
 
 The body names files only. Error text and file contents stay in the log. The
 hub logs each broken store at startup and again every 5 minutes while it
-stays broken.
+stays broken. `/readyz` reuses its answer for 2 seconds, so a fix can take
+that long to show.
+
+`/readyz` checks one thing: that the four store files can be read. It does not
+notice a volume that is read-only or full, or a `meta/` directory the hub
+can't list. Those show up as failed writes in the log, not here.
 
 Alert on `/readyz` rather than using it as a Kubernetes readiness probe while
 the hub runs as a single replica. A failing readiness probe would take the
@@ -556,21 +561,57 @@ both probes on `/healthz`.
 
 Prefer a restore. Put the file back from a backup (a volume snapshot or a copy
 of `meta/`), keeping the `0600` mode. The image has no shell, so edit the file
-from a helper pod that mounts the volume while the hub is scaled to zero. The
-hub re-reads `tokens.json` on the next request. The other three are read only at
-start, so restart the hub after restoring them. A restore loses whatever changed
+from a helper pod that mounts the volume while the hub is scaled to zero, then
+scale it back up. Restoring with the hub stopped is the safe path. If you do
+edit a live hub, it re-reads `tokens.json` on the next request, but reads the
+other three only at start, so it needs a restart for those. A restore loses whatever changed
 after the backup was taken: tokens minted since, plus revocations and disables
 made since. Redo those.
 
 Reset (move the file aside, so the hub starts it empty) only when there is no
-backup, and know what each reset loses:
+backup. What a reset loses depends on the file:
 
-| File | A reset loses | Before or after resetting |
+| File | A reset loses | What to do |
 |---|---|---|
 | `sessions.json` | Every browser sign-in. People sign in again. | Nothing; this is the safe one |
 | `tokens.json` | Every device. Every CLI and agent token stops working. | People re-run `scrim login` or re-mint tokens |
-| `agent-connections.json` | Every **revocation**. A revoked client is admitted again on its next call. | Revoke unwanted connections again once they reappear |
-| `accounts.json` | Every **disable flag** and email binding. A disabled person's sessions, tokens and agents work again. The next person to sign in with a verified address takes its binding. | Revoke their sessions and tokens first, then disable each account as it reappears ([identity.md](identity.md#account-records)) |
+| `agent-connections.json` | Every revocation | Read the warning below first |
+| `accounts.json` | Every disable flag and email binding | Read the warning below first |
+
+> **Resetting `agent-connections.json` re-admits revoked agents.** A revoked
+> client that still holds a valid token from the identity provider is admitted
+> on its next call, and that can happen before you get a chance to revoke it
+> again. Before you bring the hub back with an empty file:
+>
+> 1. Recover the revoked connections, the `subject` and `client_id` of every
+>    record with a `revoked_at`, from the corrupt file if any of it is legible,
+>    or from an older backup.
+> 2. At the identity provider, revoke scrim's grant for each of those clients,
+>    so they can no longer get or refresh a token.
+>
+> Only then start the hub. Revoking at scrim alone never cut a client off for
+> good ([identity.md](identity.md#agent-connections)).
+
+> **Do not reset `accounts.json` unless it is unavoidable.** An empty file
+> means nobody is disabled, so every disabled person's sessions, tokens and
+> agents work again, and you can't re-disable an account until its owner signs
+> in again (`PATCH /api/accounts/{sub}` is `404` until then). If you must:
+>
+> 1. Disable each disabled person at the identity provider first, so they can't
+>    sign in or get new agent tokens.
+> 2. Revoke what they already hold: their tokens (`DELETE /api/tokens/{id}`
+>    with the admin token; the ids are in `tokens.json`), their sessions (reset
+>    `sessions.json` too, which signs everyone out), and their agent
+>    connections (revoke scrim's grant for their clients at the identity
+>    provider, as above).
+> 3. Start the hub, and disable each account again as it reappears in
+>    `GET /api/accounts`.
+> 4. Check `bound_emails` in `GET /api/accounts`. The next person to sign in
+>    with a verified address takes its binding, and owner and grant checks
+>    still compare email strings, so a binding in the wrong account gives that
+>    person the other's canvases.
+>
+> See [identity.md](identity.md#account-records).
 
 ## Machine API reference
 

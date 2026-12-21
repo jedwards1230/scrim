@@ -181,8 +181,9 @@ paths:
         unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, and
         on an OIDC hub `sessions.json`). While a store is unreadable the hub answers `503` to every
         request that needs it; the bare admin push token, which needs none, keeps working. The body
-        never carries error text or file contents. Hub-only and gate-exempt like `/healthz`.
-        See docs/hub.md, "Recovering a corrupt store".
+        never carries error text or file contents. It checks only that the store files can be read,
+        not that the volume is writable, and the answer is reused for up to 2 seconds. Hub-only and
+        gate-exempt like `/healthz`. See docs/hub.md, "Recovering a corrupt store".
       security: []
       responses:
         '200':
