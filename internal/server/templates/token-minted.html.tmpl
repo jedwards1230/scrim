@@ -44,7 +44,7 @@
       <dt>Auto-shares to</dt><dd>{{if .Meta.AutoShare}}{{range .Meta.AutoShare}}{{.Kind}}{{if .Target}} {{.Target}}{{end}}; {{end}}{{else}}nobody{{end}}</dd>
     </dl>
     <label class="muted" for="secret-value">Copy this token now &mdash; it is shown only once and cannot be recovered:</label>
-    <input id="secret-value" class="secret" readonly value="{{.Secret}}">
+    <input id="secret-value" class="secret" readonly value="{{.Value}}">
     <button id="secret-copy" class="btn" type="button">Copy token</button>
   </div>
   <p class="muted">
