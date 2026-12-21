@@ -192,6 +192,105 @@ reasons:
   unconditionally. A client-id-less caller keys on the principal's empty-client
   row, so revoking that row cuts off that whole plane for the principal.
 
+### Accounts
+
+Every person who signs in has an **account record**: the hub's authoritative
+answer to "who is this, and are they allowed in at all". It is the
+`internal/account` package, a whole-file JSON registry (`accounts.json`, `0600`)
+under the hub's meta dir, held in memory and written through on every change,
+the same way the session and agent-connection registries are.
+
+A record holds `sub`, `email`, `email_verified`, `name`, `groups`, the
+addresses bound to the account (`bound_emails`), a `disabled` flag, and the
+created / updated / last-login timestamps. It is **created at a person's first
+OIDC login and refreshed at every later one** from the verified ID token: the
+email, `email_verified`, name, and groups are replaced from the token each time,
+not merged, so a group someone was removed from at the IdP does not linger. The
+`disabled` flag and the creation time survive every refresh.
+
+**The owner key is `sub`.** A record is keyed on the IdP's `sub` claim, the one
+identifier OIDC guarantees is stable and unique per issuer. The email is a
+display and lookup attribute: it can change, be reassigned, or be asserted
+unverified. Devices and canvas owners will reference the account by `sub`.
+Today canvas owners and user grants are still matched on the request's email;
+moving them onto `sub` is a one-time migration that happens later
+([#192](https://github.com/jedwards1230/scrim/issues/192)), and this record is
+what it reads.
+
+**What an unverified email may do.** `email_verified` never gates signing in:
+any subject the IdP authenticates gets an account, whatever the claim says. It
+gates only **email binding**, the one place an address is allowed to stand for
+a person:
+
+- A grant written to an address before its holder has ever signed in is a
+  *pending* grant. The first time an account signs in with that address **and**
+  `email_verified=true`, the address is bound to that account's `sub`, and a
+  pending grant to it resolves to that account.
+- Binding is **first-come and sticky**. A later account asserting the same
+  verified address cannot take it over, and an account keeps its bindings when
+  it changes its email.
+- An **unverified** address is recorded on the account for display and binds
+  nothing, so it never inherits a pending grant. Someone who registers at the
+  IdP with another person's address, unverified, gets an account of their own
+  and nobody else's grants. A disabled account binds nothing either.
+- Matching ignores case and surrounding whitespace.
+
+The claim is read strictly: a JSON `true`, or the string `"true"` that some IdPs
+send, is verified. A missing claim, `false`, or anything else is unverified.
+
+Request-time enforcement does not consult the bindings yet. Owner and
+user-grant checks still compare the request's email string, as they always
+have, until the migration (#192) moves them onto `sub` and onto these bindings.
+
+**Disabling an account.** Disabling a person in the IdP does not revoke what
+the hub already issued: their sessions, user tokens, and agent connections would
+keep working. The hub therefore has its own off switch, for the operator only:
+
+```bash
+# List every account (sub, email, email_verified, groups, bound_emails, disabled, ...).
+curl -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" https://scrim.example.com/api/accounts
+
+# Disable one; {"disabled": false} re-enables it.
+curl -X PATCH -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
+  -H 'Content-Type: application/json' -d '{"disabled": true}' \
+  https://scrim.example.com/api/accounts/<sub>
+```
+
+Both endpoints accept the **bare admin push token** and nothing else: a session,
+a user token, or a forwarded agent gets `403`, so nobody can list everyone who
+has signed in or re-enable themselves. An unknown `sub` is `404`, because an
+account is created by a login, never by this endpoint.
+
+A disabled account is refused at the hub gate on its very next request, whatever
+it presents, with a `403`:
+
+- a **browser session**, matched by its `sub`, and refused before the session is
+  renewed;
+- a **user token**, which carries only an owner email, matched against every
+  account that answers to that email (its current address or one bound to it);
+- an **agent connection** (forwarded actor), matched by its `sub`, or by its
+  email when that `sub` has no account (the HMAC gateway plane's actor id need
+  not be the IdP `sub`);
+- a **new login**, which the callback refuses with a `403` before any session
+  exists.
+
+Disabling deletes nothing, so re-enabling restores every one of those on the
+next request. The bare admin push token is never affected.
+
+**Fail closed.** An `accounts.json` that exists but cannot be read or parsed,
+or that binds one address to two accounts, is never reset to empty: empty would
+mean "nobody is disabled". The hub logs it once and still starts, then refuses
+every account-bearing request (`503` for sessions, user tokens, and agent
+connections; logins fail) and never writes over the file. A *missing* file is
+an empty registry, which is a hub's first boot. The bare admin push token never
+consults the registry, so it stays the recovery path. Fix the file, or move it
+aside to start over, and restart the hub.
+
+`internal/principal` is unchanged and separate. It is the display-only
+autocomplete feeder behind `GET /api/principals`, which tolerates a corrupt file
+by design and also lists grant targets and directory entries that are not
+accounts. The two have opposite failure rules, so they are not merged.
+
 ### Logout
 
 Logging out performs **RP-initiated logout** ([OIDC RP-Initiated Logout 1.0][rpl]):

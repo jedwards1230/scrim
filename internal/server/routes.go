@@ -127,6 +127,12 @@ func (s *Server) routes() http.Handler {
 		// behind.
 		mux.HandleFunc("GET /api/principals", s.handlePrincipals)
 
+		// The account record's admin surface: list accounts and flip the
+		// hub-side disable switch. Admin push token only (the handlers check);
+		// every other credential is refused.
+		mux.HandleFunc("GET "+accountsPath, s.handleListAccounts)
+		mux.HandleFunc("PATCH "+accountsPath+"/{sub}", s.handlePatchAccount)
+
 		// The my-tokens management page (#53): a server-rendered HTML page that
 		// drives the /api/tokens JSON endpoints from the browser. A read like the
 		// index, so the gate lets an authenticated session (or a CIDR-allowed

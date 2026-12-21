@@ -138,6 +138,14 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		}
 		r = r.WithContext(ctx)
 
+		// A disabled account is refused whatever credential it presents --
+		// session, user token, or forwarded actor -- and BEFORE its session is
+		// renewed, so a disabled session never slides forward. Re-enabling
+		// restores access on the next request: nothing is deleted.
+		if !s.admitAccount(w, r, c, tok, sess) {
+			return
+		}
+
 		// A browser session that just authenticated slides forward: its idle
 		// deadline is pushed out and its cookie re-issued to match. This lives
 		// here, not in resolveClaims, for one reason -- resolveClaims takes
@@ -405,6 +413,60 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 		// principal, and being told its access was revoked leaks nothing --
 		// it is exactly what the principal chose to tell it.
 		http.Error(w, "forbidden: this agent connection was revoked", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+// admitAccount enforces the hub-side account off switch (internal/account). It
+// reports whether the request may proceed, having already written the response
+// when it may not. Which account a request belongs to depends on the
+// credential:
+//
+//   - a browser session: its IdP subject, the account's key;
+//   - a forwarded actor (admin bearer + verified actor headers): its subject,
+//     and -- only when that subject has no account, as on the HMAC plane whose
+//     actor id need not be the IdP `sub` -- its email;
+//   - a user token, which carries an owner email and no subject: that email,
+//     matched against every account that answers to it.
+//
+// The BARE admin push token (Admin) and an anonymous caller carry no account
+// and are untouched. A store in its fail-closed state answers 503 for every
+// account-bearing request: "we can't tell whether this person was disabled"
+// must not resolve to "let them in", and the bare admin token remains the way
+// out of it.
+func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token, sess *oidc.Session) bool {
+	if s.accounts == nil || c.Admin || !c.Authenticated() {
+		return true
+	}
+	var disabled bool
+	var err error
+	switch {
+	case sess != nil:
+		disabled, err = s.accounts.SubjectDisabled(sess.Subject)
+	case tok != nil:
+		disabled, err = s.accounts.EmailDisabled(tok.OwnerEmail)
+	case s.hasValidPushToken(r):
+		var known bool
+		_, known, err = s.accounts.Lookup(c.Subject)
+		switch {
+		case err != nil:
+		case known:
+			disabled, err = s.accounts.SubjectDisabled(c.Subject)
+		default:
+			disabled, err = s.accounts.EmailDisabled(c.Email)
+		}
+	default:
+		return true
+	}
+	if err != nil {
+		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
+		return false
+	}
+	if disabled {
+		// 403, not 401: the credential is valid and signing in again changes
+		// nothing; only an admin re-enabling the account does.
+		http.Error(w, "forbidden: this account is disabled", http.StatusForbidden)
 		return false
 	}
 	return true
