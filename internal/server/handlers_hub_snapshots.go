@@ -72,8 +72,12 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's swap sequence (and the other mutating
 	// machine-API handlers) on the same canvas id: snapshotting walks the
 	// canvas directory, and a concurrent push renaming it aside mid-walk
-	// would yield a torn or empty snapshot.
-	unlock := s.hubCfg.pushLocks.lock(id)
+	// would yield a torn or empty snapshot. lockForWrite re-checks the gate's
+	// authorization under the lock.
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
 	defer unlock()
 
 	entry, err := snapshot.Create(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, body.Label)
@@ -116,7 +120,11 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's swap sequence (and the other mutating
 	// machine-API handlers) on the same canvas id: the revert's own
 	// rename-aside/rename-in swap must not interleave with a push's.
-	unlock := s.hubCfg.pushLocks.lock(id)
+	// lockForWrite re-checks the gate's authorization under the lock.
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
 	defer unlock()
 
 	// A revert restores content, not a canvas: reverting an id whose canvas is

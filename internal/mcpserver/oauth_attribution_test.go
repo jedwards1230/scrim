@@ -394,7 +394,7 @@ func TestOAuthUnattributableTokenIsRefused(t *testing.T) {
 			if reached || rec.Code != http.StatusUnauthorized {
 				t.Fatalf("code = %d reached = %v, want 401 and not reached", rec.Code, reached)
 			}
-			assertChallenge(t, rec, "invalid_token", "", "https://scrim-mcp.example"+protectedResourceMetadataPath)
+			assertExactChallenge(t, rec, `Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="https://scrim-mcp.example`+protectedResourceMetadataPath+`"`)
 			// Refused by the attribution check, not by signature/claims
 			// verification failing for some other reason.
 			if !strings.Contains(rec.Body.String(), "claim; scrim requires one") {
