@@ -29,7 +29,7 @@ type raceCaller struct {
 func aliceCallers(t *testing.T, s *Server, cookie *http.Cookie) []raceCaller {
 	t.Helper()
 	withAttestor(t, s)
-	tok, _, err := s.devices.Mint("alice", "alice@example.com", "")
+	tok, _, err := s.devices.Mint("alice", "alice@example.com", "sub-alice")
 	if err != nil {
 		t.Fatal(err)
 	}

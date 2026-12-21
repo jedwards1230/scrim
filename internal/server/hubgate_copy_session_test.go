@@ -83,7 +83,7 @@ func TestCopyBearerPathsUnchanged(t *testing.T) {
 		t.Errorf("overwritten canvas owner = %q, want it kept as dan@example.com", owner)
 	}
 
-	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
+	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "sub-alice")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}

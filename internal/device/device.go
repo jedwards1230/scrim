@@ -310,6 +310,22 @@ func (s *Store) List(ownerEmail string) ([]Device, error) {
 	return out, nil
 }
 
+// All returns every device, revoked and expired ones included, newest first.
+// Each still carries its Hash (see List).
+func (s *Store) All() ([]Device, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLoaded(); err != nil {
+		return nil, err
+	}
+	out := make([]Device, 0, len(s.devices))
+	for _, d := range s.devices {
+		out = append(out, d)
+	}
+	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
+	return out, nil
+}
+
 // Revoke marks the device with the given id revoked, but only when ownerEmail
 // owns it -- so a person can revoke only their own devices; the admin path
 // resolves the owner via Get first. It reports whether ownerEmail owns a

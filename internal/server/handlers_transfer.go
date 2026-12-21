@@ -25,11 +25,14 @@ import (
 // "The admin push token" means the bearer, whatever it carries: an actor in
 // X-Scrim-Actor-* headers on it is asserted by whoever holds the token, so it
 // creates nothing either (the attestor is the plane that speaks for a person).
-// Two more credentials act as nobody who could own a canvas and are held to
+// Three more credentials act as nobody who could own a canvas and are held to
 // the same rule: a device whose owner is "admin" (the admin token's default
-// mint before #192), and an identity whose email was not matched because the
-// address belongs to another account (see claimsWithoutForeignEmail). Either
-// would record the canvas as admin-owned.
+// mint before #192), an identity whose email was withheld -- because the
+// address belongs to another account (see claimsWithoutForeignEmail) or
+// because it is literally "admin" (see withoutAdminEmail) -- and a device the
+// admin token minted for an address no account is bound to (see
+// unboundDevice). The first two would record the canvas as admin-owned, the
+// last as owned by an address nobody has proved they hold.
 
 // The 403s an Accounts hub gives a recovery-only credential for a create or a
 // device mint. writeNeedsLogin appends the `scrim login` / Devices & access
@@ -47,9 +50,10 @@ const (
 
 // recoveryOnly reports whether r's credential is held to the recovery-only
 // rule on this hub: an Accounts hub, and either the admin push token (bare or
-// carrying an actor) or a credential whose canvases would be recorded as
-// admin-owned. c is r's resolved claims and dev the device it presented, if
-// any. Anonymous callers are not covered: the write rules answer them 401.
+// carrying an actor), a credential whose canvases would be recorded as
+// admin-owned, or an unbound device (see unboundDevice). c is r's resolved
+// claims and dev the device it presented, if any. Anonymous callers are not
+// covered: the write rules answer them 401.
 func (s *Server) recoveryOnly(r *http.Request, c identity.Claims, dev *device.Device) bool {
 	if s.HubMode() != HubModeAccounts {
 		return false
@@ -57,7 +61,28 @@ func (s *Server) recoveryOnly(r *http.Request, c identity.Claims, dev *device.De
 	if s.hasValidPushToken(r) {
 		return true
 	}
-	return (c.Authenticated() || dev != nil) && !c.Admin && ownerFromClaims(c) == "admin"
+	if c.Admin || (!c.Authenticated() && dev == nil) {
+		return false
+	}
+	return isAdminOwner(ownerFromClaims(c)) || (dev != nil && s.unboundDevice(*dev))
+}
+
+// unboundDevice reports whether d is a device the admin push token minted for
+// an address (it has no subject) whose address no account on this hub is bound
+// to. Nobody has proved they hold that address, so a canvas it created would
+// belong to whoever first signs in with it; on an Accounts hub it creates
+// nothing. A device minted from a session is pinned to its account and is never
+// unbound. An account store that cannot be read counts as unbound: it fails
+// closed, as does a hub with no account store.
+func (s *Server) unboundDevice(d device.Device) bool {
+	if d.OwnerSubject != "" {
+		return false
+	}
+	if s.accounts == nil {
+		return true
+	}
+	_, bound, err := s.accounts.ResolveEmail(d.OwnerEmail)
+	return err != nil || !bound
 }
 
 // recoveryRefusals returns the create and mint refusals for r's credential.

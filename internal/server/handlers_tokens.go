@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"net/http"
+	"strings"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/device"
@@ -109,9 +110,16 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-	owner := body.OwnerEmail
-	if owner == "" {
-		owner = "admin"
+	// An absent owner is the admin; a present one is trimmed, and one that is
+	// blank after trimming is refused rather than silently becoming the admin.
+	// Any spelling of "admin" is recorded as "admin" itself.
+	owner := strings.TrimSpace(body.OwnerEmail)
+	if _, given := raw["owner_email"]; given && owner == "" {
+		writeJSONError(w, http.StatusBadRequest, "owner_email must not be blank: omit it to mint a device owned by admin")
+		return
+	}
+	if owner == "" || isAdminOwner(owner) {
+		owner = ownerOrAdmin("")
 	}
 
 	// An admin-minted device names its owner by email only and carries no

@@ -269,7 +269,15 @@ func TestAccountsHubAdminTokenIsRecoveryOnly(t *testing.T) {
 func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "legacy", "admin")
+	ownedCanvas(t, s, "bobs", "bob@example.com")
 	adminDevice := mintDevice(t, s, "old-ci", "admin")
+	// Any spelling of admin is the admin principal (see isAdminOwner) --
+	// even once an account has bound the address "admin", so the device is
+	// not merely unbound.
+	bindAccount(t, s, "sub-x", "admin", true)
+	spelledAdmin := mintDevice(t, s, "old-ci-2", " Admin ")
+	// Minted by the admin token for an address no account is bound to.
+	unbound := mintDevice(t, s, "bob-ci", "bob@example.com")
 	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
 	creds := []struct {
 		name               string
@@ -278,6 +286,8 @@ func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
 	}{
 		{"admin bearer with an actor", apiCreds{bearer: "test-push-token", actorSub: "sub-victim", actorEmail: "victim@example.com"}, adminCreateRefusal, adminMintRefusal},
 		{"device owned by admin", apiCreds{bearer: adminDevice}, ownerlessCreateRefusal, ownerlessMintRefusal},
+		{"device owned by Admin", apiCreds{bearer: spelledAdmin}, ownerlessCreateRefusal, ownerlessMintRefusal},
+		{"device for an unbound address", apiCreds{bearer: unbound}, ownerlessCreateRefusal, ownerlessMintRefusal},
 	}
 	for _, cr := range creds {
 		n := 0
@@ -306,6 +316,15 @@ func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
 	}
 	if rec := apiRequest(t, s, http.MethodPost, "/api/push/legacy", apiCreds{bearer: adminDevice}, tarBody); rec.Code != http.StatusOK {
 		t.Errorf("admin-owned device fixing an admin-owned canvas = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
+	// Recovery-only, not dead: the unbound device still updates what its
+	// address owns, and creates once a person holds that address.
+	if rec := apiRequest(t, s, http.MethodPost, "/api/push/bobs", apiCreds{bearer: unbound}, tarBody); rec.Code != http.StatusOK {
+		t.Errorf("unbound device updating its address's canvas = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
+	bindAccount(t, s, "sub-bob", "bob@example.com", true)
+	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: unbound}, `{"id":"bob-new"}`); rec.Code != http.StatusCreated {
+		t.Errorf("device creating once its address is bound = %d (%q), want 201", rec.Code, rec.Body.String())
 	}
 }
 

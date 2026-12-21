@@ -172,7 +172,9 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 // overwriteCopy swaps the staged copy of canvas from over the existing canvas
 // to, all under to's data lock (withStorageHeld), and reports whether it
 // succeeded; on failure it has written the response. An overwrite replaces the
-// target's content -- its script -- and its grants, so the data its viewers
+// target's content -- its script -- and, from a canvas with the same owner,
+// its grants (from another owner's, the target keeps its own; see
+// CopyMetaKeepOwner), so the data its viewers
 // stored goes too (#200): the new script must not read what they gave the old
 // one. Never the source's data: a copy does not carry stored data.
 //
@@ -246,7 +248,16 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		}
 		*stagingOwned = false
 		_ = os.RemoveAll(aside)
-		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner))
+		// On a hub, copying over someone else's canvas keeps the target's own
+		// grants: the source owner's links and shares are not carried onto a
+		// canvas they do not own (see CopyMetaKeepOwner).
+		var keepTargetGrants func(string) bool
+		if s.isHub() {
+			keepTargetGrants = func(sourceOwner string) bool {
+				return ownerOrAdmin(sourceOwner) != ownerOrAdmin(owner)
+			}
+		}
+		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner), keepTargetGrants)
 		return nil
 	})
 	switch {

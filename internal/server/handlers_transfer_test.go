@@ -283,16 +283,30 @@ func migratedIDs(resp operatorMigrationResponse) []string {
 
 // TestOperatorMigration moves every admin-owned canvas -- a stamped one and one
 // with no owner on record -- to the operator account, records the previous
-// owner, keeps grants and stored data, leaves everyone else's canvases alone,
-// and moves nothing on a re-run. The dry run reports exactly that set and
-// changes nothing.
+// owner, drops share links in the same write (counting them per canvas, the
+// dry run included) while keeping user grants and stored data, leaves
+// everyone else's canvases alone, and moves nothing on a re-run. The dry run
+// reports exactly that set and changes nothing.
 func TestOperatorMigration(t *testing.T) {
 	s, _, _ := operatorHub(t)
 	ownedCanvas(t, s, "legacy", "admin")
 	ownedCanvas(t, s, "unstamped", "")
 	ownedCanvas(t, s, "alices", "alice@example.com")
-	if err := canvas.AddGrant(s.metaDir, "legacy", canvas.Grant{Kind: "user", Target: "bob@example.com"}); err != nil {
-		t.Fatal(err)
+	for _, g := range []canvas.Grant{
+		{Kind: "user", Target: "bob@example.com"},
+		{Kind: canvas.GrantLink, LinkID: "l1", LinkSecretHash: canvas.HashLinkSecret("one")},
+		{Kind: canvas.GrantLink, LinkID: "l2", LinkSecretHash: canvas.HashLinkSecret("two")},
+	} {
+		if err := canvas.AddGrant(s.metaDir, "legacy", g); err != nil {
+			t.Fatal(err)
+		}
+	}
+	linksDropped := func(resp operatorMigrationResponse) map[string]int {
+		out := map[string]int{}
+		for _, c := range resp.Canvases {
+			out[c.ID] = c.LinksDropped
+		}
+		return out
 	}
 	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
 	if err := s.canvasData.Set("legacy", shared, "k", []byte(`1`), nil); err != nil {
@@ -305,6 +319,12 @@ func TestOperatorMigration(t *testing.T) {
 	}
 	if got := strings.Join(migratedIDs(dry), ","); got != "legacy,unstamped" {
 		t.Errorf("dry run lists %q, want legacy,unstamped", got)
+	}
+	if got := linksDropped(dry); got["legacy"] != 2 || got["unstamped"] != 0 {
+		t.Errorf("dry run links_dropped = %v, want legacy:2 unstamped:0", got)
+	}
+	if _, grants, _ := canvas.GetOwnerGrants(s.metaDir, "legacy"); len(grants) != 3 {
+		t.Errorf("legacy grants after a dry run = %+v, want all three", grants)
 	}
 	if dry.Operator != (migrationOperator{Subject: "sub-op", Email: "op@example.com"}) {
 		t.Errorf("dry run operator = %+v", dry.Operator)
@@ -322,6 +342,9 @@ func TestOperatorMigration(t *testing.T) {
 	if got := strings.Join(migratedIDs(run), ","); got != "legacy,unstamped" {
 		t.Errorf("migration moved %q, want legacy,unstamped", got)
 	}
+	if got := linksDropped(run); got["legacy"] != 2 || got["unstamped"] != 0 {
+		t.Errorf("migration links_dropped = %v, want legacy:2 unstamped:0", got)
+	}
 	for _, id := range []string{"legacy", "unstamped"} {
 		info, err := canvas.Get(s.canvasesDir, s.metaDir, id)
 		if err != nil {
@@ -335,7 +358,7 @@ func TestOperatorMigration(t *testing.T) {
 		t.Errorf("alices owner = %q, want it untouched", got)
 	}
 	if _, grants, _ := canvas.GetOwnerGrants(s.metaDir, "legacy"); len(grants) != 1 || grants[0].Target != "bob@example.com" {
-		t.Errorf("legacy grants = %+v, want bob's kept", grants)
+		t.Errorf("legacy grants = %+v, want only bob's kept (links dropped)", grants)
 	}
 	if _, ok, err := s.canvasData.Get("legacy", shared, "k"); err != nil || !ok {
 		t.Errorf("legacy shared data after migration: ok=%v err=%v, want it kept (the migration purges nothing)", ok, err)
@@ -454,9 +477,11 @@ func TestTransferRechecksTheAccountUnderTheLock(t *testing.T) {
 }
 
 // TestOperatorMigrationListsAdminDevices: the migration (dry run included)
-// lists the live devices owned by "admin" -- id and name, nothing else -- for
-// the operator to revoke. A revoked one is not listed, and the migration
-// revokes nothing itself.
+// lists the live devices owned by "admin" (any spelling) -- id and name,
+// nothing else -- and, separately, the live devices the admin token minted for
+// an address no account is bound to, for the operator to revoke. A revoked
+// one is not listed, a device of a bound address or pinned to an account is
+// not unbound, and the migration revokes nothing itself.
 func TestOperatorMigrationListsAdminDevices(t *testing.T) {
 	s, _, _ := operatorHub(t)
 	_, live, err := s.devices.Mint("old-ci", "admin", "")
@@ -470,7 +495,18 @@ func TestOperatorMigrationListsAdminDevices(t *testing.T) {
 	if _, err := s.devices.Revoke(gone.ID, "admin"); err != nil {
 		t.Fatal(err)
 	}
-	mintDevice(t, s, "alices", "alice@example.com")
+	_, spelled, err := s.devices.Mint("old-ci-2", "ADMIN", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, unbound, err := s.devices.Mint("bob-ci", "bob@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	mintDevice(t, s, "op-ci", "op@example.com") // bound: the operator's
+	if _, _, err := s.devices.Mint("carol-laptop", "carol@example.com", "sub-carol"); err != nil {
+		t.Fatal(err) // pinned to an account
+	}
 
 	for _, q := range []string{"?dry_run=true", ""} {
 		rec := apiRequest(t, s, http.MethodPost, operatorMigrationPath+q, adminCreds, "")
@@ -478,13 +514,24 @@ func TestOperatorMigrationListsAdminDevices(t *testing.T) {
 			t.Fatalf("migration%s = %d (%q)", q, rec.Code, rec.Body.String())
 		}
 		var raw struct {
-			AdminDevices []map[string]any `json:"admin_devices"`
+			AdminDevices   []map[string]any `json:"admin_devices"`
+			UnboundDevices []map[string]any `json:"unbound_devices"`
 		}
 		if err := json.Unmarshal(rec.Body.Bytes(), &raw); err != nil {
 			t.Fatal(err)
 		}
-		if len(raw.AdminDevices) != 1 || raw.AdminDevices[0]["id"] != live.ID || raw.AdminDevices[0]["name"] != "old-ci" || len(raw.AdminDevices[0]) != 2 {
-			t.Errorf("migration%s admin_devices = %v, want only %s/old-ci, id and name", q, raw.AdminDevices, live.ID)
+		ids := map[any]bool{}
+		for _, d := range raw.AdminDevices {
+			ids[d["id"]] = true
+			if len(d) != 2 {
+				t.Errorf("migration%s admin device %v carries more than id and name", q, d)
+			}
+		}
+		if len(raw.AdminDevices) != 2 || !ids[live.ID] || !ids[spelled.ID] {
+			t.Errorf("migration%s admin_devices = %v, want %s/old-ci and %s/old-ci-2", q, raw.AdminDevices, live.ID, spelled.ID)
+		}
+		if len(raw.UnboundDevices) != 1 || raw.UnboundDevices[0]["id"] != unbound.ID || raw.UnboundDevices[0]["name"] != "bob-ci" || len(raw.UnboundDevices[0]) != 2 {
+			t.Errorf("migration%s unbound_devices = %v, want only %s/bob-ci, id and name", q, raw.UnboundDevices, unbound.ID)
 		}
 	}
 	if d, ok, err := s.devices.Get(live.ID); err != nil || !ok || d.Revoked {

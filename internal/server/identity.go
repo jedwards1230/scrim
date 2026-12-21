@@ -85,6 +85,14 @@ func ownerOrAdmin(owner string) string {
 	return owner
 }
 
+// isAdminOwner reports whether owner names the admin principal, compared the
+// way the actor check does (trimmed, case-folded): "Admin" and " admin " are
+// the admin principal too wherever it is refused or held to the recovery
+// rule, so a near-miss spelling cannot slip past either.
+func isAdminOwner(owner string) bool {
+	return strings.EqualFold(strings.TrimSpace(owner), ownerOrAdmin(""))
+}
+
 // linkSecretFrom returns the raw share-link secret presented on the request as
 // the `?k=` query parameter, or "" when none was given.
 func linkSecretFrom(r *http.Request) string {

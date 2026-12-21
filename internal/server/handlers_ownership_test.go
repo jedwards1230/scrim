@@ -48,6 +48,9 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 	oidcHub, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 	aliceToken := mintTokenViaStepUp(t, oidcHub, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"agent"}})
+	// An admin-minted device creates on an Accounts hub only for an address an
+	// account is bound to (see unboundDevice).
+	bindAccount(t, oidcHub, "sub-alice", "alice@example.com", true)
 	adminMinted := mintDevice(t, oidcHub, "agent", "alice@example.com")
 	plainHub, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 

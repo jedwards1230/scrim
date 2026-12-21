@@ -24,6 +24,9 @@ type migrationOperator struct {
 type migratedCanvas struct {
 	ID            string `json:"id"`
 	PreviousOwner string `json:"previous_owner"`
+	// LinksDropped is how many share links the move dropped (on a dry run,
+	// would drop).
+	LinksDropped int `json:"links_dropped"`
 }
 
 // migrationFailure is one canvas the migration could not move.
@@ -53,6 +56,11 @@ type operatorMigrationResponse struct {
 	// a CI job may still depend on one. Until revoked, each still writes the
 	// canvases left admin-owned, and on an Accounts hub creates nothing.
 	AdminDevices []adminDevice `json:"admin_devices"`
+	// UnboundDevices are the live devices the admin push token minted for an
+	// address no account is bound to (see unboundDevice), for the operator to
+	// revoke or re-mint from the person's own session. On an Accounts hub each
+	// creates nothing; until revoked, each still writes what its address owns.
+	UnboundDevices []adminDevice `json:"unbound_devices"`
 }
 
 // handleOperatorMigration serves POST /api/operator-migration (hub mode,
@@ -64,11 +72,16 @@ type operatorMigrationResponse struct {
 //   - It refuses to run unless the operator address is bound to an enabled
 //     account (a real, verified sign-in), so canvases never go to a typo.
 //   - Each moved canvas records its previous owner (`admin`).
-//   - Grants are kept: only the owner changes.
+//   - Share links are dropped in the same write that changes the owner, as a
+//     transfer drops them: a link is a bearer read credential that whoever
+//     held the admin token (or an admin-owned device) handed out, and it
+//     must not keep reading what is now a person's canvas. The response
+//     counts them per canvas. User, group and everyone grants are kept.
 //   - It is idempotent: a canvas it moved is no longer admin-owned, so a
 //     re-run moves nothing.
-//   - It lists the live devices owned by "admin" for the operator to revoke;
-//     it does not revoke them itself.
+//   - It lists the live devices owned by "admin", and the live unbound ones
+//     (minted by the admin token for an address no account holds), for the
+//     operator to revoke; it does not revoke them itself.
 //   - It purges no canvas storage. A change of author purges (see transfer)
 //     because a new author could rewrite the script to read what viewers gave
 //     the old one; here the new author is the operator, who held the admin
@@ -101,7 +114,7 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 
-	devices, err := s.adminDevices()
+	admins, unbound, err := s.legacyDevices()
 	if err != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "device store unavailable")
 		return
@@ -114,25 +127,27 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		return
 	}
 	resp := operatorMigrationResponse{
-		DryRun:       dryRun,
-		Operator:     migrationOperator{Subject: rec.Subject, Email: rec.Email},
-		Canvases:     []migratedCanvas{},
-		Failed:       []migrationFailure{},
-		AdminDevices: devices,
+		DryRun:         dryRun,
+		Operator:       migrationOperator{Subject: rec.Subject, Email: rec.Email},
+		Canvases:       []migratedCanvas{},
+		Failed:         []migrationFailure{},
+		AdminDevices:   admins,
+		UnboundDevices: unbound,
 	}
 	for _, info := range infos {
 		var moved bool
+		var links int
 		var err error
 		if dryRun {
-			moved, err = s.adminOwned(info.ID)
+			moved, links, err = s.adminOwned(info.ID)
 		} else {
-			moved, err = s.migrateToOperator(info.ID, rec.Email)
+			moved, links, err = s.migrateToOperator(info.ID, rec.Email)
 		}
 		switch {
 		case err != nil:
 			resp.Failed = append(resp.Failed, migrationFailure{ID: info.ID, Error: "the canvas's metadata could not be read or written"})
 		case moved:
-			resp.Canvases = append(resp.Canvases, migratedCanvas{ID: info.ID, PreviousOwner: "admin"})
+			resp.Canvases = append(resp.Canvases, migratedCanvas{ID: info.ID, PreviousOwner: "admin", LinksDropped: links})
 		}
 	}
 	status := http.StatusOK
@@ -143,60 +158,85 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 	writeJSON(w, status, resp)
 }
 
-// adminDevices returns the live devices whose owner is "admin" (see
-// adminDevice). An error is the device store's fail-closed state.
-func (s *Server) adminDevices() ([]adminDevice, error) {
-	out := []adminDevice{}
+// legacyDevices returns the live devices the recovery rule holds back on an
+// Accounts hub that the operator should revoke: those whose owner is "admin"
+// (any spelling, see isAdminOwner), and the unbound ones (see unboundDevice).
+// An error is the device store's fail-closed state.
+func (s *Server) legacyDevices() (admins, unbound []adminDevice, err error) {
+	admins, unbound = []adminDevice{}, []adminDevice{}
 	if s.devices == nil {
-		return out, nil
+		return admins, unbound, nil
 	}
-	all, err := s.devices.List("admin")
+	all, err := s.devices.All()
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	for _, d := range all {
-		if !d.Revoked && !s.devices.Expired(d) {
-			out = append(out, adminDevice{ID: d.ID, Name: d.Name})
+		if d.Revoked || s.devices.Expired(d) {
+			continue
+		}
+		switch {
+		case isAdminOwner(d.OwnerEmail):
+			admins = append(admins, adminDevice{ID: d.ID, Name: d.Name})
+		case s.unboundDevice(d):
+			unbound = append(unbound, adminDevice{ID: d.ID, Name: d.Name})
 		}
 	}
-	return out, nil
+	return admins, unbound, nil
 }
 
-// adminOwned reports whether canvas id is admin-owned, reading its owner
-// strictly: unreadable metadata is an error, never "admin". It is the dry
-// run's question.
-func (s *Server) adminOwned(id string) (bool, error) {
-	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+// adminOwned reports whether canvas id is admin-owned, and how many share
+// links moving it would drop, reading its metadata strictly: unreadable
+// metadata is an error, never "admin". It is the dry run's question.
+func (s *Server) adminOwned(id string) (bool, int, error) {
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
-	return ownerOrAdmin(owner) == "admin", nil
+	return ownerOrAdmin(owner) == "admin", countLinks(grants), nil
 }
 
 // migrateToOperator moves canvas id to operator if it is still admin-owned,
-// under the canvas's write lock, and reports whether it moved. A canvas
-// deleted since the listing moves nothing.
-func (s *Server) migrateToOperator(id, operator string) (bool, error) {
+// under the canvas's write lock, dropping its share links in the same write
+// (canvas.TransferOwnerIf), and reports whether it moved and how many links
+// it dropped. A canvas deleted since the listing moves nothing. Every grant
+// change takes the same write lock, so the links counted here are the ones
+// the write drops.
+func (s *Server) migrateToOperator(id, operator string) (bool, int, error) {
 	unlock, err := s.lockAuthorized(identity.Claims{Admin: true}, id)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	defer unlock()
 	if !canvas.Exists(s.canvasesDir, id) {
-		return false, nil
+		return false, 0, nil
 	}
-	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
-		return false, err
+		return false, 0, err
 	}
 	if ownerOrAdmin(owner) != "admin" {
-		return false, nil
+		return false, 0, nil
 	}
 	if err := s.stampLegacyOwner(id, owner); err != nil {
-		return false, err
+		return false, 0, err
 	}
-	_, moved, err := canvas.SetOwnerIf(s.metaDir, id, operator, func(cur string) bool {
+	kept, moved, err := canvas.TransferOwnerIf(s.metaDir, id, operator, func(cur string) bool {
 		return ownerOrAdmin(cur) == "admin"
 	})
-	return moved, err
+	if err != nil || !moved {
+		return false, 0, err
+	}
+	return true, countLinks(grants) - countLinks(kept), nil
+}
+
+// countLinks counts the share-link grants in grants.
+func countLinks(grants []canvas.Grant) int {
+	n := 0
+	for _, g := range grants {
+		if g.Kind == canvas.GrantLink {
+			n++
+		}
+	}
+	return n
 }

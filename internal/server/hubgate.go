@@ -387,7 +387,7 @@ func partialForwardedActor(r *http.Request) bool {
 // has that address, so it is refused like a missing email.
 func completeForwardedActor(r *http.Request) bool {
 	email := strings.TrimSpace(r.Header.Get(actorHeaderEmail))
-	return email != "" && !strings.EqualFold(email, ownerOrAdmin("")) &&
+	return email != "" && !isAdminOwner(email) &&
 		strings.TrimSpace(r.Header.Get(actorHeaderID)) != ""
 }
 
@@ -422,7 +422,8 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		// 1a's, so both forwarded-actor paths agree on what a usable actor is
 		// without relying on withHubGate having refused the rest first.
 		if completeForwardedActor(r) {
-			c := s.claimsWithoutForeignEmail(forwardedActorClaims(r), r.Header.Get(actorHeaderID), true)
+			fc := forwardedActorClaims(r)
+			c := s.claimsWithoutForeignEmail(fc, fc.Subject, true)
 			s.observeCFActor(c)
 			return c, nil, nil
 		}
@@ -443,7 +444,8 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		if !completeForwardedActor(r) {
 			return identity.Claims{}, nil, nil
 		}
-		c := s.claimsWithoutForeignEmail(forwardedActorClaims(r), r.Header.Get(actorHeaderID), true)
+		fc := forwardedActorClaims(r)
+		c := s.claimsWithoutForeignEmail(fc, fc.Subject, true)
 		s.observeCFActor(c)
 		return c, nil, nil
 	}
@@ -455,7 +457,15 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// already answered such a request 503, see deviceStoreFailed).
 	if raw, ok := bearerToken(r); ok && s.devices != nil {
 		if d, ok, err := s.devices.Authenticate(raw); err == nil && ok {
-			return s.claimsWithoutForeignEmail(identity.Claims{Email: d.OwnerEmail}, d.OwnerSubject, false), &d, nil
+			c := identity.Claims{Email: d.OwnerEmail}
+			if d.OwnerSubject != "" {
+				// Minted from a person's session: it carries their address, which
+				// is never the admin principal's (see withoutAdminEmail). A device
+				// the admin token minted for "admin" has no subject and stays the
+				// admin-owned device it was minted as.
+				c = withoutAdminEmail(c, d.OwnerSubject)
+			}
+			return s.claimsWithoutForeignEmail(c, d.OwnerSubject, false), &d, nil
 		}
 	}
 
@@ -466,17 +476,38 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// left and authenticates nothing).
 	if s.oidcAuth != nil {
 		if sess, ok := s.oidcAuth.SessionFromRequest(r); ok && s.sessionLive(sess.ID) {
-			return s.claimsWithoutForeignEmail(identity.Claims{
+			return s.claimsWithoutForeignEmail(withoutAdminEmail(identity.Claims{
 				Subject: sess.Subject,
 				Email:   sess.Email,
 				Name:    sess.Name,
 				Groups:  sess.Groups,
-			}, sess.Subject, false), nil, &sess
+			}, sess.Subject), sess.Subject, false), nil, &sess
 		}
 	}
 
 	// 4. Anonymous.
 	return identity.Claims{}, nil, nil
+}
+
+// withoutAdminEmail returns c without its email when that email is the admin
+// principal's name ("admin", trimmed and case-folded; see isAdminOwner). Owners
+// are matched on the email string and "admin" is the owner recorded for what
+// the admin token made, so an IdP account whose email claim is literally
+// "admin" -- or a device minted from its session -- would otherwise own every
+// admin-owned canvas. It is the session and device counterpart of
+// completeForwardedActor's refusal of such an actor. c keeps subject (as its
+// Subject when it had none), so it is still an authenticated principal, one
+// that matches no owner and no user grant; on an Accounts hub it is
+// recovery-only and creates nothing (see recoveryOnly).
+func withoutAdminEmail(c identity.Claims, subject string) identity.Claims {
+	if !isAdminOwner(c.Email) {
+		return c
+	}
+	c.Email = ""
+	if c.Subject == "" {
+		c.Subject = subject
+	}
+	return c
 }
 
 // claimsWithoutForeignEmail is a stopgap for #208 on an Accounts hub: owners
@@ -942,7 +973,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
 			return
 		}
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			http.Error(w, "forbidden: cannot determine canvas ownership", http.StatusForbidden)
 			return
@@ -982,7 +1013,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
 			return
 		}
-		owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			http.Error(w, "forbidden: cannot determine canvas ownership", http.StatusForbidden)
 			return
@@ -1285,8 +1316,10 @@ func bearerToken(r *http.Request) (string, bool) {
 // authenticated principal and privacy-filtered by the handler.
 func (s *Server) serveOIDCRead(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims) {
 	if id, ok := canvasIDFromURLPath(r.URL.Path); ok {
-		owner, grants, _ := canvas.GetOwnerGrants(s.metaDir, id)
-		if identity.CanView(ownerOrAdmin(owner), grants, c, linkSecretFrom(r)) {
+		// Strict: unreadable metadata must not read as admin-owned (and so as
+		// visible to whatever acts as admin); it is a denial.
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err == nil && identity.CanView(ownerOrAdmin(owner), grants, c, linkSecretFrom(r)) {
 			next.ServeHTTP(w, r)
 			return
 		}

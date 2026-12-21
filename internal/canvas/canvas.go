@@ -295,13 +295,18 @@ func LoadOwnerGrants(metaDir, id string) (owner string, grants []Grant, err erro
 
 // SetOwner writes canvas id's owner, preserving every other metadata field
 // (title/description/icon/grants). The write is atomic (temp+rename via
-// writeMeta).
+// writeMeta). Metadata that exists but cannot be read or parsed is an error
+// wrapping ErrMetaUnreadable, and is left as it is: rewriting it from a zero
+// value would erase what it records.
 func SetOwner(metaDir, id, owner string) error {
 	if err := ValidateID(id); err != nil {
 		return err
 	}
 	defer metaLocks.lock(id)()
-	m := readMeta(metaDir, id)
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return err
+	}
 	m.Owner = owner
 	return writeMeta(metaDir, id, m)
 }
@@ -373,12 +378,17 @@ func setOwnerIf(metaDir, id, newOwner string, allow func(current string) bool, a
 // AddGrant appends g to canvas id's grants, preserving every other metadata
 // field. It does no de-duplication -- the caller (a grant endpoint, #52) is
 // responsible for rejecting a duplicate before calling. The write is atomic.
+// Unreadable metadata is an error and is left as it is (see SetOwner): a grant
+// written over it would erase the canvas's recorded owner.
 func AddGrant(metaDir, id string, g Grant) error {
 	if err := ValidateID(id); err != nil {
 		return err
 	}
 	defer metaLocks.lock(id)()
-	m := readMeta(metaDir, id)
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return err
+	}
 	m.Grants = append(m.Grants, g)
 	return writeMeta(metaDir, id, m)
 }
@@ -386,13 +396,17 @@ func AddGrant(metaDir, id string, g Grant) error {
 // RemoveGrant drops every grant on canvas id for which match reports true,
 // preserving every other metadata field, and returns how many were removed. A
 // zero return means no grant matched (the caller can surface a 404). The write
-// is atomic and is skipped entirely when nothing matched.
+// is atomic and is skipped entirely when nothing matched. Unreadable metadata
+// is an error and is left as it is (see SetOwner).
 func RemoveGrant(metaDir, id string, match func(Grant) bool) (removed int, err error) {
 	if err := ValidateID(id); err != nil {
 		return 0, err
 	}
 	defer metaLocks.lock(id)()
-	m := readMeta(metaDir, id)
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return 0, err
+	}
 	kept := m.Grants[:0:0]
 	for _, g := range m.Grants {
 		if match(g) {
@@ -587,8 +601,19 @@ func CopyMeta(metaDir, from, to string) error {
 // under to's metadata lock, so there is never a moment when to is recorded
 // with from's owner, and a failure leaves to's previous metadata in place. A
 // source metadata file that exists but cannot be parsed is an error rather
-// than a silent reset to defaults.
-func CopyMetaKeepOwner(metaDir, from, to, owner string) error {
+// than a silent reset to defaults, and so is target metadata that exists but
+// cannot be read (it is left as it is).
+//
+// When keepTargetGrants is non-nil and reports true for from's recorded owner
+// (the hub passes "the source's owner is not the target's": an admin copying
+// one person's canvas over another's), to keeps its OWN grants instead of
+// from's. A grant
+// is a sharing decision its canvas's owner made: from's share links are bearer
+// read credentials from's owner handed out, and from's user, group and
+// everyone grants name who from's owner chose to show their canvas to. None of
+// them may start reading a canvas someone else owns. The target owner's own
+// grants, links included, are theirs to keep.
+func CopyMetaKeepOwner(metaDir, from, to, owner string, keepTargetGrants func(sourceOwner string) bool) error {
 	if err := ValidateID(from); err != nil {
 		return err
 	}
@@ -607,9 +632,16 @@ func CopyMetaKeepOwner(metaDir, from, to, owner string) error {
 	default:
 		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
 	}
-	m.Owner = owner
 	defer metaLocks.lock(to)()
-	m.PreviousOwner = readMeta(metaDir, to).PreviousOwner
+	cur, err := readMetaStrict(metaDir, to)
+	if err != nil {
+		return err
+	}
+	if keepTargetGrants != nil && keepTargetGrants(m.Owner) {
+		m.Grants = cur.Grants
+	}
+	m.Owner = owner
+	m.PreviousOwner = cur.PreviousOwner
 	return writeMeta(metaDir, to, m)
 }
 
