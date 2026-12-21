@@ -3,7 +3,7 @@
 scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
-surface, and it makes three deliberate trade-offs worth stating plainly. Each is
+surface, and it makes four deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight.
 
 ## Push token is admin (read+write)
@@ -80,3 +80,47 @@ own test.
   `--oidc-session-secret` remains the all-at-once lever
   (every existing cookie's HMAC then fails to verify). Setting a stable secret
   (≥32 bytes) is still what lets sessions survive a restart.
+
+## Canvas script is sandboxed in the shell, not on deep paths
+
+Canvas content is agent-authored HTML and is never trusted. Before #138 the
+canvas shell framed it in a same-origin iframe, so canvas script ran with the
+viewer's hub session: it could call `/api/*` as the viewer, including minting
+a user token for itself.
+
+The shell's iframe is now sandboxed **without `allow-same-origin`**
+(`allow-scripts allow-forms allow-popups allow-modals allow-downloads`, and no
+top navigation or popup escape), so the framed canvas runs on an opaque origin:
+
+- its requests to the hub are cross-origin and carry **no cookie** (the session
+  and capability cookies are `SameSite=Lax`, which a browser withholds from an
+  opaque origin), so a call to `/api/tokens` or any other endpoint is
+  unauthenticated, and CORS stops it reading any response;
+- it cannot reach `parent.document`, so it cannot read or rewrite the shell;
+- a window it opens inherits the sandbox, and it cannot navigate the tab, so it
+  cannot hand its script to a page that runs on the hub's origin.
+
+Because the frame sends no cookie, its own files are authorized by a **frame
+token** in the frame URL (`/c/{id}/__raw/{token}/`) rather than by the session.
+The token is random, held in memory, read-only (GET/HEAD), and valid for one
+canvas. The gate re-checks, on every framed request, the credential that loaded
+the shell: the session must still be live, a user token must still be
+unrevoked, and the canvas's current grants must still admit the viewer. Framed
+responses send `Access-Control-Allow-Origin: *` without credentials, so the
+canvas can `fetch()` its own files, and `Content-Security-Policy: sandbox`, so
+the frame URL opened in a tab of its own is opaque too. Canvas script can read
+its own frame token. That gives it read access to the canvas it already is,
+which is nothing new.
+
+- **Residual gap:** only the canvas root is framed. A deeper path opened
+  directly — `/c/{id}/page2.html` from a link someone sent — is still served
+  unsandboxed on the hub's origin, with the viewer's session. Treat a link to a
+  deep canvas path from someone you don't trust like any other link to their
+  code. Closing this means framing every HTML document navigation, or serving
+  canvases from a separate origin.
+- **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
+  and `document.cookie` throw, fetches by absolute path or to other hub URLs
+  fail (relative URLs work), and pages opened from a canvas stay sandboxed.
+- **Recovery:** frame tokens do not survive a restart. The shell sees a frame
+  that never reports `ready` after a reload and reloads itself, which mints a
+  new token.

@@ -85,7 +85,7 @@
   }
 </style>
 </head>
-<body data-canvas-id="{{.ID}}">
+<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}">
 <header class="bar">
   <!-- The bar is split on purpose. Sharing is the one action a viewer reaches
        for often enough to deserve its own control, so it sits at the right as
@@ -123,7 +123,10 @@
     {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}" data-title="{{.Title}}">Share</button>{{end}}
   </div>
 </header>
-<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}"></iframe>
+<!-- Sandboxed WITHOUT allow-same-origin: the canvas runs on an opaque origin
+     and cannot act as the viewer against this hub (#138). See
+     handleCanvasShell for the tokens granted and why. -->
+<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
 {{if .OIDC}}{{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
@@ -133,12 +136,18 @@
   // the shared "menu-js" popover above, which the account menu uses too; this
   // block is only the menu's own items.
   //
-  // NOTE: this page deliberately carries NO live-reload EventSource. The
-  // canvas itself is served in the iframe below by the ordinary canvas path,
-  // which injects the reload script there; a second EventSource here would
-  // double every viewer's SSE connections (inflating the gallery's viewer
-  // count and the hub's per-canvas caps) and would blow away open menu state
-  // on every agent write.
+  // Live reload (#138). The canvas frame is sandboxed onto an opaque origin,
+  // so it cannot hold its own EventSource; THIS page holds the canvas's one
+  // SSE connection and relays each reload into the frame by postMessage. The
+  // framed document's injected listener reloads itself, so the viewer stays on
+  // whatever page of the canvas they had navigated to, and this page -- with
+  // any menu open on it -- is never reloaded by an edit.
+  //
+  // Every frame load answers with a "ready" message. A reload that gets no
+  // "ready" back means the frame could not load: its frame token died (a
+  // daemon restart forgets them, and an idle one expires), or it is showing a
+  // non-HTML file that has no listener. Either way the recovery is to reload
+  // this whole page, which mints a fresh token.
   var menu = document.getElementById("canvas-menu");
   var frame = document.getElementById("canvas-frame");
   var errEl = document.getElementById("menu-error");
@@ -149,16 +158,64 @@
   function clearNote() { noteEl.replaceChildren(); noteEl.hidden = true; }
   function closeMenu() { if (menu.scrimClose) menu.scrimClose(); }
 
-  // Refresh is purely client-side: re-load the iframe, no server round trip.
+  var READY_TIMEOUT_MS = 5000;
+  var pendingReload = null; // timer while a reload awaits the frame's "ready"
+  var reloadAgain = false; // another reload was asked for while one was pending
+
+  window.addEventListener("message", function (e) {
+    // Only the frame's own window speaks this protocol; anything else (a
+    // popup, another tab) is ignored.
+    if (e.source !== frame.contentWindow) return;
+    var d = e.data;
+    if (!d || d.scrim !== "ready" || pendingReload === null) return;
+    clearTimeout(pendingReload);
+    pendingReload = null;
+    if (reloadAgain) {
+      // An edit landed while the previous reload was in flight; its message
+      // may have reached the outgoing document. Reload once more so the frame
+      // ends on the newest content.
+      reloadAgain = false;
+      reloadFrame();
+    }
+  });
+
+  function reloadFrame() {
+    if (pendingReload !== null) {
+      reloadAgain = true;
+      return;
+    }
+    pendingReload = setTimeout(function () {
+      pendingReload = null;
+      window.location.reload();
+    }, READY_TIMEOUT_MS);
+    // "*" because the frame's origin is opaque and cannot be named; the
+    // message carries nothing but the request itself.
+    frame.contentWindow.postMessage({ scrim: "reload" }, "*");
+  }
+
+  (function () {
+    var url = document.body.getAttribute("data-events-url");
+    if (!url || typeof EventSource === "undefined") return;
+    var es = new EventSource(url);
+    var lost = false;
+    // The server emits a named "reload" event (see handlers_sse.go).
+    es.addEventListener("reload", reloadFrame);
+    es.addEventListener("error", function () { lost = true; });
+    es.addEventListener("open", function () {
+      // A reconnect may have missed edits, and may be to a restarted daemon
+      // that no longer knows the frame's token: reload the frame either way.
+      if (lost) {
+        lost = false;
+        reloadFrame();
+      }
+    });
+  })();
+
+  // Refresh is purely client-side: the same reload a live edit triggers.
   document.getElementById("menu-refresh").addEventListener("click", function () {
     clearError();
     clearNote();
-    try {
-      frame.contentWindow.location.reload();
-    } catch (err) {
-      // Defensive: re-assigning src reloads it too.
-      frame.setAttribute("src", frame.getAttribute("src"));
-    }
+    reloadFrame();
     closeMenu();
   });
 

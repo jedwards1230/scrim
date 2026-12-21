@@ -20,11 +20,6 @@ var shellTemplateSrc string
 
 var shellTemplate = mustPageTemplate("shell", shellTemplateSrc)
 
-// rawPathSegment is the literal path segment that separates a canvas's own
-// content from the shell wrapped around it: /c/{id}/ renders the shell, and
-// /c/{id}/__raw/... serves the canvas exactly as it has always been served.
-const rawPathSegment = "__raw"
-
 // shellData is the canvas shell's render context. Everything identity-flavored
 // (the ownership line, the account menu, Share, Duplicate, Delete) is populated only
 // under OIDC; with no OIDC those fields are zero and the template's {{if}}
@@ -35,11 +30,19 @@ type shellData struct {
 	Title string
 	Icon  string
 	Color string
-	// RawURL is the iframe source: the canvas's own content, under the
-	// __raw/ prefix. It carries a share-link secret forward when the viewer
-	// arrived with one, since the iframe request is gated per-canvas exactly
-	// like the shell request was.
-	RawURL     string
+	// RawURL is the iframe source: the canvas's own content under
+	// /c/{id}/__raw/{frame token}/. The token, not a cookie, authorizes the
+	// sandboxed frame's requests (see frames.go); for a link-grant viewer it
+	// carries the share-link secret's authority with it, so the secret itself
+	// no longer rides in the frame URL.
+	RawURL string
+	// EventsURL is the canvas's SSE stream, which the SHELL holds and relays to
+	// the frame as a postMessage. It carries a share-link secret forward when
+	// the viewer arrived with one: the stream is gated per-canvas exactly like
+	// the shell request was.
+	EventsURL string
+	// Sandbox is the iframe's sandbox attribute value (frameSandboxPolicy).
+	Sandbox    string
 	FaviconURL string
 	Version    string
 
@@ -66,28 +69,49 @@ type shellData struct {
 
 // handleCanvasShell serves GET /c/{id}/ -- the canvas shell: a slim top bar
 // carrying the canvas's title and menu, wrapped around an iframe that loads
-// the canvas itself from /c/{id}/__raw/.
+// the canvas itself from /c/{id}/__raw/{frame token}/.
 //
-// The split exists because the shell must NOT carry a live-reload script. The
-// canvas path injects one (writeHTML -> injectReloadScript); if the shell were
-// rendered through that path too, every viewer would hold two EventSource
-// connections to the same canvas -- doubling the gallery's viewer count and the
-// hub's per-canvas SSE cap accounting -- and every agent write would reload the
-// outer page, destroying any open menu. So the shell is rendered with
+// The iframe is SANDBOXED WITHOUT allow-same-origin (#138), so the canvas runs
+// on an opaque origin: its script cannot read the shell's DOM, and a request it
+// makes to the hub API is cross-origin, carries no cookie, and cannot be read
+// back -- canvas JS can no longer act as the viewer. Everything else the frame
+// legitimately needs is rebuilt around that:
+//
+//   - Live reload. An opaque-origin EventSource back to /c/{id}/__events would
+//     carry no cookie and fail CORS, so the SHELL holds the one EventSource and
+//     relays each reload to the frame by postMessage; the framed document's
+//     injected listener reloads itself (assets/frame.js), keeping whatever page
+//     of the canvas the viewer had navigated to. One connection per viewer, as
+//     before, so the gallery's viewer count and the hub's per-canvas SSE caps
+//     are unchanged. The shell page itself is never reloaded by an edit, so an
+//     open menu survives one.
+//   - Subresources and fetch(). Requests from an opaque origin carry no
+//     SameSite=Lax cookie, so the frame URL carries a frame token in its path
+//     instead: every relative URL the canvas resolves (images, scripts, CSS, a
+//     relative fetch of its own JSON) inherits it. The frame path answers with
+//     Access-Control-Allow-Origin: * so such a fetch can read its response.
+//   - Recovery. A frame whose token died (a daemon restart forgets them) loads
+//     a 404 and never sends "ready"; the shell notices and reloads itself,
+//     which mints a fresh token.
+//
+// The sandbox tokens granted (frameSandboxPolicy) are the ones a canvas
+// legitimately uses: allow-scripts (canvases are interactive pages),
+// allow-forms (form submission, including to a canvas's own GET targets),
+// allow-popups (target=_blank links and window.open; the new window inherits
+// the sandbox), allow-modals (alert/confirm/prompt/print), and allow-downloads
+// (a canvas offering an export). NOT granted, on purpose: allow-same-origin
+// (the whole point), allow-top-navigation (canvas script could otherwise send
+// the tab to a deeper /c/{id}/page.html, which still runs unsandboxed on the
+// hub's origin), and allow-popups-to-escape-sandbox (the same escape through a
+// new window).
+//
+// The shell itself carries no live-reload SCRIPT injection: it is rendered with
 // html/template exactly like the gallery index is, and never touches writeHTML.
 //
 // Only the EXACT canvas root gets the shell: /c/{id}/report.pdf and
-// /c/{id}/page2.html keep serving raw, unchanged.
-//
-// The iframe is deliberately NOT sandboxed yet, which is a known gap against
-// docs/PRD.md's "sandboxed iframe" wording. A sandbox strong enough to matter
-// (one without allow-same-origin) puts the canvas on an opaque origin, and its
-// injected reload script's EventSource back to /c/{id}/__events then fails
-// CORS -- live reload, the product's core loop, would break. A sandbox WITH
-// allow-same-origin buys nothing against the threat the PRD names, since the
-// framed document could still reach parent.document. Closing this properly
-// needs the reload channel reworked (postMessage from the shell, say) and is
-// left to a follow-up rather than smuggled in here.
+// /c/{id}/page2.html keep serving raw, unchanged and unsandboxed. That is the
+// remaining gap against docs/PRD.md's sandboxing intent: a deeper HTML path
+// opened directly (a link someone was sent) still runs on the hub's origin.
 func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -118,12 +142,26 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	}
 
 	base := fmt.Sprintf("/c/%s/", id)
-	rawURL := base + rawPathSegment + "/"
+	// The frame token is bound to whatever authenticated THIS request -- the
+	// browser session, a user token, a share-link secret -- so the frame keeps
+	// exactly the shell's access and loses it the moment the shell would.
+	linkKey := linkSecretFrom(r)
+	var userTokenID string
+	if tok := tokenFrom(r.Context()); tok != nil {
+		userTokenID = tok.ID
+	}
+	frameTok, err := s.mintFrameToken(id, claimsFrom(r.Context()), sessionIDFrom(r.Context()), userTokenID, linkKey)
+	if err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	rawURL := base + framePathSegment + "/" + frameTok + "/"
+	eventsURL := base + "__events"
 	// A link-grant viewer authenticated the shell request with ?k=<secret>;
-	// the iframe request is gated the same way, so the secret has to ride
-	// along or the canvas itself would 404 inside the frame.
-	if key := linkSecretFrom(r); key != "" {
-		rawURL += "?" + url.Values{"k": {key}}.Encode()
+	// the SSE request is gated the same way, so the secret has to ride along
+	// or live reload would 404 for them.
+	if linkKey != "" {
+		eventsURL += "?" + url.Values{"k": {linkKey}}.Encode()
 	}
 
 	data := shellData{
@@ -132,6 +170,8 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		Icon:       info.Icon,
 		Color:      info.Color,
 		RawURL:     rawURL,
+		EventsURL:  eventsURL,
+		Sandbox:    frameSandboxPolicy,
 		FaviconURL: base + "favicon.ico",
 		Version:    version.Short(),
 		OIDC:       s.oidcAuth != nil,

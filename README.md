@@ -36,12 +36,22 @@ open browser tab over SSE, so you never re-run anything to see the next version.
 **What that URL serves.** The canvas URL (`/c/<id>/`) is scrim's own *canvas
 shell*: a slim bar with the canvas's title and a menu (version history, refresh,
 duplicate/share where identity is configured, back to the gallery), wrapping the
-canvas itself in an iframe. The canvas is served unchanged at
-`/c/<id>/__raw/` — same skeleton wrapping, markdown rendering, and live-reload
-injection as ever — and any deeper path (`/c/<id>/report.pdf`,
-`/c/<id>/page2.html`) still serves the file directly, with no chrome. Only the
-framed canvas holds a live-reload connection; the shell deliberately holds none,
-so a viewer never opens two.
+canvas itself in a **sandboxed iframe**. The frame runs on an opaque origin, so
+canvas script can't read the shell or call scrim's API as you. The shell holds
+the one live-reload connection and tells the frame to reload, so a sub-page you
+navigated to inside the frame stays put across edits. The frame loads from
+`/c/<id>/__raw/<frame token>/`, with the same skeleton wrapping and markdown
+rendering as ever; any deeper path (`/c/<id>/report.pdf`, `/c/<id>/page2.html`)
+still serves the file directly, with no chrome and no sandbox.
+
+**What the sandbox changes for a canvas.** Load your own files by **relative**
+URL (`fetch('data.json')`, `<img src="chart.png">`), which inherit the frame
+token. An absolute path such as `/c/<id>/data.json` has no credential inside
+the frame and fails. `localStorage`, `sessionStorage`, IndexedDB and
+`document.cookie` throw on an opaque origin, so keep state in memory or in the
+URL. Windows a canvas opens (`target="_blank"`, `window.open`) inherit the
+sandbox. `alert`/`confirm`, forms, downloads, fullscreen and clipboard writes
+still work.
 
 **The URL carries a `?t=<token>` capability token** — that's expected. Every
 daemon mints a random token at startup and every printed URL includes it; the

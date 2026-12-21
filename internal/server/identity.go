@@ -19,6 +19,23 @@ type claimsCtxKey struct{}
 // anonymous), so handlers can apply its auto-share grants and allowance.
 type tokenCtxKey struct{}
 
+// sessionIDCtxKey is the private context key under which withHubGate stashes
+// the id of the browser session that authenticated the request, so the canvas
+// shell can bind the frame token it mints to that session (see frames.go).
+type sessionIDCtxKey struct{}
+
+// withSessionID returns ctx carrying the authenticating session's id.
+func withSessionID(ctx context.Context, id string) context.Context {
+	return context.WithValue(ctx, sessionIDCtxKey{}, id)
+}
+
+// sessionIDFrom returns the id of the browser session that authenticated the
+// request, or "" when it was not session-authenticated.
+func sessionIDFrom(ctx context.Context) string {
+	id, _ := ctx.Value(sessionIDCtxKey{}).(string)
+	return id
+}
+
 // withToken returns ctx carrying the resolving user token.
 func withToken(ctx context.Context, tok *usertoken.Token) context.Context {
 	return context.WithValue(ctx, tokenCtxKey{}, tok)

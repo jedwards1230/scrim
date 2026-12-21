@@ -90,6 +90,36 @@ scrim hub \
 - `--oidc-post-logout-redirect-url` (env `SCRIM_OIDC_POST_LOGOUT_REDIRECT_URL`) —
   optional, **off by default**; see [Logout](#logout) below.
 
+### The canvas frame: sandboxed, and token-authorized
+
+The canvas shell at `/c/<id>/` frames the canvas in an iframe sandboxed
+**without `allow-same-origin`** (#138), so canvas script runs on an opaque origin
+and cannot act as the signed-in viewer: its requests to `/api/*` carry no session
+cookie, and it cannot read the shell. Deeper canvas paths opened directly
+(`/c/<id>/page2.html`) are not framed and still run on the hub's origin; see the
+[threat model](threat-model.md#canvas-script-is-sandboxed-in-the-shell-not-on-deep-paths).
+
+An opaque origin's requests carry no `SameSite=Lax` cookie, so the session cannot
+authorize the frame's own loads. The shell instead mints a **frame token** and
+loads the frame from `/c/<id>/__raw/<token>/`. Relative URLs inside the canvas
+inherit it. The token is bound to whatever authenticated the shell request, and
+the gate re-checks that on **every** framed request:
+
+| Shell loaded with | The frame stops working when |
+|---|---|
+| A browser session | the session is signed out or revoked from the devices page |
+| A share link (`?k=`) | the link grant is deleted |
+| A user token | the token is revoked |
+| Any of these | the canvas's current owner and grants no longer admit the viewer |
+
+The frame path accepts only its token. A session cookie never stands in for one,
+and a token minted for one canvas is refused on any other. Tokens are random,
+read-only, held in memory, and expire after 12h unused or 7 days in total. A
+hub restart forgets them, and the shell recovers on its own by reloading itself
+to mint a new one. A share-link viewer's secret no longer appears in the frame
+URL, where canvas script could read it; it rides only on the shell's own SSE
+connection.
+
 ### Browser sessions (devices)
 
 Every login is recorded server-side, in a whole-file JSON registry

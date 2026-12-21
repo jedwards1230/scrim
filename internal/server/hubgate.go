@@ -115,6 +115,27 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// The shell's sandboxed canvas frame (#138). Its requests come from an
+		// opaque origin with no cookie, so the frame token in the path is the
+		// credential -- token-only, never a fall-through to the session or
+		// bearer branches below. frameAuthorized re-checks, per request, the
+		// credential the shell was loaded with (session liveness, user-token
+		// revocation, the canvas's current grants), so the token is never
+		// broader than the shell request that minted it. Without OIDC the CIDR
+		// allowlist still applies first: it is the non-OIDC hub's whole read
+		// boundary, and a frame token must not route around it.
+		if id, tok, ok := framePathParts(r.URL.Path); ok {
+			if s.oidcAuth == nil {
+				ip, err := clientIP(r)
+				if err != nil || !ipAllowed(ip, s.hubCfg.allowedNets) {
+					http.Error(w, "forbidden: client is not in the allowed range", http.StatusForbidden)
+					return
+				}
+			}
+			s.serveFrameRead(w, r, next, id, tok)
+			return
+		}
+
 		// A forwarded actor with no email or no subject is refused outright. The
 		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
 		// "this call is someone else's"; an actor with no email can own nothing
@@ -135,6 +156,9 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		ctx := withClaims(r.Context(), c)
 		if tok != nil {
 			ctx = withToken(ctx, tok)
+		}
+		if sess != nil {
+			ctx = withSessionID(ctx, sess.ID)
 		}
 		r = r.WithContext(ctx)
 

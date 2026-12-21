@@ -161,7 +161,7 @@ func TestDenyReadPermittedViewerUnaffected(t *testing.T) {
 	ownedCanvas(t, s, "alices", "alice@example.com")
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 
-	rec := getAs(t, s, "/c/alices/__raw/", alice, "text/html")
+	rec := getAs(t, s, "/c/alices/index.html", alice, "text/html")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("owner GET status = %d, want 200", rec.Code)
 	}

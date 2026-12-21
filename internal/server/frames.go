@@ -1,0 +1,288 @@
+package server
+
+import (
+	"crypto/rand"
+	"encoding/base64"
+	"fmt"
+	"strings"
+	"sync"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
+)
+
+// The canvas shell frames a canvas in an iframe sandboxed WITHOUT
+// allow-same-origin, so the canvas document runs on an opaque origin and its
+// script cannot act as the viewer against the hub (#138). An opaque-origin
+// document's subresource requests carry no cookies, though: the session and
+// capability cookies are SameSite=Lax, and a browser treats a request from an
+// opaque origin as cross-site. Without something else to authorize them, every
+// image, stylesheet and relative fetch() inside the frame would be refused.
+//
+// A frame token is that something else. The shell mints one per (viewer,
+// canvas) and puts it in the iframe's PATH -- /c/{id}/__raw/{token}/ -- so every
+// relative URL the framed document resolves carries it without the canvas
+// doing anything. It is a narrow capability:
+//
+//   - one canvas: a token minted for canvas A authorizes nothing under B;
+//   - reads only: the gates accept it for GET/HEAD and nothing else;
+//   - re-checked on every request: the grant remembers the credential the shell
+//     request authenticated with, and the gate re-runs that credential's
+//     liveness and the canvas's CURRENT visibility each time, so a sign-out, a
+//     revoked user token or a removed share grant cuts the frame off on its next
+//     request rather than when the token lapses;
+//   - opaque: random bytes, never a signed copy of the viewer's identity, so the
+//     canvas script that can read its own URL learns nothing about the viewer.
+//
+// Tokens live in memory only. A restarted daemon has forgotten them, which the
+// shell recovers from on its own: its reload handshake (see shell.html.tmpl)
+// gets no "ready" from a frame that failed to load and reloads the whole shell,
+// which mints a fresh token.
+const (
+	// framePathSegment is the literal path segment that marks a framed-canvas
+	// request: /c/{id}/__raw/{token}/{rest...}. The name predates frame tokens
+	// (it was the shell's unsandboxed raw path), and is kept so the one canvas
+	// file name scrim reserves does not change.
+	framePathSegment = "__raw"
+
+	// frameIdleTTL is how long a frame token survives without being used. Every
+	// authorized request slides it forward, so an open tab whose canvas keeps
+	// loading assets or reloading on edits keeps its token.
+	frameIdleTTL = 12 * time.Hour
+	// frameMaxLifetime caps a token however busy it is, so no token outlives
+	// a working week.
+	frameMaxLifetime = 7 * 24 * time.Hour
+	// frameStoreCap bounds the store's memory. Minting reuses a live token for
+	// the same viewer and canvas, so the store grows with distinct
+	// (viewer, canvas) pairs, not with page loads; past the cap the
+	// least-recently-used entry is evicted, and its tab recovers through the
+	// same shell reload a restart triggers.
+	frameStoreCap = 4096
+	// frameTokenBytes is the token's entropy before encoding.
+	frameTokenBytes = 32
+)
+
+// frameTokenLen is the encoded length of a frame token: frameTokenBytes of
+// unpadded base64url.
+var frameTokenLen = base64.RawURLEncoding.EncodedLen(frameTokenBytes)
+
+// frameGrant is what a frame token stands for: the canvas it may read and the
+// credential the shell request presented, kept so the gate can re-check that
+// credential on every framed request.
+type frameGrant struct {
+	canvasID string
+	// claims are the shell request's resolved identity, re-run through
+	// identity.CanView against the canvas's current owner and grants.
+	claims identity.Claims
+	// sessionID is the browser session that loaded the shell ("" when the
+	// shell request was not session-authenticated). The gate requires it to
+	// still be live.
+	sessionID string
+	// userTokenID is the user token that loaded the shell ("" when none). The
+	// gate requires it to still exist unrevoked.
+	userTokenID string
+	// linkKey is a share-link secret the shell request presented, passed to
+	// CanView so a link-grant viewer keeps access exactly as long as the link
+	// grant exists.
+	linkKey string
+
+	created  time.Time
+	lastUsed time.Time
+}
+
+// frameStore holds the live frame tokens. It is safe for concurrent use.
+type frameStore struct {
+	mu     sync.Mutex
+	grants map[string]*frameGrant // token -> grant
+	byKey  map[string]string      // reuse key -> token
+	now    func() time.Time
+}
+
+func newFrameStore() *frameStore {
+	return &frameStore{
+		grants: make(map[string]*frameGrant),
+		byKey:  make(map[string]string),
+		now:    time.Now,
+	}
+}
+
+// reuseKey identifies "the same viewer looking at the same canvas", so reloads
+// and extra tabs share one token instead of growing the store per page view.
+// Every field the gate re-checks is part of it, so two requests only ever share
+// a token when they would be authorized identically.
+func (g frameGrant) reuseKey() string {
+	return strings.Join([]string{
+		g.canvasID, g.sessionID, g.userTokenID, g.linkKey,
+		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
+	}, "\x00")
+}
+
+// expired reports whether g has passed its idle window or its lifetime cap.
+func (g *frameGrant) expired(now time.Time) bool {
+	return now.Sub(g.lastUsed) > frameIdleTTL || now.Sub(g.created) > frameMaxLifetime
+}
+
+// mint returns a token for g: the live token already issued for the same
+// viewer and canvas when there is one, otherwise a fresh one.
+func (fs *frameStore) mint(g frameGrant) (string, error) {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	now := fs.now()
+	key := g.reuseKey()
+
+	if tok, ok := fs.byKey[key]; ok {
+		if existing, ok := fs.grants[tok]; ok && !existing.expired(now) {
+			existing.lastUsed = now
+			return tok, nil
+		}
+		fs.removeLocked(tok)
+	}
+
+	fs.pruneLocked(now)
+	if len(fs.grants) >= frameStoreCap {
+		fs.evictLRULocked()
+	}
+
+	buf := make([]byte, frameTokenBytes)
+	if _, err := rand.Read(buf); err != nil {
+		return "", fmt.Errorf("minting frame token: %w", err)
+	}
+	tok := base64.RawURLEncoding.EncodeToString(buf)
+	g.created, g.lastUsed = now, now
+	fs.grants[tok] = &g
+	fs.byKey[key] = tok
+	return tok, nil
+}
+
+// lookup returns the grant behind tok when it is live and was minted for
+// canvasID, sliding its idle window forward. A token for another canvas is a
+// miss, never a partial match.
+func (fs *frameStore) lookup(tok, canvasID string) (frameGrant, bool) {
+	if len(tok) != frameTokenLen {
+		return frameGrant{}, false
+	}
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	g, ok := fs.grants[tok]
+	if !ok {
+		return frameGrant{}, false
+	}
+	now := fs.now()
+	if g.expired(now) {
+		fs.removeLocked(tok)
+		return frameGrant{}, false
+	}
+	if g.canvasID != canvasID {
+		return frameGrant{}, false
+	}
+	g.lastUsed = now
+	return *g, true
+}
+
+func (fs *frameStore) removeLocked(tok string) {
+	if g, ok := fs.grants[tok]; ok {
+		if fs.byKey[g.reuseKey()] == tok {
+			delete(fs.byKey, g.reuseKey())
+		}
+		delete(fs.grants, tok)
+	}
+}
+
+func (fs *frameStore) pruneLocked(now time.Time) {
+	for tok, g := range fs.grants {
+		if g.expired(now) {
+			fs.removeLocked(tok)
+		}
+	}
+}
+
+func (fs *frameStore) evictLRULocked() {
+	var oldest string
+	var oldestAt time.Time
+	for tok, g := range fs.grants {
+		if oldest == "" || g.lastUsed.Before(oldestAt) {
+			oldest, oldestAt = tok, g.lastUsed
+		}
+	}
+	if oldest != "" {
+		fs.removeLocked(oldest)
+	}
+}
+
+// framePathParts reports whether p addresses the framed-canvas route,
+// /c/{id}/__raw/{token}/{rest...}, returning the canvas id and the token
+// segment. isFrame is true for ANY path with that /c/{id}/__raw/<segment>/
+// shape, whether or not the segment is a well-formed token: the gates treat
+// the whole family as token-only, so a malformed token is a refusal rather
+// than a fall-through to cookie auth. The bare /c/{id}/__raw/ (no token
+// segment) is not a frame path -- it is the pre-token URL, redirected to the
+// shell.
+func framePathParts(p string) (id, tok string, isFrame bool) {
+	rest, ok := strings.CutPrefix(p, "/c/")
+	if !ok {
+		return "", "", false
+	}
+	id, rest, ok = strings.Cut(rest, "/")
+	if !ok || canvas.ValidateID(id) != nil {
+		return "", "", false
+	}
+	rest, ok = strings.CutPrefix(rest, framePathSegment+"/")
+	if !ok {
+		return "", "", false
+	}
+	tok, _, ok = strings.Cut(rest, "/")
+	if !ok || tok == "" {
+		return "", "", false
+	}
+	return id, tok, true
+}
+
+// mintFrameToken issues the frame token the shell embeds in its iframe URL,
+// bound to the credential the shell request authenticated with.
+func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkKey string) (string, error) {
+	return s.frames.mint(frameGrant{
+		canvasID:    id,
+		claims:      c,
+		sessionID:   sessionID,
+		userTokenID: userTokenID,
+		linkKey:     linkKey,
+	})
+}
+
+// frameAuthorized reports whether tok authorizes a read of canvas id right
+// now. Beyond the token being live and minted for this canvas, it re-checks
+// the credential the shell was loaded with, so the frame loses access the
+// moment the shell itself would:
+//
+//   - a session that has since signed out (or been signed out remotely);
+//   - a user token that has since been revoked;
+//   - on an OIDC hub, a viewer the canvas's CURRENT owner and grants no longer
+//     admit (an unshared canvas, a deleted link grant).
+//
+// The local daemon and a non-OIDC hub have no per-canvas visibility to
+// re-check -- their read gate is the capability token / CIDR allowlist, which
+// the caller still applies -- so for them a live token is the whole answer.
+func (s *Server) frameAuthorized(id, tok string) bool {
+	g, ok := s.frames.lookup(tok, id)
+	if !ok {
+		return false
+	}
+	if s.oidcAuth == nil {
+		return true
+	}
+	if g.sessionID != "" && !s.sessionLive(g.sessionID) {
+		return false
+	}
+	if g.userTokenID != "" {
+		if s.tokens == nil {
+			return false
+		}
+		t, ok := s.tokens.Get(g.userTokenID)
+		if !ok || t.Revoked {
+			return false
+		}
+	}
+	owner, grants, _ := canvas.GetOwnerGrants(s.metaDir, id)
+	return identity.CanView(ownerOrAdmin(owner), grants, g.claims, g.linkKey)
+}

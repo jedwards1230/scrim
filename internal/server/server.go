@@ -42,6 +42,11 @@ type Server struct {
 	hub      *hub
 	activity *activityTracker
 
+	// frames holds the live frame tokens the canvas shell mints for its
+	// sandboxed iframe (see frames.go). Present in every mode: the local daemon
+	// frames canvases exactly like a hub does.
+	frames *frameStore
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
@@ -107,6 +112,7 @@ func New(cfg config.Config) *Server {
 		metaDir:     cfg.MetaDir(),
 		startedAt:   time.Now(),
 		hub:         newHub(),
+		frames:      newFrameStore(),
 		activity:    newActivityTracker(),
 		stopCh:      make(chan struct{}),
 		port:        cfg.Port,

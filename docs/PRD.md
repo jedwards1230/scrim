@@ -595,20 +595,44 @@ the viewer from the canvas, so any chrome injected into the agent's document wou
 tamperable by that document — a canvas could hide the comment button, misreport its owner, or read
 a comment draft. A separate browsing context is what makes the chrome's claims trustworthy.
 
-**The sandbox itself is blocked on the reload channel (`jedwards1230/scrim#138`).** A sandbox
-strong enough to matter — one *without* `allow-same-origin` — puts the canvas on an opaque origin,
-and the reload script scrim injects into it can then no longer open its `EventSource` back to
-`/c/{id}/__events`: live reload, the product's core loop, breaks. A sandbox *with*
-`allow-same-origin` keeps reload working and buys nothing against the threat above, since the
-framed document can still reach `parent.document`. Both branches fail, so a first shell
-implementation frames the canvas **unsandboxed** and the isolation lands only once the reload
-channel stops depending on same-origin (`postMessage` from the shell). The intent above is
-unchanged; what is qualified is when it can be honored.
+**The sandbox (`jedwards1230/scrim#138`).** The iframe carries
+`sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"` — no
+`allow-same-origin`, no top navigation, no popup escape — so the canvas runs on an opaque origin.
+A sandbox *with* `allow-same-origin` was rejected: it buys nothing, since the framed document could
+still reach `parent.document`. Going opaque needed three things rebuilt, because the first shell
+leaned on same-origin for each:
+
+- **Reload goes through the shell.** An opaque-origin `EventSource` carries no cookie, so the shell
+  holds the canvas's one SSE connection and relays each reload by `postMessage`. The framed
+  document reloads itself on that message, so a viewer who navigated to a sub-page stays there.
+- **The frame URL carries a frame token.** A browser sends no `SameSite=Lax` cookie with an
+  opaque origin's requests, so the frame loads from `/c/{id}/__raw/{token}/`, and every relative
+  URL the canvas resolves (images, scripts, `fetch('data.json')`) inherits the token. It is a
+  read-only, one-canvas, in-memory capability. The gate re-checks the credential that loaded the
+  shell on every request (session liveness, user-token revocation, current grants), so it is
+  never broader than the shell. Framed responses carry `Access-Control-Allow-Origin: *` (never with
+  credentials) so the canvas's own `fetch()` can read them, and `Content-Security-Policy: sandbox`
+  so the frame URL opened in its own tab is opaque too.
+- **The shell recovers a dead frame.** Each framed load answers with a `ready` message. A reload
+  that gets no answer, such as a restart forgetting the token, reloads the shell, which mints a
+  new one.
+
+What the sandbox takes from a canvas: `localStorage`, `sessionStorage`, IndexedDB and
+`document.cookie` throw; a fetch by **absolute** path (`/c/<id>/data.json`) or to any other hub URL
+carries no session and fails (relative URLs work); a CORS-preflighted fetch of its own files is
+refused; and a window it opens stays sandboxed, so an external site opened from a canvas link runs
+without its own cookies or storage.
+
+The gap left open: only the canvas **root** is framed. A deeper path opened directly
+(`/c/<id>/page2.html`, a link someone was sent) still runs on the hub's origin, unsandboxed. The
+sandbox stops a framed canvas from *reaching* such a page (no top navigation, no popup escape) but
+not a viewer from following a link to one. Closing it means framing every HTML document
+navigation, or a separate content origin.
 
 Three constraints this must satisfy:
 
-- **Live reload keeps working inside the frame.** The SSE contract of §7.4 is unchanged; the frame
-  reloads itself. The shell is not in the reload path.
+- **Live reload keeps working inside the frame.** The SSE contract of §7.4 is unchanged; the shell
+  holds the stream and the frame reloads itself on the shell's message.
 - **The raw content stays addressable.** An agent verifying its own output, a `curl`, and any
   deep link into a sub-page must still reach the bytes without the shell.
 - **The local daemon gains nothing.** Hub-additivity (§4 goal 5, §10) binds here like everywhere:
@@ -925,7 +949,7 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 | MCP spec currency | Adopt MCP `2026-07-28` | not started | `jedwards1230/scrim#71` |
 | **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | not started | `jedwards1230/scrim#124` |
 | Landing page | An identity-free page an unauthenticated visitor can read, instead of an immediate IdP bounce. Today `/logged-out` is the *only* page they can reach | not started | `jedwards1230/scrim#125` |
-| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe; **sandboxing it is blocked on the reload-channel rework** (`#138`, §7.9). **Structural dependency** for comments, history, and a legible access level | not started | `jedwards1230/scrim#126` |
+| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; deeper paths opened directly are still unsandboxed). **Structural dependency** for comments, history, and a legible access level | not started | `jedwards1230/scrim#126` |
 | Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP with **zero web UI**; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
 | Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — pushes create no snapshots today, so there is nothing to pin to | not started | `jedwards1230/scrim#134` |
 | Comments | Canvas-threaded, stamped with the version written against, rendered as text | not started | `jedwards1230/scrim#128` |
@@ -1026,7 +1050,7 @@ implementation detail.
 | Hub writes | Admin push token, user token, or browser session | Everything else | `withHubGate`, fail-closed |
 | Forwarded identity | A gateway holding the admin push token *and* the HMAC secret | Any header not carrying both | HMAC-signed `X-Forwarded-User-*`, re-emitted as `X-Scrim-Actor-*`; an OAuth JWT actor outranks it |
 | The push token | The operator | Every canvas's bytes | Nothing — it is read-and-write admin by design (§12) |
-| Canvas chrome **(not built)** | scrim's own wrapper page | The canvas it wraps | A sandboxed iframe (§7.9) — the shell's claims about owner and access level must not be forgeable by the document they describe |
+| Canvas chrome | scrim's own wrapper page | The canvas it wraps | An iframe sandboxed without `allow-same-origin` (§7.9, `#138`): the shell's claims about owner and access level are not forgeable by the document they describe, and the framed canvas cannot act as the viewer against the hub. **Gap:** a deeper canvas path opened directly is still served unsandboxed on the hub's origin |
 
 The load-bearing asymmetry: **scrim protects the canvas from the network, and the network from
 the daemon — it never protects the viewer from the canvas.** A canvas can contain any script its
@@ -1039,6 +1063,10 @@ makes a claim the viewer is being asked to believe. A claim rendered inside untr
 a claim the content can rewrite. The iframe does not protect the viewer from the canvas, which
 remains a non-goal; it protects **scrim's own statements** from it, which is a different and
 narrower promise the product can actually keep.
+
+The sandbox also keeps a framed canvas's script from using the viewer's hub session (`#138`):
+on an opaque origin its requests to `/api/*` carry no cookie. That holds only inside the shell.
+A deeper path opened directly still runs on the hub's origin, which is the gap the table records.
 
 ### 12.2 Scale envelope
 

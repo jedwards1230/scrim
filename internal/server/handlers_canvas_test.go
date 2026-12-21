@@ -9,11 +9,12 @@ import (
 )
 
 // These tests exercise canvas CONTENT serving, which since the canvas shell
-// (#126) lives at /c/{id}/__raw/ -- the canvas root itself now renders scrim's
-// chrome around an iframe pointing here (see handlers_shell_test.go). Every
-// assertion below is the pre-shell one, unchanged, just re-pointed: skeleton
-// wrapping, markdown rendering, and reload-script injection must all behave
-// exactly as they did when this was the root path.
+// (#126) lives at the framed path /c/{id}/__raw/{frame token}/ -- the canvas
+// root itself renders scrim's chrome around a sandboxed iframe pointing here
+// (see handlers_shell_test.go). Skeleton wrapping and markdown rendering behave
+// exactly as they did when this was the root path; the one difference is the
+// injected script, which on the framed path is the postMessage reload listener
+// (assets/frame.js) rather than the EventSource client (#138).
 
 func TestHandleCanvasRendersIndexMarkdown(t *testing.T) {
 	s, ts := newTestServer(t)
@@ -25,14 +26,14 @@ func TestHandleCanvasRendersIndexMarkdown(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.Get(ts.URL + "/c/notes/__raw/")
+	resp, err := http.Get(ts.URL + frameURL(t, s, "notes"))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
 	if resp.StatusCode != http.StatusOK {
-		t.Fatalf("GET /c/notes/__raw/ status = %d, want 200", resp.StatusCode)
+		t.Fatalf("GET framed notes status = %d, want 200", resp.StatusCode)
 	}
 	body := readBody(t, resp)
 	if !strings.Contains(body, "<h1>Hello Markdown</h1>") {
@@ -44,8 +45,11 @@ func TestHandleCanvasRendersIndexMarkdown(t *testing.T) {
 	if !strings.Contains(body, "scrim:skeleton") {
 		t.Errorf("response missing skeleton wrapper: %s", body)
 	}
-	if !strings.Contains(body, "/c/notes/__events") {
-		t.Errorf("response missing injected SSE script: %s", body)
+	if !strings.Contains(body, frameScript) {
+		t.Errorf("response missing injected frame reload listener: %s", body)
+	}
+	if strings.Contains(body, "/c/notes/__events") {
+		t.Errorf("framed response carries the EventSource script; the shell owns SSE: %s", body)
 	}
 	if ct := resp.Header.Get("Content-Type"); !strings.HasPrefix(ct, "text/html") {
 		t.Errorf("Content-Type = %q, want text/html prefix", ct)
@@ -92,7 +96,7 @@ func TestHandleCanvasWrapsHTMLFragment(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.Get(ts.URL + "/c/fragment/__raw/")
+	resp, err := http.Get(ts.URL + frameURL(t, s, "fragment"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -108,8 +112,11 @@ func TestHandleCanvasWrapsHTMLFragment(t *testing.T) {
 	if !strings.Contains(body, `name="viewport"`) {
 		t.Errorf("response missing viewport meta tag: %s", body)
 	}
-	if !strings.Contains(body, "/c/fragment/__events") {
-		t.Errorf("response missing injected SSE script: %s", body)
+	if !strings.Contains(body, frameScript) {
+		t.Errorf("response missing injected frame reload listener: %s", body)
+	}
+	if strings.Contains(body, "/c/fragment/__events") {
+		t.Errorf("framed response carries the EventSource script; the shell owns SSE: %s", body)
 	}
 }
 
@@ -124,7 +131,7 @@ func TestHandleCanvasCompleteDocumentNotWrapped(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.Get(ts.URL + "/c/complete/__raw/")
+	resp, err := http.Get(ts.URL + frameURL(t, s, "complete"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -132,12 +139,11 @@ func TestHandleCanvasCompleteDocumentNotWrapped(t *testing.T) {
 
 	body := readBody(t, resp)
 
-	// A complete document must be byte-identical to what the pre-existing
-	// (pre-skeleton-wrapping) reload-script injection alone would produce
-	// from the raw file -- no skeleton wrapping, no goldmark involvement,
-	// nothing else touching it.
-	want := string(injectReloadScript([]byte(doc), "complete"))
+	// A complete document must be byte-identical to what the frame-script
+	// injection alone would produce from the raw file -- no skeleton
+	// wrapping, no goldmark involvement, nothing else touching it.
+	want := string(injectFrameScript([]byte(doc)))
 	if body != want {
-		t.Errorf("complete document body = %q, want exactly injectReloadScript(original, id) = %q", body, want)
+		t.Errorf("complete document body = %q, want exactly injectFrameScript(original) = %q", body, want)
 	}
 }
