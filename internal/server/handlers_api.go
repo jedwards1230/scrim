@@ -45,6 +45,8 @@ func (s *Server) handleAPIStatus(w http.ResponseWriter, r *http.Request) {
 		IdleTimeoutSeconds: s.cfg.IdleTimeout.Seconds(),
 		IdleSeconds:        idleSeconds,
 		SSEClients:         sseClients,
+		// Empty (and so omitted) on the local daemon, which is not a hub.
+		HubMode: string(s.HubMode()),
 		// With reaping disabled (idleTimeout <= 0) the daemon is always
 		// considered active — idleSeconds is otherwise always >= 0, which
 		// would make "idleSeconds < IdleTimeoutSeconds" spuriously false
@@ -76,26 +78,16 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 	// daemon's on-disk behavior byte-for-byte unchanged (hub_test.go invariant).
 	owner := ""
 	if s.isHub() {
-		// Serialize with push, copy, and revert on the same id: the gate
-		// authorized this create before the lock, so a canvas another
-		// principal created in between must not be written over (a copy
-		// renaming onto a just-created empty dir would otherwise take it).
-		unlock := s.hubCfg.pushLocks.lock(body.ID)
-		defer unlock()
-		c := claimsFrom(r.Context())
-		owner = ownerFromClaims(c)
-		// Re-check under the lock: a create on an existing id is a write to it.
-		if canvas.Exists(s.canvasesDir, body.ID) {
-			cur, _, err := canvas.GetOwnerGrants(s.metaDir, body.ID)
-			if err != nil {
-				writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
-				return
-			}
-			if !identity.CanWrite(ownerOrAdmin(cur), c) {
-				s.denyWrite(w, r, c, tokenFrom(r.Context()))
-				return
-			}
+		// Serialize with push, copy, and revert on the same id, and re-check
+		// under the lock: the gate authorized this create before the lock, so a
+		// canvas another principal created in between must not be written over
+		// (a create on an existing id is a write to it).
+		unlock, ok := s.lockForWrite(w, r, body.ID)
+		if !ok {
+			return
 		}
+		defer unlock()
+		owner = ownerFromClaims(claimsFrom(r.Context()))
 	}
 	// A create is idempotent, so apply auto-share only for a genuinely new
 	// canvas (checked before Create), never on a repeat POST for an existing id.
@@ -142,6 +134,19 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 	if !canvas.Exists(s.canvasesDir, id) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
+	}
+	if s.isHub() {
+		// Serialize with every other mutation of this canvas and re-check the
+		// gate's CanWrite under the lock: it may have changed hands since.
+		unlock, ok := s.lockForWrite(w, r, id)
+		if !ok {
+			return
+		}
+		defer unlock()
+		if !canvas.Exists(s.canvasesDir, id) {
+			writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+			return
+		}
 	}
 	if err := canvas.Delete(s.canvasesDir, s.metaDir, id); err != nil {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())

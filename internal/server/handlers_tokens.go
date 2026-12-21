@@ -46,50 +46,52 @@ func toTokenResponse(t usertoken.Token) tokenResponse {
 	}
 }
 
-// handleCreateToken serves POST /api/tokens (hub mode only): a logged-in
-// session (or admin) mints a named token. The gate authorizes reaching here (a
-// session mints for itself; admin mints for a named owner); a user-token
-// principal is rejected at the gate (no privilege escalation).
+// mintRequest is what a mint asks for, whichever path it arrives by: the
+// admin's JSON body on POST /api/tokens, or the browser's form on
+// POST /tokens/mint (carried through the step-up as its payload).
+type mintRequest struct {
+	Name                string              `json:"name"`
+	AutoShare           []canvas.Grant      `json:"auto_share,omitempty"`
+	AllowedGrantTargets usertoken.Allowance `json:"allowed_grant_targets"`
+}
+
+// handleCreateToken serves POST /api/tokens (hub mode only), which is now the
+// ADMIN's minting endpoint: the admin push token mints a named token for a
+// named owner (defaulting to "admin").
+//
+// A browser session can no longer mint here. A canvas is served from the
+// hub's own origin, so its script holds the viewer's session; minting on the
+// session alone handed any canvas a long-lived credential acting as whoever
+// opened it. A person mints through POST /tokens/mint instead, which
+// re-authenticates them at the IdP and mints inside that step-up's callback
+// (see handlers_token_mint.go). The gate refuses a session here with 403
+// before this handler runs; the Admin check below keeps that true even if the
+// gate's branch is ever reordered.
 func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
+	if !c.Admin {
+		writeJSONError(w, http.StatusForbidden, "minting requires re-authentication: use the Devices & access page")
+		return
+	}
 
 	r.Body = http.MaxBytesReader(w, r.Body, 64*1024)
 	var body struct {
-		Name                string              `json:"name"`
-		OwnerEmail          string              `json:"owner_email"`
-		AutoShare           []canvas.Grant      `json:"auto_share"`
-		AllowedGrantTargets usertoken.Allowance `json:"allowed_grant_targets"`
+		mintRequest
+		OwnerEmail string `json:"owner_email"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
-
-	// A session mints for ITSELF; admin mints for a named owner (defaulting to
-	// "admin"). A session may not mint for another principal.
-	owner := c.Email
-	if c.Admin {
-		owner = body.OwnerEmail
-		if owner == "" {
-			owner = "admin"
-		}
-	} else if body.OwnerEmail != "" && body.OwnerEmail != c.Email {
-		writeJSONError(w, http.StatusForbidden, "cannot mint a token for another principal")
-		return
-	}
+	owner := body.OwnerEmail
 	if owner == "" {
-		writeJSONError(w, http.StatusBadRequest, "cannot determine token owner")
-		return
+		owner = "admin"
 	}
 
-	// A session-minted token is pinned to the minting account's `sub`, so the
-	// hub's account disable switch reaches it whatever its email does later.
-	// Admin-minted tokens name an owner by email only and carry no subject.
-	subject := ""
-	if !c.Admin {
-		subject = c.Subject
-	}
-	raw, tok, err := s.tokens.MintForSubject(body.Name, owner, subject, body.AutoShare, body.AllowedGrantTargets)
+	// An admin-minted token names its owner by email only and carries no
+	// subject: the account disable switch matches it by that email (see
+	// admitAccount). Session mints are pinned to a sub in completeTokenMint.
+	raw, tok, err := s.tokens.Mint(body.Name, owner, body.AutoShare, body.AllowedGrantTargets)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "minting token failed")
 		return

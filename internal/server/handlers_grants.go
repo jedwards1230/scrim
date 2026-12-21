@@ -155,6 +155,14 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Re-check the gate's CanWrite under the canvas's lock: a canvas that
+	// changed hands since the gate must not gain a share from its former owner.
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
+	defer unlock()
+
 	// De-duplicate the addressable kinds so repeated shares don't bloat the list;
 	// every link grant is unique (fresh secret) and always added.
 	if body.Kind != canvas.GrantLink {
@@ -216,6 +224,13 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "grant reference is required")
 		return
 	}
+	// Same under-lock re-check as handleCreateGrant: only whoever may write the
+	// canvas now may unshare it.
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
+	defer unlock()
 	removed, err := canvas.RemoveGrant(s.metaDir, id, func(g canvas.Grant) bool {
 		return grantMatchesRef(g, ref)
 	})

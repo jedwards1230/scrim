@@ -29,7 +29,8 @@ func writeCanvas(t *testing.T, s *Server, id, body string) {
 
 // TestCanvasShellRendersAtRoot pins the shell's contract on the default
 // daemon: the canvas root serves scrim's own chrome (title, menu, the
-// always-available items) around an iframe pointing at __raw/.
+// always-available items) around a sandboxed iframe pointing at the framed
+// canvas path.
 func TestCanvasShellRendersAtRoot(t *testing.T) {
 	s, ts := newTestServer(t)
 	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "shell1", "My Shell", "", "", ""); err != nil {
@@ -49,7 +50,6 @@ func TestCanvasShellRendersAtRoot(t *testing.T) {
 
 	for _, want := range []string{
 		`<span class="name">My Shell</span>`, // the canvas title in the bar
-		`src="/c/shell1/__raw/"`,             // the iframe points at the raw canvas
 		// The title itself is the menu's trigger -- a real button, not a div.
 		`id="menu-btn" class="title-btn"`,
 		`aria-controls="canvas-menu"`,
@@ -63,18 +63,47 @@ func TestCanvasShellRendersAtRoot(t *testing.T) {
 		}
 	}
 
+	// The iframe points at the framed canvas path, with a frame token in it.
+	if src := iframeSrc(t, body); !regexp.MustCompile(`^/c/shell1/__raw/[A-Za-z0-9_-]{43}/$`).MatchString(src) {
+		t.Errorf("iframe src = %q, want /c/shell1/__raw/<frame token>/", src)
+	}
+
+	// The iframe is sandboxed onto an opaque origin (#138): exactly the
+	// documented tokens, and never allow-same-origin or an escape hatch.
+	if !strings.Contains(body, `sandbox="`+frameSandboxPolicy+`"`) {
+		t.Errorf("shell iframe is not sandboxed with %q:\n%s", frameSandboxPolicy, body)
+	}
+	for _, forbidden := range []string{"allow-same-origin", "allow-top-navigation", "allow-popups-to-escape-sandbox"} {
+		if strings.Contains(body, forbidden) {
+			t.Errorf("shell grants %q; the frame must stay on an opaque origin it cannot leave", forbidden)
+		}
+	}
+
 	// The canvas's own content must NOT be inlined -- it lives in the iframe.
 	if strings.Contains(body, "inner content") {
 		t.Error("shell inlined the canvas content; it must be framed, not embedded")
 	}
 }
 
-// TestCanvasShellCarriesNoReloadScript is the whole point of rendering the
-// shell outside writeHTML: if the shell also opened an EventSource, every
-// viewer would hold two SSE connections to the same canvas (doubling the
-// gallery's viewer count and the hub's per-canvas caps) and every agent write
-// would reload the outer page out from under an open menu.
-func TestCanvasShellCarriesNoReloadScript(t *testing.T) {
+// iframeSrc pulls the canvas iframe's (unescaped) src out of a rendered shell.
+func iframeSrc(t *testing.T, body string) string {
+	t.Helper()
+	const marker = `<iframe id="canvas-frame" class="frame" src="`
+	i := strings.Index(body, marker)
+	if i < 0 {
+		t.Fatalf("no canvas iframe in the shell:\n%s", body)
+	}
+	rest := body[i+len(marker):]
+	return html.UnescapeString(rest[:strings.IndexByte(rest, '"')])
+}
+
+// TestCanvasShellOwnsTheOneEventSource pins the live-reload split (#138): the
+// sandboxed frame cannot hold an EventSource (its origin is opaque), so the
+// SHELL holds the canvas's one SSE connection and the framed canvas carries
+// only the postMessage listener. Exactly one EventSource per viewer, as before
+// the sandbox: two would double the gallery's viewer count and the hub's
+// per-canvas caps.
+func TestCanvasShellOwnsTheOneEventSource(t *testing.T) {
 	s, ts := newTestServer(t)
 	writeCanvas(t, s, "noreload", "<html><body>hi</body></html>")
 
@@ -85,42 +114,83 @@ func TestCanvasShellCarriesNoReloadScript(t *testing.T) {
 	defer func() { _ = resp.Body.Close() }()
 	body := readBody(t, resp)
 
-	for _, forbidden := range []string{"__events", "EventSource"} {
-		if strings.Contains(body, forbidden) {
-			t.Errorf("shell contains %q -- it must carry no live-reload script", forbidden)
-		}
+	if n := strings.Count(body, "new EventSource("); n != 1 {
+		t.Errorf("shell opens %d EventSources, want exactly 1", n)
+	}
+	if !strings.Contains(body, `data-events-url="/c/noreload/__events"`) {
+		t.Errorf("shell does not point its EventSource at the canvas's stream:\n%s", body)
 	}
 
-	// ...while the framed canvas still does.
-	rawResp, err := http.Get(ts.URL + "/c/noreload/__raw/")
+	rawResp, err := http.Get(ts.URL + iframeSrc(t, body))
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = rawResp.Body.Close() }()
 	rawBody := readBody(t, rawResp)
-	if !strings.Contains(rawBody, "/c/noreload/__events") {
-		t.Errorf("framed canvas missing its injected SSE script: %s", rawBody)
+	if strings.Contains(rawBody, "__events") || strings.Contains(rawBody, "new EventSource(") {
+		t.Errorf("framed canvas opens its own EventSource; the shell owns SSE: %s", rawBody)
+	}
+	if !strings.Contains(rawBody, frameScript) {
+		t.Errorf("framed canvas missing its postMessage reload listener: %s", rawBody)
 	}
 	if !strings.Contains(rawBody, "hi") {
 		t.Errorf("framed canvas missing its content: %s", rawBody)
 	}
 }
 
-// TestCanvasRawServesWhatTheRootUsedTo proves the URL split moved the old
-// behavior rather than changing it: __raw/ is byte-identical to what the
-// canvas root returned before the shell existed.
-func TestCanvasRawServesWhatTheRootUsedTo(t *testing.T) {
+// TestCanvasFrameServesTheCanvasSandboxed proves the framed path serves the
+// canvas root unchanged apart from the injected listener, and shapes the
+// response for an opaque-origin document: a CSP sandbox (so the URL opened in
+// its own tab is still not on the hub's origin) and a credential-less CORS
+// allowance (so the canvas can fetch its own files).
+func TestCanvasFrameServesTheCanvasSandboxed(t *testing.T) {
 	s, ts := newTestServer(t)
 	doc := "<!doctype html>\n<html><head><title>t</title></head><body><h1>Doc</h1></body></html>"
 	writeCanvas(t, s, "same", doc)
+	if err := os.WriteFile(filepath.Join(s.canvasesDir, "same", "data.json"), []byte(`{"a":1}`), 0o644); err != nil {
+		t.Fatal(err)
+	}
 
-	resp, err := http.Get(ts.URL + "/c/same/__raw/")
+	for _, tc := range []struct {
+		path, wantBody string
+	}{
+		{"", string(injectFrameScript([]byte(doc)))},
+		{"data.json", `{"a":1}`},
+	} {
+		resp, err := http.Get(ts.URL + frameURL(t, s, "same") + tc.path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		body := readBody(t, resp)
+		_ = resp.Body.Close()
+		if body != tc.wantBody {
+			t.Errorf("framed %q body = %q, want %q", tc.path, body, tc.wantBody)
+		}
+		if got, want := resp.Header.Get("Content-Security-Policy"), "sandbox "+frameSandboxPolicy; got != want {
+			t.Errorf("framed %q CSP = %q, want %q", tc.path, got, want)
+		}
+		if got := resp.Header.Get("Access-Control-Allow-Origin"); got != "*" {
+			t.Errorf("framed %q Access-Control-Allow-Origin = %q, want *", tc.path, got)
+		}
+		if got := resp.Header.Get("Access-Control-Allow-Credentials"); got != "" {
+			t.Errorf("framed %q Access-Control-Allow-Credentials = %q; the wildcard must never carry credentials", tc.path, got)
+		}
+	}
+}
+
+// TestCanvasRawRootRedirectsToShell: the pre-token frame URL, /c/{id}/__raw/,
+// lands on the shell (which mints a token) rather than a 404.
+func TestCanvasRawRootRedirectsToShell(t *testing.T) {
+	s, ts := newTestServer(t)
+	writeCanvas(t, s, "old", "<html><body>x</body></html>")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	resp, err := client.Get(ts.URL + "/c/old/__raw/")
 	if err != nil {
 		t.Fatal(err)
 	}
-	defer func() { _ = resp.Body.Close() }()
-	if got, want := readBody(t, resp), string(injectReloadScript([]byte(doc), "same")); got != want {
-		t.Errorf("__raw body = %q, want the pre-shell canvas-root body %q", got, want)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusFound || resp.Header.Get("Location") != "/c/old/" {
+		t.Errorf("GET /c/old/__raw/ = %d Location %q, want 302 to /c/old/", resp.StatusCode, resp.Header.Get("Location"))
 	}
 }
 
@@ -259,22 +329,43 @@ func TestCanvasShellIdentityChromeUnderOIDC(t *testing.T) {
 	}
 }
 
-// TestCanvasShellRawPathIsPerCanvasGated proves the __raw route inherits the
-// per-canvas visibility check, which is why it lives under /c/: a canvas bob
-// can't see is a 404 through the frame path too, not a general authenticated
-// read.
+// TestCanvasShellRawPathIsPerCanvasGated proves the framed path is gated by
+// its frame token and nothing else: bob's own session cookie cannot read a
+// canvas he can't see through it, with or without a token-shaped segment, and
+// alice's token -- which works with no cookie at all, as the opaque-origin
+// frame needs -- authorizes only the canvas it was minted for.
 func TestCanvasShellRawPathIsPerCanvasGated(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	ownedCanvas(t, s, "secret", "alice@example.com")
+	ownedCanvas(t, s, "other", "alice@example.com")
+
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	shell := getAs(t, s, "/c/secret/", alice, "text/html")
+	if shell.Code != http.StatusOK {
+		t.Fatalf("alice GET /c/secret/ = %d, want 200", shell.Code)
+	}
+	src := iframeSrc(t, shell.Body.String())
+	tok := strings.TrimSuffix(strings.TrimPrefix(src, "/c/secret/__raw/"), "/")
 
 	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
-	req := httptest.NewRequest(http.MethodGet, "/c/secret/__raw/", nil)
-	req.Header.Set("Accept", "text/html")
-	req.AddCookie(bob)
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusNotFound {
-		t.Errorf("bob GET /c/secret/__raw/ = %d, want 404", rec.Code)
+	for _, tc := range []struct {
+		name   string
+		path   string
+		cookie *http.Cookie
+		want   int
+	}{
+		{"alice's token, no cookie", src, nil, http.StatusOK},
+		{"alice's token, deeper file", src + "index.html", nil, http.StatusOK},
+		{"bob's cookie, no token", "/c/secret/__raw/x/", bob, http.StatusNotFound},
+		{"bob's cookie, forged token", "/c/secret/__raw/" + strings.Repeat("A", frameTokenLen) + "/", bob, http.StatusNotFound},
+		{"alice's own cookie never stands in for a token", "/c/secret/__raw/x/", alice, http.StatusNotFound},
+		{"alice's token replayed on another canvas", "/c/other/__raw/" + tok + "/", nil, http.StatusNotFound},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if rec := getAs(t, s, tc.path, tc.cookie, "text/html"); rec.Code != tc.want {
+				t.Errorf("GET %s = %d, want %d", tc.path, rec.Code, tc.want)
+			}
+		})
 	}
 }
 
@@ -306,9 +397,12 @@ func TestCanvasShellEscapesTitle(t *testing.T) {
 }
 
 // TestCanvasShellForwardsLinkSecretToTheFrame proves a link-grant viewer's
-// iframe actually resolves: the shell request authenticated with ?k=<secret>,
-// and the framed request is gated per-canvas the same way, so the secret has to
-// ride along -- exactly once, not double-encoded.
+// frame and live reload both resolve. The shell request authenticated with
+// ?k=<secret>: the frame token carries that authority into the frame (so the
+// secret itself stays out of the frame URL, where canvas script could read
+// it), and the shell's EventSource URL carries the secret -- exactly once, not
+// double-encoded -- since the SSE stream is gated per-canvas like the shell.
+// Deleting the link grant cuts the open frame off on its next request.
 func TestCanvasShellForwardsLinkSecretToTheFrame(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "linked", "alice@example.com")
@@ -324,37 +418,40 @@ func TestCanvasShellForwardsLinkSecretToTheFrame(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	req := httptest.NewRequest(http.MethodGet, "/c/linked/?k="+url.QueryEscape(secret), nil)
-	req.Header.Set("Accept", "text/html")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
+	rec := getAs(t, s, "/c/linked/?k="+url.QueryEscape(secret), nil, "text/html")
 	if rec.Code != http.StatusOK {
 		t.Fatalf("link-grant GET /c/linked/ = %d, want 200", rec.Code)
 	}
-
-	// Pull the iframe src back out of the rendered page and request it: if the
-	// secret were dropped or double-encoded, the gate would 302/404 this.
 	body := rec.Body.String()
-	const marker = `<iframe id="canvas-frame" class="frame" src="`
-	i := strings.Index(body, marker)
-	if i < 0 {
-		t.Fatalf("no iframe in the shell:\n%s", body)
-	}
-	rest := body[i+len(marker):]
-	rawSrc := html.UnescapeString(rest[:strings.IndexByte(rest, '"')])
 
-	frameReq := httptest.NewRequest(http.MethodGet, rawSrc, nil)
-	frameReq.Header.Set("Accept", "text/html")
-	frameRec := httptest.NewRecorder()
-	s.routes().ServeHTTP(frameRec, frameReq)
-	if frameRec.Code != http.StatusOK {
-		t.Fatalf("framed GET %s = %d, want 200 (the link secret must reach the frame)", rawSrc, frameRec.Code)
+	src := iframeSrc(t, body)
+	if strings.Contains(src, "k=") {
+		t.Errorf("frame src %q carries the link secret; the frame token stands in for it", src)
+	}
+	if frameRec := getAs(t, s, src, nil, "text/html"); frameRec.Code != http.StatusOK {
+		t.Fatalf("framed GET %s = %d, want 200 (the link grant must reach the frame)", src, frameRec.Code)
+	}
+
+	m := regexp.MustCompile(`data-events-url="([^"]*)"`).FindStringSubmatch(body)
+	if m == nil {
+		t.Fatalf("no events URL in the shell:\n%s", body)
+	}
+	eventsURL := html.UnescapeString(m[1])
+	if want := "/c/linked/__events?k=" + url.QueryEscape(secret); eventsURL != want {
+		t.Errorf("events URL = %q, want %q", eventsURL, want)
+	}
+
+	if _, err := canvas.RemoveGrant(s.metaDir, "linked", func(g canvas.Grant) bool { return g.LinkID == "l1" }); err != nil {
+		t.Fatal(err)
+	}
+	if frameRec := getAs(t, s, src, nil, "text/html"); frameRec.Code != http.StatusNotFound {
+		t.Errorf("framed GET after the link grant was deleted = %d, want 404", frameRec.Code)
 	}
 }
 
-// TestCanvasRawServesNestedPaths pins the route-precedence claim: a literal
-// __raw segment beats the /c/{id}/{rest...} wildcard for nested paths too, and
-// a traversal attempt out of __raw is still refused.
+// TestCanvasRawServesNestedPaths pins the route-precedence claim: the framed
+// __raw/{token}/ prefix beats the /c/{id}/{rest...} wildcard for nested paths
+// too, and a traversal attempt out of it is still refused.
 func TestCanvasRawServesNestedPaths(t *testing.T) {
 	s, ts := newTestServer(t)
 	writeCanvas(t, s, "nested", "<html><body>root</body></html>")
@@ -366,7 +463,8 @@ func TestCanvasRawServesNestedPaths(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	resp, err := http.Get(ts.URL + "/c/nested/__raw/assets/app.js")
+	frame := frameURL(t, s, "nested")
+	resp, err := http.Get(ts.URL + frame + "assets/app.js")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -377,7 +475,7 @@ func TestCanvasRawServesNestedPaths(t *testing.T) {
 
 	// Traversal out of the canvas root is refused on the __raw route exactly as
 	// it is on the plain one (resolveServablePath is the same guard).
-	esc, err := http.Get(ts.URL + "/c/nested/__raw/..%2f..%2f..%2fetc%2fpasswd")
+	esc, err := http.Get(ts.URL + frame + "..%2f..%2f..%2fetc%2fpasswd")
 	if err != nil {
 		t.Fatal(err)
 	}

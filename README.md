@@ -36,12 +36,22 @@ open browser tab over SSE, so you never re-run anything to see the next version.
 **What that URL serves.** The canvas URL (`/c/<id>/`) is scrim's own *canvas
 shell*: a slim bar with the canvas's title and a menu (version history, refresh,
 duplicate/share where identity is configured, back to the gallery), wrapping the
-canvas itself in an iframe. The canvas is served unchanged at
-`/c/<id>/__raw/` — same skeleton wrapping, markdown rendering, and live-reload
-injection as ever — and any deeper path (`/c/<id>/report.pdf`,
-`/c/<id>/page2.html`) still serves the file directly, with no chrome. Only the
-framed canvas holds a live-reload connection; the shell deliberately holds none,
-so a viewer never opens two.
+canvas itself in a **sandboxed iframe**. The frame runs on an opaque origin, so
+canvas script can't read the shell or call scrim's API as you. The shell holds
+the one live-reload connection and tells the frame to reload, so a sub-page you
+navigated to inside the frame stays put across edits. The frame loads from
+`/c/<id>/__raw/<frame token>/`, with the same skeleton wrapping and markdown
+rendering as ever; any deeper path (`/c/<id>/report.pdf`, `/c/<id>/page2.html`)
+still serves the file directly, with no chrome and no sandbox.
+
+**What the sandbox changes for a canvas.** Load your own files by **relative**
+URL (`fetch('data.json')`, `<img src="chart.png">`), which inherit the frame
+token. An absolute path such as `/c/<id>/data.json` has no credential inside
+the frame and fails. `localStorage`, `sessionStorage`, IndexedDB and
+`document.cookie` throw on an opaque origin, so keep state in memory or in the
+URL. Windows a canvas opens (`target="_blank"`, `window.open`) inherit the
+sandbox. `alert`/`confirm`, forms, downloads, fullscreen and clipboard writes
+still work.
 
 **The URL carries a `?t=<token>` capability token** — that's expected. Every
 daemon mints a random token at startup and every printed URL includes it; the
@@ -194,12 +204,20 @@ restart a real daemon on every invocation. See [docs/stability.md](docs/stabilit
 Everything above is the local product. When you want a durable, shared store
 that many machines push to and others browse — with OIDC login, per-user tokens,
 and canvas ownership/sharing — run a **hub**. It's an optional, additive layer;
-the local daemon path gets no new behavior or HTTP surface from it. See:
+the local daemon path gets no new behavior or HTTP surface from it.
+
+A hub runs in one of two [modes](docs/hub.md#hub-modes). **Open** has no
+accounts: a network allowlist (plus an optional read token) decides who can
+read, and one admin push token writes. **Accounts** adds OIDC sign-in: each
+person owns their canvases, which stay private until shared. Configuring
+`--oidc-issuer` is what makes a hub Accounts.
+
+See:
 
 - **[docs/hub.md](docs/hub.md)** — running a hub, `scrim push`, the CIDR/read-token gate, the container image, and the machine API.
 - **[docs/mcp.md](docs/mcp.md)** — the `scrim mcp` server: tools, local vs hub mode, streamable HTTP, OAuth resource mode.
 - **[docs/identity.md](docs/identity.md)** — OIDC login, ownership/sharing/tokens, the trusted-gateway identity plane, and the Authentik feeder.
-- **[docs/threat-model.md](docs/threat-model.md)** — the hub's three documented security trade-offs and their mitigations.
+- **[docs/threat-model.md](docs/threat-model.md)** — the hub's four documented security trade-offs and their mitigations, plus the write-path invariant.
 - **[docs/stability.md](docs/stability.md)** — the pre-1.0 stability policy and on-disk/`/data` upgrade story.
 
 ## Contributing

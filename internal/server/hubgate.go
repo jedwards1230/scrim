@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -49,8 +50,10 @@ const bearerPrefix = "Bearer "
 // session. serveWrite dispatches by PATH before credential, so the bound each
 // one carries varies: claim is open to ANY authenticated caller (session, user
 // token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself along with visibility; /api/tokens* is session-only (a user token or the
-// machine plane gets 403); grant mutation, canvas duplication, and
+// handler enforces itself along with visibility; /api/tokens* lists and revokes
+// for a session only (a user token or the machine plane gets 403), while
+// POST /api/tokens mints for the admin push token only -- a session mints by
+// starting the OIDC step-up at /tokens/mint, also session-only; grant mutation, canvas duplication, and
 // whole-canvas deletion each need a session that OWNS the canvas;
 // and every other write needs a bearer, bounded by userTokenMayWrite.
 //
@@ -115,6 +118,27 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// The shell's sandboxed canvas frame (#138). Its requests come from an
+		// opaque origin with no cookie, so the frame token in the path is the
+		// credential -- token-only, never a fall-through to the session or
+		// bearer branches below. frameAuthorized re-checks, per request, the
+		// credential the shell was loaded with (session liveness, user-token
+		// and agent-connection revocation, the canvas's current grants), so the token is never
+		// broader than the shell request that minted it. Without OIDC the CIDR
+		// allowlist still applies first: it is the non-OIDC hub's whole read
+		// boundary, and a frame token must not route around it.
+		if id, tok, ok := framePathParts(r.URL.Path); ok {
+			if s.oidcAuth == nil {
+				ip, err := clientIP(r)
+				if err != nil || !ipAllowed(ip, s.hubCfg.allowedNets) {
+					http.Error(w, "forbidden: client is not in the allowed range", http.StatusForbidden)
+					return
+				}
+			}
+			s.serveFrameRead(w, r, next, id, tok)
+			return
+		}
+
 		// A forwarded actor with no email or no subject is refused outright. The
 		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
 		// "this call is someone else's"; an actor with no email can own nothing
@@ -135,6 +159,9 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		ctx := withClaims(r.Context(), c)
 		if tok != nil {
 			ctx = withToken(ctx, tok)
+		}
+		if sess != nil {
+			ctx = withSessionID(ctx, sess.ID)
 		}
 		r = r.WithContext(ctx)
 
@@ -400,10 +427,11 @@ func (s *Server) sessionLive(id string) bool {
 // in". That is the same fail-closed rule internal/session applies, and the bare
 // admin token remains the way out of it.
 func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) bool {
-	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasValidPushToken(r) {
+	a := s.agentActorOf(r, c, tok)
+	if a == nil {
 		return true
 	}
-	ok, err := s.agents.Admit(c.Subject, r.Header.Get(actorHeaderClientID), c.Email, actorIssuedAt(r))
+	ok, err := s.admitAgent(*a)
 	if err != nil {
 		http.Error(w, "service unavailable: agent connection registry unreadable", http.StatusServiceUnavailable)
 		return false
@@ -475,6 +503,36 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 	return true
 }
 
+// agentActor is the agent connection a forwarded-actor request speaks for:
+// everything agentconn.Admit needs to decide whether it is still admitted.
+type agentActor struct {
+	subject, clientID, email string
+	issuedAt                 time.Time
+}
+
+// agentActorOf returns the agent connection r presents, or nil when r is not
+// on the forwarded-actor path (see admitAgentConn for exactly which callers
+// that excludes, and why).
+func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *usertoken.Token) *agentActor {
+	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasValidPushToken(r) {
+		return nil
+	}
+	return &agentActor{
+		subject:  c.Subject,
+		clientID: r.Header.Get(actorHeaderClientID),
+		email:    c.Email,
+		issuedAt: actorIssuedAt(r),
+	}
+}
+
+// admitAgent asks the registry whether a is still admitted.
+func (s *Server) admitAgent(a agentActor) (bool, error) {
+	if s.agents == nil {
+		return false, errors.New("agent connection registry not configured")
+	}
+	return s.agents.Admit(a.subject, a.clientID, a.email, a.issuedAt)
+}
+
 // actorIssuedAt parses the forwarded token's `iat` (decimal Unix seconds) from
 // the actor headers. Anything missing or unparseable yields the zero time,
 // which agentconn.Admit reads as "cannot prove this token postdates a
@@ -526,9 +584,9 @@ func (s *Server) observeCFActor(c identity.Claims) {
 
 // serveWrite authorizes a write (a non-GET/HEAD request) for a non-admin caller
 // (admin is served earlier). The token-management endpoints are open to any
-// session (a logged-in principal mints/revokes its own tokens); a session that
-// OWNS a canvas may additionally mutate its grants, duplicate it, and delete
-// it; every
+// session for revoking its own tokens, and minting is open to a session only
+// as the START of a step-up re-login (tokenMintPath); a session that OWNS a
+// canvas may additionally mutate its grants, duplicate it, and delete it; every
 // other write requires a user bearer token whose owner may write the target
 // canvas.
 func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, tok *usertoken.Token) {
@@ -552,8 +610,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
-	// Token management: a logged-in OIDC session mints/revokes its OWN tokens.
-	// A user-token principal may not mint further tokens (no privilege
+	// Token management: a logged-in OIDC session lists/revokes its OWN tokens
+	// (minting goes through the step-up -- see the tokenMintPath branch). A
+	// user-token principal may not mint further tokens (no privilege
 	// escalation); nor may the machine plane (admin bearer / forwarded actor)
 	// or an anonymous caller.
 	// Session management: a logged-in OIDC session ends its OWN browser
@@ -580,8 +639,36 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
+	// Starting a browser mint (POST /tokens/mint) is session-only, keyed on
+	// Subject for the same reason the session plane is: a user token and the
+	// machine plane carry no subject of their own, and neither has a person to
+	// re-authenticate. Reaching the handler starts a step-up and nothing more;
+	// the mint itself happens in the IdP callback that proves the person signed
+	// in again (handlers_token_mint.go).
+	if r.URL.Path == tokenMintPath {
+		if c.Subject != "" && tok == nil && !machineActor {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if c.Authenticated() {
+			http.Error(w, "forbidden: minting a token requires a browser session", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "unauthorized: login required", http.StatusUnauthorized)
+		return
+	}
+
 	if isTokenPath(r.URL.Path) {
 		if c.Email != "" && tok == nil && !machineActor {
+			// A session may list and revoke its tokens, but not mint one here.
+			// Canvas script runs on this origin with the viewer's session, so a
+			// session-authorized mint was a credential handed to any canvas the
+			// viewer opened. Minting goes through the step-up at tokenMintPath;
+			// POST /api/tokens stays the admin push token's.
+			if r.Method == http.MethodPost {
+				http.Error(w, "forbidden: minting a token requires signing in again -- use the Devices & access page (/tokens)", http.StatusForbidden)
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -705,9 +792,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 // on an id that already exists included -- targets a canvas the principal must
 // be able to CanWrite (a not-yet-existing target is allowed -- it's a create,
 // or the handler 404s: file writes/edits and snapshot create/revert all refuse
-// a missing canvas). Handlers that create a canvas (create, push, copy) re-check
-// under the canvas's push lock, since the id may be created between here and
-// there.
+// a missing canvas). Every mutating handler re-checks under the canvas's lock
+// (lockForWrite), since the id may be created, or change hands, between here
+// and there.
 func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	// Stopping the hub is an admin-only lifecycle operation.
 	if r.URL.Path == "/api/stop" {
@@ -747,20 +834,13 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Cl
 	}
 }
 
-// mayWriteIfExists reports whether c may write canvas id: true for an id that
-// doesn't exist yet (a first push or create makes it the principal's own; a
-// file write/edit will 404 at the handler -- either way nobody else's canvas is
-// touched), otherwise identity.CanWrite against its stored owner. An invalid id
-// is left to the handler, which rejects it with 400 before touching anything.
+// mayWriteIfExists is the gate's form of canWriteIfExists: an owner that cannot
+// be read refuses the write. Handlers re-run the same decision under the
+// canvas's lock (lockForWrite), since ownership can change between here and
+// there.
 func (s *Server) mayWriteIfExists(id string, c identity.Claims) bool {
-	if canvas.ValidateID(id) != nil || !canvas.Exists(s.canvasesDir, id) {
-		return true
-	}
-	owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
-	if err != nil {
-		return false
-	}
-	return identity.CanWrite(ownerOrAdmin(owner), c)
+	ok, err := s.canWriteIfExists(id, c)
+	return err == nil && ok
 }
 
 // maxCreateBodyBytes bounds how much of a POST /api/canvases body the gate

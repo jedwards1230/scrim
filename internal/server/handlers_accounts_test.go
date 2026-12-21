@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"slices"
@@ -408,23 +409,17 @@ func TestDisabledAccountTokenAfterEmailChange(t *testing.T) {
 	}
 }
 
-// mintViaSession mints a user token through POST /api/tokens as the session's
-// owner -- the real mint path, which pins the token to the session's sub.
-func mintViaSession(t *testing.T, s *Server, cookie *http.Cookie) (string, usertoken.Token) {
+// mintViaSession mints a user token the way a person does -- the step-up
+// flow, which pins the token to the session's sub -- and returns the secret
+// and the stored token.
+func mintViaSession(t *testing.T, s *Server, idp *oidctest.IdP, cookie *http.Cookie, sub, email string) (string, usertoken.Token) {
 	t.Helper()
-	rec := apiRequest(t, s, http.MethodPost, "/api/tokens", apiCreds{cookie: cookie}, `{"name":"laptop"}`)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/tokens = %d (%s), want 201", rec.Code, rec.Body.String())
-	}
-	var resp mintResponse
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	tok, ok := s.tokens.Lookup(resp.Token)
+	raw := mintTokenViaStepUp(t, s, idp, cookie, sub, email, url.Values{"name": {"laptop"}})
+	tok, ok := s.tokens.Lookup(raw)
 	if !ok {
 		t.Fatal("minted token does not look up")
 	}
-	return resp.Token, *tok
+	return raw, *tok
 }
 
 // TestSessionMintedTokenIsPinnedToItsAccount: a token minted from a session is
@@ -436,8 +431,8 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	holder := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
 	claimant := hubLogin(t, s, idp, "sub-mallory", "alice@example.com", false, nil)
 
-	holderToken, holderMeta := mintViaSession(t, s, holder)
-	claimantToken, claimantMeta := mintViaSession(t, s, claimant)
+	holderToken, holderMeta := mintViaSession(t, s, idp, holder, "sub-alice", "alice@example.com")
+	claimantToken, claimantMeta := mintViaSession(t, s, idp, claimant, "sub-mallory", "alice@example.com")
 	if holderMeta.OwnerSubject != "sub-alice" || claimantMeta.OwnerSubject != "sub-mallory" {
 		t.Fatalf("OwnerSubject = %q / %q, want sub-alice / sub-mallory", holderMeta.OwnerSubject, claimantMeta.OwnerSubject)
 	}
@@ -472,5 +467,28 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	}
 	if code := read(claimantToken); code != http.StatusOK {
 		t.Errorf("enabled claimant's pinned token while the holder is disabled = %d, want 200", code)
+	}
+}
+
+// TestStepUpMintRefusedWhenDisabledMidFlight: an account disabled while its
+// holder is at the IdP for a mint's step-up gets no token.
+func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	cookie := hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
+
+	begin := beginMint(t, s, cookie, url.Values{"name": {"laptop"}}, nil)
+	if begin.Code != http.StatusSeeOther {
+		t.Fatalf("POST %s = %d, want 303", tokenMintPath, begin.Code)
+	}
+	setDisabled(t, s, "sub-bob", true)
+	cb := deliverCallback(t, s, cookie, idp.Authorize(t, begin.Header().Get("Location")), nil)
+	if cb.Code != http.StatusForbidden {
+		t.Errorf("step-up callback for an account disabled mid-flight = %d, want 403", cb.Code)
+	}
+	if strings.Contains(cb.Body.String(), "secret-value") {
+		t.Error("a disabled account was shown a minted secret")
+	}
+	if n := len(s.tokens.List("bob@example.com")); n != 0 {
+		t.Errorf("tokens minted for a disabled account = %d, want 0", n)
 	}
 }

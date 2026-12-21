@@ -209,23 +209,20 @@ with_events_path() {
   fi
 }
 
-# with_raw_path rewrites a canvas URL (which may carry a "?t=..." query) into
-# the URL of the canvas's own content, which since the canvas shell (#126)
-# lives under "__raw/" -- the canvas root itself serves scrim's chrome around
-# an iframe pointing there. Preserves the query string, like with_events_path.
-with_raw_path() {
-  local url="$1" base query
-  base="$(strip_query "$url")"
-  case "$url" in
-    *'?'*) query="${url#*\?}" ;;
-    *) query="" ;;
-  esac
-  base="${base%/}/__raw/"
-  if [ -n "$query" ]; then
-    echo "${base}?${query}"
-  else
-    echo "$base"
-  fi
+# fetch_frame loads a canvas's shell the way a browser does (following the
+# token-stripping redirect, with the cookie jar), pulls the sandboxed iframe's
+# src -- /c/<id>/__raw/<frame token>/ -- out of it, and fetches that framed URL
+# WITHOUT the cookie. The frame runs on an opaque origin and a browser sends it
+# no SameSite=Lax cookie, so the frame token in the path has to be enough on
+# its own (#138). Echoes the framed body; echoes nothing on any failure, so the
+# caller's content assertions fail loudly.
+fetch_frame() {
+  local jar="$1" url="$2" shell src root
+  shell=$(curl -fsS -L -b "$jar" -c "$jar" "$url" 2>/dev/null) || return 0
+  src=$(echo "$shell" | grep -o 'id="canvas-frame" class="frame" src="[^"]*"' | sed -E 's/.*src="([^"]*)"/\1/')
+  [ -n "$src" ] || return 0
+  root="$(echo "$url" | sed -E 's#(https?://[^/]+).*#\1#')"
+  curl -fsS "${root}${src}" 2>/dev/null || true
 }
 
 # with_status_path rewrites a canvas URL (which may carry a "?t=..." query)
@@ -304,32 +301,38 @@ JAR1="$WORKDIR/jar1.txt"
 SHELL_BODY=$(curl -fsS -L -b "$JAR1" -c "$JAR1" "$CANVAS_URL" || true)
 
 # The canvas ROOT now serves the shell (#126): scrim's own chrome around an
-# iframe pointing at the canvas. It must carry NO reload script of its own --
-# a second EventSource per viewer would double every SSE connection.
-if echo "$SHELL_BODY" | grep -q 'id="menu-btn"' && echo "$SHELL_BODY" | grep -q '/__raw/'; then
-  ok "canvas root serves the shell (menu + iframe pointing at __raw/)"
+# iframe pointing at the canvas through a frame token (#138).
+if echo "$SHELL_BODY" | grep -q 'id="menu-btn"' && echo "$SHELL_BODY" | grep -Eq 'src="/c/[^/]+/__raw/[A-Za-z0-9_-]{43}/"'; then
+  ok "canvas root serves the shell (menu + iframe pointing at __raw/<frame token>/)"
 else
-  bad "canvas root serves the shell (menu + iframe pointing at __raw/)"
+  bad "canvas root serves the shell (menu + iframe pointing at __raw/<frame token>/)"
 fi
-if echo "$SHELL_BODY" | grep -q "__events"; then
-  bad "shell must not carry a live-reload script (found __events)"
+# The iframe is sandboxed onto an opaque origin: scripts yes, same-origin never.
+if echo "$SHELL_BODY" | grep -q 'sandbox="allow-scripts' && ! echo "$SHELL_BODY" | grep -q "allow-same-origin"; then
+  ok "shell iframe is sandboxed without allow-same-origin"
 else
-  ok "shell carries no live-reload script"
+  bad "shell iframe is sandboxed without allow-same-origin"
+fi
+# The shell holds the canvas's ONE EventSource and relays reloads into the
+# frame; the frame itself must not open a second one.
+if [ "$(echo "$SHELL_BODY" | grep -c "new EventSource(")" = "1" ] && echo "$SHELL_BODY" | grep -q 'data-events-url="/c/'; then
+  ok "shell holds the canvas's one live-reload EventSource"
+else
+  bad "shell holds the canvas's one live-reload EventSource"
 fi
 
-# The canvas's own content, with the reload script, is served under __raw/.
-# The cookie set by the redirect above authenticates it, like a browser's.
-RAW_URL="$(with_raw_path "$CANVAS_URL")"
-BODY=$(curl -fsS -b "$JAR1" "$(strip_query "$RAW_URL")" || true)
+# The canvas's own content is served on the framed path, authorized by the
+# frame token alone (fetch_frame sends no cookie, like the sandboxed frame).
+BODY=$(fetch_frame "$JAR1" "$CANVAS_URL")
 if echo "$BODY" | grep -q "Hello E2E"; then
   ok "served HTML contains original content"
 else
   bad "served HTML contains original content"
 fi
-if echo "$BODY" | grep -q "__events" && echo "$BODY" | grep -q "<script>"; then
-  ok "served HTML contains injected SSE <script>"
+if echo "$BODY" | grep -q 'scrim: "ready"' && ! echo "$BODY" | grep -q "__events"; then
+  ok "served HTML contains the injected postMessage reload listener, not an EventSource"
 else
-  bad "served HTML contains injected SSE <script>"
+  bad "served HTML contains the injected postMessage reload listener, not an EventSource"
 fi
 
 # --- Scenario 3: SSE fires on file change ---
@@ -969,8 +972,8 @@ if echo "$SHELL11" | grep -q 'id="menu-btn"'; then
 else
   bad "index.md scenario: the canvas root serves the shell"
 fi
-# Content assertions moved to __raw/, where the canvas itself is now served.
-BODY11=$(curl -fsS -b "$JAR11" "$(strip_query "$(with_raw_path "$CANVAS_URL11")")" || true)
+# Content assertions run against the framed canvas the shell points at.
+BODY11=$(fetch_frame "$JAR11" "$CANVAS_URL11")
 if echo "$BODY11" | grep -q "<h1>Hello Markdown</h1>"; then
   ok "index.md scenario: response contains goldmark-rendered heading"
 else
@@ -981,10 +984,10 @@ if echo "$BODY11" | grep -q "scrim:skeleton"; then
 else
   bad "index.md scenario: response is wrapped in scrim's skeleton"
 fi
-if echo "$BODY11" | grep -q "__events" && echo "$BODY11" | grep -q "<script>"; then
-  ok "index.md scenario: response contains injected SSE <script>"
+if echo "$BODY11" | grep -q 'scrim: "ready"' && echo "$BODY11" | grep -q "<script>"; then
+  ok "index.md scenario: response contains the injected reload listener <script>"
 else
-  bad "index.md scenario: response contains injected SSE <script>"
+  bad "index.md scenario: response contains the injected reload listener <script>"
 fi
 
 # Authenticate the long-lived SSE connection via the cookie JAR11 already
@@ -1028,10 +1031,9 @@ CANVAS_DIR12=$(echo "$OUT12" | sed -n '1p')
 CANVAS_URL12=$(echo "$OUT12" | sed -n '2p')
 printf '<h1>Just a fragment</h1>\n<p>no doctype or html tag here</p>\n' >"$CANVAS_DIR12/index.html"
 
-# Follow the token-stripping redirect (-L) with a jar, same as Scenario 15,
-# then read the canvas itself from __raw/ (the root is the shell now).
-curl -fsS -L -b "$WORKDIR/jar12.txt" -c "$WORKDIR/jar12.txt" "$CANVAS_URL12" >/dev/null 2>&1 || true
-BODY12=$(curl -fsS -b "$WORKDIR/jar12.txt" "$(strip_query "$(with_raw_path "$CANVAS_URL12")")" || true)
+# Load the shell (following the token-stripping redirect with a jar, same as
+# Scenario 15), then read the canvas itself through its frame URL.
+BODY12=$(fetch_frame "$WORKDIR/jar12.txt" "$CANVAS_URL12")
 if echo "$BODY12" | grep -q "Just a fragment"; then
   ok "fragment scenario: response contains the fragment's original content"
 else
@@ -1053,12 +1055,11 @@ CANVAS_DIR13=$(echo "$OUT13" | sed -n '1p')
 CANVAS_URL13=$(echo "$OUT13" | sed -n '2p')
 printf '<!doctype html>\n<html><head><title>e2e complete</title></head><body><h1>Complete Doc</h1></body></html>\n' >"$CANVAS_DIR13/index.html"
 
-# Follow the token-stripping redirect (-L) with a jar, same as Scenario 15,
-# then assert against __raw/: the "a complete document is NOT skeleton-wrapped"
-# invariant lives with the canvas content, which the shell frames rather than
-# rewrites.
-curl -fsS -L -b "$WORKDIR/jar13.txt" -c "$WORKDIR/jar13.txt" "$CANVAS_URL13" >/dev/null 2>&1 || true
-BODY13=$(curl -fsS -b "$WORKDIR/jar13.txt" "$(strip_query "$(with_raw_path "$CANVAS_URL13")")" || true)
+# Load the shell (following the token-stripping redirect with a jar, same as
+# Scenario 15), then assert against the framed canvas: the "a complete document
+# is NOT skeleton-wrapped" invariant lives with the canvas content, which the
+# shell frames rather than rewrites.
+BODY13=$(fetch_frame "$WORKDIR/jar13.txt" "$CANVAS_URL13")
 if echo "$BODY13" | grep -q "<title>e2e complete</title>" && echo "$BODY13" | grep -q "<h1>Complete Doc</h1>"; then
   ok "complete-document scenario: original document content is present verbatim"
 else
@@ -1081,7 +1082,7 @@ if echo "$BODY13" | grep -q 'name="viewport"'; then
 else
   ok "complete-document scenario: no viewport tag introduced by the skeleton (original had none)"
 fi
-if echo "$BODY13" | grep -q "__events" && echo "$BODY13" | grep -q "<script>"; then
+if echo "$BODY13" | grep -q 'scrim: "ready"' && echo "$BODY13" | grep -q "<script>"; then
   ok "complete-document scenario: reload-script injection still applies"
 else
   bad "complete-document scenario: reload-script injection still applies"
@@ -1232,10 +1233,9 @@ run_privacy_scenario() {
   # 1. A successful request: follow the token-stripping redirect (-L),
   # picking up and resending the cookie it sets along the way (-b/-c), just
   # like a real browser would.
-  curl -fsS -L -b "$jar" -c "$jar" "$canvas_url" >/dev/null 2>&1 || true
-  # The content itself lives under __raw/ since the shell (#126); the cookie
-  # picked up above authenticates it.
-  body=$(curl -fsS -b "$jar" "$(strip_query "$(with_raw_path "$canvas_url")")" || true)
+  # The content itself is framed by the shell (#126); fetch_frame loads the
+  # shell with the jar and then the frame on its frame token alone.
+  body=$(fetch_frame "$jar" "$canvas_url")
   if echo "$body" | grep -q "privacy e2e content"; then
     ok "privacy run $n: successful canvas request serves real content"
   else
@@ -1358,17 +1358,24 @@ if echo "$HUB_SHELL" | grep -q 'id="menu-btn"'; then
 else
   bad "hub scenario: hub serves the canvas shell at the canvas root"
 fi
-# The pushed canvas itself is under __raw/ (#126).
-HUB_BODY=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/__raw/" || true)
+# The pushed canvas itself is framed by the shell (#126) on a frame token (#138).
+HUB_BODY=$(fetch_frame "$WORKDIR/hub1-jar.txt" "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/")
 if echo "$HUB_BODY" | grep -q "hub e2e content"; then
   ok "hub scenario: hub serves the pushed canvas HTML"
 else
   bad "hub scenario: hub serves the pushed canvas HTML"
 fi
-if echo "$HUB_BODY" | grep -q "__events" && echo "$HUB_BODY" | grep -q "<script>"; then
-  ok "hub scenario: hub-served canvas has the injected SSE reload script"
+if echo "$HUB_BODY" | grep -q 'scrim: "ready"' && echo "$HUB_BODY" | grep -q "<script>"; then
+  ok "hub scenario: hub-served framed canvas has the injected reload listener"
 else
-  bad "hub scenario: hub-served canvas has the injected SSE reload script"
+  bad "hub scenario: hub-served framed canvas has the injected reload listener"
+fi
+# The frame path is token-only: a well-formed but unknown token is refused.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/__raw/AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA/")
+if [ "$STATUS" = "404" ]; then
+  ok "hub scenario: an unknown frame token is refused (404)"
+else
+  bad "hub scenario: an unknown frame token is refused (got $STATUS, want 404)"
 fi
 
 # A write (push) with no bearer token at all -> 401.

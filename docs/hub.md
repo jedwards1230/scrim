@@ -25,7 +25,7 @@ scrim hub --push-token "$(openssl rand -hex 32)" --allow 192.168.1.0/24
 | Starts         | Self-starts on first verb         | Run explicitly (`scrim hub`, container) |
 | Data dir       | `~/.scrim`                        | `~/.scrim-hub` (`--data`, `/data` in the container) |
 | Bind / port    | `127.0.0.1:7777`                  | `0.0.0.0:7788`                          |
-| Reads gated by | Capability token → cookie         | CIDR allowlist (+ optional read token), or OIDC login |
+| Reads gated by | Capability token → cookie         | CIDR allowlist (+ optional read token) on an [Open](#hub-modes) hub, OIDC login on an [Accounts](#hub-modes) hub |
 | Writes gated by| Same token                        | Push bearer token (required, fail-closed) |
 | Content source | Files you edit on disk (live)     | Whatever was last `push`ed, or authored directly over the machine API (`PUT`/`PATCH .../files/...`, `POST .../copy`) |
 | Lifecycle      | Idles out after `--idle-timeout`  | Long-lived (idle-exit disabled)         |
@@ -33,6 +33,40 @@ scrim hub --push-token "$(openssl rand -hex 32)" --allow 192.168.1.0/24
 
 Both run happily on one box — separate data dirs and ports by design. `push` is
 the only bridge between the two, and it's explicit per-canvas.
+
+## Hub modes
+
+A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes
+the network gate (the CIDR allowlist, plus the read token if you set one) can
+read every canvas, and the admin push token is the root write credential.
+An **Accounts** hub has people: they sign in through OIDC, each canvas belongs to
+the person who made it and is private until shared, and writes come from a
+person's own user tokens and browser session. You pick the mode by whether you
+configure OIDC: set `--oidc-issuer` and the hub runs Accounts, leave it unset and
+the hub runs Open.
+
+|                    | Open                                         | Accounts                                     |
+|--------------------|----------------------------------------------|----------------------------------------------|
+| Selected by        | No `--oidc-issuer`                           | `--oidc-issuer` (plus client id/secret, redirect URL) |
+| Who reads          | Anyone inside `--allow`, plus `--read-token` if set | Signed-in people, each seeing their own canvases and those shared with them |
+| Who writes         | The admin push token, and any user tokens minted with it | User tokens and browser sessions, plus the admin push token |
+| Canvas ownership   | Recorded, but not enforced on reads          | Enforced: private to the owner until shared  |
+| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token | Admin push token, OIDC browser sessions, user tokens |
+
+`--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and only pins the mode
+you expect. The hub refuses to start when it contradicts the config: `open` with
+`--oidc-issuer` set, or `accounts` without it. Pinning `accounts` means a
+deployment that loses its issuer setting fails loudly instead of coming up as an
+Open hub. The hub prints its mode at startup and reports it as `hub_mode` in
+[`GET /api/status`](#machine-api-reference).
+
+On an Open hub the admin push token is the root write credential, so it always
+keeps create there. An Open hub has no sign-in, so the self-service path for
+minting user tokens (the Devices & access page, which needs a browser session)
+is unavailable. The admin push token can still mint them for a named owner with
+`POST /api/tokens`. User tokens minted while the hub ran Accounts keep working
+if it later runs Open, so revoke any that should stop working before you switch.
+The admin token's role on Accounts hubs is tracked in [#184](https://github.com/jedwards1230/scrim/issues/184).
 
 ## Hub flags
 
@@ -63,6 +97,9 @@ the only bridge between the two, and it's explicit per-canvas.
   concurrent SSE (live-reload) connection cap (256 total, 32 per canvas;
   `/c/<id>/__events` returns 503 past the ceiling). Both are hub-only, so the
   local daemon is byte-identical.
+- `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and pins the
+  [hub mode](#hub-modes). Unset, the mode follows `--oidc-issuer`; a value that
+  contradicts it refuses to start.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 

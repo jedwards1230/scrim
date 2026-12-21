@@ -167,6 +167,13 @@ type Config struct {
 	// nil-safe hook, not an import). Called synchronously in HandleCallback
 	// after the session is minted; it must not block.
 	OnLogin func(email, name string, groups []string)
+	// OnStepUp, if non-nil, enables step-up re-authentication (see stepup.go)
+	// and is what a completed one hands over to: it is called from the
+	// callback, after every check has passed, with the response writer, so the
+	// action the step-up gated is performed -- and its result rendered -- in
+	// that one response. Nil leaves BeginStepUp refusing with
+	// ErrStepUpUnavailable and every callback a plain login.
+	OnStepUp func(w http.ResponseWriter, r *http.Request, su StepUp)
 }
 
 // Profile is the identity a completed login asserts, taken from the verified
@@ -255,6 +262,10 @@ type Authenticator struct {
 	upsertAccount   func(p Profile) error
 	registerSession func(sess Session, userAgent string, expiry time.Time) error
 	endSession      func(id string)
+	onStepUp        func(w http.ResponseWriter, r *http.Request, su StepUp)
+
+	// stepUps holds the step-ups started and not yet completed (stepup.go).
+	stepUps stepUpStore
 
 	// now is time.Now in production; overridable in tests for deterministic
 	// expiry.
@@ -382,6 +393,7 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		upsertAccount:         cfg.UpsertAccount,
 		registerSession:       cfg.RegisterSession,
 		endSession:            cfg.EndSession,
+		onStepUp:              cfg.OnStepUp,
 		now:                   time.Now,
 	}, nil
 }
@@ -457,7 +469,20 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 // It also retains the raw ID token in its own signed cookie so logout can
 // present it to the IdP as `id_token_hint`; failing to retain it degrades
 // logout's smoothness, never the login (see setIDTokenCookie).
+//
+// The same redirect URI also completes a step-up (stepup.go): a callback whose
+// state names a pending step-up is handed to completeStepUp instead, and
+// never mints a session. Sharing the URI is deliberate -- it is the one the
+// operator already registered with the IdP, so step-up needs no IdP-side
+// configuration change.
 func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
+	if a.onStepUp != nil {
+		if p, ok := a.stepUps.take(r.URL.Query().Get("state")); ok {
+			a.completeStepUp(w, r, p)
+			return
+		}
+	}
+
 	// Clear the single-use flow cookie unconditionally: whether this callback
 	// succeeds or fails, its state/nonce/verifier must not be replayable.
 	a.clearCookie(w, flowCookieName)

@@ -80,19 +80,32 @@ type HubOptions struct {
 	// by enforcement -- a fetch failure silently degrades autocomplete and
 	// never fails a request or the hub.
 	Authentik *authentik.Config
+	// Mode optionally pins the hub's mode (see HubMode). Empty derives it from
+	// the config: OIDC set means Accounts, otherwise Open. A value that
+	// contradicts the config makes NewHub refuse to start.
+	Mode HubMode
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
 // through unchanged, AllowCIDRs parsed into *net.IPNet for withHubGate's
 // per-request checks.
 type hubConfig struct {
+	// mode is the resolved HubMode. Rules that differ between Open and
+	// Accounts hubs key off this value, never off oidcAuth directly.
+	mode          HubMode
 	pushToken     string
 	readToken     string
 	secureCookies bool
 	allowedNets   []*net.IPNet
-	// pushLocks serializes concurrent pushes to the same canvas id (see
-	// handlePush's swap sequence); different ids never contend.
+	// pushLocks serializes every mutation of the same canvas id (see
+	// handlePush's swap sequence); different ids never contend. Handlers take
+	// it only through lockForWrite, which re-authorizes under it.
 	pushLocks keyedMutex
+	// beforeWriteLock, when non-nil, runs in lockForWrite after the gate has
+	// authorized the request and before the per-canvas locks are taken. Test
+	// seam only -- it lets a test change ownership inside the exact window the
+	// under-lock re-check closes. Always nil in production.
+	beforeWriteLock func(ids []string)
 }
 
 // keyedMutex hands out a distinct mutex per string key, so callers can
@@ -155,6 +168,12 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	if opts.PushToken == "" {
 		return nil, errMissingPushToken
 	}
+	// Resolve the mode before anything else touches the network (OIDC
+	// discovery), so a contradictory config is refused on its own terms.
+	mode, err := opts.HubMode()
+	if err != nil {
+		return nil, err
+	}
 	nets, err := parseCIDRs(opts.AllowCIDRs)
 	if err != nil {
 		return nil, err
@@ -162,6 +181,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 
 	s := New(cfg)
 	s.hubCfg = &hubConfig{
+		mode:          mode,
 		pushToken:     opts.PushToken,
 		readToken:     opts.ReadToken,
 		secureCookies: opts.SecureCookies,
@@ -317,6 +337,13 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 					logging.Error(logging.CategoryAuth, fmt.Errorf("session registry: %w", err))
 				}
 			}
+		}
+
+		// Minting a user token from a browser completes inside a step-up
+		// callback (handlers_token_mint.go). Wired here, like the session hooks,
+		// so the server package owns what a completed step-up does.
+		if oc.OnStepUp == nil {
+			oc.OnStepUp = s.completeTokenMint
 		}
 
 		auth, err := oidc.New(context.Background(), oc)

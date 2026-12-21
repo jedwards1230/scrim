@@ -76,9 +76,50 @@ type IdP struct {
 	// PadIDTokenClaim, when non-empty, is emitted as an extra `pad` claim, so a
 	// test can inflate an ID token past the retained-cookie size cap.
 	PadIDTokenClaim string
+	// AuthTime, when non-zero, is emitted as the ID token's auth_time claim in
+	// place of the default (the moment the token is issued), so a test can
+	// model an IdP that reused an old session instead of re-authenticating.
+	AuthTime time.Time
+	// OmitAuthTime, when true, drops auth_time from issued ID tokens.
+	OmitAuthTime bool
 
 	mu    sync.Mutex
 	codes map[string]codeData
+	// lastAuthorize is the query of the most recent /authorize request.
+	lastAuthorize url.Values
+}
+
+// LastAuthorizeQuery returns the query parameters of the most recent request
+// to the authorization endpoint, so a test can assert what the client asked
+// for (prompt, max_age, ...).
+func (i *IdP) LastAuthorizeQuery() url.Values {
+	i.mu.Lock()
+	defer i.mu.Unlock()
+	return i.lastAuthorize
+}
+
+// Authorize follows authorizeURL (the Location a client redirected the
+// browser to) through this IdP and returns the query string of the callback
+// it redirects back with (code+state) -- the step a human would complete by
+// signing in.
+func (i *IdP) Authorize(t *testing.T, authorizeURL string) string {
+	t.Helper()
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	resp, err := client.Get(authorizeURL)
+	if err != nil {
+		t.Fatalf("GET authorize endpoint: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusFound {
+		t.Fatalf("authorize status = %d, want 302", resp.StatusCode)
+	}
+	loc, err := resp.Location()
+	if err != nil {
+		t.Fatalf("authorize returned no Location: %v", err)
+	}
+	return loc.RawQuery
 }
 
 type codeData struct {
@@ -168,6 +209,7 @@ func (i *IdP) handleAuthorize(w http.ResponseWriter, r *http.Request) {
 
 	i.mu.Lock()
 	i.codes[code] = codeData{nonce: q.Get("nonce"), challenge: q.Get("code_challenge")}
+	i.lastAuthorize = q
 	i.mu.Unlock()
 
 	u, _ := url.Parse(redirectURI)
@@ -249,6 +291,13 @@ func (i *IdP) signIDToken(nonce string) string {
 	}
 	if len(i.Groups) > 0 {
 		claims["groups"] = i.Groups
+	}
+	if !i.OmitAuthTime {
+		authTime := now
+		if !i.AuthTime.IsZero() {
+			authTime = i.AuthTime
+		}
+		claims["auth_time"] = authTime.Unix()
 	}
 	if i.PadIDTokenClaim != "" {
 		claims["pad"] = i.PadIDTokenClaim
