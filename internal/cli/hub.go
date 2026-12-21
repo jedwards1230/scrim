@@ -3,6 +3,7 @@ package cli
 import (
 	"context"
 	"errors"
+	"fmt"
 	"io"
 	"os"
 	"os/signal"
@@ -61,6 +62,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	readToken := fs.String("read-token", os.Getenv("SCRIM_READ_TOKEN"), "optional token additionally required to read, once the CIDR check passes (env SCRIM_READ_TOKEN)")
 	allow := fs.String("allow", envOr("SCRIM_HUB_ALLOW", defaultHubAllowCSV), "comma-separated CIDR allowlist for reads, ignored when --oidc-issuer is set (env SCRIM_HUB_ALLOW, default loopback-only)")
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
+	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
 	noMDNS := fs.Bool("no-mdns", true, "don't advertise the hub over mDNS (default: no mDNS -- a hub isn't meant to be casually discovered)")
 
 	// OIDC (all optional): setting --oidc-issuer turns on native OIDC login
@@ -112,7 +114,14 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		NoMDNS: *noMDNS,
 	}
 
+	hubMode, err := server.ParseHubMode(*mode)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+
 	opts := server.HubOptions{
+		Mode:       hubMode,
 		PushToken:  *pushToken,
 		ReadToken:  *readToken,
 		AllowCIDRs: splitCSV(*allow),
@@ -178,6 +187,9 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		errOut(stderr, err)
 		return 1
 	}
+	// Name the mode on startup, so an operator reading the logs knows which
+	// trust model is in force without reverse-engineering it from the flags.
+	_, _ = fmt.Fprintln(stderr, "scrim hub:", srv.HubMode().Summary())
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

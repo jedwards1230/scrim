@@ -4,8 +4,8 @@ scrim {{ .Chart.AppVersion }} installed as "{{ .Release.Name }}".
   mcp  {{ if .Values.mcp.enabled }}-> {{ include "scrim.mcpFullname" . }}:{{ .Values.mcp.service.port }}{{ else }}DISABLED{{ end }}
 
 {{ if and .Values.hub.enabled (not .Values.hub.oidc.issuer) -}}
-NOTE: hub.oidc.issuer is unset, so the hub runs on its CIDR browser gate rather
-than OIDC. Anyone inside hub.allowCidrs can read every canvas{{ if not .Values.hub.allowCidrs }}
+NOTE: hub.oidc.issuer is unset, so the hub runs in Open mode: no accounts, and
+reads go through its CIDR browser gate rather than OIDC. Anyone inside hub.allowCidrs can read every canvas{{ if not .Values.hub.allowCidrs }}
 (unset, so the binary's loopback-only default applies - no browser outside the
 pod can read anything until you widen it){{ end }}.
 

@@ -188,6 +188,14 @@ func (s *Server) routes() http.Handler {
 			// has just had their session destroyed, so gating it would redirect
 			// them back into the login flow and defeat the purpose.
 			mux.HandleFunc("GET "+loggedOutPath, s.handleLoggedOut)
+
+			// Minting a user token from the browser. Not a JSON endpoint: the
+			// Devices & access page's mint form posts here, and the handler
+			// answers with a redirect to the IdP for a step-up re-login; the
+			// token is minted in the callback that completes it (see
+			// handlers_token_mint.go). OIDC-only, since a step-up needs an IdP.
+			// Authorized in withHubGate for a browser session only.
+			mux.HandleFunc("POST "+tokenMintPath, s.handleBeginTokenMint)
 		}
 	}
 
