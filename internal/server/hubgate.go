@@ -3,6 +3,7 @@ package server
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net"
@@ -117,6 +118,27 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// The shell's sandboxed canvas frame (#138). Its requests come from an
+		// opaque origin with no cookie, so the frame token in the path is the
+		// credential -- token-only, never a fall-through to the session or
+		// bearer branches below. frameAuthorized re-checks, per request, the
+		// credential the shell was loaded with (session liveness, user-token
+		// and agent-connection revocation, the canvas's current grants), so the token is never
+		// broader than the shell request that minted it. Without OIDC the CIDR
+		// allowlist still applies first: it is the non-OIDC hub's whole read
+		// boundary, and a frame token must not route around it.
+		if id, tok, ok := framePathParts(r.URL.Path); ok {
+			if s.oidcAuth == nil {
+				ip, err := clientIP(r)
+				if err != nil || !ipAllowed(ip, s.hubCfg.allowedNets) {
+					http.Error(w, "forbidden: client is not in the allowed range", http.StatusForbidden)
+					return
+				}
+			}
+			s.serveFrameRead(w, r, next, id, tok)
+			return
+		}
+
 		// A forwarded actor with no email or no subject is refused outright. The
 		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
 		// "this call is someone else's"; an actor with no email can own nothing
@@ -137,6 +159,9 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		ctx := withClaims(r.Context(), c)
 		if tok != nil {
 			ctx = withToken(ctx, tok)
+		}
+		if sess != nil {
+			ctx = withSessionID(ctx, sess.ID)
 		}
 		r = r.WithContext(ctx)
 
@@ -394,10 +419,11 @@ func (s *Server) sessionLive(id string) bool {
 // in". That is the same fail-closed rule internal/session applies, and the bare
 // admin token remains the way out of it.
 func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token) bool {
-	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasValidPushToken(r) {
+	a := s.agentActorOf(r, c, tok)
+	if a == nil {
 		return true
 	}
-	ok, err := s.agents.Admit(c.Subject, r.Header.Get(actorHeaderClientID), c.Email, actorIssuedAt(r))
+	ok, err := s.admitAgent(*a)
 	if err != nil {
 		http.Error(w, "service unavailable: agent connection registry unreadable", http.StatusServiceUnavailable)
 		return false
@@ -410,6 +436,36 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 		return false
 	}
 	return true
+}
+
+// agentActor is the agent connection a forwarded-actor request speaks for:
+// everything agentconn.Admit needs to decide whether it is still admitted.
+type agentActor struct {
+	subject, clientID, email string
+	issuedAt                 time.Time
+}
+
+// agentActorOf returns the agent connection r presents, or nil when r is not
+// on the forwarded-actor path (see admitAgentConn for exactly which callers
+// that excludes, and why).
+func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *usertoken.Token) *agentActor {
+	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasValidPushToken(r) {
+		return nil
+	}
+	return &agentActor{
+		subject:  c.Subject,
+		clientID: r.Header.Get(actorHeaderClientID),
+		email:    c.Email,
+		issuedAt: actorIssuedAt(r),
+	}
+}
+
+// admitAgent asks the registry whether a is still admitted.
+func (s *Server) admitAgent(a agentActor) (bool, error) {
+	if s.agents == nil {
+		return false, errors.New("agent connection registry not configured")
+	}
+	return s.agents.Admit(a.subject, a.clientID, a.email, a.issuedAt)
 }
 
 // actorIssuedAt parses the forwarded token's `iat` (decimal Unix seconds) from

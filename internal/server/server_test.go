@@ -51,10 +51,10 @@ func TestHandleCanvasServesFileAndInjectsScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// The canvas's own content is served under __raw/ since the shell (#126)
-	// took over the canvas root; the injection behavior asserted below is
-	// unchanged.
-	resp, err := http.Get(ts.URL + "/c/report/__raw/")
+	// A deeper path serves the canvas unframed, with the EventSource reload
+	// script injected exactly as the canvas root did before the shell (#126)
+	// took the root over and framed it (#138).
+	resp, err := http.Get(ts.URL + "/c/report/index.html")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -52,6 +52,15 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		return next
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The shell's sandboxed canvas frame runs on an opaque origin, so its
+		// requests carry no cookie; its frame token (in the path) is the whole
+		// credential there. Token-only on purpose: a frame path never falls
+		// back to the cookie, so canvas content under __raw is never served on
+		// any other basis.
+		if id, tok, ok := framePathParts(r.URL.Path); ok {
+			s.serveFrameRead(w, r, next, id, tok)
+			return
+		}
 		// secure=false: the default daemon serves plain HTTP on localhost (or
 		// the LAN) and never terminates TLS, so a Secure cookie would simply
 		// never be sent back -- auth would break outright rather than harden.
@@ -140,4 +149,24 @@ func urlWithoutToken(u *url.URL) string {
 // never any of its content.
 func constantTimeEqual(a, b string) bool {
 	return subtle.ConstantTimeCompare([]byte(a), []byte(b)) == 1
+}
+
+// serveFrameRead authorizes a request on the framed-canvas path
+// (/c/{id}/__raw/{token}/...) by its frame token alone -- see frames.go. Only
+// GET/HEAD: the token is a read capability, and nothing under the path accepts
+// a write. A refused token is a plain 404, never a login redirect: the request
+// comes from inside a frame (or a copied frame URL), where a login page would
+// only render inside the canvas area. The shell recovers a dead frame on its
+// own by reloading itself, which mints a fresh token.
+func (s *Server) serveFrameRead(w http.ResponseWriter, r *http.Request, next http.Handler, id, tok string) {
+	if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		w.Header().Set("Allow", "GET, HEAD")
+		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
+		return
+	}
+	if !s.frameAuthorized(id, tok) {
+		http.NotFound(w, r)
+		return
+	}
+	next.ServeHTTP(w, r)
 }

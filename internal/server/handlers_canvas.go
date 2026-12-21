@@ -15,6 +15,18 @@ import (
 //go:embed assets/reload.js
 var reloadScriptTemplate string
 
+//go:embed assets/frame.js
+var frameScript string
+
+// frameSandboxPolicy is the sandbox both halves of the framed canvas carry: the
+// shell's iframe `sandbox` attribute and the Content-Security-Policy `sandbox`
+// directive on every framed response. Deliberately WITHOUT allow-same-origin
+// (the canvas must run on an opaque origin, #138), allow-top-navigation (the
+// canvas must not be able to send the viewer's tab to a hub page that runs its
+// script unsandboxed), or allow-popups-to-escape-sandbox (same reason, through a
+// new window). See handleCanvasShell for why each granted token is there.
+const frameSandboxPolicy = "allow-scripts allow-forms allow-popups allow-modals allow-downloads"
+
 // handleCanvasRedirect sends /c/<id> (no trailing slash) to /c/<id>/, which
 // is what the static-serving pattern actually matches.
 func (s *Server) handleCanvasRedirect(w http.ResponseWriter, r *http.Request) {
@@ -51,6 +63,48 @@ func (s *Server) handleCanvasIndexRedirect(w http.ResponseWriter, r *http.Reques
 // handleCanvas serves static files from a canvas's directory, injecting the
 // SSE live-reload script into any HTML response.
 func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
+	s.serveCanvas(w, r, false)
+}
+
+// handleCanvasFrame serves /c/{id}/__raw/{token}/{rest...}: the canvas as the
+// shell frames it. The gate has already checked the frame token (see
+// frameAuthorized); this handler only shapes the response for an opaque-origin
+// document:
+//
+//   - Content-Security-Policy: sandbox puts the document on an opaque origin
+//     even when it is NOT loaded through the shell's sandboxed iframe -- opened
+//     in its own tab, say -- so canvas script never runs on the hub's origin
+//     from this path. It is a no-op on non-document responses.
+//   - Access-Control-Allow-Origin: * lets the framed canvas read its own files
+//     with fetch()/XHR. Those requests come from origin "null" and carry no
+//     cookies; the frame token in the path is what authorizes them, so the
+//     wildcard (never combined with credentials) grants nothing a holder of
+//     the URL could not already fetch.
+//   - HTML gets the postMessage reload listener (assets/frame.js) instead of
+//     the EventSource script: the shell owns the SSE connection.
+func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
+	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	s.serveCanvas(w, r, true)
+}
+
+// handleRawRootRedirect sends the pre-frame-token raw URL, /c/{id}/__raw/, to
+// the canvas shell. That URL used to serve the canvas root unframed; the frame
+// now needs a token in its path, so a bookmark of the old form lands on the
+// shell (which mints one) instead of a 404.
+func (s *Server) handleRawRootRedirect(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := canvas.ValidateID(id); err != nil {
+		http.NotFound(w, r)
+		return
+	}
+	//nolint:gosec // G710 false positive: the target is the relative "/c/<id>/", and ValidateID has already 404'd anything that isn't a plain canvas id.
+	http.Redirect(w, r, "/c/"+id+"/", http.StatusFound)
+}
+
+// serveCanvas is the shared body of handleCanvas and handleCanvasFrame. framed
+// selects which reload mechanism an HTML response gets.
+func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, framed bool) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		http.NotFound(w, r)
@@ -75,7 +129,7 @@ func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
 	ext := strings.ToLower(filepath.Ext(target))
 	switch {
 	case ext == ".html" || ext == ".htm":
-		s.serveHTML(w, r, id, target)
+		s.serveHTML(w, r, id, target, framed)
 		return
 	case viaIndex && ext == ".md":
 		// Only the index.md-as-directory-index case renders markdown; a
@@ -83,7 +137,7 @@ func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
 		// below, same as any other non-HTML file. indexFileNames (see
 		// staticpath.go) only ever yields "index.html"/"index.md", never
 		// "index.markdown", so there's no ".markdown" case to handle here.
-		s.serveMarkdownIndex(w, r, id, target)
+		s.serveMarkdownIndex(w, r, id, target, framed)
 		return
 	}
 
@@ -111,7 +165,7 @@ func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
 // containing <!doctype or <html) is served as-is aside from reload-script
 // injection; a bare fragment is first wrapped in scrim's default skeleton
 // (see wrapInSkeleton) so it gets a sensible presentation.
-func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string) {
+func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, framed bool) {
 	data, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
 	if err != nil {
 		http.NotFound(w, r)
@@ -120,13 +174,13 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	if !looksLikeCompleteHTMLDocument(data) {
 		data = wrapInSkeleton(data)
 	}
-	s.writeHTML(w, id, data)
+	s.writeHTML(w, id, data, framed)
 }
 
 // serveMarkdownIndex renders an index.md (reached via directory-index
 // fallback, never a direct .md request -- see resolveServablePath) to HTML
 // via goldmark and wraps it in scrim's default skeleton.
-func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string) {
+func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string, framed bool) {
 	source, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
 	if err != nil {
 		http.NotFound(w, r)
@@ -137,13 +191,19 @@ func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, 
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.writeHTML(w, id, wrapInSkeleton(rendered))
+	s.writeHTML(w, id, wrapInSkeleton(rendered), framed)
 }
 
 // writeHTML injects the live-reload script into html and writes it as the
-// response body.
-func (s *Server) writeHTML(w http.ResponseWriter, id string, html []byte) {
-	injected := injectReloadScript(html, id)
+// response body. A framed response gets the postMessage listener instead (see
+// handleCanvasFrame).
+func (s *Server) writeHTML(w http.ResponseWriter, id string, html []byte, framed bool) {
+	var injected []byte
+	if framed {
+		injected = injectFrameScript(html)
+	} else {
+		injected = injectReloadScript(html, id)
+	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	// no-store rather than no-cache: canvas content is agent-authored and
 	// potentially sensitive, so it shouldn't be retained by any cache at
@@ -163,7 +223,19 @@ func (s *Server) writeHTML(w http.ResponseWriter, id string, html []byte) {
 func injectReloadScript(html []byte, id string) []byte {
 	script := strings.ReplaceAll(reloadScriptTemplate, "__SCRIM_EVENTS_URL__", "/c/"+id+"/__events")
 	snippet := []byte("<link rel=\"icon\" href=\"/c/" + id + "/favicon.ico\">\n<script>\n" + script + "</script>\n")
+	return injectBeforeBodyEnd(html, snippet)
+}
 
+// injectFrameScript appends the framed canvas's postMessage reload listener
+// (assets/frame.js). No favicon link: a framed document's icon is never shown,
+// the shell's is.
+func injectFrameScript(html []byte) []byte {
+	return injectBeforeBodyEnd(html, []byte("<script>\n"+frameScript+"</script>\n"))
+}
+
+// injectBeforeBodyEnd inserts snippet before the last </body>, or appends it
+// when the document has none.
+func injectBeforeBodyEnd(html, snippet []byte) []byte {
 	lower := bytes.ToLower(html)
 	if idx := bytes.LastIndex(lower, []byte("</body>")); idx != -1 {
 		out := make([]byte, 0, len(html)+len(snippet))

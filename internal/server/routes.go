@@ -27,27 +27,31 @@ func (s *Server) routes() http.Handler {
 	mux.HandleFunc("GET /c/{id}/__events", s.handleSSE)
 	mux.HandleFunc("GET /c/{id}/favicon.ico", s.handleCanvasFavicon)
 
-	// The canvas shell (#126) and the raw canvas beneath it. Exactly the canvas
-	// ROOT ("/c/{id}/", the {$} exact-match pattern) renders scrim's own chrome
-	// -- title bar + menu -- around an iframe pointing at "/c/{id}/__raw/";
-	// every deeper path still serves the canvas's files directly, unchanged.
+	// The canvas shell (#126) and the framed canvas beneath it. Exactly the
+	// canvas ROOT ("/c/{id}/", the {$} exact-match pattern) renders scrim's own
+	// chrome -- title bar + menu -- around a sandboxed iframe pointing at
+	// "/c/{id}/__raw/{token}/" (#138: the token authorizes the opaque-origin
+	// frame's cookie-less requests; see frames.go). Every deeper path outside
+	// __raw still serves the canvas's files directly, unchanged.
 	//
-	// Both patterns are more specific than the "/c/{id}/{rest...}" wildcard
+	// These patterns are more specific than the "/c/{id}/{rest...}" wildcard
 	// below, so ServeMux picks them without any registration-order dependency,
-	// and neither collides with the exact "/c/{$}" gallery redirect above.
+	// and none collides with the exact "/c/{$}" gallery redirect above.
 	//
-	// __raw stays UNDER /c/ deliberately: the hub gate derives a canvas id from
-	// the first segment after /c/ (canvasIDFromURLPath), so an iframe request is
-	// visibility-checked against that canvas exactly like the shell request was.
-	// A raw route mounted anywhere else would degrade to a general authenticated
-	// read and leak private canvases.
+	// __raw stays UNDER /c/ deliberately: the gates derive the canvas id from the
+	// first segment after /c/ and check the frame token against exactly that
+	// canvas, so a token can never be replayed against another canvas.
 	//
-	// Known wrinkle: a canvas shipping a file literally named "__raw" at its
-	// root becomes unreachable, since "/c/{id}/__raw/..." is claimed here.
-	// Harmless in practice (nothing scrim creates is named that), recorded so a
-	// future reader isn't surprised by it.
+	// "/c/{id}/__raw/" with no token is the pre-token form of the frame URL; it
+	// redirects to the shell, which mints one.
+	//
+	// Known wrinkle: a canvas shipping a file or directory literally named
+	// "__raw" at its root becomes unreachable, since "/c/{id}/__raw/..." is
+	// claimed here. Harmless in practice (nothing scrim creates is named that),
+	// recorded so a future reader isn't surprised by it.
 	mux.HandleFunc("GET /c/{id}/{$}", s.handleCanvasShell)
-	mux.HandleFunc("GET /c/{id}/"+rawPathSegment+"/{rest...}", s.handleCanvas)
+	mux.HandleFunc("GET /c/{id}/"+framePathSegment+"/{$}", s.handleRawRootRedirect)
+	mux.HandleFunc("GET /c/{id}/"+framePathSegment+"/{frame}/{rest...}", s.handleCanvasFrame)
 
 	mux.HandleFunc("GET /c/{id}/{rest...}", s.handleCanvas)
 

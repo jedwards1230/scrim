@@ -45,33 +45,71 @@ connected* peer.
   headers in the first place. Neither half suffices alone; together they bound
   attribution to "scrim-mcp, holding the admin token, on the allowed path."
 
-## Canvas script runs as the viewer
+## Canvas script is sandboxed in the shell, not on deep paths
 
-A canvas is HTML an agent wrote, and the hub serves it from the hub's own
-origin, in an iframe that is not sandboxed. Its script therefore runs with the
-viewer's browser session and can call any endpoint the viewer's browser can.
-`SameSite=Lax` stops other *sites* from riding that session; it does nothing
-about a canvas, which is the same site. Neither would an `Origin` check, since
-canvas requests are same-origin. A prompt-injected agent that writes a canvas
-gets whatever a session gets.
+Canvas content is agent-authored HTML and is never trusted. Before
+jedwards1230/scrim#138 the canvas shell framed it in a same-origin iframe, so
+canvas script ran with the viewer's hub session and could call any endpoint the
+viewer's browser can. `SameSite=Lax` stops other *sites* from riding that
+session; it does nothing about a page on the hub's own origin, and neither
+would an `Origin` check.
 
-- **Mitigation (persistent credentials):** a session alone cannot mint a user
-  token. Minting runs an OIDC step-up: the person signs in again at the IdP
-  (`prompt=login`, `max_age=0`, verified from the ID token's `auth_time`), and
-  the token is minted in the response to that step-up's callback. That response
+The shell's iframe is now sandboxed **without `allow-same-origin`**
+(`allow-scripts allow-forms allow-popups allow-modals allow-downloads`, and no
+top navigation or popup escape), so the framed canvas runs on an opaque origin:
+
+- its requests to the hub are cross-origin and carry **no cookie** (the session
+  and capability cookies are `SameSite=Lax`, which a browser withholds from an
+  opaque origin), so a call to `/api/tokens` or any other endpoint is
+  unauthenticated, and CORS stops it reading any response;
+- it cannot reach `parent.document`, so it cannot read or rewrite the shell;
+- a window it opens inherits the sandbox, and it cannot navigate the tab, so it
+  cannot hand its script to a page that runs on the hub's origin.
+
+Because the frame sends no cookie, its own files are authorized by a **frame
+token** in the frame URL (`/c/{id}/__raw/{token}/`) rather than by the session.
+The token is random, held in memory, read-only (GET/HEAD), and valid for one
+canvas. The gate re-checks, on every framed request, the credential that loaded
+the shell: the session must still be live, a user token or agent connection
+must still be unrevoked, and on an OIDC hub the canvas's current grants must
+still admit the viewer. The local daemon's capability token and a non-OIDC
+hub's `--read-token` are not re-checked per request: both are fixed for the
+process's lifetime, so rotating either means a restart, which forgets every
+frame token. Framed responses send `Access-Control-Allow-Origin: *` without
+credentials, so the canvas can `fetch()` its own files, and
+`Content-Security-Policy: sandbox`, so the frame URL opened in a tab of its own
+is opaque too. Canvas script can read its own frame token. That gives it read
+access to the canvas it already is, which is nothing new.
+
+- **Residual gap:** only the canvas root is framed. A deeper path opened
+  directly — `/c/{id}/page2.html` from a link someone sent — is still served
+  unsandboxed on the hub's origin, with the viewer's session. Treat a link to a
+  deep canvas path from someone you don't trust like any other link to their
+  code. Closing this means framing every HTML document navigation, or serving
+  canvases from a separate origin (jedwards1230/scrim#184).
+- **Mitigation for deep paths (persistent credentials):** a session alone
+  cannot mint a user token. Minting runs an OIDC step-up: the person signs in
+  again at the IdP (`prompt=login`, `max_age=0`, verified from the ID token's
+  `auth_time`), and the token is minted in the response to that step-up's
+  callback. That response
   is refused to `fetch()` and frames, and is isolated from any window a canvas
   opened (`Cross-Origin-Opener-Policy: same-origin`). Script alone cannot
   complete the IdP sign-in, and it cannot read the page that shows the secret.
   Details and the remaining gaps are in
   [identity.md](identity.md#minting-needs-a-fresh-sign-in).
-- **Still exposed:** everything else the session plane allows. A canvas can
-  share, duplicate, or delete canvases the viewer may write, claim admin-owned
-  canvases the viewer can see, revoke the viewer's tokens, and sign out their
-  browsers or agent connections. A canvas can also make the IdP ask the person
-  to sign in again. The real fix is to take canvas script off the hub's origin
-  (a sandboxed iframe), tracked in jedwards1230/scrim#138. Until then, open a
+- **Still exposed on deep paths:** everything else the session plane allows. A
+  canvas page opened directly can share, duplicate, or delete canvases the
+  viewer may write, claim admin-owned canvases the viewer can see, revoke the
+  viewer's tokens, and sign out their browsers or agent connections. A canvas
+  can also make the IdP ask the person to sign in again. Open a deep link to a
   canvas from an agent you don't trust the way you would open any untrusted
   page while signed in.
+- **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
+  and `document.cookie` throw, fetches by absolute path or to other hub URLs
+  fail (relative URLs work), and pages opened from a canvas stay sandboxed.
+- **Recovery:** frame tokens do not survive a restart. The shell sees a frame
+  that never reports `ready` after a reload and reloads itself, which mints a
+  new token.
 
 ## Revocable OIDC sessions, at the cost of a piece of state
 

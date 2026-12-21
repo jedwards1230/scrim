@@ -91,6 +91,37 @@ scrim hub \
 - `--oidc-post-logout-redirect-url` (env `SCRIM_OIDC_POST_LOGOUT_REDIRECT_URL`) —
   optional, **off by default**; see [Logout](#logout) below.
 
+### The canvas frame: sandboxed, and token-authorized
+
+The canvas shell at `/c/<id>/` frames the canvas in an iframe sandboxed
+**without `allow-same-origin`** (#138), so canvas script runs on an opaque origin
+and cannot act as the signed-in viewer: its requests to `/api/*` carry no session
+cookie, and it cannot read the shell. Deeper canvas paths opened directly
+(`/c/<id>/page2.html`) are not framed and still run on the hub's origin; see the
+[threat model](threat-model.md#canvas-script-is-sandboxed-in-the-shell-not-on-deep-paths).
+
+An opaque origin's requests carry no `SameSite=Lax` cookie, so the session cannot
+authorize the frame's own loads. The shell instead mints a **frame token** and
+loads the frame from `/c/<id>/__raw/<token>/`. Relative URLs inside the canvas
+inherit it. The token is bound to whatever authenticated the shell request, and
+the gate re-checks that on **every** framed request:
+
+| Shell loaded with | The frame stops working when |
+|---|---|
+| A browser session | the session is signed out or revoked from the devices page |
+| A share link (`?k=`) | the link grant is deleted |
+| A user token | the token is revoked |
+| A forwarded agent (OAuth via `scrim mcp`) | the agent connection is revoked from the devices page |
+| Any of these | the canvas's current owner and grants no longer admit the viewer |
+
+The frame path accepts only its token. A session cookie never stands in for one,
+and a token minted for one canvas is refused on any other. Tokens are random,
+read-only, held in memory, and expire after 12h unused or 7 days in total. A
+hub restart forgets them, and the shell recovers on its own by reloading itself
+to mint a new one. A share-link viewer's secret no longer appears in the frame
+URL, where canvas script could read it; it rides only on the shell's own SSE
+connection.
+
 ### Browser sessions (devices)
 
 Every login is recorded server-side, in a whole-file JSON registry
@@ -333,10 +364,12 @@ changes hands mid-request is refused rather than written (see
 
 ### Minting needs a fresh sign-in
 
-A canvas is HTML an agent wrote, and the hub serves it from its own origin, so
-a canvas's script runs with the viewer's session and can call any endpoint the
-viewer's browser can. Minting a token on the session alone therefore handed any
-canvas the viewer opened a long-lived credential acting as them — one that
+A canvas is HTML an agent wrote. The shell frames it sandboxed on an opaque
+origin (see [the canvas frame](#the-canvas-frame-sandboxed-and-token-authorized)),
+but a deeper canvas path opened directly is still served from the hub's own
+origin, where its script runs with the viewer's session and can call any
+endpoint the viewer's browser can. Minting a token on the session alone would
+hand such a canvas a long-lived credential acting as the viewer — one that
 survives sign-out, since tokens are deliberately independent of sessions. A
 prompt-injected agent writing a canvas is the realistic way that happens.
 
@@ -380,12 +413,13 @@ the person starts again.
 
 **What it does not protect.** Residual risks, stated plainly:
 
-- **Everything else a session can do, a canvas can do.** Its script can still
-  share, duplicate, or delete canvases the viewer may write, claim admin-owned
-  canvases the viewer can see, revoke their tokens, sign out their browsers, and cut off their agent connections.
-  This change protects the *creation of persistent credentials* only. Isolating
-  canvas script from the hub's origin is the real fix, tracked in
-  jedwards1230/scrim#138.
+- **Everything else a session can do, an unsandboxed canvas can do.** Opened
+  at a deep path, its script can still share, duplicate, or delete canvases the
+  viewer may write, claim admin-owned canvases the viewer can see, revoke their
+  tokens, sign out their browsers, and cut off their agent connections. The
+  step-up protects the *creation of persistent credentials* only. The shell's
+  sandbox (jedwards1230/scrim#138) takes all of this away from the framed
+  canvas; deep paths remain, tracked under jedwards1230/scrim#184.
 - **A canvas can still trigger the prompt.** By navigating a window to the
   mint flow, a canvas can make the IdP ask the person to sign in again. If they
   do, a token is minted, but it is shown only to them, on the shielded page

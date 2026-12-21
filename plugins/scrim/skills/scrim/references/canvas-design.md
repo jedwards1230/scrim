@@ -14,6 +14,13 @@ if those skills are available — this is a supplement, not a replacement.
   could be inlined. Exception: a canvas that's deliberately a dashboard for a
   live LAN/local service (e.g. visualizing homelab data) legitimately fetches
   from that service — that's the canvas's actual purpose, not a violation.
+- **The canvas runs in a sandboxed frame** (opaque origin, no
+  `allow-same-origin`). Load the canvas's own files by **relative** URL
+  (`fetch('data.json')`, `<img src="chart.png">`): those carry the frame's
+  credential, an absolute `/c/<id>/...` path does not. `localStorage`,
+  `sessionStorage`, IndexedDB and `document.cookie` throw, so keep state in
+  memory or the URL hash. A fetch to an outside service arrives with
+  `Origin: null`, so it needs that service to answer CORS with `*`.
 - **`overflow-x: auto`** on tables, code blocks, and wide diagrams — never let
   the page itself scroll horizontally.
 - **`font-variant-numeric: tabular-nums`** (or equivalent) on aligned numeric
