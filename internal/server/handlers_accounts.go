@@ -21,6 +21,7 @@ type accountResponse struct {
 	Name          string     `json:"name,omitempty"`
 	Groups        []string   `json:"groups"`
 	BoundEmails   []string   `json:"bound_emails"`
+	SeenEmails    []string   `json:"seen_emails"`
 	Disabled      bool       `json:"disabled"`
 	DisabledAt    *time.Time `json:"disabled_at,omitempty"`
 	CreatedAt     time.Time  `json:"created_at"`
@@ -36,6 +37,7 @@ func toAccountResponse(rec account.Record) accountResponse {
 		Name:          rec.Name,
 		Groups:        rec.Groups,
 		BoundEmails:   rec.BoundEmails,
+		SeenEmails:    rec.SeenEmails,
 		Disabled:      rec.Disabled,
 		DisabledAt:    rec.DisabledAt,
 		CreatedAt:     rec.CreatedAt,
@@ -47,6 +49,9 @@ func toAccountResponse(rec account.Record) accountResponse {
 	}
 	if out.BoundEmails == nil {
 		out.BoundEmails = []string{}
+	}
+	if out.SeenEmails == nil {
+		out.SeenEmails = []string{}
 	}
 	return out
 }

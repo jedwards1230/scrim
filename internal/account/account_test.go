@@ -145,10 +145,6 @@ func TestUpsertCreatesThenRefreshes(t *testing.T) {
 	if !slices.Equal(first.Groups, []string{"eng", "ops"}) {
 		t.Errorf("groups = %v, want [eng ops] (empties and duplicates dropped)", first.Groups)
 	}
-	if _, _, err := s.SetDisabled("sub-bob", true); err != nil {
-		t.Fatal(err)
-	}
-
 	advance(time.Hour)
 	steps := []struct {
 		name string
@@ -173,8 +169,8 @@ func TestUpsertCreatesThenRefreshes(t *testing.T) {
 			if !rec.CreatedAt.Equal(first.CreatedAt) {
 				t.Errorf("CreatedAt moved from %v to %v on refresh", first.CreatedAt, rec.CreatedAt)
 			}
-			if !rec.Disabled {
-				t.Error("a login refresh cleared Disabled; only an admin may")
+			if key := normalizeEmail(step.p.Email); !slices.Contains(rec.SeenEmails, key) {
+				t.Errorf("SeenEmails = %v, want it to include %q", rec.SeenEmails, key)
 			}
 			if !rec.LastLoginAt.Equal(clock()) {
 				t.Errorf("LastLoginAt = %v, want %v", rec.LastLoginAt, clock())
@@ -184,7 +180,7 @@ func TestUpsertCreatesThenRefreshes(t *testing.T) {
 			if err != nil || !ok {
 				t.Fatalf("Lookup after reload = %v, %v", ok, err)
 			}
-			if reloaded.Email != rec.Email || !slices.Equal(reloaded.Groups, rec.Groups) || !reloaded.Disabled {
+			if reloaded.Email != rec.Email || !slices.Equal(reloaded.Groups, rec.Groups) || !slices.Equal(reloaded.SeenEmails, rec.SeenEmails) {
 				t.Errorf("reloaded record = %+v, want %+v", reloaded, rec)
 			}
 		})
@@ -429,5 +425,117 @@ func TestReturnedRecordsAreCopies(t *testing.T) {
 	got, _, _ := s.Lookup("sub-bob")
 	if got.Groups[0] != "eng" || got.BoundEmails[0] != "bob@example.com" {
 		t.Errorf("store record changed through a returned copy: %+v", got)
+	}
+}
+
+// TestDisabledAccountIsNotRefreshed: a disabled account's login is refused,
+// and the refused login must not rewrite the identity the admin disabled --
+// least of all move it off the email its outstanding credentials carry.
+func TestDisabledAccountIsNotRefreshed(t *testing.T) {
+	dir := t.TempDir()
+	s := newStore(t, dir)
+	before := mustUpsert(t, s, Profile{Subject: "sub-bob", Email: "bob@example.com", Groups: []string{"eng"}})
+	disabled, _, err := s.SetDisabled("sub-bob", true)
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	got, created, err := s.Upsert(Profile{Subject: "sub-bob", Email: "new@example.com", EmailVerified: true, Groups: []string{"admins"}})
+	if err != nil || created {
+		t.Fatalf("Upsert of a disabled account = created %v, err %v; want false, nil", created, err)
+	}
+	if !got.Disabled {
+		t.Fatal("Upsert of a disabled account returned an enabled record; the caller could not refuse the login")
+	}
+	for _, store := range []*Store{s, newStore(t, dir)} {
+		rec, _, _ := store.Lookup("sub-bob")
+		if rec.Email != before.Email || !slices.Equal(rec.Groups, before.Groups) || !rec.UpdatedAt.Equal(disabled.UpdatedAt) {
+			t.Errorf("a refused login rewrote the disabled account: %+v", rec)
+		}
+		if _, ok, _ := store.ResolveEmail("new@example.com"); ok {
+			t.Error("a refused login bound a new address")
+		}
+	}
+}
+
+// TestEmailDisabledRule pins how an email-only credential (a user token, or a
+// forwarded actor whose subject has no account) finds the person it stands for.
+func TestEmailDisabledRule(t *testing.T) {
+	cases := []struct {
+		name    string
+		logins  []Profile
+		disable []string
+		query   string
+		want    bool
+	}{
+		{
+			name:    "a token minted under an address the account has since left",
+			logins:  []Profile{{Subject: "sub-alice", Email: "alice@example.com"}, {Subject: "sub-alice", Email: "alice2@example.com"}},
+			disable: []string{"sub-alice"},
+			query:   "alice@example.com",
+			want:    true,
+		},
+		{
+			name:    "a bound address left behind by its disabled holder",
+			logins:  []Profile{{Subject: "sub-alice", Email: "alice@example.com", EmailVerified: true}, {Subject: "sub-alice", Email: "alice2@example.com", EmailVerified: true}},
+			disable: []string{"sub-alice"},
+			query:   "alice@example.com",
+			want:    true,
+		},
+		{
+			name: "a disabled unverified squatter cannot get the bound holder refused",
+			logins: []Profile{
+				{Subject: "sub-victim", Email: "victim@example.com", EmailVerified: true},
+				{Subject: "sub-mallory", Email: "victim@example.com"},
+			},
+			disable: []string{"sub-mallory"},
+			query:   "victim@example.com",
+			want:    false,
+		},
+		{
+			name: "the bound holder disabled is refused even if a squatter is not",
+			logins: []Profile{
+				{Subject: "sub-victim", Email: "victim@example.com", EmailVerified: true},
+				{Subject: "sub-mallory", Email: "victim@example.com"},
+			},
+			disable: []string{"sub-victim"},
+			query:   "victim@example.com",
+			want:    true,
+		},
+		{
+			name: "an unbound address shared by two unverified accounts errs toward refusing",
+			logins: []Profile{
+				{Subject: "sub-a", Email: "shared@example.com"},
+				{Subject: "sub-b", Email: "shared@example.com"},
+			},
+			disable: []string{"sub-b"},
+			query:   "shared@example.com",
+			want:    true,
+		},
+		{
+			name:   "an enabled account is not refused",
+			logins: []Profile{{Subject: "sub-alice", Email: "alice@example.com"}},
+			query:  "alice@example.com",
+			want:   false,
+		},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			s := newStore(t, dir)
+			for _, p := range tc.logins {
+				mustUpsert(t, s, p)
+			}
+			for _, sub := range tc.disable {
+				if _, _, err := s.SetDisabled(sub, true); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, store := range []*Store{s, newStore(t, dir)} {
+				if got, err := store.EmailDisabled(tc.query); err != nil || got != tc.want {
+					t.Errorf("EmailDisabled(%q) = %v, %v; want %v", tc.query, got, err, tc.want)
+				}
+			}
+		})
 	}
 }

@@ -27,14 +27,15 @@
 // (ResolveEmail). Binding is first-come and sticky: a later account asserting
 // the same verified address cannot take it over, and the account keeps the
 // binding if it later changes its email. An UNVERIFIED email is recorded on the
-// account for display but binds nothing, so it never inherits a pending grant.
-// A disabled account binds nothing either.
+// account for display but binds nothing, so ResolveEmail never hands a pending
+// grant to it. A disabled account binds nothing either: it is not refreshed at
+// all while disabled.
 //
 // Today's request-time enforcement (internal/identity's CanView/CanWrite) still
-// matches owners and user grants on the request's email string; moving it onto
-// `sub` and onto these bindings is the migration (#192), which consumes
-// ResolveEmail. This package records the decision; it does not re-key
-// enforcement.
+// matches owners and user grants on the request's email string, verified or
+// not, so until the migration (#192) moves enforcement onto `sub` and onto these
+// bindings, an unverified claimant of an address still matches grants to it.
+// This package records the decision; it does not re-key enforcement.
 //
 // # Storage
 //
@@ -118,6 +119,12 @@ type Record struct {
 	// logged in with while verified, first-come. Stored normalized (see
 	// normalizeEmail). See the package doc.
 	BoundEmails []string `json:"bound_emails,omitempty"`
+	// SeenEmails is every address any login of this account has asserted,
+	// verified or not, normalized. It grants nothing; it exists so the disable
+	// switch still reaches a credential minted under an address the account
+	// has since moved off (a user token names its owner's email as it was at
+	// mint time). See EmailDisabled.
+	SeenEmails []string `json:"seen_emails,omitempty"`
 
 	// Disabled is the hub-side off switch, set only by an admin. It survives
 	// every login refresh.
@@ -134,6 +141,7 @@ type Record struct {
 func (r Record) clone() Record {
 	r.Groups = slices.Clone(r.Groups)
 	r.BoundEmails = slices.Clone(r.BoundEmails)
+	r.SeenEmails = slices.Clone(r.SeenEmails)
 	if r.DisabledAt != nil {
 		t := *r.DisabledAt
 		r.DisabledAt = &t
@@ -186,9 +194,14 @@ func (s *Store) Err() error {
 // Upsert creates the account for p.Subject on its first login, or refreshes it
 // from p on a later one, and returns the stored record plus whether it was just
 // created. Email, EmailVerified, Name and Groups are REPLACED from the profile;
-// Disabled, CreatedAt and the existing BoundEmails are preserved. When the
-// profile's email is verified (and the account is not disabled), it is bound
-// to this account unless another account already holds it.
+// Disabled, CreatedAt and the existing BoundEmails are preserved, and the
+// email is added to SeenEmails. When the profile's email is verified, it is
+// bound to this account unless another account already holds it.
+//
+// A DISABLED account is not refreshed at all: Upsert returns its record
+// unchanged and writes nothing, and the caller refuses the login on
+// rec.Disabled. A refused login must not be able to rewrite the identity an
+// admin disabled -- or move it off the email its credentials still carry.
 //
 // It is write-through and all-or-nothing: if the record cannot be persisted,
 // the in-memory view is left exactly as it was and the error is returned, so
@@ -207,6 +220,9 @@ func (s *Store) Upsert(p Profile) (Record, bool, error) {
 
 	now := s.now()
 	prev, existed := s.records[p.Subject]
+	if existed && prev.Disabled {
+		return prev.clone(), false, nil
+	}
 	rec := prev.clone()
 	if !existed {
 		rec = Record{Subject: p.Subject, CreatedAt: now}
@@ -218,8 +234,12 @@ func (s *Store) Upsert(p Profile) (Record, bool, error) {
 	rec.LastLoginAt = now
 	rec.UpdatedAt = now
 
+	key := normalizeEmail(p.Email)
+	if key != "" && !slices.Contains(rec.SeenEmails, key) {
+		rec.SeenEmails = append(rec.SeenEmails, key)
+	}
 	var newBinding string
-	if key := normalizeEmail(p.Email); key != "" && p.EmailVerified && !rec.Disabled {
+	if key != "" && p.EmailVerified {
 		if _, taken := s.bound[key]; !taken {
 			rec.BoundEmails = append(rec.BoundEmails, key)
 			newBinding = key
@@ -329,12 +349,22 @@ func (s *Store) SubjectDisabled(subject string) (bool, error) {
 	return ok && rec.Disabled, nil
 }
 
-// EmailDisabled reports whether any DISABLED account is known by email -- its
-// current address or one bound to it. It exists for credentials that carry an
-// email and no subject (a user token acts as its owner's email), and as the
-// fallback for a forwarded actor whose subject has no account. It errs toward
-// refusing: an email that any disabled account answers to is treated as
-// disabled. An empty email is never disabled.
+// EmailDisabled reports whether the person an email stands for is DISABLED.
+// It exists for credentials that carry an email and no subject (a user token
+// acts as its owner's email, as it was when the token was minted), and as the
+// fallback for a forwarded actor whose subject has no account. An empty email
+// is never disabled.
+//
+// The rule has two arms, in order:
+//
+//   - An address BOUND to an account (see the package doc) stands for that
+//     account and nothing else: the answer is that account's state. An
+//     unverified claimant of the same address cannot get its holder refused by
+//     getting itself disabled.
+//   - An unbound address is disabled when ANY disabled account has ever
+//     asserted it (SeenEmails). That reaches a token minted under an address
+//     the account has since moved off, and errs toward refusing: two accounts
+//     that both asserted an unbound address unverified share its fate.
 func (s *Store) EmailDisabled(email string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -345,11 +375,11 @@ func (s *Store) EmailDisabled(email string) (bool, error) {
 	if key == "" {
 		return false, nil
 	}
-	if sub, ok := s.bound[key]; ok && s.records[sub].Disabled {
-		return true, nil
+	if sub, ok := s.bound[key]; ok {
+		return s.records[sub].Disabled, nil
 	}
 	for _, rec := range s.records {
-		if rec.Disabled && normalizeEmail(rec.Email) == key {
+		if rec.Disabled && (slices.Contains(rec.SeenEmails, key) || normalizeEmail(rec.Email) == key) {
 			return true, nil
 		}
 	}

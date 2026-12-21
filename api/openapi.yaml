@@ -1908,6 +1908,14 @@ components:
             Addresses bound to this account, normalized to lower case: each one it signed in with
             while verified, first-come. A pending email-targeted grant resolves to the account
             its address is bound to.
+        seen_emails:
+          type: array
+          items:
+            type: string
+          description: >-
+            Every address any login of this account has asserted, verified or not, normalized. It
+            grants nothing; the disable switch uses it to reach a user token minted under an
+            address the account has since left.
         disabled:
           type: boolean
           description: Whether the hub-side off switch is on.
@@ -1924,7 +1932,7 @@ components:
         last_login_at:
           type: string
           format: date-time
-      required: [sub, email_verified, groups, bound_emails, disabled, created_at, updated_at, last_login_at]
+      required: [sub, email_verified, groups, bound_emails, seen_emails, disabled, created_at, updated_at, last_login_at]
 
     SetAccountDisabledRequest:
       type: object

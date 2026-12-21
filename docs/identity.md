@@ -230,17 +230,23 @@ a person:
   verified address cannot take it over, and an account keeps its bindings when
   it changes its email.
 - An **unverified** address is recorded on the account for display and binds
-  nothing, so it never inherits a pending grant. Someone who registers at the
-  IdP with another person's address, unverified, gets an account of their own
-  and nobody else's grants. A disabled account binds nothing either.
+  nothing, so the account record never resolves a pending grant to it. A
+  disabled account binds nothing either, because its logins are refused before
+  the record is touched.
 - Matching ignores case and surrounding whitespace.
 
 The claim is read strictly: a JSON `true`, or the string `"true"` that some IdPs
 send, is verified. A missing claim, `false`, or anything else is unverified.
 
-Request-time enforcement does not consult the bindings yet. Owner and
-user-grant checks still compare the request's email string, as they always
-have, until the migration (#192) moves them onto `sub` and onto these bindings.
+> **Not enforced yet.** Request-time checks do not consult the bindings. A
+> session's identity is still the email the ID token claims, verified or not,
+> and owner and user-grant checks compare that string, as they always have. So
+> **today** someone who registers at the IdP with another person's address,
+> unverified, *does* match that person's email-targeted grants and owned
+> canvases. The binding rule above is the record the migration
+> ([#192](https://github.com/jedwards1230/scrim/issues/192)) moves enforcement
+> onto; until then, the protection is an IdP that verifies addresses or does not
+> allow self-registration.
 
 **Disabling an account.** Disabling a person in the IdP does not revoke what
 the hub already issued: their sessions, user tokens, and agent connections would
@@ -266,13 +272,17 @@ it presents, with a `403`:
 
 - a **browser session**, matched by its `sub`, and refused before the session is
   renewed;
-- a **user token**, which carries only an owner email, matched against every
-  account that answers to that email (its current address or one bound to it);
+- a **user token**, which carries only its owner's email as it was at mint
+  time. An address bound to an account stands for that account alone, so an
+  unverified squatter getting disabled cannot refuse the real holder. An unbound
+  address is refused when any disabled account has ever signed in with it, which
+  still reaches a token minted before the account changed its email;
 - an **agent connection** (forwarded actor), matched by its `sub`, or by its
   email when that `sub` has no account (the HMAC gateway plane's actor id need
   not be the IdP `sub`);
 - a **new login**, which the callback refuses with a `403` before any session
-  exists.
+  exists, and without refreshing the record, so a refused login cannot rewrite
+  the identity an admin disabled.
 
 Disabling deletes nothing, so re-enabling restores every one of those on the
 next request. The bare admin push token is never affected.

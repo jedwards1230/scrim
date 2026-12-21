@@ -379,3 +379,31 @@ func TestAccountEndpointsAreAdminOnly(t *testing.T) {
 		}
 	})
 }
+
+// TestDisabledAccountTokenAfterEmailChange: a user token names its owner's
+// email as it was at mint time. Disabling the account must still reach it
+// after the account has signed in under a different, unverified address.
+func TestDisabledAccountTokenAfterEmailChange(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	hubLogin(t, s, idp, "sub-alice", "alice@example.com", false, nil)
+	token, _, err := s.tokens.Mint("laptop", "alice@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	hubLogin(t, s, idp, "sub-alice", "alice2@example.com", false, nil)
+
+	read := func() int {
+		return apiRequest(t, s, http.MethodGet, "/api/canvases", apiCreds{bearer: token}, "").Code
+	}
+	if code := read(); code != http.StatusOK {
+		t.Fatalf("token before disable = %d, want 200", code)
+	}
+	setDisabled(t, s, "sub-alice", true)
+	if code := read(); code != http.StatusForbidden {
+		t.Errorf("token minted under the account's old address, after disable = %d, want 403", code)
+	}
+	setDisabled(t, s, "sub-alice", false)
+	if code := read(); code != http.StatusOK {
+		t.Errorf("token after re-enable = %d, want 200", code)
+	}
+}

@@ -428,7 +428,8 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 //     and -- only when that subject has no account, as on the HMAC plane whose
 //     actor id need not be the IdP `sub` -- its email;
 //   - a user token, which carries an owner email and no subject: that email,
-//     matched against every account that answers to it.
+//     resolved by account.Store.EmailDisabled (a bound address answers for its
+//     account alone; an unbound one for any disabled account that asserted it).
 //
 // The BARE admin push token (Admin) and an anonymous caller carry no account
 // and are untouched. A store in its fail-closed state answers 503 for every
