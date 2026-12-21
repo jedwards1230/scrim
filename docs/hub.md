@@ -30,9 +30,27 @@ scrim hub --push-token "$(openssl rand -hex 32)" --allow 192.168.1.0/24
 | Content source | Files you edit on disk (live)     | Whatever was last `push`ed, or authored directly over the machine API (`PUT`/`PATCH .../files/...`, `POST .../copy`) |
 | Lifecycle      | Idles out after `--idle-timeout`  | Long-lived (idle-exit disabled)         |
 | mDNS           | On when bound beyond loopback     | Off by default                          |
+| Deep canvas paths | Served directly (`/c/<id>/page2.html`) | Never on the hub's origin: a page navigation is redirected into the shell, anything else is CSP-sandboxed |
 
 Both run happily on one box — separate data dirs and ports by design. `push` is
 the only bridge between the two, and it's explicit per-canvas.
+
+### Canvas pages on a hub
+
+Every canvas a hub serves runs on an opaque origin, so canvas script can never
+act as the signed-in viewer. The shell at `/c/<id>/` frames the canvas in a
+sandboxed iframe. A browser opening a deeper page directly (`/c/<id>/page2.html`)
+is redirected to `/c/<id>/?page=page2.html` (the page's own query string, if
+any, rides separately as `pq`), and the shell frames that page instead of the
+root. Links between a canvas's pages keep working inside the
+frame. Any other request for a deep path, such as `curl` or an agent reading
+back its own output (no `Sec-Fetch-Dest: document`), gets the file's bytes with
+`Content-Security-Policy: sandbox` and `X-Content-Type-Options: nosniff`. The
+shell sends `Content-Security-Policy: frame-src 'self'`, so its frame only ever
+holds this hub's pages. An authored `favicon.ico` and the machine API's file
+read (`GET /api/canvases/<id>/files/<path>`, which a browser session may also
+call) are sandboxed the same way. The local daemon keeps serving deep paths directly.
+Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
 ## Hub modes
 
@@ -201,11 +219,11 @@ page, which checks the message came from its own frame and carries that frame's
 bridge nonce (so a page navigated into the frame can't use it), makes the call against
 `/api/canvases/<its own id>/data/...` with the viewer's session, and posts the
 result back. Script in the framed canvas can reach its own canvas's data and
-nothing else. That holds for the frame only: a deeper canvas path opened
-directly (`/c/<id>/page.html`) still runs unsandboxed on the hub's origin with
-the viewer's session, so script there can call these routes for any canvas the
-viewer can see, like the rest of the session plane. See
-[threat-model.md](threat-model.md#canvas-script-is-sandboxed-in-the-shell-not-on-deep-paths).
+nothing else. No canvas script runs on the hub's origin to call these routes
+directly: a deeper page opened directly (`/c/<id>/page.html`) is redirected into
+the shell and framed like the canvas's index, so it gets the same bridge, and
+every other deep-path response is sandboxed. See
+[threat-model.md](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
 There are two scopes:
 
@@ -231,7 +249,9 @@ outliving the trust it was given in:
 - Removing a grant drops the `viewer` data of every viewer it leaves unable to
   view the canvas. A viewer who can still view it keeps theirs: through another
   grant, as the owner, or through a share link their writes came through that
-  still exists. Re-sharing restores access, not the data.
+  still exists. Re-sharing restores access, not the data. If the hub cannot
+  read the canvas's grants or the viewers' accounts at that moment, it drops
+  nothing and answers `500`; retry once they are readable.
 - A canvas that changes hands (a claim) starts with no stored data, `shared`
   and every `viewer` scope, so a new author never inherits what viewers gave
   the old one.

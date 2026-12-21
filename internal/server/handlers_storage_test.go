@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
 	"io/fs"
 	"net/http"
 	"net/http/httptest"
@@ -1282,4 +1283,169 @@ func TestStorageRateLimitKeys(t *testing.T) {
 			t.Fatalf("a fresh address = %d, want 429: anonymous callers must not get a limit per address", code)
 		}
 	})
+}
+
+// TestNoDataPathCarriesCanvasBytesUnsandboxed pins that nothing a canvas
+// authored reaches a browser on the hub's origin without the CSP sandbox, on
+// either path that says "data":
+//
+//   - /c/{id}/data/... is NOT canvas storage (no /c/ route reads the store); it
+//     is a canvas's own files in a "data" folder, served by the deep-path
+//     handler. Every response there -- a navigation redirect, a fetch, a
+//     missing file, an index, the frame route -- is sandboxed, and a stored
+//     value is never served from it.
+//   - /api/canvases/{id}/data/... is storage. Its values are canvas-authored
+//     (canvas script writes them); every response, refusals included, is
+//     sandboxed, nosniff and no-store.
+func TestNoDataPathCarriesCanvasBytesUnsandboxed(t *testing.T) {
+	sandboxed := func(t *testing.T, what string, rec *httptest.ResponseRecorder) {
+		t.Helper()
+		csp := rec.Header().Get("Content-Security-Policy")
+		if !strings.Contains(csp, "sandbox") || strings.Contains(csp, "allow-same-origin") {
+			t.Errorf("%s = %d with CSP %q, want a sandbox without allow-same-origin", what, rec.Code, csp)
+		}
+		if rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s = %d without nosniff", what, rec.Code)
+		}
+	}
+
+	t.Run("canvas files under /c/{id}/data/", func(t *testing.T) {
+		s := newDeepHub(t)
+		writeCanvasFile(t, s, "deep", "data/page.html", `<html><body><script>alert(1)</script></body></html>`)
+		writeCanvasFile(t, s, "deep", "data/shared/k", `<script>alert(2)</script>`)
+		writeCanvasFile(t, s, "deep", "data/pic.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(3)</script></svg>`)
+		writeCanvasFile(t, s, "deep", "data/notes/index.md", "# notes\n")
+		if err := s.canvasData.Set("deep", canvasdata.Bucket{Scope: canvasdata.Shared}, "k", []byte(`"stored-value"`), nil); err != nil {
+			t.Fatal(err)
+		}
+		hdrs := map[string]map[string]string{
+			"navigate": navigate,
+			"iframe":   {"Sec-Fetch-Dest": "iframe"},
+			"fetch":    {"Sec-Fetch-Dest": "empty"},
+			"curl":     nil,
+		}
+		for _, p := range []string{"data/page.html", "data/shared/k", "data/pic.svg", "data/notes/", "data/missing.html", "data/"} {
+			for name, h := range hdrs {
+				what := name + " /c/deep/" + p
+				rec := getWithHeaders(t, s, "/c/deep/"+p, nil, h)
+				if rec.Code == http.StatusFound {
+					if loc := rec.Header().Get("Location"); !strings.HasPrefix(loc, "/c/deep/?page=") {
+						t.Errorf("%s redirected to %q, want the shell", what, loc)
+					}
+				}
+				sandboxed(t, what, rec)
+				if strings.Contains(rec.Body.String(), "stored-value") {
+					t.Errorf("%s served a stored value", what)
+				}
+			}
+			rec := getWithHeaders(t, s, frameURL(t, s, "deep")+p, nil, hdrs["iframe"])
+			sandboxed(t, "frame "+p, rec)
+		}
+	})
+
+	t.Run("the storage API", func(t *testing.T) {
+		f := newStorageFixture(t)
+		mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/k", `"<b>x</b>"`), 204)
+		for _, c := range []struct {
+			caller       storageCaller
+			method, path string
+			body         string
+		}{
+			{f.owner, http.MethodGet, "/api/canvases/notes/data/shared/k", ""},
+			{f.owner, http.MethodGet, "/api/canvases/notes/data/shared", ""},
+			{f.owner, http.MethodGet, "/api/canvases/notes/data/viewer", ""},
+			{f.owner, http.MethodPut, "/api/canvases/notes/data/viewer/k", `1`},
+			{f.owner, http.MethodDelete, "/api/canvases/notes/data/viewer/k", ""},
+			{f.owner, http.MethodDelete, "/api/canvases/notes/data/viewers", ""},
+			{f.owner, http.MethodGet, "/api/canvases/notes/data/shared/missing", ""},
+			{f.owner, http.MethodPut, "/api/canvases/notes/data/shared/bad%20key", `1`},
+			{f.owner, http.MethodPut, "/api/canvases/notes/data/bogus/k", `1`},
+			{f.owner, http.MethodPut, "/api/canvases/notes/data/shared/k", `not json`},
+			{f.grantee, http.MethodPut, "/api/canvases/notes/data/shared/k", `1`},
+			{f.stranger, http.MethodGet, "/api/canvases/notes/data/shared/k", ""},
+			{f.anon, http.MethodGet, "/api/canvases/notes/data/shared/k", ""},
+			{f.admin, http.MethodGet, "/api/canvases/notes/data/viewer/k", ""},
+			{f.owner, http.MethodGet, "/api/canvases/nope/data/shared/k", ""},
+		} {
+			rec := c.caller.do(t, f.s, c.method, c.path, c.body)
+			sandboxed(t, c.caller.name+" "+c.method+" "+c.path, rec)
+		}
+	})
+}
+
+// TestStorageBridgeUnderTheShellCSP walks the scrim.storage bridge's whole
+// HTTP path on a hub with the deep-path sandbox (#205): the shell for a
+// canvas's index and for a deep page (?page=) sends only the frame-limiting
+// CSP, which leaves the bridge's inline script and its same-origin fetch
+// alone; it frames a same-origin __raw URL (allowed by frame-src 'self') whose
+// HTML carries the storage client, scripts allowed, holding the shell's
+// nonce; and the requests the bridge makes with the viewer's session
+// round-trip a viewer and a shared value. The browser half (postMessage) is
+// exercised against a running hub; see the PR.
+func TestStorageBridgeUnderTheShellCSP(t *testing.T) {
+	f := newStorageFixture(t)
+	writeCanvasFile(t, f.s, "notes", "page2.html", `<!doctype html><html><head></head><body>two</body></html>`)
+	attr := func(t *testing.T, body, name string) string {
+		t.Helper()
+		_, rest, ok := strings.Cut(body, name+`="`)
+		if !ok {
+			t.Fatalf("shell has no %s", name)
+		}
+		v, _, _ := strings.Cut(rest, `"`)
+		return html.UnescapeString(v)
+	}
+	for i, tc := range []struct{ shell, framed string }{
+		{"/c/notes/", "/"},
+		{"/c/notes/?page=page2.html", "/page2.html"},
+	} {
+		shell := f.owner.do(t, f.s, http.MethodGet, tc.shell, "")
+		mustStatus(t, "shell "+tc.shell, shell, 200)
+		directives := map[string]bool{}
+		for _, d := range strings.Split(shell.Header().Get("Content-Security-Policy"), ";") {
+			if d = strings.TrimSpace(d); d != "" {
+				directives[strings.Fields(d)[0]] = true
+			}
+		}
+		for _, blocking := range []string{"default-src", "script-src", "script-src-elem", "connect-src", "sandbox"} {
+			if directives[blocking] {
+				t.Errorf("shell %s CSP has %s, which would stop the bridge's inline script or fetch", tc.shell, blocking)
+			}
+		}
+		if !directives["frame-src"] {
+			t.Errorf("shell %s lost #205's frame-src", tc.shell)
+		}
+		body := shell.Body.String()
+		if !strings.Contains(body, "d.bridge !== bridge") {
+			t.Fatalf("shell %s carries no storage bridge", tc.shell)
+		}
+		base := attr(t, body, "data-storage-url")
+		if base != "/api/canvases/notes/data/" {
+			t.Errorf("bridge base = %q, want the canvas's own same-origin storage path", base)
+		}
+		nonce := attr(t, body, "data-storage-bridge")
+
+		src := iframeSrc(t, body)
+		if !strings.HasPrefix(src, "/c/notes/"+framePathSegment+"/") || !strings.HasSuffix(strings.SplitN(src, "?", 2)[0], tc.framed) {
+			t.Fatalf("shell %s frames %q, want a same-origin frame URL for %s", tc.shell, src, tc.framed)
+		}
+		frame := storageCaller{name: "frame", headers: map[string]string{"Sec-Fetch-Dest": "iframe"}}.do(t, f.s, http.MethodGet, src, "")
+		mustStatus(t, "frame "+src, frame, 200)
+		if csp := frame.Header().Get("Content-Security-Policy"); !strings.Contains(csp, "allow-scripts") || strings.Contains(csp, "allow-same-origin") {
+			t.Errorf("frame CSP = %q, want scripts allowed on an opaque origin", csp)
+		}
+		if !strings.Contains(frame.Body.String(), `var BRIDGE = "`+nonce+`"`) {
+			t.Errorf("frame %s does not carry the shell's bridge nonce", src)
+		}
+
+		// What perform() sends: same-origin fetches with the session cookie.
+		v := fmt.Sprintf(`{"round":%d}`, i)
+		for _, scope := range []string{"viewer", "shared"} {
+			mustStatus(t, scope+" set", f.owner.do(t, f.s, http.MethodPut, base+scope+"/k", v), 204)
+			got := f.owner.do(t, f.s, http.MethodGet, base+scope+"/k", "")
+			mustStatus(t, scope+" get", got, 200)
+			if !strings.Contains(got.Body.String(), v) {
+				t.Errorf("%s get after set via %s = %s, want %s", scope, tc.shell, got.Body, v)
+			}
+		}
+	}
 }

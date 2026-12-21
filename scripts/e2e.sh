@@ -1378,6 +1378,38 @@ else
   bad "hub scenario: an unknown frame token is refused (got $STATUS, want 404)"
 fi
 
+# Deep paths never serve canvas content on the hub's origin. A browser's page
+# navigation to a deeper HTML path is redirected into the shell, which frames
+# that page; any other request (here, curl with no Fetch Metadata) still gets
+# the bytes, but only under a CSP sandbox with nosniff.
+DEEP_HDRS=$(curl -s -o /dev/null -D - -H 'Sec-Fetch-Dest: document' "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/index.html" | tr -d '\r')
+if echo "$DEEP_HDRS" | grep -q '^HTTP/1.1 302' && echo "$DEEP_HDRS" | grep -qi '^location: /c/hub-push-test/?page=index.html$'; then
+  ok "hub scenario: a page navigation to a deep HTML path is redirected into the shell"
+else
+  bad "hub scenario: a page navigation to a deep HTML path is redirected into the shell (got: $DEEP_HDRS)"
+fi
+DEEP_SHELL=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/?page=index.html" || true)
+if echo "$DEEP_SHELL" | grep -Eq 'src="/c/hub-push-test/__raw/[A-Za-z0-9_-]{43}/index.html"'; then
+  ok "hub scenario: the shell frames the requested deep page"
+else
+  bad "hub scenario: the shell frames the requested deep page"
+fi
+DEEP_RAW_HDRS=$(curl -s -o /dev/null -D - "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/index.html" | tr -d '\r')
+if echo "$DEEP_RAW_HDRS" | grep -q '^HTTP/1.1 200' &&
+  echo "$DEEP_RAW_HDRS" | grep -qi '^content-security-policy: sandbox allow-scripts' &&
+  ! echo "$DEEP_RAW_HDRS" | grep -qi 'allow-same-origin' &&
+  echo "$DEEP_RAW_HDRS" | grep -qi '^x-content-type-options: nosniff$'; then
+  ok "hub scenario: a deep path fetched without navigation is served sandboxed"
+else
+  bad "hub scenario: a deep path fetched without navigation is served sandboxed (got: $DEEP_RAW_HDRS)"
+fi
+SHELL_HDRS=$(curl -s -o /dev/null -D - "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" | tr -d '\r')
+if echo "$SHELL_HDRS" | grep -qi "^content-security-policy: frame-src 'self'"; then
+  ok "hub scenario: the shell restricts its frame to this origin"
+else
+  bad "hub scenario: the shell restricts its frame to this origin (got: $SHELL_HDRS)"
+fi
+
 # A write (push) with no bearer token at all -> 401.
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST "http://127.0.0.1:$HUB1_PORT/api/push/hub-push-test" --data-binary "")
 if [ "$STATUS" = "401" ]; then

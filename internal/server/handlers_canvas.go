@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"errors"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -63,11 +64,54 @@ func (s *Server) handleCanvasIndexRedirect(w http.ResponseWriter, r *http.Reques
 	http.Redirect(w, r, "/", http.StatusFound)
 }
 
-// handleCanvas serves static files from a canvas's directory, injecting the
-// SSE live-reload script into any HTML response.
+// handleCanvas serves /c/{id}/{rest...}: a canvas's files at any path below
+// the shell and outside the frame route.
+//
+// On the local daemon it serves the file directly, injecting the SSE
+// live-reload script into any HTML response, exactly as it always has.
+//
+// On a hub it never serves canvas content on the hub's origin. The canvas is
+// agent-authored and untrusted, and a deep path is cookie-authenticated, so a
+// page served here unsandboxed would run its script with the viewer's session
+// -- able to call every session-gated endpoint the viewer can. So on a hub:
+//
+//   - a browser's top-level navigation to an HTML page (Sec-Fetch-Dest:
+//     document) is redirected into the shell, which frames that page in its
+//     sandboxed iframe (see handleCanvasShell's page parameter). The viewer
+//     gets the chrome and live reload, and the page runs on an opaque origin;
+//   - every other response -- a client that sends no Sec-Fetch-Dest (curl, an
+//     agent verifying its output), a non-HTML file, an HTML page loaded into
+//     some other frame -- carries the same Content-Security-Policy: sandbox as
+//     the frame route, so any document it turns into (HTML, SVG, XML, a file
+//     whose type is sniffed) is on an opaque origin too, plus
+//     X-Content-Type-Options: nosniff. The CSP is a no-op on images, CSS,
+//     scripts and JSON loaded as subresources, so the bytes stay addressable.
+//
+// The CSP sandbox, not the redirect, is the security boundary: a client that
+// is not redirected still gets the bytes only on an opaque origin.
 func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
-	s.serveCanvas(w, r, false)
+	if !s.isHub() {
+		s.serveCanvas(w, r, serveDirect)
+		return
+	}
+	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
+	s.serveCanvas(w, r, serveHubDeep)
 }
+
+// canvasServeMode selects how serveCanvas shapes a response.
+type canvasServeMode int
+
+const (
+	// serveDirect is the local daemon's deep path: files served as-is, HTML
+	// with the EventSource live-reload script.
+	serveDirect canvasServeMode = iota
+	// serveFramed is the shell's frame route (/c/{id}/__raw/{token}/...):
+	// HTML gets the postMessage reload listener, since the shell holds SSE.
+	serveFramed
+	// serveHubDeep is a hub's deep path: sandboxed (handleCanvas sets the
+	// CSP), with an HTML document navigation redirected into the shell.
+	serveHubDeep
+)
 
 // handleCanvasFrame serves /c/{id}/__raw/{token}/{rest...}: the canvas as the
 // shell frames it. The gate has already checked the frame token (see
@@ -88,7 +132,7 @@ func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
 func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
-	s.serveCanvas(w, r, true)
+	s.serveCanvas(w, r, serveFramed)
 }
 
 // handleRawRootRedirect sends the pre-frame-token raw URL, /c/{id}/__raw/, to
@@ -105,9 +149,9 @@ func (s *Server) handleRawRootRedirect(w http.ResponseWriter, r *http.Request) {
 	http.Redirect(w, r, "/c/"+id+"/", http.StatusFound)
 }
 
-// serveCanvas is the shared body of handleCanvas and handleCanvasFrame. framed
-// selects which reload mechanism an HTML response gets.
-func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, framed bool) {
+// serveCanvas is the shared body of handleCanvas and handleCanvasFrame; mode
+// selects how the response is shaped (see canvasServeMode).
+func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvasServeMode) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		http.NotFound(w, r)
@@ -129,7 +173,25 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, framed bool
 		return
 	}
 
+	// A hub never lets a browser sniff canvas bytes into a type the file's
+	// extension did not declare -- the local daemon is left exactly as it was.
+	if s.isHub() {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+	}
+
 	ext := strings.ToLower(filepath.Ext(target))
+	isHTML := ext == ".html" || ext == ".htm" || (viaIndex && ext == ".md")
+	if mode == serveHubDeep && isHTML && isDocumentNavigation(r) {
+		//nolint:gosec // G710 false positive: shellPageURL builds a same-origin path from a validated canvas id; the page and query ride only in its query string.
+		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
+		return
+	}
+	// Only the local daemon's deep path can hold an EventSource of its own. A
+	// framed page and a hub's sandboxed deep page both run on an opaque origin,
+	// where one would carry no cookie and fail CORS; they get the inert
+	// postMessage listener instead.
+	framed := mode != serveDirect
+
 	switch {
 	case ext == ".html" || ext == ".htm":
 		s.serveHTML(w, r, id, target, framed)
@@ -309,4 +371,34 @@ func openTagEnd(lower, tag []byte) int {
 		}
 		from = next
 	}
+}
+
+// isDocumentNavigation reports whether r is a browser loading a page into a
+// top-level window: the request the shell should answer instead. Fetch
+// Metadata is the signal, and only it -- a client that sends no
+// Sec-Fetch-Dest (curl, an agent fetching its own output) is never
+// redirected, so the raw bytes stay addressable; it still gets them only
+// under the CSP sandbox (see handleCanvas).
+func isDocumentNavigation(r *http.Request) bool {
+	return r.Header.Get("Sec-Fetch-Dest") == "document"
+}
+
+// shellPageURL is where a hub sends a top-level navigation to a deep canvas
+// page: the canvas shell, told which page to frame. The sub-path and the
+// request's own query string travel as two parameters (page, pq), so a file
+// name containing a literal "?" is never re-split, and a page that reads its
+// query keeps it. The share-link secret is kept apart as the shell's own ?k=,
+// since the shell request is what it authenticates.
+func shellPageURL(id string, r *http.Request) string {
+	q := r.URL.Query()
+	k := q.Get("k")
+	q.Del("k")
+	v := url.Values{shellPageParam: {r.PathValue("rest")}}
+	if enc := q.Encode(); enc != "" {
+		v.Set(shellPageQueryParam, enc)
+	}
+	if k != "" {
+		v.Set("k", k)
+	}
+	return "/c/" + id + "/?" + v.Encode()
 }
