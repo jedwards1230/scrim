@@ -95,14 +95,14 @@ turn an Accounts hub into an Open one. The running mode is reported as
 
 ### Probes
 
-The hub's liveness probe is `/healthz` and its readiness probe is `/readyz`.
-`/readyz` fails while one of the hub's state stores (`accounts.json`,
-`tokens.json`, `sessions.json`, `agent-connections.json`) can't be read. The hub
-then leaves its Service, so ingress traffic fails, admin token included, while
-the pod keeps running. Recover through
-`kubectl port-forward pod/<hub-pod> 7788`, following
+Both workloads use `/healthz` for liveness and readiness. The hub also serves
+`/readyz`, which answers `503` while one of its state stores (`accounts.json`,
+`tokens.json`, `sessions.json`, `agent-connections.json`) can't be read. Use it
+for monitoring and alerts, not as the readiness probe, while the hub runs as a
+single replica. Failing readiness would take the only hub out of its Service:
+a broken store that affects some requests would then fail all of them, and cut
+off the admin token's recovery path too. See
 [Recovering a corrupt store](../../../docs/hub.md#recovering-a-corrupt-store).
-The mcp workload has no state stores, so both of its probes stay on `/healthz`.
 
 ## Install
 

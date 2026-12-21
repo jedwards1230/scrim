@@ -89,12 +89,9 @@ spec:
             periodSeconds: 10
             timeoutSeconds: 5
             failureThreshold: 3
-          # Readiness follows the hub's state stores; liveness does not, since
-          # a restart cannot repair a corrupt store (docs/hub.md, "Recovering a
-          # corrupt store").
           readinessProbe:
             httpGet:
-              path: /readyz
+              path: /healthz
               port: http
             periodSeconds: 5
             timeoutSeconds: 3

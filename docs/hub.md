@@ -546,10 +546,11 @@ The body names files only. Error text and file contents stay in the log. The
 hub logs each broken store at startup and again every 5 minutes while it
 stays broken.
 
-The chart points the hub's readiness probe at `/readyz`. A hub with a broken
-store therefore leaves its Service, and requests through the ingress fail too,
-admin token included. Reach the pod directly with
-`kubectl port-forward pod/<hub-pod> 7788`.
+Alert on `/readyz` rather than using it as a Kubernetes readiness probe while
+the hub runs as a single replica. A failing readiness probe would take the
+only hub out of its Service, so a partial failure would become a total one and
+the admin token could no longer reach it through the ingress. The chart keeps
+both probes on `/healthz`.
 
 ### Restoring or resetting
 
