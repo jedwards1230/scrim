@@ -331,7 +331,7 @@ func TestOAuthMiddleware(t *testing.T) {
 		if reached || rec.Code != http.StatusUnauthorized {
 			t.Fatalf("code = %d reached = %v, want 401", rec.Code, reached)
 		}
-		assertChallenge(t, rec, "invalid_token", "", wantMeta)
+		assertExactChallenge(t, rec, `Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("wrong audience is 401", func(t *testing.T) {
@@ -340,7 +340,7 @@ func TestOAuthMiddleware(t *testing.T) {
 		if reached || rec.Code != http.StatusUnauthorized {
 			t.Fatalf("code = %d reached = %v, want 401", rec.Code, reached)
 		}
-		assertChallenge(t, rec, "invalid_token", "", wantMeta)
+		assertExactChallenge(t, rec, `Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("wrong issuer is 401", func(t *testing.T) {
@@ -349,7 +349,7 @@ func TestOAuthMiddleware(t *testing.T) {
 		if reached || rec.Code != http.StatusUnauthorized {
 			t.Fatalf("code = %d reached = %v, want 401", rec.Code, reached)
 		}
-		assertChallenge(t, rec, "invalid_token", "", wantMeta)
+		assertExactChallenge(t, rec, `Bearer error="invalid_token", scope="scrim:read scrim:write", resource_metadata="`+wantMeta+`"`)
 	})
 
 	t.Run("non-tools-call request needs only a valid token (no scope)", func(t *testing.T) {
