@@ -143,8 +143,8 @@ itself as the agent works. They never run a build, never refresh, never hunt for
 
 On a hub they get more: a gallery of every canvas at `/`, private by default, with their own
 identity attached. They can share one canvas with a person, a group, everyone, or an
-unguessable link; claim canvases the machine plane created on their behalf; and mint scoped
-tokens so an agent's output is attributed to them rather than to a shared admin credential.
+unguessable link; get the canvases the machine plane created before the cutover through the
+operator's one-time migration; and mint scoped tokens so an agent's output is attributed to them rather than to a shared admin credential.
 
 The moment they use any of that they create the third role below — and every capability in this
 paragraph is reached from the *gallery*, which is exactly the page a person arriving from a
@@ -375,7 +375,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | push/copy | `POST /api/push/{id}`, `POST /api/canvases/{id}/copy` |
 | snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
-| ownership | `POST /api/canvases/{id}/claim` |
+| ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration` (both admin push token only, Accounts hubs) |
 | tokens | `GET`/`POST /api/tokens` (`POST` is admin-only), `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †), `POST /tokens/mint` (form → OIDC step-up; OIDC only) |
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
 | agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}` (session-only) |
@@ -464,8 +464,10 @@ CIDR gate replacing the local capability token.
   delete-aside, with rollback) — one filesystem event, one SSE reload, never a partial serve.
   `--watch` re-pushes on change with a 200ms debounce.
 - **Ownership:** every canvas has an owner (a principal's email, or `admin` for bootstrap/legacy
-  canvases). Private by default. Writes are owner-or-admin. A logged-in principal can `claim` an
-  admin-owned canvas it can see.
+  canvases). Private by default. Writes are owner-or-admin. On an Accounts hub the admin push token
+  is recovery-only: it reads, fixes, transfers and migrates, and creates no canvas or device.
+  Ownership moves only by the operator's transfer or the one-time operator migration of
+  admin-owned canvases; there is no self-service claim.
 - **Grants:** `user` (one email), `group`, `everyone` (any authenticated viewer), `link` (an
   unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). Grants widen
   *visibility* only.
