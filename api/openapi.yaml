@@ -27,9 +27,11 @@ info:
     otherwise). Absent any valid bearer, a write (any method other than GET/HEAD) is rejected `401`
     — except on the session plane: canvas claim, `/api/tokens*`, `/api/sessions*`,
     `/api/agent-connections*`, and mutating a
-    canvas's own `grants*` also accept a browser session cookie, and `POST /api/tokens` rejects a
-    *user token* with `403` (as does all of `/api/sessions*` and `/api/agent-connections*`, which
-    are session-only). Reads (GET/HEAD) without a bearer fall to the browser gate: when the hub is
+    canvas's own `grants*` also accept a browser session cookie. `POST /api/tokens` is the one
+    exception inside that list: it is admin-only, refusing a session and a *user token* with `403`
+    (a person mints through the browser-only `POST /tokens/mint` step-up, which is not part of
+    this API). All of `/api/sessions*` and `/api/agent-connections*` refuse a user token too, as
+    session-only planes. Reads (GET/HEAD) without a bearer fall to the browser gate: when the hub is
     configured with OIDC, an unauthenticated read is `401` (or a `302` into the login flow for a
     browser navigation) and the CIDR/read-token path is NOT consulted at all; otherwise the client
     IP must fall inside the hub's CIDR allowlist (`403` if not) and, if a separate read token is
@@ -812,17 +814,22 @@ paths:
     post:
       tags: [tokens]
       operationId: createToken
-      summary: Mint a user token.
+      summary: Mint a user token (admin push token only).
       description: >-
-        Mints a named user bearer token that acts AS its owner on the machine plane. Authorized for
-        a logged-in browser session (mints for itself) or the admin push token (mints for a named
-        `owner_email`); a user-token principal is rejected (`403`, no privilege escalation). The raw
-        secret is returned ONCE in the response and never again — only its SHA-256 hash is stored.
-        `auto_share` grants are applied to canvases the token creates; `allowed_grant_targets`
-        bounds what it may later share (enforced by the grant endpoints).
+        Mints a named user bearer token that acts AS its owner on the machine plane, for the named
+        `owner_email` (default `admin`). Authorized for the admin push token ONLY. A browser
+        session is refused with `403`: canvas script runs on the hub's origin with the viewer's
+        session, so a session-authorized mint would hand any canvas a credential acting as its
+        viewer. A person mints from the Devices & access page (`/tokens`) instead, whose form
+        posts to `POST /tokens/mint`. That is an HTML flow, not part of this API: it re-authenticates
+        the person at the IdP (OIDC step-up, `prompt=login`, checked against `auth_time`) and shows
+        the secret once on the callback's page. A user-token principal is likewise `403` (no
+        privilege escalation). The raw secret is returned ONCE in the response and never again —
+        only its SHA-256 hash is stored. `auto_share` grants are applied to canvases the token
+        creates; `allowed_grant_targets` bounds what it may later share (enforced by the grant
+        endpoints).
       security:
         - pushToken: []
-        - sessionCookie: []
       requestBody:
         required: true
         content:
@@ -1289,8 +1296,10 @@ components:
         canvas claim, `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, and mutating a
         canvas's own grants.
         Those are owner actions the browser must perform natively; `SameSite=Lax` is what makes them
-        CSRF-safe. `POST /api/tokens` accepts a session or the admin push token but rejects a USER
-        token with `403` — minting from a token would be privilege escalation. `/api/sessions*` goes
+        CSRF-safe. `POST /api/tokens` is NOT among them: it accepts only the admin push token and
+        refuses a session (and a USER token) with `403`, because canvas script shares the hub's
+        origin and so holds the session too. A person mints through the `POST /tokens/mint` OIDC
+        step-up instead. `/api/sessions*` goes
         further and is session-ONLY: a browser's own sign-ins are not the machine plane's business,
         so a user token is `403` and the admin push token, having no sessions of its own, is `404`.
         `/api/agent-connections*` sits on that same session-only plane, for the same reason.
@@ -1687,8 +1696,7 @@ components:
         owner_email:
           type: string
           description: >-
-            Admin-only — the principal to mint the token for. A session ignores this and mints for
-            itself.
+            The principal to mint the token for. Defaults to `admin` when omitted.
         auto_share:
           type: array
           description: Grants automatically applied to canvases this token creates.

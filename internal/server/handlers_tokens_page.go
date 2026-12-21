@@ -22,6 +22,9 @@ type tokensPageData struct {
 	// Account carries the header account menu (identity + Devices & access /
 	// Log out), the same control the gallery and the canvas shell render.
 	Account accountData
+	// CanMint says whether this hub can mint from the browser at all: minting
+	// is a step-up re-login, so it needs OIDC (see handlers_token_mint.go).
+	CanMint bool
 }
 
 // handleTokensPage serves GET /tokens (hub only): the server-rendered "devices
@@ -29,8 +32,10 @@ type tokensPageData struct {
 // recency, with minting kept below it. It is a read like the index -- the gate
 // already required an authenticated session (under OIDC) or a CIDR-allowed
 // reader (otherwise) -- so it adds no auth of its own. Its inline JS drives the
-// /api/sessions and /api/tokens JSON endpoints (list/sign-out, list/mint/
-// revoke), showing a freshly minted raw secret exactly once.
+// /api/sessions and /api/tokens JSON endpoints (list/sign-out, list/revoke);
+// minting is a plain form POST to /tokens/mint, which re-authenticates the
+// person at the IdP and shows the new secret once on the callback's own page
+// (handlers_token_mint.go).
 //
 // The route keeps its /tokens path (existing links and bookmarks are
 // unchanged). Browser sign-ins lead the page and are individually revocable
@@ -42,7 +47,11 @@ type tokensPageData struct {
 // revocable there. What the agent section deliberately does NOT claim is
 // IdP-side revocation -- see handleRevokeAgentConn.
 func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
-	data := tokensPageData{Version: version.Short(), Account: accountFrom(claimsFrom(r.Context()))}
+	data := tokensPageData{
+		Version: version.Short(),
+		Account: accountFrom(claimsFrom(r.Context())),
+		CanMint: s.oidcAuth != nil,
+	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if err := tokensTemplate.Execute(w, data); err != nil {
