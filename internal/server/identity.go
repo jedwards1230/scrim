@@ -93,10 +93,21 @@ func isAdminOwner(owner string) bool {
 	return strings.EqualFold(strings.TrimSpace(owner), ownerOrAdmin(""))
 }
 
+// maxLinkSecretLen bounds the `?k=` value scrim will treat as a share-link
+// secret. canvas.NewLink mints 43-character secrets, so nothing longer can
+// open a link grant; the slack is headroom, not a format promise.
+const maxLinkSecretLen = 128
+
 // linkSecretFrom returns the raw share-link secret presented on the request as
-// the `?k=` query parameter, or "" when none was given.
+// the `?k=` query parameter, or "" when none was given -- or when the value is
+// longer than any secret scrim mints, which is ignored rather than hashed and
+// compared against every link grant.
 func linkSecretFrom(r *http.Request) string {
-	return r.URL.Query().Get("k")
+	k := r.URL.Query().Get("k")
+	if len(k) > maxLinkSecretLen {
+		return ""
+	}
+	return k
 }
 
 // canvasIDFromURLPath extracts the canvas id a request path addresses, for the two

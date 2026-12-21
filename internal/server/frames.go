@@ -64,7 +64,10 @@ const (
 	// the same viewer and canvas, so the store grows with distinct
 	// (viewer, canvas) pairs, not with page loads; past the cap the
 	// least-recently-used entry is evicted, and its tab recovers through the
-	// same shell reload a restart triggers.
+	// same shell reload a restart triggers. Every field of that pair comes
+	// from an authenticated credential or the canvas's own link grants --
+	// never from a caller-chosen value such as an unmatched `?k=` -- so an
+	// anonymous caller gets one entry per canvas and cannot drive eviction.
 	frameStoreCap = 4096
 	// frameTokenBytes is the token's entropy before encoding.
 	frameTokenBytes = 32
@@ -89,10 +92,13 @@ type frameGrant struct {
 	// userTokenID is the user token that loaded the shell ("" when none). The
 	// gate requires it to still exist unrevoked.
 	userTokenID string
-	// linkKey is a share-link secret the shell request presented, passed to
-	// CanView so a link-grant viewer keeps access exactly as long as the link
-	// grant exists.
-	linkKey string
+	// linkID names the link grant the shell request's share-link secret
+	// opened ("" when it presented none, or one that opened no link grant of
+	// this canvas). The gate requires that grant to still exist, so a
+	// link-grant viewer keeps access exactly as long as the link does. The
+	// secret itself is never stored: it is the viewer's credential, and an
+	// unmatched one is just caller-chosen bytes.
+	linkID string
 	// agent is the agent connection a forwarded-actor shell request spoke for
 	// (nil otherwise). The gate re-runs agentconn admission for it, so revoking
 	// the agent from the devices page cuts its frame off too.
@@ -131,7 +137,7 @@ func (g frameGrant) reuseKey() string {
 	groups := slices.Clone(g.claims.Groups)
 	slices.Sort(groups)
 	parts := []string{
-		g.canvasID, g.sessionID, g.userTokenID, g.linkKey,
+		g.canvasID, g.sessionID, g.userTokenID, g.linkID,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
 		fmt.Sprint(len(groups)),
 	}
@@ -140,10 +146,10 @@ func (g frameGrant) reuseKey() string {
 		parts = append(parts, "agent", g.agent.subject, g.agent.clientID,
 			fmt.Sprint(g.agent.issuedAt.Unix()))
 	}
-	// Quote every field: linkKey comes from a percent-decoded query and can
-	// hold any byte, so a bare delimiter could be forged to make two different
-	// tuples collide. strconv.Quote escapes the delimiter, keeping the
-	// encoding injective. The group count above keeps the variable-length
+	// Quote every field: claims and agent fields come from IdP and forwarded
+	// headers and can hold any byte, so a bare delimiter could be forged to
+	// make two different tuples collide. strconv.Quote escapes the delimiter,
+	// keeping the encoding injective. The group count above keeps the variable-length
 	// group list from bleeding into the agent fields.
 	for i, p := range parts {
 		parts[i] = strconv.Quote(p)
@@ -277,13 +283,15 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 
 // mintFrameToken issues the frame token the shell embeds in its iframe URL,
 // bound to the credential the shell request authenticated with.
-func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkKey string, agent *agentActor) (string, error) {
+// linkID must name one of the canvas's link grants (matchingLink), never be
+// derived from an unmatched secret.
+func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
 	return s.frames.mint(frameGrant{
 		canvasID:    id,
 		claims:      c,
 		sessionID:   sessionID,
 		userTokenID: userTokenID,
-		linkKey:     linkKey,
+		linkID:      linkID,
 		agent:       agent,
 	})
 }
@@ -338,5 +346,16 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 		return true
 	}
 	owner, grants, _ := canvas.GetOwnerGrants(s.metaDir, id)
-	return identity.CanView(ownerOrAdmin(owner), grants, g.claims, g.linkKey)
+	return identity.CanView(ownerOrAdmin(owner), grants, g.claims, "") ||
+		(g.linkID != "" && hasLinkGrant(grants, g.linkID))
+}
+
+// hasLinkGrant reports whether grants still hold the link grant named linkID.
+func hasLinkGrant(grants []canvas.Grant, linkID string) bool {
+	for _, g := range grants {
+		if g.Kind == canvas.GrantLink && g.LinkID == linkID {
+			return true
+		}
+	}
+	return false
 }

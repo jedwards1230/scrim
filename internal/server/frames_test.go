@@ -393,19 +393,19 @@ func TestFrameStoreReuseTracksGroups(t *testing.T) {
 }
 
 // TestFrameReuseKeyIsInjective pins that no field value can forge the key of a
-// different grant: linkKey is attacker-controlled (a percent-decoded ?k=) and
-// may carry the delimiter bytes, so two tuples that would collide under a
+// different grant: claims and agent fields come from IdP and forwarded headers
+// and may carry the delimiter bytes, so two tuples that would collide under a
 // naive join must still mint different tokens.
 func TestFrameReuseKeyIsInjective(t *testing.T) {
 	// Under the old bare "\x00" join both of these encoded to the same key.
-	victim := frameGrant{canvasID: "a", linkKey: "x", claims: identity.Claims{Subject: "y", Groups: []string{"false\x00"}}}
-	forged := frameGrant{canvasID: "a", linkKey: "x\x00y", claims: identity.Claims{Email: "false"}}
+	victim := frameGrant{canvasID: "a", linkID: "x", claims: identity.Claims{Subject: "y", Groups: []string{"false\x00"}}}
+	forged := frameGrant{canvasID: "a", linkID: "x\x00y", claims: identity.Claims{Email: "false"}}
 	tests := []struct {
 		name string
 		a, b frameGrant
 	}{
-		{name: "NUL in linkKey shifts fields", a: victim, b: forged},
-		{name: "quote and comma in linkKey", a: frameGrant{canvasID: "a", linkKey: `x","y`}, b: frameGrant{canvasID: "a", linkKey: "x", sessionID: "y"}},
+		{name: "NUL in linkID shifts fields", a: victim, b: forged},
+		{name: "quote and comma in linkID", a: frameGrant{canvasID: "a", linkID: `x","y`}, b: frameGrant{canvasID: "a", linkID: "x", sessionID: "y"}},
 		{name: "group spills into agent", a: frameGrant{canvasID: "a", claims: identity.Claims{Groups: []string{"agent"}}},
 			b: frameGrant{canvasID: "a", agent: &agentActor{}}},
 	}
@@ -427,5 +427,117 @@ func TestFrameReuseKeyIsInjective(t *testing.T) {
 				t.Error("a different grant was handed the first grant's token")
 			}
 		})
+	}
+}
+
+// frameTokenOf returns the frame token in a shell's iframe src.
+func frameTokenOf(t *testing.T, src string) string {
+	t.Helper()
+	_, tok, ok := framePathParts(strings.SplitN(src, "?", 2)[0])
+	if !ok {
+		t.Fatalf("iframe src %q is not a frame path", src)
+	}
+	return tok
+}
+
+func frameStoreLen(s *Server) int {
+	s.frames.mu.Lock()
+	defer s.frames.mu.Unlock()
+	return len(s.frames.grants)
+}
+
+// TestShellBindsOnlyAMatchingLink pins what a shell's ?k= puts in the frame
+// store: a secret that opens one of the canvas's link grants binds that
+// grant's id (never the secret), and anything else -- a value that opens
+// nothing, or one longer than any secret scrim mints -- binds and forwards
+// nothing, so it cannot mint store entries of its own.
+func TestShellBindsOnlyAMatchingLink(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	linkID, secret, err := canvas.NewLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+
+	t.Run("matching secret binds the link id", func(t *testing.T) {
+		rec := getAs(t, s, "/c/mine/?k="+secret, nil, "text/html")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell via link = %d", rec.Code)
+		}
+		g, ok := s.frames.lookup(frameTokenOf(t, iframeSrc(t, rec.Body.String())), "mine")
+		if !ok || g.linkID != linkID {
+			t.Fatalf("bound link = %q (live %v), want %q", g.linkID, ok, linkID)
+		}
+		if strings.Contains(g.reuseKey(), secret) {
+			t.Error("the frame store holds the raw link secret")
+		}
+	})
+
+	before := frameStoreLen(s)
+	var first string
+	for i, k := range []string{"not-a-link", "another-unmatched-value", strings.Repeat("k", 64<<10)} {
+		rec := getAs(t, s, "/c/mine/?k="+k, alice, "text/html")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell with unmatched k = %d", rec.Code)
+		}
+		body := rec.Body.String()
+		tok := frameTokenOf(t, iframeSrc(t, body))
+		if i == 0 {
+			first = tok
+		} else if tok != first {
+			t.Errorf("unmatched k %d minted its own token; it must not vary the store", i)
+		}
+		if g, _ := s.frames.lookup(tok, "mine"); g.linkID != "" {
+			t.Errorf("unmatched k bound link %q", g.linkID)
+		}
+		if strings.Contains(body, "k="+k[:min(len(k), 16)]) {
+			t.Errorf("unmatched k %d was forwarded into the shell", i)
+		}
+	}
+	if got := frameStoreLen(s); got != before+1 {
+		t.Errorf("store grew by %d entries for one viewer and canvas, want 1", got-before)
+	}
+}
+
+// TestLinkSecretFromIgnoresOversize pins the ?k= length cap: a value longer
+// than any secret scrim mints is treated as no secret at all.
+func TestLinkSecretFromIgnoresOversize(t *testing.T) {
+	ok := strings.Repeat("a", maxLinkSecretLen)
+	if got := linkSecretFrom(httptest.NewRequest(http.MethodGet, "/c/x/?k="+ok, nil)); got != ok {
+		t.Errorf("a %d-byte k = %q, want it kept", len(ok), got)
+	}
+	if got := linkSecretFrom(httptest.NewRequest(http.MethodGet, "/c/x/?k="+ok+"a", nil)); got != "" {
+		t.Errorf("an over-cap k was kept (%d bytes)", len(got))
+	}
+}
+
+// TestFrameStoreFloodCannotEvictAnotherViewer pins that shell loads carrying
+// caller-chosen ?k= values cannot push another viewer's live frame token out
+// of the store: more loads than the store holds, each with a distinct value,
+// leave the first viewer's frame working.
+func TestFrameStoreFloodCannotEvictAnotherViewer(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
+	src := iframeSrc(t, getAs(t, s, "/c/mine/", alice, "text/html").Body.String())
+
+	for i := range frameStoreCap + 16 {
+		if rec := getAs(t, s, "/c/mine/?k=flood-"+strconv.Itoa(i), bob, "text/html"); rec.Code != http.StatusOK {
+			t.Fatalf("flood load %d = %d", i, rec.Code)
+		}
+	}
+	if got := frameStoreLen(s); got > 2 {
+		t.Errorf("store holds %d entries after the flood, want one per viewer", got)
+	}
+	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+		t.Errorf("alice's frame after the flood = %d, want 200 (evicted)", rec.Code)
 	}
 }

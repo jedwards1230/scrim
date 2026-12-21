@@ -109,7 +109,11 @@ The token is random, held in memory, read-only (GET/HEAD), and valid for one
 canvas. The gate re-checks, on every framed request, the credential that loaded
 the shell: the session must still be live, a user token or agent connection
 must still be unrevoked, and on an OIDC hub the canvas's current grants must
-still admit the viewer. The local daemon's capability token and a non-OIDC
+still admit the viewer. A share-link viewer's token remembers which link grant
+their `?k=` secret opened, not the secret, and lapses when that grant is
+deleted; a `?k=` that opens no link grant of the canvas (or is longer than any
+secret scrim mints) is ignored, so it adds nothing to the in-memory token store
+and cannot push another viewer's token out of it. The local daemon's capability token and a non-OIDC
 hub's `--read-token` are not re-checked per request: both are fixed for the
 process's lifetime, so rotating either means a restart, which forgets every
 frame token. Framed responses send `Access-Control-Allow-Origin: *` without
