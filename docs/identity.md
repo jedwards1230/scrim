@@ -459,7 +459,11 @@ it presents, with a `403`:
   address **bound** to an account is decided by that account alone: the token
   is refused exactly when that account is disabled, and disabling some other
   account that once signed in asserting the address unverified does not touch
-  it. An **unbound** address errs toward refusing: the token is refused when
+  it. The flip side: a token with no `sub` that such a claimant was handed for
+  the holder's address (one minted before tokens were pinned) keeps acting as
+  the holder while the holder's account is enabled, so revoke it from the
+  holder's Devices & access page or by the operator rather than relying on the
+  claimant's disable. An **unbound** address errs toward refusing: the token is refused when
   any disabled account has ever signed in with that address, verified or not,
   since an email cannot say which account minted it. Minting a fresh token on
   the Devices & access page gives one pinned to the minter's own `sub`. A mint

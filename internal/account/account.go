@@ -361,7 +361,10 @@ func (s *Store) SubjectDisabled(subject string) (bool, error) {
 // A BOUND address is decided by the account it is bound to, and by nothing
 // else: it is refused exactly when that account is disabled. The address
 // stands for that person, so disabling some other account that once asserted
-// it unverified (SeenEmails) never refuses the holder's credentials.
+// it unverified (SeenEmails) never refuses the holder's credentials. The
+// accepted residual: a credential with no recorded subject that such a
+// claimant obtained for the holder's address is not refused by disabling the
+// claimant; it is revoked instead.
 //
 // An UNBOUND address errs toward refusing: it is refused when any disabled
 // account has ever asserted it (SeenEmails, verified or not) or has it as its
