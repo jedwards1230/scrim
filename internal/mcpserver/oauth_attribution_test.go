@@ -5,11 +5,9 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
-	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -29,8 +27,8 @@ func verifyToken(t *testing.T, v *oauthValidator, token string) actor {
 	return actorFromToken(idt)
 }
 
-// TestActorFromToken maps a validated JWT's sub/email/groups (and the
-// agent-connection pair, client id + issued-at) onto an actor.
+// TestActorFromToken maps a validated JWT's sub/email/groups (and the OAuth
+// client id that names the agent connection) onto an actor.
 func TestActorFromToken(t *testing.T) {
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
@@ -117,16 +115,6 @@ func TestActorFromToken(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			got := verifyToken(t, v, as.mint(t, tc.opts))
-			// Every minted token carries an `iat`, so the derived actor must be
-			// dated -- that timestamp is what lets a re-authorized client past a
-			// revocation, so an actor with no IssuedAt is a real defect.
-			if got.IssuedAt.IsZero() {
-				t.Error("actor.IssuedAt is zero, want the token's iat")
-			}
-			if d := time.Since(got.IssuedAt); d < -time.Minute || d > time.Minute {
-				t.Errorf("actor.IssuedAt = %v, want ~now (the minted iat)", got.IssuedAt)
-			}
-			got.IssuedAt = time.Time{} // compared above; the rest is exact
 			if !reflect.DeepEqual(got, tc.want) {
 				t.Errorf("actorFromToken = %+v, want %+v", got, tc.want)
 			}
@@ -134,12 +122,9 @@ func TestActorFromToken(t *testing.T) {
 	}
 }
 
-// TestActorFromTokenWithoutIat pins the fail-closed half: a token carrying no
-// `iat` still validates (coreoidc does not require the claim), and yields an
-// actor with a ZERO IssuedAt rather than a fabricated one. The hub reads that
-// zero as "cannot prove this token postdates a revocation" -- see
-// agentconn.Admit -- so inventing a timestamp here would silently defeat a
-// revocation.
+// TestActorFromTokenWithoutIat: a token carrying no `iat` still validates
+// (coreoidc does not require the claim) and yields the same actor -- nothing
+// here or at the hub depends on when a token was issued.
 func TestActorFromTokenWithoutIat(t *testing.T) {
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
@@ -148,11 +133,8 @@ func TestActorFromTokenWithoutIat(t *testing.T) {
 		"azp": "claude-desktop",
 	}})
 	got := verifyToken(t, v, token)
-	if !got.IssuedAt.IsZero() {
-		t.Errorf("actor.IssuedAt = %v for a token with no iat, want the zero time", got.IssuedAt)
-	}
-	if got.ClientID != "claude-desktop" {
-		t.Errorf("actor.ClientID = %q, want claude-desktop", got.ClientID)
+	if got.ID != "u-noiat" || got.ClientID != "claude-desktop" {
+		t.Errorf("actor = %+v, want u-noiat / claude-desktop", got)
 	}
 }
 
@@ -229,8 +211,9 @@ func (rt bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) 
 // on a hubBackend request, plus the bearer it rode.
 type capturedActor struct {
 	auth, id, email, groups string
-	// The agent-connection pair: the OAuth client the token was minted for and
-	// its iat, as the hub receives them. Both are empty on the HMAC plane.
+	// The OAuth client the token was minted for, as the hub receives it (empty
+	// on the HMAC plane), and any token issued-at header -- which scrim mcp no
+	// longer sends.
 	clientID, issuedAt string
 }
 
@@ -257,7 +240,7 @@ func runListOverHTTP(t *testing.T, as *fakeAS, v *oauthValidator, hmacSecret, to
 			groups: r.Header.Get(hdrActorGroups),
 
 			clientID: r.Header.Get(hdrActorClientID),
-			issuedAt: r.Header.Get(hdrActorIssuedAt),
+			issuedAt: r.Header.Get("X-Scrim-Actor-Token-Issued-At"),
 		}
 		mu.Unlock()
 		w.Header().Set("Content-Type", "application/json")
@@ -330,18 +313,13 @@ func TestOAuthAttributionEndToEnd(t *testing.T) {
 	if got.groups != "eng,sre" {
 		t.Errorf("X-Scrim-Actor-Groups = %q, want eng,sre", got.groups)
 	}
-	// The agent-connection pair: without the client id reaching the hub there is
-	// nothing to name a connection by, and without the iat a revocation could
-	// never be lifted by re-authorizing.
+	// Without the client id reaching the hub there is nothing to name a
+	// connection by.
 	if got.clientID != "claude-desktop" {
 		t.Errorf("X-Scrim-Actor-Client-Id = %q, want claude-desktop (from the token azp)", got.clientID)
 	}
-	secs, err := strconv.ParseInt(got.issuedAt, 10, 64)
-	if err != nil {
-		t.Fatalf("X-Scrim-Actor-Token-Issued-At = %q, want the token iat as Unix seconds: %v", got.issuedAt, err)
-	}
-	if d := time.Since(time.Unix(secs, 0)); d < -time.Minute || d > time.Minute {
-		t.Errorf("forwarded iat = %v, want ~now", time.Unix(secs, 0))
+	if got.issuedAt != "" {
+		t.Errorf("X-Scrim-Actor-Token-Issued-At = %q, want it not sent", got.issuedAt)
 	}
 }
 

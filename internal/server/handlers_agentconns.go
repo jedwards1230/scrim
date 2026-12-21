@@ -74,11 +74,13 @@ func (s *Server) handleListAgentConns(w http.ResponseWriter, r *http.Request) {
 // handleRevokeSession and handleRevokeToken exactly: the response never reveals
 // that a connection it can't touch exists.
 //
-// What this does NOT do is delete anything at the identity provider. The client
-// keeps whatever refresh token it holds; authorizing scrim again mints a token
-// issued after the revocation, which the gate admits (see agentconn.Admit).
-// That is deliberate and the devices page says so -- a control that implies
-// more than it did is worse than one that states its bounds.
+// The revocation is sticky: neither a token refresh nor authorizing scrim again
+// under the same client id lifts it, only handleRestoreAgentConn does. It blocks
+// that one client registration; a client that registers anew has a new id and
+// is a new connection. What it
+// does NOT do is delete anything at the identity provider -- the client keeps
+// whatever refresh token it holds, and the devices page says so: a control that
+// implies more than it did is worse than one that states its bounds.
 func (s *Server) handleRevokeAgentConn(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
 	id := r.PathValue("id")
@@ -97,6 +99,34 @@ func (s *Server) handleRevokeAgentConn(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if !revoked {
+		writeJSONError(w, http.StatusNotFound, "agent connection not found")
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleRestoreAgentConn serves POST /api/agent-connections/{id}/restore (hub
+// mode only): a principal lifts the revocation on one of its OWN agent
+// connections, so that client is admitted again on its next request. This is
+// the only way a revoked connection comes back -- see handleRevokeAgentConn. A
+// miss -- an unknown id, a connection that is not revoked, or another
+// principal's -- is a 404, with the same semantics as the revoke.
+func (s *Server) handleRestoreAgentConn(w http.ResponseWriter, r *http.Request) {
+	c := claimsFrom(r.Context())
+	id := r.PathValue("id")
+
+	// Deliberately no admin branch, as for the revoke.
+	if s.agents == nil || c.Subject == "" {
+		writeJSONError(w, http.StatusNotFound, "agent connection not found")
+		return
+	}
+
+	restored, err := s.agents.Restore(id, c.Subject)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "agent connection registry unavailable")
+		return
+	}
+	if !restored {
 		writeJSONError(w, http.StatusNotFound, "agent connection not found")
 		return
 	}

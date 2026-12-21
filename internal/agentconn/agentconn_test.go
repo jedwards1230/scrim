@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"sync"
 	"testing"
 	"time"
 )
@@ -22,9 +23,9 @@ func newStore(t *testing.T) (*Store, func(time.Time)) {
 
 // admit is a shorthand for the common Admit call: it fails the test on a store
 // error (the fail-closed cases assert on the error explicitly instead).
-func admit(t *testing.T, s *Store, subject, clientID string, iat time.Time) bool {
+func admit(t *testing.T, s *Store, subject, clientID string) bool {
 	t.Helper()
-	ok, err := s.Admit(subject, clientID, subject+"@example.com", iat)
+	ok, err := s.Admit(subject, clientID, subject+"@example.com")
 	if err != nil {
 		t.Fatalf("Admit(%q, %q): %v", subject, clientID, err)
 	}
@@ -36,10 +37,10 @@ func admit(t *testing.T, s *Store, subject, clientID string, iat time.Time) bool
 func TestAdmitRecordsAndLists(t *testing.T) {
 	s, _ := newStore(t)
 
-	if !admit(t, s, "sub-alice", "claude", time.Now()) {
+	if !admit(t, s, "sub-alice", "claude") {
 		t.Fatal("first Admit refused, want it admitted")
 	}
-	if !admit(t, s, "sub-alice", "claude", time.Now()) {
+	if !admit(t, s, "sub-alice", "claude") {
 		t.Fatal("second Admit refused, want it admitted")
 	}
 
@@ -61,14 +62,14 @@ func TestAdmitRecordsAndLists(t *testing.T) {
 	}
 
 	// A second client for the same principal is its own connection.
-	admit(t, s, "sub-alice", "other-agent", time.Now())
+	admit(t, s, "sub-alice", "other-agent")
 	if got, _ := s.List("sub-alice"); len(got) != 2 {
 		t.Errorf("alice has %d connections after a second client, want 2", len(got))
 	}
 
 	// Another principal's connections are not hers, and an empty subject lists
 	// nothing at all.
-	admit(t, s, "sub-bob", "claude", time.Now())
+	admit(t, s, "sub-bob", "claude")
 	if got, _ := s.List("sub-alice"); len(got) != 2 {
 		t.Errorf("alice sees %d connections, want only her own 2", len(got))
 	}
@@ -84,10 +85,9 @@ func TestRevokedConnectionIsBlocked(t *testing.T) {
 	s, setNow := newStore(t)
 	base := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
 
-	issued := base.Add(-time.Hour)
-	admit(t, s, "sub-alice", "claude", issued)
-	admit(t, s, "sub-alice", "other-agent", issued)
-	admit(t, s, "sub-bob", "claude", issued)
+	admit(t, s, "sub-alice", "claude")
+	admit(t, s, "sub-alice", "other-agent")
+	admit(t, s, "sub-bob", "claude")
 
 	recs, _ := s.List("sub-alice")
 	var claudeID string
@@ -106,13 +106,13 @@ func TestRevokedConnectionIsBlocked(t *testing.T) {
 	}
 
 	setNow(base.Add(2 * time.Minute))
-	if admit(t, s, "sub-alice", "claude", issued) {
+	if admit(t, s, "sub-alice", "claude") {
 		t.Error("a revoked connection was admitted, want it blocked on its next request")
 	}
-	if !admit(t, s, "sub-alice", "other-agent", issued) {
+	if !admit(t, s, "sub-alice", "other-agent") {
 		t.Error("alice's other agent was blocked, want the revocation scoped to one client")
 	}
-	if !admit(t, s, "sub-bob", "claude", issued) {
+	if !admit(t, s, "sub-bob", "claude") {
 		t.Error("bob's connection was blocked, want the revocation scoped to one principal")
 	}
 
@@ -125,81 +125,302 @@ func TestRevokedConnectionIsBlocked(t *testing.T) {
 	}
 }
 
-// TestReauthorizationRestoresAccess pins the `iat` rule: a token issued AFTER
-// the revocation is admitted (that is how re-authorizing at the IdP restores
-// access) and clears the stale revocation, while an older token stays blocked.
-func TestReauthorizationRestoresAccess(t *testing.T) {
+// TestRevocationIsSticky: once revoked, a connection stays blocked whatever
+// the client does on its own -- a refreshed token or a fresh authorization at
+// the IdP reaches the hub as the same (subject, client) pair and is refused --
+// across a reload from disk, until the principal restores it.
+func TestRevocationIsSticky(t *testing.T) {
 	s, setNow := newStore(t)
 	base := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
 
-	old := base.Add(-time.Hour)
-	admit(t, s, "sub-alice", "claude", old)
+	admit(t, s, "sub-alice", "claude")
 	recs, _ := s.List("sub-alice")
 	setNow(base)
 	if ok, _ := s.Revoke(recs[0].ID, "sub-alice"); !ok {
 		t.Fatal("Revoke did not take")
 	}
 
-	setNow(base.Add(time.Minute))
-	if admit(t, s, "sub-alice", "claude", old) {
-		t.Fatal("the pre-revocation token was admitted, want it blocked")
-	}
-
-	// A token minted after the revocation: the principal authorized the client
-	// again, which must work.
-	fresh := base.Add(30 * time.Second)
-	if !admit(t, s, "sub-alice", "claude", fresh) {
-		t.Fatal("a token issued after the revocation was blocked, want re-authorization to restore access")
+	for _, after := range []time.Duration{time.Second, time.Hour, 30 * 24 * time.Hour} {
+		setNow(base.Add(after))
+		if admit(t, s, "sub-alice", "claude") {
+			t.Fatalf("a revoked connection was admitted %v later, want it blocked until restored", after)
+		}
 	}
 	recs, _ = s.List("sub-alice")
-	if recs[0].Revoked() {
-		t.Error("the connection still reports revoked after re-authorization, want the page to say it is live")
+	if !recs[0].Revoked() {
+		t.Error("the connection stopped reporting revoked without a restore")
 	}
-	// And the connection is live again for subsequent calls with that token.
-	if !admit(t, s, "sub-alice", "claude", fresh) {
-		t.Error("the re-authorized connection was blocked on its next call")
+	reloaded := New(filepath.Dir(s.path))
+	if ok, err := reloaded.Admit("sub-alice", "claude", ""); ok || err != nil {
+		t.Errorf("after a reload, Admit = (%v, %v), want (false, nil)", ok, err)
 	}
 }
 
-// TestRevocationHoldsWithoutClientIDOrIssuedAt pins the fail-closed half. A
-// caller that cannot prove its credential postdates the revocation -- the HMAC
-// forwarded-identity plane (no client id) or a token with no `iat` -- stays
-// blocked. A revocation must never be silently unenforceable.
-func TestRevocationHoldsWithoutClientIDOrIssuedAt(t *testing.T) {
+// TestRevocationHoldsWithoutClientID: the HMAC forwarded-identity plane carries
+// no client id, so it keys on the subject's empty-client row, and revoking that
+// row blocks the plane for the principal.
+func TestRevocationHoldsWithoutClientID(t *testing.T) {
+	s, _ := newStore(t)
+	admit(t, s, "sub-alice", "")
+	recs, _ := s.List("sub-alice")
+	if recs[0].ClientID != "" {
+		t.Fatalf("recorded client id = %q, want empty", recs[0].ClientID)
+	}
+	if ok, _ := s.Revoke(recs[0].ID, "sub-alice"); !ok {
+		t.Fatal("Revoke did not take")
+	}
+	if admit(t, s, "sub-alice", "") {
+		t.Error("a client-id-less caller was admitted past a revocation, want it blocked")
+	}
+	if !admit(t, s, "sub-alice", "claude") {
+		t.Error("alice's OAuth client was blocked by the client-less row's revocation, want it scoped to that row")
+	}
+}
+
+// TestRestore: only the principal who owns a revoked connection can restore
+// it; a restore admits the client again (FirstSeen kept), persists, and a miss
+// -- unknown id, another principal's, or a live one -- changes nothing.
+func TestRestore(t *testing.T) {
+	s, setNow := newStore(t)
 	base := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
+	setNow(base)
+	admit(t, s, "sub-alice", "claude")
+	admit(t, s, "sub-alice", "live")
+	recs, _ := s.List("sub-alice")
+	ids := map[string]string{}
+	for _, r := range recs {
+		ids[r.ClientID] = r.ID
+	}
+	firstSeen := recs[0].FirstSeen
+	setNow(base.Add(time.Hour))
+	if ok, _ := s.Revoke(ids["claude"], "sub-alice"); !ok {
+		t.Fatal("Revoke did not take")
+	}
 
-	t.Run("no client id: the subject's empty-client row governs", func(t *testing.T) {
-		s, setNow := newStore(t)
-		admit(t, s, "sub-alice", "", base.Add(-time.Hour))
-		recs, _ := s.List("sub-alice")
-		if recs[0].ClientID != "" {
-			t.Fatalf("recorded client id = %q, want empty", recs[0].ClientID)
+	for _, tc := range []struct{ name, id, subject string }{
+		{"another principal's connection", ids["claude"], "sub-bob"},
+		{"an unknown id", "nope", "sub-alice"},
+		{"a live connection", ids["live"], "sub-alice"},
+		{"no subject", ids["claude"], ""},
+	} {
+		if ok, err := s.Restore(tc.id, tc.subject); ok || err != nil {
+			t.Errorf("Restore of %s = (%v, %v), want a miss", tc.name, ok, err)
 		}
-		setNow(base)
-		if ok, _ := s.Revoke(recs[0].ID, "sub-alice"); !ok {
-			t.Fatal("Revoke did not take")
-		}
-		setNow(base.Add(time.Minute))
-		// Even a token minted after the revocation cannot lift it: with no client
-		// id there is nothing to prove it belongs to this connection.
-		if admit(t, s, "sub-alice", "", base.Add(time.Minute)) {
-			t.Error("a client-id-less caller was admitted past a revocation, want it blocked")
-		}
-	})
+	}
+	if admit(t, s, "sub-alice", "claude") {
+		t.Fatal("a missed restore admitted the revoked connection")
+	}
 
-	t.Run("no issued-at: a revocation blocks unconditionally", func(t *testing.T) {
-		s, setNow := newStore(t)
-		admit(t, s, "sub-alice", "claude", base.Add(-time.Hour))
-		recs, _ := s.List("sub-alice")
-		setNow(base)
-		if ok, _ := s.Revoke(recs[0].ID, "sub-alice"); !ok {
-			t.Fatal("Revoke did not take")
+	setNow(base.Add(2 * time.Hour))
+	if ok, err := s.Restore(ids["claude"], "sub-alice"); !ok || err != nil {
+		t.Fatalf("Restore = (%v, %v), want (true, nil)", ok, err)
+	}
+	if !admit(t, s, "sub-alice", "claude") {
+		t.Error("a restored connection was blocked")
+	}
+	recs, _ = s.List("sub-alice")
+	for _, r := range recs {
+		if r.ID == ids["claude"] && (r.Revoked() || !r.FirstSeen.Equal(firstSeen)) {
+			t.Errorf("restored record = %+v, want live with FirstSeen %v kept", r, firstSeen)
 		}
-		setNow(base.Add(time.Minute))
-		if admit(t, s, "sub-alice", "claude", time.Time{}) {
-			t.Error("a token with no iat was admitted past a revocation, want it blocked")
+	}
+	if ok, _ := New(filepath.Dir(s.path)).Admit("sub-alice", "claude", ""); !ok {
+		t.Error("the restore did not survive a reload")
+	}
+	if ok, _ := s.Restore(ids["claude"], "sub-alice"); ok {
+		t.Error("restoring an already-live connection reported a hit, want a miss")
+	}
+}
+
+// TestRestoreThatCannotBeSavedAdmitsNothing: a restore the caller is told
+// failed must not admit the client from memory anyway.
+func TestRestoreThatCannotBeSavedAdmitsNothing(t *testing.T) {
+	s, _ := newStore(t)
+	admit(t, s, "sub-alice", "claude")
+	recs, _ := s.List("sub-alice")
+	if ok, _ := s.Revoke(recs[0].ID, "sub-alice"); !ok {
+		t.Fatal("Revoke did not take")
+	}
+	dir := filepath.Dir(s.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if ok, err := s.Restore(recs[0].ID, "sub-alice"); ok || err == nil {
+		t.Fatalf("Restore into an unwritable dir = (%v, %v), want an error", ok, err)
+	}
+	if admit(t, s, "sub-alice", "claude") {
+		t.Error("a failed restore admitted the connection")
+	}
+}
+
+// TestRevokeThatCannotBeSavedCanBeRetried: a revocation the store could not
+// save is reported as failed and left undone, so the owner's retry finds the
+// connection live and persists it, rather than getting a miss for a block that
+// would not survive a restart.
+func TestRevokeThatCannotBeSavedCanBeRetried(t *testing.T) {
+	s, _ := newStore(t)
+	admit(t, s, "sub-alice", "claude")
+	recs, _ := s.List("sub-alice")
+	dir := filepath.Dir(s.path)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if ok, err := s.Revoke(recs[0].ID, "sub-alice"); ok || err == nil {
+		t.Fatalf("Revoke into an unwritable dir = (%v, %v), want an error", ok, err)
+	}
+	if got, _ := s.List("sub-alice"); got[0].Revoked() {
+		t.Error("a revocation that was not saved is still in effect in memory")
+	}
+	if err := os.Chmod(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if ok, err := s.Revoke(recs[0].ID, "sub-alice"); !ok || err != nil {
+		t.Fatalf("retried Revoke = (%v, %v), want (true, nil)", ok, err)
+	}
+	reloaded := New(dir)
+	if ok, err := reloaded.Admit("sub-alice", "claude", "sub-alice@example.com"); ok || err != nil {
+		t.Errorf("after a restart the retried revocation admits = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// TestRevocationIsPerClientID pins the documented boundary of a revocation: it
+// blocks one exact client id. The same person under any other client id -- a
+// client that re-registered, or another spelling of the id -- is a separate
+// connection, admitted and listed, which the owner can revoke in turn. The
+// Devices page says so; cutting a person off entirely is the account disable.
+func TestRevocationIsPerClientID(t *testing.T) {
+	s, _ := newStore(t)
+	admit(t, s, "sub-alice", "claude-desktop")
+	if ok, err := s.Revoke(RecordID("sub-alice", "claude-desktop"), "sub-alice"); !ok || err != nil {
+		t.Fatalf("Revoke = (%v, %v)", ok, err)
+	}
+	if admit(t, s, "sub-alice", "claude-desktop") {
+		t.Fatal("the revoked client id was admitted")
+	}
+	for _, sibling := range []string{"claude-desktop-2", "Claude-Desktop"} {
+		if !admit(t, s, "sub-alice", sibling) {
+			t.Errorf("client id %q was refused, want it admitted as its own connection", sibling)
 		}
-	})
+	}
+	recs, err := s.List("sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	live := map[string]bool{}
+	for _, r := range recs {
+		live[r.ClientID] = !r.Revoked()
+	}
+	want := map[string]bool{"claude-desktop": false, "claude-desktop-2": true, "Claude-Desktop": true}
+	for id, l := range want {
+		if got, ok := live[id]; !ok || got != l {
+			t.Errorf("connection %q listed=%v live=%v, want listed and live=%v", id, ok, got, l)
+		}
+	}
+	// And the new one is revocable on its own.
+	if ok, err := s.Revoke(RecordID("sub-alice", "claude-desktop-2"), "sub-alice"); !ok || err != nil {
+		t.Fatalf("Revoke of the re-registered client = (%v, %v)", ok, err)
+	}
+	if admit(t, s, "sub-alice", "claude-desktop-2") {
+		t.Error("the re-registered client is still admitted after its own revocation")
+	}
+}
+
+// TestRevocationFromAnEarlierReleaseStaysRevoked loads a registry written
+// before revocations became sticky -- when a token issued after revoked_at
+// lifted it -- and checks the record is refused and stays revoked across the
+// next write.
+func TestRevocationFromAnEarlierReleaseStaysRevoked(t *testing.T) {
+	dir := t.TempDir()
+	id := RecordID("sub-alice", "claude-desktop")
+	old := `[{"id":"` + id + `","sub":"sub-alice","client_id":"claude-desktop","email":"alice@example.com",` +
+		`"first_seen":"2026-08-01T10:00:00Z","last_seen":"2026-08-01T10:00:00Z","revoked_at":"2026-08-02T10:00:00Z"}]`
+	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s := New(dir)
+	s.now = func() time.Time { return time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC) }
+	if admit(t, s, "sub-alice", "claude-desktop") {
+		t.Fatal("a connection revoked by an earlier release was admitted")
+	}
+	// Force a write (a new connection), then read the file back fresh.
+	admit(t, s, "sub-alice", "other-client")
+	reloaded := New(dir)
+	recs, err := reloaded.List("sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	found := false
+	for _, r := range recs {
+		if r.ID == id {
+			found = true
+			if !r.Revoked() {
+				t.Error("the earlier release's revocation was lost on rewrite")
+			}
+		}
+	}
+	if !found {
+		t.Error("the earlier release's revoked record was dropped")
+	}
+	if ok, err := reloaded.Admit("sub-alice", "claude-desktop", "alice@example.com"); ok || err != nil {
+		t.Errorf("after a reload the revoked connection admits = (%v, %v), want (false, nil)", ok, err)
+	}
+}
+
+// TestConcurrentAdmitRevokeRestore runs the three mutating calls and List on
+// one store from many goroutines. Under -race it proves the store's locking;
+// every call must succeed, and the store must end in a consistent state.
+func TestConcurrentAdmitRevokeRestore(t *testing.T) {
+	s, _ := newStore(t)
+	clients := []string{"a", "b", "c", "d"}
+	for _, c := range clients {
+		admit(t, s, "sub-alice", c)
+	}
+	var wg sync.WaitGroup
+	errs := make(chan error, 1024)
+	for g := range 8 {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			for i := range 25 {
+				c := clients[(g+i)%len(clients)]
+				id := RecordID("sub-alice", c)
+				var err error
+				switch i % 4 {
+				case 0:
+					_, err = s.Admit("sub-alice", c, "alice@example.com")
+				case 1:
+					_, err = s.Revoke(id, "sub-alice")
+				case 2:
+					_, err = s.Restore(id, "sub-alice")
+				default:
+					_, err = s.List("sub-alice")
+				}
+				if err != nil {
+					errs <- err
+				}
+			}
+		}()
+	}
+	wg.Wait()
+	close(errs)
+	for err := range errs {
+		t.Errorf("concurrent call: %v", err)
+	}
+	for _, c := range clients {
+		id := RecordID("sub-alice", c)
+		_, _ = s.Restore(id, "sub-alice")
+		if !admit(t, s, "sub-alice", c) {
+			t.Errorf("client %q refused after Restore", c)
+		}
+		if ok, err := s.Revoke(id, "sub-alice"); !ok || err != nil {
+			t.Errorf("Revoke(%q) = (%v, %v)", c, ok, err)
+		}
+		if admit(t, s, "sub-alice", c) {
+			t.Errorf("client %q admitted after Revoke", c)
+		}
+	}
 }
 
 // TestAdmitWithoutSubjectRecordsNothing: with no principal there is no row to
@@ -208,7 +429,7 @@ func TestRevocationHoldsWithoutClientIDOrIssuedAt(t *testing.T) {
 // forwarding plane supplied no id.)
 func TestAdmitWithoutSubjectRecordsNothing(t *testing.T) {
 	s, _ := newStore(t)
-	ok, err := s.Admit("", "claude", "", time.Now())
+	ok, err := s.Admit("", "claude", "")
 	if err != nil || !ok {
 		t.Fatalf("Admit with no subject = (%v, %v), want (true, nil)", ok, err)
 	}
@@ -222,8 +443,8 @@ func TestAdmitWithoutSubjectRecordsNothing(t *testing.T) {
 // and so is an unknown id or one already revoked.
 func TestRevokeOnlyOwnConnections(t *testing.T) {
 	s, _ := newStore(t)
-	admit(t, s, "sub-alice", "claude", time.Now())
-	admit(t, s, "sub-bob", "claude", time.Now())
+	admit(t, s, "sub-alice", "claude")
+	admit(t, s, "sub-bob", "claude")
 
 	bobs, _ := s.List("sub-bob")
 	if len(bobs) != 1 {
@@ -240,7 +461,7 @@ func TestRevokeOnlyOwnConnections(t *testing.T) {
 		t.Error("revoking an empty id reported success")
 	}
 	// Bob's connection is untouched.
-	if !admit(t, s, "sub-bob", "claude", time.Now()) {
+	if !admit(t, s, "sub-bob", "claude") {
 		t.Error("bob's connection was blocked by alice's revoke attempt")
 	}
 
@@ -267,7 +488,7 @@ func TestMissingFileIsEmptyStore(t *testing.T) {
 	if err != nil || len(got) != 0 {
 		t.Errorf("List on a missing registry = (%v, %v), want (empty, nil)", got, err)
 	}
-	if ok, err := s.Admit("sub-alice", "claude", "", time.Now()); !ok || err != nil {
+	if ok, err := s.Admit("sub-alice", "claude", ""); !ok || err != nil {
 		t.Errorf("Admit against a missing registry = (%v, %v), want (true, nil)", ok, err)
 	}
 }
@@ -292,7 +513,7 @@ func TestCorruptFileFailsClosed(t *testing.T) {
 			if s.Err() == nil {
 				t.Fatal("Err() on a corrupt registry = nil, want the fail-closed error")
 			}
-			if ok, err := s.Admit("sub-alice", "claude", "", time.Now()); ok || err == nil {
+			if ok, err := s.Admit("sub-alice", "claude", ""); ok || err == nil {
 				t.Errorf("Admit against a corrupt registry = (%v, %v), want (false, error)", ok, err)
 			}
 			if _, err := s.List("sub-alice"); err == nil {
@@ -325,7 +546,7 @@ func TestUnreadableFileFailsClosed(t *testing.T) {
 func TestLastSeenWriteIsThrottled(t *testing.T) {
 	s, setNow := newStore(t)
 	base := time.Date(2026, 9, 8, 12, 0, 0, 0, time.UTC)
-	admit(t, s, "sub-alice", "claude", base)
+	admit(t, s, "sub-alice", "claude")
 
 	modTime := func() time.Time {
 		t.Helper()
@@ -338,7 +559,7 @@ func TestLastSeenWriteIsThrottled(t *testing.T) {
 	before := modTime()
 
 	setNow(base.Add(TouchInterval - time.Second))
-	admit(t, s, "sub-alice", "claude", base)
+	admit(t, s, "sub-alice", "claude")
 	recs, _ := s.List("sub-alice")
 	if !recs[0].LastSeen.Equal(base) {
 		t.Errorf("LastSeen = %v after a call inside TouchInterval, want it unchanged (%v)", recs[0].LastSeen, base)
@@ -348,7 +569,7 @@ func TestLastSeenWriteIsThrottled(t *testing.T) {
 	}
 
 	setNow(base.Add(TouchInterval))
-	admit(t, s, "sub-alice", "claude", base)
+	admit(t, s, "sub-alice", "claude")
 	recs, _ = s.List("sub-alice")
 	if !recs[0].LastSeen.Equal(base.Add(TouchInterval)) {
 		t.Errorf("LastSeen = %v after TouchInterval elapsed, want it bumped", recs[0].LastSeen)
@@ -381,7 +602,7 @@ func TestPruneKeepsRevocations(t *testing.T) {
 		t.Fatalf("after prune, connections = %+v, want only the revoked one kept", got)
 	}
 	// And it still blocks.
-	if ok, _ := s.Admit("sub-alice", "cut", "", old.Add(-time.Hour)); ok {
+	if ok, _ := s.Admit("sub-alice", "cut", ""); ok {
 		t.Error("a surviving revocation admitted an old token, want it still enforced")
 	}
 }

@@ -135,8 +135,8 @@ person in these `X-Scrim-Actor-*` headers":
 - It is **never admin**: it cannot mint tokens, use the accounts API, stop the
   hub, or touch a canvas the named person couldn't. A disabled account is
   refused on it exactly as on any other plane. A revoked agent connection is
-  refused for what scrim mcp forwards, but the client id and `iat` are headers,
-  so revocation does not stop someone holding the attestor itself; disabling
+  refused for what scrim mcp forwards, but the client id is a header, so
+  revocation does not stop someone holding the attestor itself; disabling
   the account and rotating the attestor do (see
   [identity.md](identity.md#the-attestor-credential)).
 - scrim mcp refuses, locally, to send a call that carries no verified actor, and
@@ -286,15 +286,17 @@ scrim mcp --http 0.0.0.0:9797 \
   see through).
 
 On the validated-JWT path `scrim mcp` also forwards the OAuth **client id**
-(`azp`, falling back to `client_id`) and the token's **`iat`** to the hub, as
-`X-Scrim-Actor-Client-Id` and `X-Scrim-Actor-Token-Issued-At` (Unix seconds),
+(`azp`, falling back to `client_id`) to the hub as `X-Scrim-Actor-Client-Id`,
 alongside the existing `X-Scrim-Actor-*` attribution. That is what lets the hub
 list this agent on its owner's "Devices & access" page and revoke it there: see
 [identity.md § Agent connections](identity.md#agent-connections). The hub owns
 both the records and the enforcement — `scrim mcp` holds no denylist and asks
-the hub nothing about revocations. The HMAC forwarded-identity plane has no JWT,
-so it forwards neither header, and the hub treats their absence as fail-closed
-rather than as an exemption.
+the hub nothing about revocations. A revocation stays until the owner restores
+it on that page; a refreshed or re-authorized token for the same client id does
+not lift it, while a client that registers again under a new id is a new
+connection. The HMAC
+forwarded-identity plane has no JWT, so it forwards no client id, and its
+connection is the principal's empty-client row.
 
 The connection is registered **at connect, not at first use**. The hub records a
 connection inside its own request gate, so before this it only appeared once a
@@ -314,11 +316,9 @@ Two properties are load-bearing, and are pinned by tests:
   registration is not retried per request either — the connection is still
   recorded on the first real tool call, exactly as before.
 - **One call per connection, not per request.** A bounded in-process set (1024
-  entries, oldest-inserted evicted) keys on (subject, client id, token `iat`).
-  The `iat` is part of the key on purpose: a re-authorized token must be able to
-  register again and clear a stale revocation, which keying on
-  (subject, client) alone would suppress. Eviction costs at most one redundant,
-  idempotent registration.
+  entries, oldest-inserted evicted) keys on (subject, client id), the same pair
+  the hub keys its records on, so a token refresh does not register again.
+  Eviction costs at most one redundant, idempotent registration.
 
 It is inert everywhere else: local mode has no remote hub, and stdio and an
 OAuth-off transport never run the gate at all.

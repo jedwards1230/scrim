@@ -24,11 +24,14 @@
 // before any agent has ever connected. (Recovery is the bare admin push token,
 // which carries no actor headers and never consults this store at all.)
 //
-// What revocation does NOT do is delete anything at the identity provider. The
-// client keeps its refresh token; re-authorizing mints a token whose `iat` is
-// after the revocation, and Admit lets that one through (and clears the stale
-// revocation). That is deliberate -- see Admit -- and the devices page says so
-// in as many words.
+// A revocation is STICKY: it holds whatever token the client presents next --
+// a refreshed one, or one from authorizing scrim again under the same client --
+// until the principal restores the connection from the devices page (Restore).
+// It is scoped to that exact client id: a client that registers again under a
+// new id is a new record, admitted and listed, and revocable in turn. Cutting
+// a person off entirely is the account disable, not this store. What revocation does NOT do is delete anything
+// at the identity provider: the client keeps its refresh token, and the
+// devices page says so.
 //
 // Errors are deliberately path-free, like internal/session's.
 package agentconn
@@ -82,9 +85,7 @@ type Record struct {
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`
 	// RevokedAt is the instant the principal revoked this connection, or the
-	// zero time while it is live. It is compared against a presented token's
-	// `iat`, so it is retained rather than deleted: a revocation with no
-	// timestamp could not tell an old token from a re-authorized one.
+	// zero time while it is live. Only the principal clears it (Restore).
 	RevokedAt time.Time `json:"revoked_at,omitempty"`
 }
 
@@ -150,31 +151,24 @@ func (s *Store) Err() error {
 
 // Admit is the whole enforcement surface: it decides whether a forwarded-actor
 // request may proceed and records the connection in the same pass. subject is
-// the actor's IdP subject, clientID the OAuth client id (`azp`, falling back to
-// `client_id`) the token was minted for, and issuedAt the token's `iat`.
+// the actor's IdP subject and clientID the OAuth client id (`azp`, falling back
+// to `client_id`) the token was minted for.
 //
 // The rules, in order:
 //
 //   - An EMPTY subject is admitted and records nothing: there is no principal to
 //     key a row on, and therefore no revocation that could ever apply to it.
-//   - A record with RevokedAt set BLOCKS the request, unless issuedAt is strictly
-//     after RevokedAt -- a token minted after the revocation means the principal
-//     re-authorized the client at the IdP, which is exactly how access is meant
-//     to come back. Admitting it also CLEARS the revocation, so the devices page
-//     doesn't keep calling a working connection revoked.
-//   - A MISSING client id or a MISSING iat can never satisfy that exemption, so a
-//     matching revocation blocks unconditionally. This is the HMAC
-//     forwarded-identity plane (no JWT, hence no client id and no iat) and any
-//     token without an `iat`: with no proof the credential is newer than the
-//     revocation, the fail-closed answer is the only one that keeps a revocation
-//     from being silently unenforceable. A clientID-less caller keys on the
-//     (subject, "") row, so revoking that row blocks that whole plane for the
-//     principal.
+//   - A record with RevokedAt set BLOCKS the request, unconditionally. A token
+//     refresh or a fresh authorization at the IdP happens without the principal
+//     at the devices page, so neither may lift a revocation; only Restore does.
+//     A clientID-less caller (the HMAC forwarded-identity plane, which carries
+//     no JWT) keys on the (subject, "") row, so revoking that row blocks that
+//     whole plane for the principal.
 //
 // A store in its fail-closed state returns its load error and admits nothing.
 // The bare admin push token never reaches here (it carries no actor), which is
 // what keeps it the recovery path when this registry is broken.
-func (s *Store) Admit(subject, clientID, email string, issuedAt time.Time) (bool, error) {
+func (s *Store) Admit(subject, clientID, email string) (bool, error) {
 	if subject == "" {
 		return true, nil
 	}
@@ -205,16 +199,10 @@ func (s *Store) Admit(subject, clientID, email string, issuedAt time.Time) (bool
 		return true, nil
 	}
 
-	changed := false
 	if rec.Revoked() {
-		if clientID == "" || issuedAt.IsZero() || !issuedAt.After(rec.RevokedAt) {
-			return false, nil
-		}
-		// Re-authorized: the presented token postdates the revocation, so the
-		// connection is live again. FirstSeen stays -- it is the same connection.
-		rec.RevokedAt = time.Time{}
-		changed = true
+		return false, nil
 	}
+	changed := false
 	if email != "" && rec.Email != email {
 		rec.Email = email
 		changed = true
@@ -260,6 +248,12 @@ func (s *Store) List(subject string) ([]Record, error) {
 // reports whether a matching LIVE connection was found; an unknown id, another
 // principal's, or one already revoked is a miss, so the caller answers 404
 // without revealing whether the id exists elsewhere.
+//
+// A revocation that cannot be saved is undone in memory, as Restore does: the
+// caller is told it failed, and a retry must find the connection live and get
+// a chance to persist it. Keeping it blocked in memory only would turn that
+// retry into a 404 the page reads as done, and the next restart would admit
+// the client again.
 func (s *Store) Revoke(id, subject string) (bool, error) {
 	if id == "" || subject == "" {
 		return false, nil
@@ -275,9 +269,48 @@ func (s *Store) Revoke(id, subject string) (bool, error) {
 	if !ok || rec.Subject != subject || rec.Revoked() {
 		return false, nil
 	}
+	prev := rec
 	rec.RevokedAt = s.now()
 	s.records[id] = rec
 	if err := s.save(); err != nil {
+		s.records[id] = prev
+		return false, err
+	}
+	return true, nil
+}
+
+// Restore lifts the revocation on the connection with the given id, but only
+// when it belongs to subject -- the principal's explicit decision on the
+// devices page, and the only way a revoked connection is admitted again. It
+// reports whether a matching REVOKED connection was found; an unknown id,
+// another principal's, or one that is not revoked is a miss, so the caller
+// answers 404 exactly as Revoke's does. FirstSeen is kept: it is the same
+// connection.
+func (s *Store) Restore(id, subject string) (bool, error) {
+	if id == "" || subject == "" {
+		return false, nil
+	}
+
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return false, s.loadErr
+	}
+
+	rec, ok := s.records[id]
+	if !ok || rec.Subject != subject || !rec.Revoked() {
+		return false, nil
+	}
+	prev := rec
+	rec.RevokedAt = time.Time{}
+	// Restoring is a use of the row: a connection restored long after it was
+	// last seen must not be pruned before its client gets a chance to call.
+	rec.LastSeen = s.now()
+	s.records[id] = rec
+	if err := s.save(); err != nil {
+		// Undo it in memory too: a restore the caller is told failed must not
+		// admit the client anyway, and would not survive a restart.
+		s.records[id] = prev
 		return false, err
 	}
 	return true, nil
@@ -361,6 +394,14 @@ func (s *Store) save() error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return errors.New("agent connection store: writing temp registry file failed")
+	}
+	// Flush before the rename, as the device store does: otherwise a crash can
+	// leave the rename durable and the data not, so the registry loads corrupt
+	// (every forwarded-actor call fails closed) and a just-saved revocation is
+	// lost.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("agent connection store: syncing temp registry file failed")
 	}
 	if err := tmp.Close(); err != nil {
 		return errors.New("agent connection store: closing temp registry file failed")

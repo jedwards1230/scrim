@@ -287,18 +287,38 @@ func TestAgentConnTimestampsUseThePastFormatter(t *testing.T) {
 // that looks like it did more than it did. Revoking an agent blocks it AT SCRIM
 // and does not touch the identity provider's grant, so the page must say so --
 // in the section copy and again in the confirmation, at the moment it matters.
+// It must also say the block lasts until the owner restores it here.
 func TestAgentRevokeStatesItsBounds(t *testing.T) {
 	body := aliceAccessPage(t)
 
 	for _, want := range []string{
 		"Revoking blocks that client here, immediately",
-		"does <strong>not</strong> remove anything at your identity provider",
-		"authorizing scrim again re-establishes the", // line-wrapped in the template
-		"This does NOT remove scrim's ",
+		"stays blocked until you restore it on this page",
+		"that one client registration",
+		"shows up here as a new connection", // a re-registered client is a new id
+		"which you can revoke too",
+		"To cut a person off completely, disable them",
+		"does <strong>not</strong> remove anything at your identity",
+		"even if it is authorized again under the same client",
+		"appears here as a new ",
+		"This does NOT ",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("agent section does not state what Revoke does and does not do: missing %q", want)
 		}
+	}
+	// A revocation is sticky (only the owner's Restore lifts it), so the page
+	// must never promise that authorizing again reconnects the client.
+	// Nor that it never reconnects: a client that registers again has a new
+	// client id, which is a new connection (TestRevocationIsPerClientID).
+	for _, gone := range []string{"re-establishes the", "will reconnect it", "does not reconnect it", "again does not reconnect"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("agent section still says re-authorizing reconnects the client: %q", gone)
+		}
+	}
+	if !strings.Contains(body, "function restoreAgent(a) {") ||
+		!strings.Contains(body, `"/restore", { method: "POST", credentials: "same-origin" }`) {
+		t.Error("no same-origin agent restore control on the page")
 	}
 	if !strings.Contains(body, "function revokeAgent(a) {") {
 		t.Fatal("no agent revoke handler on the page")

@@ -9,10 +9,8 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -534,7 +532,6 @@ func TestDisabledAccountLosesItsFrame(t *testing.T) {
 		req.Header.Set("X-Scrim-Actor-Id", sub)
 		req.Header.Set("X-Scrim-Actor-Email", "bob@example.com")
 		req.Header.Set("X-Scrim-Actor-Client-Id", "claude-desktop")
-		req.Header.Set("X-Scrim-Actor-Token-Issued-At", strconv.FormatInt(time.Now().Unix(), 10))
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		return rec

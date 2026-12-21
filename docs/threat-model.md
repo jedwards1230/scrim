@@ -66,8 +66,8 @@ connected* peer.
   no account switch, no `/api/stop`, and every disabled account still refused
   (by its `sub` and by its email, so neither can be paired with an enabled
   other half). **Agent-connection revocation does not hold against it:** the
-  client id and `iat` that revocation keys on are headers the holder writes, so
-  it can assert a later `iat` or a fresh client id. Revocation is a control on
+  client id that revocation keys on is a header the holder writes, so it can
+  assert a fresh one. Revocation is a control on
   what the honest scrim mcp forwards; against a stolen attestor the controls
   are disabling the account and rotating the attestor. It is a narrower
   credential than the admin token, not a harmless one; protect and rotate it the

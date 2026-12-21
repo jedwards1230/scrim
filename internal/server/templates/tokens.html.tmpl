@@ -98,10 +98,15 @@
     </p>
     <p class="muted note">
       <strong>Revoking blocks that client here, immediately</strong> &mdash; its very next request to
-      scrim is refused. It does <strong>not</strong> remove anything at your identity provider: the
-      client keeps the access it was granted there, and authorizing scrim again re-establishes the
-      connection. To cut it off for good, remove scrim's authorization for that application at your
-      identity provider as well.
+      scrim is refused, and it stays blocked until you restore it on this page. What is blocked is
+      that one client registration: a new token for it, refreshed or from authorizing again under
+      the same client, is still refused. An app that registers again (for example after you
+      remove and re-add a connector) gets a new client id and shows up here as a new connection,
+      which you can revoke too. It does <strong>not</strong> remove anything at your identity
+      provider: the client keeps the access it was granted there, and scrim refuses what it
+      presents. To end that grant too, remove scrim's authorization for that application at your
+      identity provider. To cut a person off completely, disable them at the identity provider or
+      on this hub.
     </p>
     <div id="agent-list"><p class="muted">Loading&hellip;</p></div>
     <div id="agent-error" class="error" hidden></div>
@@ -551,6 +556,12 @@
       pill.className = "pill";
       pill.textContent = "revoked";
       card.appendChild(pill);
+      var restore = document.createElement("button");
+      restore.className = "btn";
+      restore.type = "button";
+      restore.textContent = "Restore";
+      restore.addEventListener("click", function () { restoreAgent(a); });
+      card.appendChild(restore);
     } else {
       var btn = document.createElement("button");
       btn.className = "btn";
@@ -597,8 +608,10 @@
     // Say what it does and what it doesn't before doing it -- the same promise
     // the section text makes, at the moment it matters.
     if (!window.confirm("Block " + (a.client_id || "this client") +
-      " from your canvases? It stops working here immediately. This does NOT remove scrim's " +
-      "authorization at your identity provider, so authorizing it again will reconnect it.")) return;
+      " from your canvases? This client stops working here immediately and stays blocked " +
+      "until you restore it on this page, even if it is authorized again under the same client. " +
+      "If the app registers again, it gets a new client id and appears here as a new " +
+      "connection. This does NOT remove scrim's authorization at your identity provider.")) return;
     clearAgentError();
     fetch("/api/agent-connections/" + encodeURIComponent(a.id), { method: "DELETE", credentials: "same-origin" })
       .then(function (resp) {
@@ -606,6 +619,18 @@
         loadAgents();
       })
       .catch(function () { showAgentError("Couldn't revoke that agent connection."); });
+  }
+
+  function restoreAgent(a) {
+    if (!window.confirm("Restore " + (a.client_id || "this client") +
+      "? It can reach your canvases again on its next request.")) return;
+    clearAgentError();
+    fetch("/api/agent-connections/" + encodeURIComponent(a.id) + "/restore", { method: "POST", credentials: "same-origin" })
+      .then(function (resp) {
+        if (!resp.ok && resp.status !== 404) throw new Error("HTTP " + resp.status);
+        loadAgents();
+      })
+      .catch(function () { showAgentError("Couldn't restore that agent connection."); });
   }
 
   revokedToggle.addEventListener("click", function () { setRevokedOpen(revokedList.hidden); });

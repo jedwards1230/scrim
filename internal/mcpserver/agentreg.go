@@ -35,25 +35,19 @@ import (
 // Nothing here logs: not the subject, the client id, the token, or the hub URL.
 
 // agentRegistrarCap bounds the in-process dedupe set. Each entry is one
-// (subject, client, token-iat) triple, so a long-lived server accumulates one
-// per token refresh -- an unbounded map would be a slow leak. At the cap the
-// OLDEST-INSERTED key is evicted (FIFO); the only cost of evicting a key that
-// is still in use is one redundant, idempotent hub call the next time that
-// token is seen.
+// (subject, client) pair -- an unbounded map would be a slow leak on a
+// long-lived server. At the cap the OLDEST-INSERTED key is evicted (FIFO); the
+// only cost of evicting a key that is still in use is one redundant,
+// idempotent hub call the next time that connection is seen.
 const agentRegistrarCap = 1024
 
-// connKey identifies a connection for registration purposes: the principal, the
-// OAuth client it authorized, and the presented token's issued-at.
-//
-// The iat is part of the key on purpose. A revocation on the hub is lifted only
-// by a token issued AFTER it (agentconn.Admit), so a re-authorized client must
-// be able to register again and clear a stale revocation -- keying on
-// (subject, client) alone would suppress exactly that call. A token with the
-// SAME iat is the same credential and needs no second registration.
+// connKey identifies a connection for registration purposes: the principal and
+// the OAuth client it authorized -- exactly the pair the hub keys a connection
+// on. A refreshed token is the same connection and needs no second
+// registration.
 type connKey struct {
 	subject  string
 	clientID string
-	issuedAt int64
 }
 
 // agentRegistrar fires at most one background hub registration per connKey.
@@ -121,9 +115,6 @@ func (a *agentRegistrar) Register(act actor) {
 		return
 	}
 	k := connKey{subject: act.ID, clientID: act.ClientID}
-	if !act.IssuedAt.IsZero() {
-		k.issuedAt = act.IssuedAt.Unix()
-	}
 	if !a.note(k) {
 		return
 	}

@@ -410,11 +410,6 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 	}
 	a.Groups = tokenGroupsClaim(idt)
 	a.ClientID = tokenClientIDClaim(idt)
-	// IssuedAt comes from the verified IDToken's own exported field (never
-	// re-decoded). A token with no `iat` leaves it zero -- coreoidc verifies
-	// sig/iss/aud/exp but does not require `iat` -- and the hub reads a zero
-	// issued-at as "unprovable age", which fails closed against a revocation.
-	a.IssuedAt = idt.IssuedAt
 	return a
 }
 
@@ -441,8 +436,8 @@ func tokenEmailVerified(idt *coreoidc.IDToken) bool {
 // preferred; `client_id` is the fallback for authorization servers that emit
 // only that (it is the JWT-access-token profile's spelling, RFC 9068). A
 // claims-decode failure or neither claim present yields "" -- attribution
-// degrades to an unnamed connection rather than failing the request, and the
-// hub's revocation check treats an empty client id as fail-closed.
+// degrades to an unnamed connection rather than failing the request, keyed on
+// the principal's client-less row at the hub.
 func tokenClientIDClaim(idt *coreoidc.IDToken) string {
 	var c struct {
 		AZP      string `json:"azp"`

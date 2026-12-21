@@ -72,6 +72,11 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		// daemon has no OIDC, no sessions, and must gain no surface from #145.
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/abc"},
+		// The agent-connection registry is hub-only as well: list, revoke and
+		// the owner's restore.
+		{http.MethodGet, "/api/agent-connections"},
+		{http.MethodDelete, "/api/agent-connections/abc"},
+		{http.MethodPost, "/api/agent-connections/abc/restore"},
 		// Canvas storage (#200) is hub-only: the local daemon has no store, and
 		// its frames get no storage client (TestFrameStorageClientInjection).
 		{http.MethodGet, "/api/canvases/foo/data/shared"},
@@ -97,6 +102,12 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		s.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s status = %d, want 404 (hub-only route absent in default mode)", mr.method, mr.path, rec.Code)
+		}
+		// The mux's own not-found body, not a handler's: several hub handlers
+		// answer 404 themselves when their store is absent, which would pass
+		// the status check with the route registered.
+		if body := rec.Body.String(); body != "404 page not found\n" {
+			t.Errorf("%s %s body = %q, want the mux's not-found (route registered?)", mr.method, mr.path, body)
 		}
 	}
 

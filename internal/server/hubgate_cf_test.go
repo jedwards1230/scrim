@@ -130,7 +130,6 @@ func TestPartialForwardedActorIsRefused(t *testing.T) {
 		{"whitespace email", map[string]string{actorHeaderID: "sub-alice", actorHeaderEmail: "  "}},
 		{"groups only", map[string]string{actorHeaderGroups: "eng"}},
 		{"client id only", map[string]string{actorHeaderClientID: "claude-desktop"}},
-		{"issued-at only", map[string]string{actorHeaderIssuedAt: "1700000000"}},
 		{"email but no id", map[string]string{actorHeaderEmail: "alice@example.com"}},
 		{"email and blank id", map[string]string{actorHeaderEmail: "alice@example.com", actorHeaderID: "  "}},
 	}
