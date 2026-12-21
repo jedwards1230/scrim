@@ -66,6 +66,10 @@ func IsLoopbackAddr(addr string) bool {
 // whose token validates is registered with the hub AT CONNECT rather than on
 // its first tool call (agentreg.go). Local mode has no remote hub and gets none.
 //
+// /mcp sits behind admission control (admission.go): a body cap checked before
+// any of it is read, and bounds on concurrent requests and on concurrent large
+// ones. /healthz and the metadata endpoint are outside it.
+//
 // The handler is stateless: every POST gets a temporary session, no
 // Mcp-Session-Id is issued, and GET/DELETE /mcp answer 405. go-sdk serves MCP
 // 2026-07-28 over HTTP only in this mode, and a stateful handler rejects any
@@ -80,7 +84,9 @@ func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthV
 	mux := http.NewServeMux()
 	var mcpHandler http.Handler = mcp.NewStreamableHTTPHandler(
 		func(*http.Request) *mcp.Server { return srv },
-		&mcp.StreamableHTTPOptions{Stateless: true},
+		// The SDK's own body cap, pinned to the one admission enforces so
+		// the two cannot drift apart.
+		&mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRPCBodyBytes},
 	)
 	if oauth != nil {
 		// Hub mode only: let the OAuth gate register a newly-seen agent
@@ -101,7 +107,9 @@ func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthV
 		mux.HandleFunc("GET "+protectedResourceMetadataPath, oauth.handleMetadata)
 		mcpHandler = oauth.middleware(mcpHandler)
 	}
-	mux.Handle(mcpPath, mcpHandler)
+	// Admission control is outermost, so it bounds every /mcp request --
+	// including the OAuth scope pre-check's read of the body (admission.go).
+	mux.Handle(mcpPath, newAdmission(maxInFlight, maxLargeInFlight, admissionWait).wrap(mcpHandler))
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusOK)
 		_, _ = io.WriteString(w, "ok\n")

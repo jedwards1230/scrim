@@ -51,12 +51,11 @@ const (
 	protectedResourceMetadataPath = "/.well-known/oauth-protected-resource"
 
 	// maxRPCPeekBytes bounds how much of a POST /mcp body the scope gate buffers
-	// to read the JSON-RPC method + tool name. The largest legitimate tools/call
-	// is a write_file whose content is capped at 2 MiB (maxFileBytes); even
-	// heavily JSON-escaped or gzip+base64 that stays well under this ceiling, so
-	// a body larger than this is never a valid call and is refused 413 rather
-	// than parsed -- a fail-closed request-size guard that also bounds the buffer.
-	maxRPCPeekBytes = 8 * 1024 * 1024
+	// to read the JSON-RPC method + tool name. It is the /mcp body cap itself
+	// (maxRPCBodyBytes, admission.go), which the go-sdk enforces too: a larger
+	// body is never a call the SDK would serve, so it is refused 413 rather than
+	// buffered and parsed.
+	maxRPCPeekBytes = maxRPCBodyBytes
 
 	// oauthDiscoveryTimeout bounds the one-shot OIDC discovery at startup so a
 	// hung AS cannot pin server bring-up open indefinitely (mirrors oidc.New).

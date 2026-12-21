@@ -359,6 +359,26 @@ jobs:
           expect_fail "imports the attestor Secret" -f "$ex" --set secrets.attestorSecret=scrim-attestor --set 'mcp.envFrom[0].secretRef.name=scrim-attestor'
           echo "guards fired as expected"
 
+      - name: GOMEMLIMIT follows each container's memory limit
+        # Both workloads read GOMEMLIMIT from their own limits.memory through
+        # the downward API; with no limit, or an operator-set GOMEMLIMIT, the
+        # chart renders none.
+        run: |
+          set -euo pipefail
+          ref() {
+            yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
+              | .spec.template.spec.containers[0].env[] | select(.name == \"GOMEMLIMIT\") \
+              | .valueFrom.resourceFieldRef.containerName + \"/\" + .valueFrom.resourceFieldRef.resource"
+          }
+          out=$(helm template scrim deploy/charts/scrim --namespace scrim)
+          [ "$(ref scrim-hub <<<"$out")" = "hub/limits.memory" ] || { echo "FAIL: hub GOMEMLIMIT"; exit 1; }
+          [ "$(ref scrim-mcp <<<"$out")" = "mcp/limits.memory" ] || { echo "FAIL: mcp GOMEMLIMIT"; exit 1; }
+          out=$(helm template scrim deploy/charts/scrim --namespace scrim \
+            --set mcp.resources=null --set hub.extraEnv.GOMEMLIMIT=100MiB)
+          [ -z "$(ref scrim-hub <<<"$out")" ] || { echo "FAIL: hub GOMEMLIMIT overrides extraEnv"; exit 1; }
+          [ -z "$(ref scrim-mcp <<<"$out")" ] || { echo "FAIL: mcp GOMEMLIMIT without a memory limit"; exit 1; }
+          echo "GOMEMLIMIT tracks the memory limit"
+
       - name: Empty NetworkPolicy peers deny rather than allow
         # An ingress rule with an empty `from` admits EVERY source. With no
         # hubFrom/mcpFrom peers the mcp policy must render `ingress: []`

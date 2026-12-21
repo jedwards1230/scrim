@@ -173,6 +173,20 @@ go-sdk handler rejects those with `-32022`). Nothing is lost: scrim exposes
 tools only, with no resources, subscriptions, or server-to-client requests, and
 identity is resolved per request.
 
+`/mcp` sits behind admission control (`admission.go`), because a request body
+is held in memory several times over while it is served and a near-cap
+`write_file` costs tens of MiB of heap:
+
+- A body over 4 MiB is refused `413`: on its `Content-Length` before any of it
+  is read, and otherwise as soon as the read passes the cap. 4 MiB is the go-sdk's
+  own limit, and it fits the largest legitimate call, a 2 MiB `write_file` (use
+  `encoding: "gzip+base64"` for content that escapes heavily in JSON).
+- At most 16 requests are served at once, and at most 2 of them with a body over
+  256 KiB (or of unknown length). A request that finds no slot within 5 seconds
+  is refused `503` with `Retry-After: 2`.
+
+`/healthz` and the OAuth metadata document are outside it.
+
 Two identity layers apply to `--http`. They compose, but for per-user
 attribution a validated OAuth token wins (see precedence below):
 

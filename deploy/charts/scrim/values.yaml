@@ -129,6 +129,7 @@ hub:
       enabled: true
       secretName: ""
 
+  # limits.memory also sets the container's GOMEMLIMIT (README: Memory limits).
   resources:
     requests:
       cpu: 50m
@@ -202,6 +203,7 @@ mcp:
       enabled: true
       secretName: ""
 
+  # limits.memory also sets the container's GOMEMLIMIT (README: Memory limits).
   resources:
     requests:
       cpu: 25m

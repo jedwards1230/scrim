@@ -198,6 +198,15 @@ The chart refuses to render rather than ship an open door:
 are legitimate configurations for a private network but neither should be a
 surprise.
 
+## Memory limits
+
+Both containers get `GOMEMLIMIT` from their own `resources.limits.memory`
+through the downward API, so the Go garbage collector works harder as the heap
+nears the limit instead of the pod being OOM-killed. It is rendered only when a
+memory limit is set, and not when you set `GOMEMLIMIT` yourself in
+`hub.extraEnv` or `mcp.extraEnv`. The value is the whole limit; to leave
+headroom, set a smaller `GOMEMLIMIT` through `extraEnv`.
+
 ## Optional integrations
 
 Everything that depends on another controller is off or empty by default:

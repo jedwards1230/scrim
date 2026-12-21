@@ -136,3 +136,21 @@ pushToken
 {{- define "scrim.hubNeedsAttestor" -}}
 {{- if and .Values.hub.enabled .Values.mcp.enabled (eq (include "scrim.mcpHubCredential" .) "attestor") -}}true{{- end -}}
 {{- end -}}
+
+{{/*
+GOMEMLIMIT for a container, read from its own memory limit through the
+downward API (a plain byte count, which the Go runtime accepts). It makes the
+garbage collector work harder as the heap nears the limit instead of letting
+the kernel OOM-kill the pod. Rendered only when the container has a memory
+limit, and not when the operator set GOMEMLIMIT through extraEnv.
+Usage: include "scrim.goMemLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv)
+*/}}
+{{- define "scrim.goMemLimitEnv" -}}
+{{- if and (dig "limits" "memory" "" (.resources | default dict)) (not (hasKey (.extraEnv | default dict) "GOMEMLIMIT")) }}
+- name: GOMEMLIMIT
+  valueFrom:
+    resourceFieldRef:
+      containerName: {{ .container }}
+      resource: limits.memory
+{{- end }}
+{{- end }}
