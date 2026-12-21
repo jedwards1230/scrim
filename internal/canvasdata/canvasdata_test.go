@@ -692,30 +692,33 @@ func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
 	}
 }
 
-// TestPurgeThen proves PurgeThen runs the change only once the data is gone,
-// and on a purge that fails, leaves the data exactly as it was -- readable,
-// not fail-closed -- and does not run the change, so the caller can abort
-// (#202 review, N3).
-func TestPurgeThen(t *testing.T) {
+// TestHold proves Hold's purge removes the data under the lock, that a change
+// that never purges leaves the data alone, that a purge that fails leaves the
+// data exactly as it was -- readable, not fail-closed -- and that FailClosed
+// closes it (#202 review).
+func TestHold(t *testing.T) {
 	s := New(t.TempDir())
 	mustSet(t, s, "demo", shared, "k", `1`)
-	ran := false
-	if err := s.PurgeThen("demo", func() error {
-		ran = true
-		if _, err := os.Stat(s.path("demo")); !errors.Is(err, os.ErrNotExist) {
-			t.Errorf("the change ran before the data was gone from disk: %v", err)
-		}
-		return nil
-	}); err != nil || !ran {
-		t.Fatalf("PurgeThen = %v, ran %v", err, ran)
+	if err := s.Hold("demo", func(*Held) error { return nil }); err != nil {
+		t.Fatal(err)
+	}
+	if _, ok := get(t, s, "demo", shared, "k"); !ok {
+		t.Error("a Hold that never purged removed the data")
 	}
 	boom := errors.New("boom")
-	mustSet(t, s, "demo", shared, "k", `2`)
-	if err := s.PurgeThen("demo", func() error { return boom }); !errors.Is(err, boom) {
-		t.Fatalf("PurgeThen = %v, want the change's error", err)
+	if err := s.Hold("demo", func(h *Held) error {
+		if err := h.Purge(); err != nil {
+			return err
+		}
+		if _, err := os.Stat(s.path("demo")); !errors.Is(err, os.ErrNotExist) {
+			t.Errorf("Purge returned with the data still on disk: %v", err)
+		}
+		return boom
+	}); !errors.Is(err, boom) {
+		t.Fatalf("Hold = %v, want fn's error", err)
 	}
 	if _, ok := get(t, s, "demo", shared, "k"); ok {
-		t.Error("data survived a purge whose change then failed")
+		t.Error("data survived a purge")
 	}
 
 	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
@@ -732,12 +735,42 @@ func TestPurgeThen(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	ran = false
-	if err := s.PurgeThen("demo", func() error { ran = true; return nil }); !IsPurgeFailed(err) || ran {
-		t.Fatalf("PurgeThen over unremovable data = %v, ran %v; want a purge failure and no change", err, ran)
+	if err := s.Hold("demo", func(h *Held) error { return h.Purge() }); !IsPurgeFailed(err) {
+		t.Fatalf("Hold over unremovable data = %v, want a purge failure", err)
 	}
 	if v, ok := get(t, s, "demo", shared, "k"); !ok || string(v) != "3" {
-		t.Errorf("after an aborted PurgeThen the data = %s, %v; want it intact", v, ok)
+		t.Errorf("after a failed purge the data = %s, %v; want it intact", v, ok)
+	}
+	_ = s.Hold("demo", func(h *Held) error { h.FailClosed(); return nil })
+	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
+		t.Fatalf("Get after FailClosed = %v, want unavailable", err)
+	}
+}
+
+// TestPurgeTruncateSurvivesFailedSync: once the truncating fallback has
+// emptied the file, the data is gone, so a sync that then fails must not
+// report the purge as failed -- a caller would abort a change believing the
+// data intact when it is not (#202 review).
+func TestPurgeTruncateSurvivesFailedSync(t *testing.T) {
+	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+		t.Skip("needs POSIX permissions and a non-root user")
+	}
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	dir := filepath.Join(meta, DirName)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	orig := fsync
+	fsync = func(*os.File) error { return errors.New("injected sync failure") }
+	t.Cleanup(func() { fsync = orig })
+	if err := s.Hold("demo", func(h *Held) error { return h.Purge() }); err != nil {
+		t.Fatalf("purge whose truncate emptied the file but could not sync = %v, want success", err)
+	}
+	if v, ok, err := New(meta).Get("demo", shared, "k"); err != nil || ok {
+		t.Fatalf("after the purge Get = %s, %v, %v; want no data", v, ok, err)
 	}
 }
 

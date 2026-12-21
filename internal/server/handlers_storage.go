@@ -622,22 +622,36 @@ func (s *Server) clearStorageForCreate(w http.ResponseWriter, id string) bool {
 // storageAnon is the one rate-limit identity every anonymous caller shares.
 const storageAnon = "anon"
 
-// errResponded is returned by a change passed to withStoragePurged that has
+// errResponded is returned by a change passed to withStorageHeld that has
 // already written its own response.
 var errResponded = errors.New("response written")
 
-// withStoragePurged runs change -- a canvas changing hands or content -- with
-// canvas id's stored data purged FIRST, holding id's data lock across both.
-// When the purge fails, change does not run and the error is returned: the
-// operation must abort rather than land with the old data still on disk, where
-// a restart would forget it should have gone. A storage write racing the
-// change waits for it, then re-checks against the result. Otherwise it returns
-// change's own error.
-func (s *Server) withStoragePurged(id string, change func() error) error {
+// heldData is what a canvas changing hands or content does with the data its
+// viewers stored for the old author: canvasdata.Held, or noData on a server
+// without storage.
+type heldData interface {
+	Purge() error
+	FailClosed()
+}
+
+type noData struct{}
+
+func (noData) Purge() error { return nil }
+func (noData) FailClosed()  {}
+
+// withStorageHeld runs fn -- a canvas changing hands or content -- with canvas
+// id's data lock held throughout (#200). Every change of an existing canvas's
+// owner (a claim, an overwrite copy) runs under it, so fn decides on state no
+// other such change can move, and purges only once it knows its change goes
+// ahead: a change that loses its race purges nothing. A storage request racing
+// fn waits, then re-checks against the result. A purge that fails leaves the
+// data as it was, and fn must then abort or undo its change. It returns fn's
+// error, logging a failed purge.
+func (s *Server) withStorageHeld(id string, fn func(d heldData) error) error {
 	if s.canvasData == nil {
-		return change()
+		return fn(noData{})
 	}
-	err := s.canvasData.PurgeThen(id, change)
+	err := s.canvasData.Hold(id, func(h *canvasdata.Held) error { return fn(h) })
 	if canvasdata.IsPurgeFailed(err) {
 		logging.Error(logging.CategoryConfig, err)
 	}
@@ -646,8 +660,8 @@ func (s *Server) withStoragePurged(id string, change func() error) error {
 
 // storagePrincipal is who a storage request is rate-limited as: the PERSON,
 // not the credential (#202 review). A browser session, a forwarded agent
-// acting for someone and their device tokens are all "sub:<IdP subject>", so
-// minting more devices buys no more requests. A device minted without a
+// acting for someone (see actorPerson) and their device tokens are all
+// "sub:<IdP subject>", so minting more devices buys no more requests. A device minted without a
 // subject (by the admin) and an actor with only an email resolve through the
 // account their address is bound to, else key on the address. The admin push
 // token is "admin". Every anonymous caller (a share-link visitor, a visitor to
@@ -663,12 +677,36 @@ func (s *Server) storagePrincipal(r *http.Request) string {
 		return "sub:" + tok.OwnerSubject
 	case tok != nil:
 		return s.personByEmail(tok.OwnerEmail)
+	case s.hasForwardingBearer(r) && completeForwardedActor(r):
+		return s.actorPerson(r, c)
 	case c.Subject != "":
 		return "sub:" + c.Subject
 	case c.Email != "":
 		return s.personByEmail(c.Email)
 	}
 	return storageAnon
+}
+
+// actorPerson is the rate-limit identity of a forwarded actor. Its subject is
+// not always the hub's own: on the OAuth plane it is the verified token's
+// `sub`, but on the HMAC plane it is whatever id the gateway forwards, which
+// need not be the IdP subject the person's browser session is keyed on. So the
+// account the actor's email is bound to comes first -- that is the subject
+// their session and devices use -- then, unbound, the OAuth `sub` (the plane
+// that carries a client id), else the email, as a device minted for the
+// address is keyed. Left over: a person on the HMAC plane whose address is
+// bound to no account (an unverified login) can hold two buckets, their
+// session's and their agent's.
+func (s *Server) actorPerson(r *http.Request, c identity.Claims) string {
+	if s.accounts != nil {
+		if rec, ok, err := s.accounts.ResolveEmail(c.Email); err == nil && ok && rec.Subject != "" {
+			return "sub:" + rec.Subject
+		}
+	}
+	if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) != "" {
+		return "sub:" + c.Subject
+	}
+	return "email:" + strings.ToLower(strings.TrimSpace(c.Email))
 }
 
 // personByEmail is the rate-limit identity of a person known only by email:

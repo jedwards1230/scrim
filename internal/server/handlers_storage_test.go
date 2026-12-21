@@ -1286,7 +1286,9 @@ func TestStorageRateLimitKeys(t *testing.T) {
 		f := newStorageFixture(t)
 		freeze(f.s)
 		bob := []storageCaller{f.grantee, f.granteeToken, // session; an admin-minted device (email only, bound to sub-bob)
-			{name: "bob's forwarded agent", bearer: "test-push-token", headers: map[string]string{actorHeaderID: "sub-bob", actorHeaderEmail: "bob@example.com"}}}
+			// On the HMAC plane the actor id is the gateway's, not the IdP
+			// subject bob's session is keyed on.
+			{name: "bob's forwarded agent", bearer: "test-push-token", headers: map[string]string{actorHeaderID: "gateway-user-42", actorHeaderEmail: "bob@example.com"}}}
 		for i := range 5 {
 			tok, _, err := f.s.devices.Mint(fmt.Sprintf("bob-%d", i), "bob@example.com", "sub-bob")
 			if err != nil {
@@ -1737,6 +1739,114 @@ func TestStorageClaimRacingViewerWrite(t *testing.T) {
 	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
 		t.Errorf("owner = %q, want bob", o)
 	}
+}
+
+// holdDataLock blocks a storage write to canvas id inside its authorize step,
+// so the write holds id's data lock until release is called; the write then
+// lands. It returns once the lock is held.
+func holdDataLock(t *testing.T, s *Server, id string, b canvasdata.Bucket, key, value string) (release func()) {
+	t.Helper()
+	in, out, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
+	go func() {
+		done <- s.canvasData.Set(id, b, key, []byte(value), func() (string, error) {
+			close(in)
+			<-out
+			return "", nil
+		})
+	}()
+	<-in
+	return func() {
+		close(out)
+		if err := <-done; err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestStorageLosingClaimPurgesNothing: a claim that passes its first check
+// while the canvas is still admin-owned, but reaches the data lock after
+// another claim has taken it, purges nothing -- the winner's data stays --
+// and is told the canvas is already owned (#202 review).
+func TestStorageLosingClaimPurgesNothing(t *testing.T) {
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
+	// The winner's write holds the data lock as it lands.
+	release := holdDataLock(t, f.s, "legacy", shared, "k", `"alice's"`)
+	claimed := make(chan *httptest.ResponseRecorder, 1)
+	go func() { claimed <- f.grantee.do(t, f.s, http.MethodPost, "/api/canvases/legacy/claim", "") }()
+	select {
+	case rec := <-claimed:
+		t.Fatalf("claim finished (%d) while a write held the data lock", rec.Code)
+	case <-time.After(150 * time.Millisecond):
+	}
+	// bob's claim has read "admin" and waits on the lock; alice's claim lands
+	// first.
+	if err := canvas.SetOwner(f.s.metaDir, "legacy", "alice@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	mustStatus(t, "the losing claim", <-claimed, 409)
+	if v, ok, _ := f.s.canvasData.Get("legacy", shared, "k"); !ok || string(v) != `"alice's"` {
+		t.Errorf("the winner's data after a losing claim = %s, %v; want it kept", v, ok)
+	}
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "alice@example.com" {
+		t.Errorf("owner = %q, want alice", o)
+	}
+}
+
+// TestStorageOverwriteCopyKeepsARacingClaim: an admin overwrite copy reads the
+// target's owner under the data lock, so a claim that lands while the copy
+// waits for it is kept, not written back to admin (#202 review).
+func TestStorageOverwriteCopyKeepsARacingClaim(t *testing.T) {
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	release := holdDataLock(t, f.s, "legacy", canvasdata.Bucket{Scope: canvasdata.Shared}, "k", `1`)
+	copied := make(chan *httptest.ResponseRecorder, 1)
+	go func() {
+		copied <- f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"legacy","overwrite":true}`)
+	}()
+	select {
+	case rec := <-copied:
+		t.Fatalf("copy finished (%d) while a write held the target's data lock", rec.Code)
+	case <-time.After(150 * time.Millisecond):
+	}
+	if err := canvas.SetOwner(f.s.metaDir, "legacy", "bob@example.com"); err != nil {
+		t.Fatal(err)
+	}
+	release()
+	mustStatus(t, "overwrite copy", <-copied, 200)
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
+		t.Errorf("owner after the copy = %q, want the claim's bob", o)
+	}
+}
+
+// TestStorageOverwriteCopyFailingEarlyKeepsData: an overwrite copy that fails
+// before its content lands (here, the snapshot of the old target) leaves the
+// target's viewers their data (#202 review).
+func TestStorageOverwriteCopyFailingEarlyKeepsData(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores file permissions")
+	}
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "dave stores", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"dave's"`), 204)
+	versions := f.s.cfg.VersionsDir()
+	if err := os.MkdirAll(versions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(versions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(versions, 0o700) })
+	mustStatus(t, "overwrite copy that cannot snapshot", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"legacy","overwrite":true}`), 500)
+	mustStatus(t, "dave still reads his data", f.groupMember.do(t, f.s, http.MethodGet, "/api/canvases/legacy/data/viewer/v", ""), 200)
 }
 
 // TestStorageChangeOfAuthorAbortsWhenPurgeFails proves a claim and an

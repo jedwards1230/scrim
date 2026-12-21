@@ -193,11 +193,13 @@ grants: write access for `shared`, view access for `viewer`. Deleting the
 canvas and removing a grant commit their change first and then purge under
 that data lock, so a write racing them either lands before the purge and is
 purged, or re-checks after the change and is refused. A new author (a claim, an
-overwriting copy) is the other way round: the purge comes FIRST, with the data
-lock held across it and the change, and a purge that fails aborts the change.
-Purging after the change would leave, on a failure, the old viewers' data on
-disk under the new author, and the failure was only remembered in memory, so a
-restart forgot it.
+overwriting copy) holds the data lock across the whole change: it decides under
+it (a claim re-reads the owner and purges only if the canvas is still
+claimable, so a claim that loses a race wipes nothing), purges before the
+change is final, and a purge that fails leaves everything as it was (a claim
+aborts; a copy swaps the old target back). Purging after the change was final
+would leave, on a failure, the old viewers' data on disk under the new author,
+and the failure was only remembered in memory, so a restart forgot it.
 
 ### Browser sessions (devices)
 

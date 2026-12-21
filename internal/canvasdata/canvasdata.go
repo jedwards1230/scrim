@@ -477,27 +477,48 @@ func (s *Store) Purge(id string) error {
 	return nil
 }
 
-// PurgeThen purges canvas id's data as Purge does and then runs change, holding
-// id's data lock across both, for a canvas changing hands or content: a
-// storage write racing it waits, then sees the result. When the purge fails,
-// change does NOT run, the data is left exactly as it was (still the old
-// owner's, so not fail-closed), and the error satisfies IsPurgeFailed: the
-// caller aborts. Otherwise it returns change's error; the data stays purged
-// either way.
-func (s *Store) PurgeThen(id string, change func() error) error {
+// Held is canvas id's data while Hold holds its lock: what a change of hands
+// or content does with the data it is about to strand.
+type Held struct {
+	s  *Store
+	id string
+	e  *entry
+}
+
+// Purge removes every byte stored for the held canvas, as Store.Purge does.
+// When it cannot (IsPurgeFailed), the data is left exactly as it was -- still
+// the current owner's, so not fail-closed -- and the caller must abort or undo
+// its change.
+func (h *Held) Purge() error {
+	if err := h.s.discard(h.id); err != nil {
+		// Untouched on disk; reload it on next use rather than trust memory.
+		h.e.doc, h.e.err, h.e.loaded = document{}, nil, false
+		return errPurgeFailed
+	}
+	h.e.doc, h.e.err, h.e.loaded = document{}, nil, true
+	return nil
+}
+
+// FailClosed makes every access to the held canvas's data error until the hub
+// restarts, as a failed Store.Purge does: for a change that could neither
+// purge the data nor undo itself, so the data must not reach the new author.
+func (h *Held) FailClosed() {
+	h.e.doc, h.e.err, h.e.loaded = document{}, errPurgeFailed, true
+}
+
+// Hold runs fn with canvas id's data lock held, for a canvas changing hands or
+// content (#200). fn reads the state it decides on, makes its change and
+// purges, all under the lock, so a storage request racing it waits and then
+// sees the result, and a second change of hands racing it decides on the
+// first one's outcome. Hold returns fn's error.
+func (s *Store) Hold(id string, fn func(h *Held) error) error {
 	if err := canvas.ValidateID(id); err != nil {
 		return err
 	}
 	e := s.entryFor(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if err := s.discard(id); err != nil {
-		// Untouched on disk; reload it on next use rather than trust memory.
-		e.doc, e.err, e.loaded = document{}, nil, false
-		return errPurgeFailed
-	}
-	e.doc, e.err, e.loaded = document{}, nil, true
-	return change()
+	return fn(&Held{s: s, id: id, e: e})
 }
 
 // IsPurgeFailed reports whether err is a purge that could not remove a
@@ -523,7 +544,8 @@ func (s *Store) discard(id string) error {
 }
 
 // truncate empties canvas id's data file in place -- the last resort when the
-// data directory cannot be written but the file can -- and syncs it. An empty
+// data directory cannot be written but the file can -- and syncs it. It fails
+// only when it could not truncate, so a failure leaves the data untouched. An empty
 // file is never written otherwise (write() renames a complete document into
 // place), so read takes it as the tombstone of purged data.
 func (s *Store) truncate(id string) error {
@@ -535,13 +557,11 @@ func (s *Store) truncate(id string) error {
 	if err != nil {
 		return errPurgeFailed
 	}
-	if err := fsync(f); err != nil {
-		_ = f.Close()
-		return errPurgeFailed
-	}
-	if err := f.Close(); err != nil {
-		return errPurgeFailed
-	}
+	// The bytes are gone from here on: what the store reads back is the empty
+	// tombstone, so a failed sync or close below does not undo the purge.
+	// Syncing is best effort, as the directory sync after a remove is.
+	_ = fsync(f)
+	_ = f.Close()
 	return nil
 }
 

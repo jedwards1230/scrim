@@ -267,13 +267,18 @@ re-checking it.
   own data lock instead (current existence, owner and grants). Deleting a
   canvas and removing a grant hold this lock, commit their change, and then
   purge under the data lock, so a racing write is either purged or refused.
-  A change of author purges FIRST and aborts if it can't: an overwriting copy
-  holds this lock and, inside it, the target's data lock across the purge, the
-  swap and the metadata; a claim takes no write lock (its owner change is one
-  check-and-write under the metadata lock, `SetOwnerIf`) but holds the data
-  lock across the purge and that write. Either way a racing storage write waits,
-  then re-checks against the new owner, and a failed purge leaves owner, content
-  and data as they were rather than moving ownership onto old data. A new
+  A change of author decides, purges and changes under the canvas's data
+  lock, which every change of an existing canvas's owner (a claim, an
+  overwriting copy) takes. A claim takes no write lock: under the data lock it
+  re-reads the owner, purges only if the canvas is still admin-owned, then
+  writes the owner (`SetOwnerIf`), so of two racing claims the loser purges
+  nothing. An overwriting copy holds this lock and, inside it, the target's
+  data lock while it reads the owner it keeps, snapshots the old target, swaps
+  the copy in and only then purges; a purge that fails swaps the old target
+  back. Either way a racing storage write waits, then re-checks against the
+  result, and a failed purge leaves owner, content and data as they were
+  rather than moving ownership onto old data. (Should the copy's swap-back
+  itself fail, the target's data is closed until the hub restarts.) A new
   canvas id moves aside any data left under it, under this lock, before the
   canvas exists. See
   [identity.md](identity.md#canvas-storage-who-reads-and-writes).

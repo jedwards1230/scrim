@@ -345,7 +345,10 @@ browser, or with the bare admin push token; not with a device token or a
 forwarded agent). Requests are rate-limited twice. Each caller gets a burst of
 120 requests per canvas, refilling at 20 a second, and a caller is a PERSON:
 their browser, their devices and agents acting for them share one allowance,
-so more devices buy no more requests. Every anonymous caller of a canvas (a
+so more devices buy no more requests. An agent is matched to the person by the
+account its email is bound to, since a gateway's forwarded user id need not be
+the IdP subject; a person whose email is bound to no account (only unverified
+logins) can hold two allowances, their browser's and their agent's. Every anonymous caller of a canvas (a
 share-link visitor, a visitor to an Open hub) counts as one caller, so it can't
 be dodged by varying the client address. Signed-in callers also share a
 canvas-wide burst of 600, refilling at 100 a second. Anonymous callers don't
@@ -368,9 +371,10 @@ sibling subdomain write.
 
 - Deleting the canvas deletes its data, every scope and every viewer.
 - A **copy** starts with no data. An **overwriting copy** replaces the target's
-  files and grants, so it also deletes the target's data, every scope. The
-  data goes first: if it can't be removed, the copy fails with `500` and
-  changes nothing. A **claim** works the same way.
+  files and grants, so it also deletes the target's data, every scope. If the
+  data can't be removed, or the copy fails before its files land, the copy
+  fails with `500` and changes nothing, data included. A **claim** works the
+  same way, and a claim that loses a race to another (`409`) deletes nothing.
 - **Snapshots** and **revert** cover files only. Data is not versioned, and a
   revert leaves it as it is.
 - A **push** to an existing canvas replaces files and leaves data alone.

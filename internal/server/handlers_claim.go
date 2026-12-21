@@ -74,21 +74,34 @@ func (s *Server) handleClaimCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	// A new owner is a new author: whatever viewers stored for the old one's
 	// script goes, before the new owner can change the script to read it
-	// (#200). Purged FIRST, with the canvas's data lock held across the owner
-	// change: a purge that fails aborts the claim with nothing changed (were it
-	// after, a failure would be forgotten at the next restart with ownership
-	// already moved), and a storage write racing the claim waits, then
-	// re-checks against the new owner.
-	//
-	// The owner change itself is check-and-write in ONE locked step: only a
-	// canvas still admin-owned at the moment of the write is transferred, so
-	// two concurrent claims cannot both read "admin" and both be told they won.
+	// (#200). Decided, purged and transferred in ONE step under the canvas's
+	// data lock, which every change of an existing canvas's owner (a claim, an
+	// overwrite copy) holds:
+	//   - the owner is re-read under it, so of two racing claims only the one
+	//     that finds the canvas still admin-owned purges; the other is told it
+	//     is already owned, with nothing wiped;
+	//   - the purge comes before the owner change, so a purge that fails
+	//     aborts the claim with nothing changed (were it after, a failure
+	//     would be forgotten at the next restart with ownership already moved);
+	//   - a storage write racing the claim waits, then re-checks against the
+	//     new owner.
+	// The owner write is still a compare-and-set, so nothing outside the lock
+	// (none exists at runtime) could make two claims both win.
 	var (
 		prev    string
 		swapped bool
 	)
-	err = s.withStoragePurged(id, func() error {
-		var err error
+	err = s.withStorageHeld(id, func(d heldData) error {
+		cur, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err != nil {
+			return err
+		}
+		if prev = ownerOrAdmin(cur); prev != "admin" {
+			return nil
+		}
+		if err := d.Purge(); err != nil {
+			return err
+		}
 		prev, swapped, err = canvas.SetOwnerIf(s.metaDir, id, c.Email, func(cur string) bool {
 			return ownerOrAdmin(cur) == "admin"
 		})
