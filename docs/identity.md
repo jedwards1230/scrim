@@ -110,6 +110,7 @@ the gate re-checks that on **every** framed request:
 | A browser session | the session is signed out or revoked from the devices page |
 | A share link (`?k=`) | the link grant is deleted |
 | A user token | the token is revoked |
+| A forwarded agent (OAuth via `scrim mcp`) | the agent connection is revoked from the devices page |
 | Any of these | the canvas's current owner and grants no longer admit the viewer |
 
 The frame path accepts only its token. A session cookie never stands in for one,

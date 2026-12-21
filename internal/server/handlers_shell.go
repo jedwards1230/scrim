@@ -143,14 +143,16 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 
 	base := fmt.Sprintf("/c/%s/", id)
 	// The frame token is bound to whatever authenticated THIS request -- the
-	// browser session, a user token, a share-link secret -- so the frame keeps
-	// exactly the shell's access and loses it the moment the shell would.
+	// browser session, a user token, a forwarded agent connection, a
+	// share-link secret -- so the frame keeps exactly the shell's access and
+	// loses it the moment the shell would.
 	linkKey := linkSecretFrom(r)
+	claims, userTok := claimsFrom(r.Context()), tokenFrom(r.Context())
 	var userTokenID string
-	if tok := tokenFrom(r.Context()); tok != nil {
-		userTokenID = tok.ID
+	if userTok != nil {
+		userTokenID = userTok.ID
 	}
-	frameTok, err := s.mintFrameToken(id, claimsFrom(r.Context()), sessionIDFrom(r.Context()), userTokenID, linkKey)
+	frameTok, err := s.mintFrameToken(id, claims, sessionIDFrom(r.Context()), userTokenID, linkKey, s.agentActorOf(r, claims, userTok))
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

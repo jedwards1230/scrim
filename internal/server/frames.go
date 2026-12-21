@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -29,9 +30,13 @@ import (
 //   - reads only: the gates accept it for GET/HEAD and nothing else;
 //   - re-checked on every request: the grant remembers the credential the shell
 //     request authenticated with, and the gate re-runs that credential's
-//     liveness and the canvas's CURRENT visibility each time, so a sign-out, a
-//     revoked user token or a removed share grant cuts the frame off on its next
-//     request rather than when the token lapses;
+//     liveness and, on an OIDC hub, the canvas's CURRENT visibility each time,
+//     so a sign-out, a revoked user token, a revoked agent connection or a
+//     removed share grant cuts the frame off on its next request rather than
+//     when the token lapses. The two credentials it does NOT re-check are fixed
+//     for the daemon's lifetime -- the local daemon's capability token and a
+//     non-OIDC hub's --read-token are flags, so rotating either means a restart,
+//     and a restart forgets every frame token anyway;
 //   - opaque: random bytes, never a signed copy of the viewer's identity, so the
 //     canvas script that can read its own URL learns nothing about the viewer.
 //
@@ -86,6 +91,10 @@ type frameGrant struct {
 	// CanView so a link-grant viewer keeps access exactly as long as the link
 	// grant exists.
 	linkKey string
+	// agent is the agent connection a forwarded-actor shell request spoke for
+	// (nil otherwise). The gate re-runs agentconn admission for it, so revoking
+	// the agent from the devices page cuts its frame off too.
+	agent *agentActor
 
 	created  time.Time
 	lastUsed time.Time
@@ -111,11 +120,24 @@ func newFrameStore() *frameStore {
 // and extra tabs share one token instead of growing the store per page view.
 // Every field the gate re-checks is part of it, so two requests only ever share
 // a token when they would be authorized identically.
+//
+// The claims' groups are part of the key too, and a reuse hit still replaces
+// the stored claims with the minting request's (see mint): CanView reads the
+// groups, so a viewer dropped from a group at the IdP must not keep a token
+// that remembers the old membership.
 func (g frameGrant) reuseKey() string {
-	return strings.Join([]string{
+	groups := slices.Clone(g.claims.Groups)
+	slices.Sort(groups)
+	parts := []string{
 		g.canvasID, g.sessionID, g.userTokenID, g.linkKey,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
-	}, "\x00")
+		strings.Join(groups, "\x01"),
+	}
+	if g.agent != nil {
+		parts = append(parts, "agent", g.agent.subject, g.agent.clientID,
+			fmt.Sprint(g.agent.issuedAt.Unix()))
+	}
+	return strings.Join(parts, "\x00")
 }
 
 // expired reports whether g has passed its idle window or its lifetime cap.
@@ -133,6 +155,10 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 
 	if tok, ok := fs.byKey[key]; ok {
 		if existing, ok := fs.grants[tok]; ok && !existing.expired(now) {
+			// Refresh what the gate re-checks from THIS request, so a token
+			// is never authorized on claims older than the latest shell load.
+			existing.claims = g.claims
+			existing.agent = g.agent
 			existing.lastUsed = now
 			return tok, nil
 		}
@@ -240,13 +266,14 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 
 // mintFrameToken issues the frame token the shell embeds in its iframe URL,
 // bound to the credential the shell request authenticated with.
-func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkKey string) (string, error) {
+func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkKey string, agent *agentActor) (string, error) {
 	return s.frames.mint(frameGrant{
 		canvasID:    id,
 		claims:      c,
 		sessionID:   sessionID,
 		userTokenID: userTokenID,
 		linkKey:     linkKey,
+		agent:       agent,
 	})
 }
 
@@ -257,19 +284,24 @@ func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTok
 //
 //   - a session that has since signed out (or been signed out remotely);
 //   - a user token that has since been revoked;
+//   - an agent connection that has since been revoked (or whose registry can
+//     no longer be read -- fail closed, as admitAgentConn does);
 //   - on an OIDC hub, a viewer the canvas's CURRENT owner and grants no longer
 //     admit (an unshared canvas, a deleted link grant).
 //
 // The local daemon and a non-OIDC hub have no per-canvas visibility to
 // re-check -- their read gate is the capability token / CIDR allowlist, which
-// the caller still applies -- so for them a live token is the whole answer.
+// the caller still applies -- so past the credential checks a live token is
+// the whole answer there.
 func (s *Server) frameAuthorized(id, tok string) bool {
 	g, ok := s.frames.lookup(tok, id)
 	if !ok {
 		return false
 	}
-	if s.oidcAuth == nil {
-		return true
+	if g.agent != nil {
+		if ok, err := s.admitAgent(*g.agent); err != nil || !ok {
+			return false
+		}
 	}
 	if g.sessionID != "" && !s.sessionLive(g.sessionID) {
 		return false
@@ -282,6 +314,9 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 		if !ok || t.Revoked {
 			return false
 		}
+	}
+	if s.oidcAuth == nil {
+		return true
 	}
 	owner, grants, _ := canvas.GetOwnerGrants(s.metaDir, id)
 	return identity.CanView(ownerOrAdmin(owner), grants, g.claims, g.linkKey)

@@ -3,10 +3,13 @@ package server
 import (
 	"net/http"
 	"net/http/httptest"
+	"slices"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/identity"
@@ -17,7 +20,7 @@ import (
 // local daemon / non-OIDC hub case) and returns the framed path for its root.
 func frameURL(t *testing.T, s *Server, id string) string {
 	t.Helper()
-	tok, err := s.mintFrameToken(id, identity.Claims{}, "", "", "")
+	tok, err := s.mintFrameToken(id, identity.Claims{}, "", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -324,4 +327,68 @@ func TestOIDCFrameFollowsTheShellCredential(t *testing.T) {
 			t.Errorf("frame after revoking the user token = %d, want 404", rec.Code)
 		}
 	})
+
+	// An agent reaching the shell as a forwarded actor (admin bearer plus the
+	// verified X-Scrim-Actor-* headers) is an agent connection; revoking it on
+	// the devices page must cut its frame off as well as its /api calls.
+	t.Run("agent connection revoked", func(t *testing.T) {
+		s, _, _ := newOIDCHub(t)
+		ownedCanvas(t, s, "agented", "alice@example.com")
+		req := httptest.NewRequest(http.MethodGet, "/c/agented/", nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Authorization", "Bearer test-push-token")
+		req.Header.Set("X-Scrim-Actor-Id", "sub-alice")
+		req.Header.Set("X-Scrim-Actor-Email", "alice@example.com")
+		req.Header.Set("X-Scrim-Actor-Client-Id", "claude-desktop")
+		req.Header.Set("X-Scrim-Actor-Token-Issued-At", strconv.FormatInt(time.Now().Unix(), 10))
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell as a forwarded agent = %d, want 200", rec.Code)
+		}
+		src := iframeSrc(t, rec.Body.String())
+		if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+			t.Fatalf("agent's frame before revocation = %d, want 200", rec.Code)
+		}
+		if ok, err := s.agents.Revoke(agentconn.RecordID("sub-alice", "claude-desktop"), "sub-alice"); err != nil || !ok {
+			t.Fatalf("revoking the agent connection: ok=%v err=%v", ok, err)
+		}
+		if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusNotFound {
+			t.Errorf("agent's frame after revocation = %d, want 404", rec.Code)
+		}
+	})
+}
+
+// TestFrameStoreReuseTracksGroups pins that a reused token never carries a
+// group membership the latest shell load no longer presents: groups are part
+// of the reuse key (order-insensitive), and a reuse hit refreshes the stored
+// claims from the minting request.
+func TestFrameStoreReuseTracksGroups(t *testing.T) {
+	fs, _ := newClockedFrameStore()
+	mint := func(c identity.Claims) string {
+		t.Helper()
+		tok, err := fs.mint(frameGrant{canvasID: "a", sessionID: "s1", claims: c})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	both := mint(identity.Claims{Email: "bob@example.com", Groups: []string{"g2", "g1"}})
+	if again := mint(identity.Claims{Email: "bob@example.com", Groups: []string{"g1", "g2"}}); again != both {
+		t.Error("same groups in another order minted a new token, want reuse")
+	}
+	dropped := mint(identity.Claims{Email: "bob@example.com", Groups: []string{"g1"}})
+	if dropped == both {
+		t.Fatal("a viewer dropped from g2 reused the token minted while in g2")
+	}
+	if g, ok := fs.lookup(dropped, "a"); !ok || slices.Contains(g.claims.Groups, "g2") {
+		t.Errorf("new token's groups = %v (live %v), want no g2", g.claims.Groups, ok)
+	}
+
+	// A reuse hit replaces the stored claims with the latest request's.
+	mint(identity.Claims{Email: "bob@example.com", Name: "Old", Groups: []string{"g1"}})
+	mint(identity.Claims{Email: "bob@example.com", Name: "New", Groups: []string{"g1"}})
+	if g, ok := fs.lookup(dropped, "a"); !ok || g.claims.Name != "New" {
+		t.Errorf("reused grant's claims name = %q (live %v), want the latest request's", g.claims.Name, ok)
+	}
 }

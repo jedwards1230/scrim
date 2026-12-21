@@ -104,8 +104,12 @@ Because the frame sends no cookie, its own files are authorized by a **frame
 token** in the frame URL (`/c/{id}/__raw/{token}/`) rather than by the session.
 The token is random, held in memory, read-only (GET/HEAD), and valid for one
 canvas. The gate re-checks, on every framed request, the credential that loaded
-the shell: the session must still be live, a user token must still be
-unrevoked, and the canvas's current grants must still admit the viewer. Framed
+the shell: the session must still be live, a user token or agent connection
+must still be unrevoked, and on an OIDC hub the canvas's current grants must
+still admit the viewer. The local daemon's capability token and a non-OIDC
+hub's `--read-token` are not re-checked per request: both are fixed for the
+process's lifetime, so rotating either means a restart, which forgets every
+frame token. Framed
 responses send `Access-Control-Allow-Origin: *` without credentials, so the
 canvas can `fetch()` its own files, and `Content-Security-Policy: sandbox`, so
 the frame URL opened in a tab of its own is opaque too. Canvas script can read

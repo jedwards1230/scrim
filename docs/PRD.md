@@ -609,8 +609,8 @@ leaned on same-origin for each:
   opaque origin's requests, so the frame loads from `/c/{id}/__raw/{token}/`, and every relative
   URL the canvas resolves (images, scripts, `fetch('data.json')`) inherits the token. It is a
   read-only, one-canvas, in-memory capability. The gate re-checks the credential that loaded the
-  shell on every request (session liveness, user-token revocation, current grants), so it is
-  never broader than the shell. Framed responses carry `Access-Control-Allow-Origin: *` (never with
+  shell on every request (session liveness, user-token and agent-connection revocation, current
+  grants), so it is never broader than the shell. Framed responses carry `Access-Control-Allow-Origin: *` (never with
   credentials) so the canvas's own `fetch()` can read them, and `Content-Security-Policy: sandbox`
   so the frame URL opened in its own tab is opaque too.
 - **The shell recovers a dead frame.** Each framed load answers with a `ready` message. A reload
