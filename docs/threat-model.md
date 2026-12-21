@@ -22,8 +22,9 @@ drops that canvas's stored data.
   headers, which its holder can fill with any name -- so a leaked push token
   cannot plant canvases or credentials in anyone's name; it can still read,
   rewrite, delete and move what exists. A device owned by `admin` (the admin
-  token's mint before this) is held to the same rule; the operator migration
-  lists those devices for revoking. An Open hub has no people, so there it
+  token's mint before this), and one it minted for an address no account is
+  bound to, are held to the same rule; the operator migration lists those
+  devices for revoking, and drops the share links on the canvases it moves. An Open hub has no people, so there it
   stays the root write credential.
 
 - **Mitigation:** don't distribute it to the MCP workload at all: give
@@ -71,6 +72,15 @@ connected* peer.
   are disabling the account and rotating the attestor. It is a narrower
   credential than the admin token, not a harmless one; protect and rotate it the
   same way, and keep the network policy that limits who can present it.
+- **An unverified address, through MCP, until #208:** owners and user grants
+  still match on the email string. An IdP user whose IdP lets them hold an
+  address they have not verified (someone else's) and who has **never signed in
+  to the hub** has no account there, so the foreign-email stopgap cannot tell
+  them from the address's holder: through an OAuth MCP client they are matched
+  by that address. On an IdP that verifies addresses, or doesn't let people pick
+  one, this does not arise. See
+  [identity.md](identity.md#account-records) and
+  [#208](https://github.com/jedwards1230/scrim/issues/208).
 
 ## Canvas script never runs on the hub's origin
 

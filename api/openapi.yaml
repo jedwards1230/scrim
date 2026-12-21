@@ -608,7 +608,10 @@ paths:
         `409`). The source's metadata file is duplicated verbatim onto the copy, so every field it
         records comes across — authored title/description/icon, and the recorded `owner` and
         `grants` along with them (a derived default icon stays derived from the target's own id) —
-        except that an overwritten target keeps its own `owner`. A source exceeding the copy size or
+        except that an overwritten target keeps its own `owner`, and on a hub, when the source's
+        owner is not the target's, the target also keeps its own `grants` (share links included)
+        and none of the source's come across. An existing target whose metadata cannot be read is
+        `500`, left as it is. A source exceeding the copy size or
         file-count limit is `413`. Besides the bearer credentials every machine-API write takes,
         this endpoint also accepts a browser session that may write the SOURCE canvas — that is
         what the canvas shell's Duplicate menu item uses; it never sends `overwrite`. On an
@@ -889,8 +892,12 @@ paths:
         changing nothing, when no operator is configured, when the operator's address is not bound
         to an enabled account (the operator signs in once, with the address verified, before
         migrating), or on an Open hub. Each moved canvas records `admin` as its previous owner and
-        keeps all its grants. The response, dry run included, lists the live devices owned by
-        `admin` under `admin_devices` for the operator to revoke; the migration revokes none. It purges no stored data: the operator held the admin token, so was
+        keeps its user, group and `everyone` grants; its share links are dropped in the same write
+        (a link handed out with the admin token must not keep reading a person's canvas), counted
+        per canvas as `links_dropped`. The response, dry run included, lists the live devices owned
+        by `admin` under `admin_devices`, and the live devices the admin token minted for an
+        address no account is bound to under `unbound_devices`, for the operator to revoke; the
+        migration revokes none. It purges no stored data: the operator held the admin token, so was
         already the author of every one of these canvases. It is idempotent: a re-run moves
         nothing. Each canvas moves under its own write lock; a canvas whose metadata cannot be read
         or written is listed under `failed`, the rest still move, and the response is `500`, so
@@ -974,7 +981,8 @@ paths:
       summary: Mint a device token (admin push token only).
       description: >-
         Mints a named device -- a user bearer token that acts fully AS its owner on the machine
-        plane -- for the named `owner_email` (default `admin`). The token starts `scrim_dev_` so
+        plane -- for the named `owner_email` (default `admin`; trimmed, a blank one is `400`, and any
+        spelling of `admin` is recorded as `admin`). The token starts `scrim_dev_` so
         secret scanners can match it. Authorized for the admin push token ONLY, and only on an
         Open hub: on an Accounts hub a device is added by the person it acts as (`scrim login`, or
         the Devices & access page), so the admin push token is refused too, with `403`
@@ -2149,7 +2157,10 @@ components:
                 type: string
               previous_owner:
                 type: string
-            required: [id, previous_owner]
+              links_dropped:
+                type: integer
+                description: Share links the move dropped (on a dry run, would drop).
+            required: [id, previous_owner, links_dropped]
         failed:
           type: array
           description: Canvases that could not be moved, with a path-free reason.
@@ -2174,7 +2185,21 @@ components:
               name:
                 type: string
             required: [id, name]
-      required: [dry_run, operator, canvases, failed, admin_devices]
+        unbound_devices:
+          type: array
+          description: >-
+            Live devices the admin token minted for an address no account is bound to (no `sub` on
+            record), id and name only. On an Accounts hub each creates nothing; revoke it with
+            `DELETE /api/tokens/{id}`, or let its person sign in and mint their own.
+          items:
+            type: object
+            properties:
+              id:
+                type: string
+              name:
+                type: string
+            required: [id, name]
+      required: [dry_run, operator, canvases, failed, admin_devices, unbound_devices]
 
     StorageError:
       type: object
@@ -2431,7 +2456,8 @@ components:
         owner_email:
           type: string
           description: >-
-            The principal to mint the device for. Defaults to `admin` when omitted.
+            The principal to mint the device for, trimmed. Defaults to `admin` when omitted; a blank
+            value is `400`, and any spelling of `admin` is recorded as `admin`.
 
     TokenMeta:
       type: object

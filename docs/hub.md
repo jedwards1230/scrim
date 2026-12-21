@@ -279,9 +279,11 @@ own account, once. Run it when upgrading such a hub:
    provider must report the address verified, which binds it to your account;
    the migration refuses an address no account has bound, so canvases never go
    to a typo.
-3. **Dry run**, which lists what would move and changes nothing. It also lists,
+3. **Dry run**, which lists what would move, and how many share links each
+   canvas would lose (`links_dropped`), and changes nothing. It also lists,
    under `admin_devices`, every live device owned by `admin` (minted by the
-   admin token with no owner):
+   admin token with no owner), and under `unbound_devices` every live device the
+   admin token minted for an address no account is bound to:
 
    ```bash
    curl -X POST -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
@@ -289,15 +291,19 @@ own account, once. Run it when upgrading such a hub:
    ```
 
 4. **Migrate**, the same request without `dry_run`. Each canvas moves to your
-   account, records `admin` as its previous owner, and keeps its grants and
-   stored data. Running it again moves nothing.
+   account, records `admin` as its previous owner, and keeps its user, group
+   and `everyone` grants and its stored data. Its **share links are dropped**:
+   a link handed out with the admin token must not keep reading what is now
+   your canvas, so re-share any you still want from the canvas's Share dialog.
+   Running it again moves nothing.
 5. **Upgrade clients**: on each machine that published with the admin token,
    run `scrim login --hub https://scrim.example`, and drop `SCRIM_PUSH_TOKEN`
    (or `--token`) from its pushes, so new canvases are owned by a person. An
    agent that still creates with the admin token gets a `403` that says this.
-6. **Revoke the admin-owned devices** the migration listed, once whatever used
-   each one has moved to `scrim login`. On an Accounts hub they create nothing
-   already; revoking them ends their write access too:
+6. **Revoke the devices** the migration listed under `admin_devices` and
+   `unbound_devices`, once whatever used each one has moved to `scrim login`.
+   On an Accounts hub they create nothing already; revoking them ends their
+   write access too:
 
    ```bash
    curl -X DELETE -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
