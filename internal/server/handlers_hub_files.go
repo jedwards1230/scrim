@@ -266,8 +266,13 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 	// mutating machine-API handlers) on the same canvas id: without the lock
 	// a PUT landing between push's two renames would write into a directory
 	// about to be swapped away, leaving the served canvas holding only the
-	// PUT file (or losing the PUT entirely).
-	unlock := s.hubCfg.pushLocks.lock(id)
+	// PUT file (or losing the PUT entirely). lockForWrite also re-checks the
+	// gate's authorization under the lock, so a canvas that changed hands while
+	// the body was read is refused rather than written.
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
 	defer unlock()
 
 	root := canvas.Dir(s.canvasesDir, id)
@@ -371,8 +376,12 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's rename-aside/swap sequence (and the other
 	// mutating machine-API handlers) on the same canvas id, so the
 	// read-modify-write below can't interleave with a push swapping the
-	// canvas directory out from under it.
-	unlock := s.hubCfg.pushLocks.lock(id)
+	// canvas directory out from under it -- and re-check the gate's
+	// authorization under that lock (lockForWrite).
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
 	defer unlock()
 
 	root := canvas.Dir(s.canvasesDir, id)

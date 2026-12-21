@@ -121,8 +121,14 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// Serialize concurrent pushes to the same canvas id so their swap
 	// sequences can't interleave (two clients racing on the aside/rename/
 	// delete steps would otherwise silently discard one's content). Pushes
-	// to DIFFERENT ids proceed in parallel.
-	unlock := s.hubCfg.pushLocks.lock(id)
+	// to DIFFERENT ids proceed in parallel. The gate authorized this push
+	// before the body was extracted; lockForWrite re-decides it under the lock,
+	// so a canvas another principal created, or one that changed hands, in the
+	// meantime is refused rather than swapped out.
+	unlock, ok := s.lockForWrite(w, r, id)
+	if !ok {
+		return
+	}
 	defer unlock()
 
 	// Swap-then-delete: move any existing canvas aside, rename the freshly

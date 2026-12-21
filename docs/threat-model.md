@@ -4,7 +4,8 @@ scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
 surface, and it makes three deliberate trade-offs worth stating plainly. Each is
-a conscious choice with a mitigation, not an oversight.
+a conscious choice with a mitigation, not an oversight. One invariant of its
+write path closes the document.
 
 ## Push token is admin (read+write)
 
@@ -80,3 +81,30 @@ own test.
   `--oidc-session-secret` remains the all-at-once lever
   (every existing cookie's HMAC then fails to verify). Setting a stable secret
   (≥32 bytes) is still what lets sessions survive a restart.
+
+## Writes are re-authorized under the canvas lock
+
+The request gate decides whether a caller may write a canvas before the handler
+runs, and the handler takes that canvas's lock later, after it has read and
+staged the request body. In between, the canvas can change hands: another
+principal can create the id the gate saw as free, or an ownership change can
+move it away from the caller. A write authorized against the old state would
+then land on a canvas the caller may no longer write.
+
+**Invariant:** every handler that mutates a canvas re-decides the gate's write
+check while holding that canvas's lock, and refuses with the gate's own `403`
+if the answer changed. This covers push, file write and edit, snapshot create
+and revert, create, copy (source and target), delete, and grant add and remove.
+One helper, `lockForWrite` in `internal/server/writelock.go`, is the only code
+allowed to take the per-canvas lock, and a test fails if a handler takes it
+directly. So a new mutating handler cannot serialize its write without also
+re-checking it.
+
+- **Scope:** the guarantee holds against every change that takes the same lock.
+  Creating a canvas (create, push, copy) does. Claim does not need to: it only
+  moves an `admin`-owned canvas, which only the admin push token may write, and
+  that token passes every write check. An ownership change that can move a
+  canvas away from a non-admin writer, such as an admin transfer, must take the
+  lock as well.
+- **Unchanged otherwise:** with no change in the window, the re-check admits
+  exactly what the gate admitted. It can only narrow a decision, never widen it.
