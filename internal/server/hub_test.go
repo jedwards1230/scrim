@@ -69,6 +69,12 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		// daemon has no OIDC, no sessions, and must gain no surface from #145.
 		{http.MethodGet, "/api/sessions"},
 		{http.MethodDelete, "/api/sessions/abc"},
+		// Canvas storage (#200) is hub-only: the local daemon has no store, and
+		// its frames get no storage client (TestFrameStorageClientInjection).
+		{http.MethodGet, "/api/canvases/foo/data/shared"},
+		{http.MethodGet, "/api/canvases/foo/data/viewer/k"},
+		{http.MethodPut, "/api/canvases/foo/data/shared/k"},
+		{http.MethodDelete, "/api/canvases/foo/data/shared/k"},
 		// So are the account-record admin endpoints (#187).
 		{http.MethodGet, "/api/accounts"},
 		{http.MethodPatch, "/api/accounts/sub-1"},

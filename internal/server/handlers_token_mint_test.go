@@ -35,6 +35,7 @@ func beginMint(t *testing.T, s *Server, cookie *http.Cookie, form url.Values, pr
 	asNavigation(req)
 	if cookie != nil {
 		req.AddCookie(cookie)
+		req.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 	}
 	if prepare != nil {
 		prepare(req)
@@ -129,6 +130,7 @@ func TestTokenMintRequiresStepUp(t *testing.T) {
 				req := httptest.NewRequest(http.MethodPost, "/api/tokens", strings.NewReader(`{"name":"canvas-stole-this"}`))
 				req.Header.Set("Content-Type", "application/json")
 				req.AddCookie(sess)
+				req.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 				rec := httptest.NewRecorder()
 				s.routes().ServeHTTP(rec, req)
 				return rec

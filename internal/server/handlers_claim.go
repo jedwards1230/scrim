@@ -5,6 +5,7 @@ import (
 	"net/http"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 )
@@ -44,7 +45,9 @@ func (s *Server) handleClaimCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	// Strict: an unreadable owner must not read as "admin" and so claimable --
+	// the claim purges the canvas's data before it changes the owner.
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("claim canvas: reading canvas owner failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
@@ -56,25 +59,64 @@ func (s *Server) handleClaimCanvas(w http.ResponseWriter, r *http.Request) {
 		notFound()
 		return
 	}
-	// Check-and-write in ONE locked step: only a canvas still admin-owned at
-	// the moment of the write is transferred, so two concurrent claims cannot
-	// both read "admin" and both be told they won.
-	prev, swapped, err := canvas.SetOwnerIf(s.metaDir, id, c.Email, func(cur string) bool {
-		return ownerOrAdmin(cur) == "admin"
-	})
-	if err != nil {
-		logging.Error(logging.CategoryHTTP, errors.New("claim canvas: recording new owner failed"))
-		writeJSONError(w, http.StatusInternalServerError, "recording new owner failed")
-		return
-	}
-	if !swapped {
+	alreadyOwned := func(prev string) {
 		if prev == c.Email {
-			// Idempotent: already the caller's.
+			// Idempotent: already the caller's. Nothing changes, nothing is wiped.
 			writeJSON(w, http.StatusOK, map[string]string{"id": id, "owner": prev})
 			return
 		}
 		// Owned by a different real principal -- not claimable.
 		writeJSONError(w, http.StatusConflict, "canvas is already owned")
+	}
+	if cur := ownerOrAdmin(owner); cur != "admin" {
+		alreadyOwned(cur)
+		return
+	}
+	// A new owner is a new author: whatever viewers stored for the old one's
+	// script goes, before the new owner can change the script to read it
+	// (#200). Decided, purged and transferred in ONE step under the canvas's
+	// data lock, which every change of an existing canvas's owner (a claim, an
+	// overwrite copy) holds:
+	//   - the owner is re-read under it, so of two racing claims only the one
+	//     that finds the canvas still admin-owned purges; the other is told it
+	//     is already owned, with nothing wiped;
+	//   - the purge comes before the owner change, so a purge that fails
+	//     aborts the claim with nothing changed (were it after, a failure
+	//     would be forgotten at the next restart with ownership already moved);
+	//   - a storage write racing the claim waits, then re-checks against the
+	//     new owner.
+	// The owner write is still a compare-and-set, so nothing outside the lock
+	// (none exists at runtime) could make two claims both win.
+	var (
+		prev    string
+		swapped bool
+	)
+	err = s.withStorageHeld(id, func(d heldData) error {
+		cur, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err != nil {
+			return err
+		}
+		if prev = ownerOrAdmin(cur); prev != "admin" {
+			return nil
+		}
+		if err := d.Purge(); err != nil {
+			return err
+		}
+		prev, swapped, err = canvas.SetOwnerIf(s.metaDir, id, c.Email, func(cur string) bool {
+			return ownerOrAdmin(cur) == "admin"
+		})
+		return err
+	})
+	switch {
+	case canvasdata.IsPurgeFailed(err):
+		writeJSONError(w, http.StatusInternalServerError, "the canvas's stored data could not be removed, so it was not claimed")
+		return
+	case err != nil:
+		logging.Error(logging.CategoryHTTP, errors.New("claim canvas: recording new owner failed"))
+		writeJSONError(w, http.StatusInternalServerError, "recording new owner failed")
+		return
+	case !swapped:
+		alreadyOwned(prev)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"id": id, "owner": c.Email})

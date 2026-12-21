@@ -68,6 +68,7 @@ func apiRequest(t *testing.T, s *Server, method, path string, creds apiCreds, bo
 	}
 	if creds.cookie != nil {
 		req.AddCookie(creds.cookie)
+		req.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 	}
 	if creds.actorSub != "" || creds.actorEmail != "" {
 		req.Header.Set("X-Scrim-Actor-Id", creds.actorSub)

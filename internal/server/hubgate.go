@@ -72,6 +72,12 @@ const bearerPrefix = "Bearer "
 // isn't itself permitted to browse from).
 func (s *Server) withHubGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Every canvas storage response is inert data -- including the
+		// gate's own refusals below, not only what the handlers write.
+		if _, _, _, ok := storagePathOf(r.URL.Path); ok {
+			storageHeaders(w)
+		}
+
 		// The OpenAPI spec is public (committed in the repo, carries no canvas
 		// content) and must be fetchable by a non-browser OpenAPI tool without a
 		// session or token -- exempt it from the gate entirely, regardless of
@@ -723,6 +729,24 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// of the valid admin bearer, so recompute it once here.
 	machineActor := tok == nil && c.Authenticated() && s.hasForwardingBearer(r)
 
+	// Every write a browser session can make -- claim, grants, copy, delete,
+	// tokens, sessions, agent connections, the mint step-up, storage -- must
+	// prove it came from this hub's own pages, failing closed. SameSite=Lax
+	// keeps a cross-SITE page's cookie out but not a same-site page on another
+	// origin (a sibling subdomain), and several of these writes now destroy
+	// stored data (#202 review). A bearer (device token, admin token,
+	// forwarded actor) is not ambient, so the machine plane is not subject
+	// to it.
+	if tok == nil && !machineActor && (c.Authenticated() || sessionIDFrom(r.Context()) != "") && !s.sameOrigin(r) {
+		const msg = "forbidden: browser writes must come from this hub's own pages"
+		if _, _, _, ok := storagePathOf(r.URL.Path); ok {
+			storageError(w, http.StatusForbidden, "cross_origin", msg)
+			return
+		}
+		http.Error(w, msg, http.StatusForbidden)
+		return
+	}
+
 	// Claiming ownership of a legacy (admin-owned) canvas is the one write the
 	// browser plane permits: it's how a logged-in principal takes ownership, so
 	// any authenticated caller (session, user token, or forwarded actor) may
@@ -889,6 +913,17 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			return
 		}
 		next.ServeHTTP(w, r)
+		return
+	}
+
+	// Canvas storage (#200) by a browser session: the shell's scrim.storage
+	// bridge. Shared data needs write access to the canvas, a viewer's own data
+	// needs view access; see serveStorageSessionWrite. The machine plane (user
+	// token, forwarded actor -- handled above) reaches the same routes through
+	// the ordinary write rule below, which covers the shared scope; the handler
+	// refuses it the viewer scope.
+	if id, scope, key, ok := storagePathOf(r.URL.Path); ok && c.Email != "" && tok == nil && !machineActor {
+		s.serveStorageSessionWrite(w, r, next, c, id, scope, key)
 		return
 	}
 

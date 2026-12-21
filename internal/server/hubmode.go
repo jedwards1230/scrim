@@ -2,6 +2,7 @@ package server
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
 	"net"
@@ -13,6 +14,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/authentik"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -244,6 +246,24 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		logging.Error(logging.CategoryAuth, err)
 	}
 
+	// Per-canvas storage for sandboxed canvases (#200). Nothing is read until a
+	// canvas's data is first touched, and each canvas fails closed on its own,
+	// so there is nothing to report here. Which data belongs to a live canvas
+	// is never decided by a startup sweep (a canvases volume briefly missing
+	// at boot would read as "every canvas is gone"): data left under an id is
+	// moved aside when a canvas with that id is created (ClearForCreate). Only
+	// temp files a crashed write abandoned are cleaned now.
+	s.canvasData = canvasdata.New(s.metaDir)
+	s.storageLimiter = newRateLimiter(storageRateBurst, storageRatePerSec, storageLimiterKeys)
+	s.storageCanvasLimiter = newRateLimiter(storageCanvasBurst, storageCanvasPerSec, storageLimiterKeys)
+	s.storageBridgeKey = make([]byte, 32)
+	if _, err := rand.Read(s.storageBridgeKey); err != nil {
+		return nil, fmt.Errorf("generating the storage bridge key: %w", err)
+	}
+	if err := s.canvasData.CleanTemp(); err != nil {
+		logging.Error(logging.CategoryConfig, err)
+	}
+
 	// The account record is the authoritative per-person store (keyed on the
 	// IdP subject) that the disable switch lives on. Unconditional in hub mode
 	// for the same reason as the agent registry: a forwarded actor can reach a
@@ -284,6 +304,10 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// it to.
 	if opts.OIDC != nil {
 		oc := *opts.OIDC
+		// The hub's external origin, for sameOrigin's Origin-header fallback:
+		// the redirect URL is the one place the operator states it (a hub
+		// behind a TLS-terminating proxy sees plain HTTP itself).
+		s.publicOrigin = canonicalOrigin(oc.RedirectURL)
 		// Wire coarse auth-failure logging to the daemon's scrubbed logging
 		// surface here (rather than in the CLI) so the server package owns its
 		// own logging. The reasons oidc passes are static, PII-free strings;

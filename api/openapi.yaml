@@ -80,6 +80,11 @@ tags:
     description: Whole-canvas transfer — tar push and server-side copy. Hub-only.
   - name: snapshots
     description: Canvas versioning — list, create, and revert. Hub-only.
+  - name: storage
+    description: >-
+      Per-canvas key/value data for sandboxed canvases (`scrim.storage`): a `shared` scope per
+      canvas and a private `viewer` scope per signed-in viewer. The machine API reaches `shared`
+      only. Hub-only.
   - name: tokens
     description: >-
       Device tokens: user-minted bearer tokens that act fully as their owner on the machine plane
@@ -1376,6 +1381,186 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/canvases/{id}/data/{scope}:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+      - $ref: '#/components/parameters/StorageScope'
+    get:
+      tags: [storage]
+      operationId: listStorageKeys
+      summary: List the keys in one of a canvas's storage scopes.
+      description: >-
+        The keys in the scope, sorted, each with its size (key plus canonical value, in bytes, as
+        counted against the quota). Reading needs VIEW access to the canvas; `viewer` additionally
+        needs a signed-in browser session and lists only that viewer's own keys.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/LinkSecret'
+      responses:
+        '200':
+          description: The scope's keys.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageKeyList'
+        '400':
+          $ref: '#/components/responses/StorageError'
+        '401':
+          $ref: '#/components/responses/StorageError'
+        '403':
+          $ref: '#/components/responses/StorageError'
+        '404':
+          $ref: '#/components/responses/StorageError'
+        '429':
+          $ref: '#/components/responses/StorageError'
+        '503':
+          $ref: '#/components/responses/StorageError'
+
+  /api/canvases/{id}/data/{scope}/{key}:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+      - $ref: '#/components/parameters/StorageScope'
+      - $ref: '#/components/parameters/StorageKey'
+    get:
+      tags: [storage]
+      operationId: getStorageValue
+      summary: Read one stored value.
+      description: >-
+        Needs VIEW access to the canvas (and, for `viewer`, a signed-in browser session). A key with
+        no value is `404` with code `key_not_found`, distinguishable from a missing or unseen canvas
+        (code `not_found`, or the gate's plain-text `404`).
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/LinkSecret'
+      responses:
+        '200':
+          description: The stored value.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/StorageValue'
+        '400':
+          $ref: '#/components/responses/StorageError'
+        '401':
+          $ref: '#/components/responses/StorageError'
+        '403':
+          $ref: '#/components/responses/StorageError'
+        '404':
+          $ref: '#/components/responses/StorageError'
+        '429':
+          $ref: '#/components/responses/StorageError'
+        '503':
+          $ref: '#/components/responses/StorageError'
+    put:
+      tags: [storage]
+      operationId: putStorageValue
+      summary: Write one value.
+      description: >-
+        The body is the value itself: one strict JSON document of any type, at most 64 KiB, nested
+        at most 32 levels deep, with no duplicate object keys, no number outside the float64 range,
+        valid UTF-8 and no lone UTF-16 surrogate escape (otherwise `400` `invalid_value`). It is
+        stored canonically re-encoded (object keys sorted, no insignificant whitespace), so a read
+        may return a different spelling of the same value. Last write wins; there is no
+        compare-and-swap. `shared` needs WRITE access to the canvas (its owner, the admin push
+        token, or a user token / browser session acting as the owner); `viewer` needs a signed-in
+        browser session with VIEW access. A browser-session write must come from the hub's own
+        origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin` when no Fetch Metadata is
+        sent) and is otherwise `403` `cross_origin`. Caps: 256 keys per scope; `shared` 512 KiB;
+        one viewer's scope 64 KiB; every `viewer` scope of the canvas together 4 MiB. Exceeding
+        one is `413` with code `quota_exceeded`.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/LinkSecret'
+      requestBody:
+        required: true
+        description: The value to store, as a JSON document of any type.
+        content:
+          application/json:
+            schema:
+              description: Any JSON document.
+      responses:
+        '204':
+          description: Stored.
+        '400':
+          $ref: '#/components/responses/StorageError'
+        '401':
+          $ref: '#/components/responses/StorageError'
+        '403':
+          $ref: '#/components/responses/StorageError'
+        '404':
+          $ref: '#/components/responses/StorageError'
+        '413':
+          $ref: '#/components/responses/StorageError'
+        '429':
+          $ref: '#/components/responses/StorageError'
+        '503':
+          $ref: '#/components/responses/StorageError'
+    delete:
+      tags: [storage]
+      operationId: deleteStorageValue
+      summary: Remove one value.
+      description: Authorized exactly like PUT. Answers `204` whether or not the key held a value.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/LinkSecret'
+      responses:
+        '204':
+          description: Removed (or was never there).
+        '400':
+          $ref: '#/components/responses/StorageError'
+        '401':
+          $ref: '#/components/responses/StorageError'
+        '403':
+          $ref: '#/components/responses/StorageError'
+        '404':
+          $ref: '#/components/responses/StorageError'
+        '429':
+          $ref: '#/components/responses/StorageError'
+        '503':
+          $ref: '#/components/responses/StorageError'
+
+  /api/canvases/{id}/data/viewers:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+    delete:
+      tags: [storage]
+      operationId: purgeViewerStorage
+      summary: Clear every viewer's storage scope of a canvas.
+      description: >-
+        Removes the `viewer` scope of every viewer of the canvas at once and leaves `shared` alone,
+        so an owner whose viewers filled the canvas's 4 MiB viewer budget can free it. It never
+        returns what was stored. Allowed to the canvas's owner in a browser session (from the hub's
+        own origin, as for any storage write) and to the bare admin push token; a device token or a
+        forwarded actor is `403`, as is a viewer without write access. Answers `204` whether or not
+        there was anything to clear. `viewers` is not a scope: any other method or a key under it is
+        `400` `invalid_scope`.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      responses:
+        '204':
+          description: Every viewer scope is empty.
+        '400':
+          $ref: '#/components/responses/StorageError'
+        '401':
+          $ref: '#/components/responses/StorageError'
+        '403':
+          $ref: '#/components/responses/StorageError'
+        '404':
+          $ref: '#/components/responses/StorageError'
+        '429':
+          $ref: '#/components/responses/StorageError'
+        '503':
+          $ref: '#/components/responses/StorageError'
+
   /auth/login:
     get:
       tags: [auth]
@@ -1632,11 +1817,15 @@ components:
         The browser session cookie minted by the OIDC login flow (`HttpOnly`, `SameSite=Lax`), and
         therefore only ever present on a hub configured with OIDC. It authorizes machine-API READS,
         subject to the same per-canvas visibility filter a user token gets. Beyond that the session
-        plane is read-only, with four deliberate exceptions that accept it as a WRITE credential:
-        canvas claim, `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, and mutating a
-        canvas's own grants.
-        Those are owner actions the browser must perform natively; `SameSite=Lax` is what makes them
-        CSRF-safe. `POST /api/tokens` is NOT among them: it accepts only the admin push token and
+        plane is read-only, with deliberate exceptions that accept it as a WRITE credential:
+        canvas claim, `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, mutating a
+        canvas's own grants, duplicating or deleting a canvas it may write, and canvas storage
+        (`/api/canvases/{id}/data/*`: `shared` with write access, the session's own `viewer` scope
+        with view access, clearing every viewer's scope with write access).
+        Those are owner actions the browser must perform natively. Every one of them must prove it
+        came from the hub's own origin (`Sec-Fetch-Site: same-origin`, or an `Origin` matching the
+        hub's external origin, scheme, host and port), else `403`: `SameSite=Lax` keeps out a
+        cross-site page but not a same-site page on another origin. `POST /api/tokens` is NOT among them: it accepts only the admin push token and
         refuses a session (and a USER token) with `403`, because canvas script shares the hub's
         origin and so holds the session too. A person mints through the `POST /tokens/mint` OIDC
         step-up instead. `/api/sessions*` goes
@@ -1665,6 +1854,27 @@ components:
       schema:
         type: string
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
+    StorageScope:
+      name: scope
+      in: path
+      required: true
+      description: >-
+        `shared` (one per canvas: read with view access, written with write access) or `viewer` (one
+        per signed-in viewer, private to them; browser sessions only — any other credential is `403`
+        `viewer_unavailable`, and a caller with no principal, such as a share-link visitor or any
+        visitor to a hub without OIDC, is `401` `login_required`).
+      schema:
+        type: string
+        enum: [shared, viewer]
+    StorageKey:
+      name: key
+      in: path
+      required: true
+      description: >-
+        Storage key. 1-128 characters of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit.
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
     FilePath:
       name: path
       in: path
@@ -1749,6 +1959,24 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    StorageError:
+      description: >-
+        A refused storage request. The storage handlers answer JSON with a stable `code`
+        (`invalid_scope`, `invalid_key`, `invalid_value`, `value_too_large`, `quota_exceeded`,
+        `login_required`, `viewer_unavailable`, `forbidden`, `cross_origin`, `not_found`,
+        `key_not_found`, `rate_limited` (with `Retry-After`; limited per person per canvas, and per
+        canvas overall for signed-in callers other than the canvas's owner), `storage_unavailable` — the canvas's data file cannot be read or does not
+        validate, and the hub fails closed rather than treating it as empty). The gate in front of
+        them answers its own `401`/`404` as `text/plain`. Every storage response, the gate's
+        included, carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a
+        deny-all sandbox `Content-Security-Policy`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StorageError'
+        text/plain:
+          schema:
+            type: string
     InternalError:
       description: An unexpected server-side error. The message is generic and never contains a server path.
       content:
@@ -1765,6 +1993,46 @@ components:
           type: string
           description: Human-readable, path-free error message.
       required: [error]
+
+    StorageError:
+      type: object
+      description: A storage error — the common envelope plus a stable machine-readable code.
+      properties:
+        error:
+          type: string
+        code:
+          type: string
+      required: [error, code]
+
+    StorageValue:
+      type: object
+      description: One stored value, as `GET /api/canvases/{id}/data/{scope}/{key}` returns it.
+      properties:
+        key:
+          type: string
+        value:
+          description: The stored JSON document.
+      required: [key, value]
+
+    StorageKeyList:
+      type: object
+      description: A storage scope's keys, as `GET /api/canvases/{id}/data/{scope}` returns them.
+      properties:
+        scope:
+          type: string
+          enum: [shared, viewer]
+        keys:
+          type: array
+          items:
+            type: object
+            properties:
+              key:
+                type: string
+              size:
+                type: integer
+                description: Bytes counted against the quota (key plus canonical value).
+            required: [key, size]
+      required: [scope, keys]
 
     Status:
       type: object

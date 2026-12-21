@@ -22,6 +22,7 @@ func sessionReq(method, path string, cookie *http.Cookie, body []byte) *http.Req
 	}
 	if cookie != nil {
 		r.AddCookie(cookie)
+		r.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 	}
 	return r
 }

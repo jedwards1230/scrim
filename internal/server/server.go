@@ -21,6 +21,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/agentconn"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -104,6 +105,23 @@ type Server struct {
 	// default daemon has no forwarded actors at all. The BARE admin push token
 	// (no actor headers) never consults it, so it stays the recovery path.
 	agents *agentconn.Store
+
+	// canvasData is the per-canvas key/value store behind the shell's
+	// scrim.storage bridge and the /api/canvases/{id}/data machine API (#200).
+	// Non-nil only for a hub (set in NewHub): the default daemon has no storage
+	// routes and frames canvases without the storage client.
+	canvasData *canvasdata.Store
+	// storageLimiter rate-limits storage requests per (caller, canvas), and
+	// storageCanvasLimiter per canvas across all callers. Hub-only, like
+	// canvasData.
+	storageLimiter *rateLimiter
+	// publicOrigin is the hub's external origin (scheme://host:port), taken
+	// from the OIDC redirect URL; "" without OIDC. See sameOrigin.
+	publicOrigin         string
+	storageCanvasLimiter *rateLimiter
+	// storageBridgeKey keys the per-frame storage bridge nonce (see
+	// storageBridgeNonce). Random per process, hub-only, never persisted.
+	storageBridgeKey []byte
 
 	// accounts is the hub's AUTHORITATIVE per-person account record, keyed on
 	// the IdP subject: created and refreshed at each OIDC login, and carrying

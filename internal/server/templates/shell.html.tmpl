@@ -85,7 +85,7 @@
   }
 </style>
 </head>
-<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}">
+<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}" data-storage-bridge="{{.StorageBridge}}"{{end}}>
 <header class="bar">
   <!-- The bar is split on purpose. Sharing is the one action a viewer reaches
        for often enough to deserve its own control, so it sits at the right as
@@ -388,6 +388,122 @@
     });
   }
 })();
+{{if .StorageURL}}
+(function () {
+  // The scrim.storage bridge (#200), rendered on a hub only. The canvas frame
+  // is sandboxed onto an opaque origin and holds no credential, so its storage
+  // client (assets/frame-storage.js) posts each call here; this page makes it
+  // against the hub with the VIEWER's own session and posts the result back.
+  //
+  // What keeps it narrow:
+  //   - only the frame's own window is answered (e.source), never a popup,
+  //     another tab, or a window the canvas opened;
+  //   - and only a message carrying this frame's bridge nonce, which only the
+  //     HTML the hub served into the frame has: the frame's window is the same
+  //     object after it navigates, so the source check alone would also answer
+  //     a foreign page the canvas linked to and the viewer followed in-frame;
+  //   - the canvas id is this page's, never taken from the message, so a
+  //     canvas can reach its own data and nothing else -- no other canvas, no
+  //     other API;
+  //   - the op, scope and key are checked here and again by the hub, which
+  //     also applies the authorization, caps and rate limit;
+  //   - at most MAX_IN_FLIGHT calls run at once; the rest are refused.
+  var frame = document.getElementById("canvas-frame");
+  var base = document.body.getAttribute("data-storage-url");
+  var query = document.body.getAttribute("data-storage-query") || "";
+  var bridge = document.body.getAttribute("data-storage-bridge") || "";
+  var MAX_IN_FLIGHT = 16;
+  var MAX_VALUE_CHARS = 65536;
+  var KEY_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  var inFlight = 0;
+
+  function codeFor(status) {
+    switch (status) {
+      case 401: return "login_required";
+      case 403: return "forbidden";
+      case 404: return "not_found";
+      case 413: return "value_too_large";
+      case 429: return "rate_limited";
+      case 503: return "unavailable";
+      default: return "error";
+    }
+  }
+
+  function failure(resp) {
+    // The hub's storage handlers answer JSON {error, code}; the gate in front
+    // of them answers plain text, so fall back to the status.
+    return resp.json().then(
+      function (body) {
+        return { code: (body && body.code) || codeFor(resp.status), message: (body && body.error) || ("HTTP " + resp.status) };
+      },
+      function () {
+        return { code: codeFor(resp.status), message: "HTTP " + resp.status };
+      }
+    );
+  }
+
+  function perform(d) {
+    var url = base + d.scope + (d.op === "list" ? "" : "/" + encodeURIComponent(d.key)) + query;
+    var init = { credentials: "same-origin", cache: "no-store" };
+    if (d.op === "set") {
+      init.method = "PUT";
+      init.headers = { "Content-Type": "application/json" };
+      init.body = d.value;
+    } else if (d.op === "delete") {
+      init.method = "DELETE";
+    }
+    return fetch(url, init).then(function (resp) {
+      if (d.op === "get" && resp.status === 404) {
+        return resp.json().then(function (body) {
+          if (body && body.code === "key_not_found") return null;
+          return Promise.reject({ code: (body && body.code) || "not_found", message: (body && body.error) || "not found" });
+        }, function () {
+          return Promise.reject({ code: "not_found", message: "not found" });
+        });
+      }
+      if (!resp.ok) return failure(resp).then(function (e) { return Promise.reject(e); });
+      if (d.op === "get") return resp.json().then(function (body) { return body.value; });
+      if (d.op === "list") return resp.json().then(function (body) { return body.keys || []; });
+      return null;
+    });
+  }
+
+  window.addEventListener("message", function (e) {
+    if (e.source !== frame.contentWindow) return;
+    var d = e.data;
+    if (!d || d.scrim !== "storage" || typeof d.id !== "number") return;
+    // Silently ignored, not refused: a page without the nonce learns nothing.
+    if (!bridge || d.bridge !== bridge) return;
+    var reply = function (msg) {
+      msg.scrim = "storage-result";
+      msg.id = d.id;
+      // "*": the frame's origin is opaque and cannot be named. The reply goes
+      // to the same window that asked, and holds only this canvas's data.
+      e.source.postMessage(msg, "*");
+    };
+    var bad = function (code, message) { reply({ ok: false, error: { code: code, message: message } }); };
+
+    if (d.op !== "get" && d.op !== "set" && d.op !== "delete" && d.op !== "list") return bad("invalid_op", "unknown storage operation");
+    if (d.scope !== "shared" && d.scope !== "viewer") return bad("invalid_scope", 'scope must be "viewer" or "shared"');
+    if (d.op !== "list" && (typeof d.key !== "string" || !KEY_RE.test(d.key))) {
+      return bad("invalid_key", "keys are 1-128 characters of A-Z a-z 0-9 . _ : -, starting with a letter or digit");
+    }
+    if (d.op === "set" && (typeof d.value !== "string" || d.value.length > MAX_VALUE_CHARS)) {
+      return bad(typeof d.value === "string" ? "value_too_large" : "invalid_value", "value must be JSON of at most 64 KiB");
+    }
+    if (inFlight >= MAX_IN_FLIGHT) return bad("busy", "too many storage calls in flight");
+
+    inFlight++;
+    perform(d).then(
+      function (result) { inFlight--; reply({ ok: true, result: result }); },
+      function (err) {
+        inFlight--;
+        bad((err && err.code) || "error", (err && err.message) || "storage request failed");
+      }
+    );
+  });
+})();
+{{end}}
 {{if .OIDC}}
 {{template "share-js" .}}
 {{end}}

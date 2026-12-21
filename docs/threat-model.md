@@ -131,11 +131,32 @@ access to the canvas it already is, which is nothing new.
 - **What remains is the shared origin.** Canvases are sandboxed, not on a
   separate origin, so the protection is only as strong as every response on
   the hub's origin carrying canvas bytes keeping its sandbox. A new route that
-  serves canvas content must do the same. A separate content origin
+  serves canvas content must do the same; every canvas storage response
+  (`/api/canvases/{id}/data/*`, #200) does. A separate content origin
   (jedwards1230/scrim#184) would make that structural rather than per-route.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
   and `document.cookie` throw, fetches by absolute path or to other hub URLs
-  fail (relative URLs work), and pages opened from a canvas stay sandboxed.
+  fail (relative URLs work), and pages opened from a canvas stay sandboxed. On
+  a hub, `scrim.storage` replaces the lost storage (see
+  [hub.md](hub.md#canvas-storage)).
+- **The storage bridge is the one channel back.** The shell answers
+  `scrim.storage` messages from its own frame window, for its own canvas id,
+  with the viewer's session. So canvas script can read and write the viewer's
+  `viewer` data for that canvas, and its `shared` data if the viewer may write
+  the canvas. That is the feature, and it is why a viewer's `viewer` data is
+  private from other viewers but not from the canvas's author, whose script
+  this is (see [identity.md](identity.md#canvas-storage-who-reads-and-writes)
+  for what the hub does about that: the data goes when the viewer's access
+  does, and when the canvas gets a new author). It cannot name another canvas,
+  reach any other endpoint, or see the credential. The shell also requires a per-frame
+  nonce that only the HTML the hub served into the frame carries (keyed by a
+  per-process secret, derived from the frame token). That matters because the
+  frame's window stays the same object when the frame navigates: a third-party
+  page the canvas links to, opened inside the frame, passes the window check
+  but lacks the nonce and is ignored. What is left: a reply to a call that was
+  already in flight when the frame navigated away reaches the new page. Only the
+  canvas's own navigation opens that window, and the canvas could have sent the
+  same data there itself.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
@@ -241,5 +262,25 @@ re-checking it.
   rather than widening it, and the claimer can claim again. An ownership change
   that can move a canvas away from a non-admin writer, such as an admin
   transfer, must take the lock.
+- **Canvas storage is outside this lock, deliberately.** `scrim.storage`
+  writes touch neither files nor metadata, so they re-check under the canvas's
+  own data lock instead (current existence, owner and grants). Deleting a
+  canvas and removing a grant hold this lock, commit their change, and then
+  purge under the data lock, so a racing write is either purged or refused.
+  A change of author decides, purges and changes under the canvas's data
+  lock, which every change of an existing canvas's owner (a claim, an
+  overwriting copy) takes. A claim takes no write lock: under the data lock it
+  re-reads the owner, purges only if the canvas is still admin-owned, then
+  writes the owner (`SetOwnerIf`), so of two racing claims the loser purges
+  nothing. An overwriting copy holds this lock and, inside it, the target's
+  data lock while it reads the owner it keeps, snapshots the old target, swaps
+  the copy in and only then purges; a purge that fails swaps the old target
+  back. Either way a racing storage write waits, then re-checks against the
+  result, and a failed purge leaves owner, content and data as they were
+  rather than moving ownership onto old data. (Should the copy's swap-back
+  itself fail, the target's data is closed until the hub restarts.) A new
+  canvas id moves aside any data left under it, under this lock, before the
+  canvas exists. See
+  [identity.md](identity.md#canvas-storage-who-reads-and-writes).
 - **Unchanged otherwise:** with no change in the window, the re-check admits
   exactly what the gate admitted. It can only narrow a decision, never widen it.

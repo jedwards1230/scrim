@@ -242,6 +242,29 @@ func GetOwnerGrants(metaDir, id string) (owner string, grants []Grant, err error
 	return m.Owner, m.Grants, nil
 }
 
+// ErrMetaUnreadable marks a canvas metadata file that exists but cannot be
+// read or parsed, as distinct from a missing one (genuinely no owner, no
+// grants).
+var ErrMetaUnreadable = errors.New("canvas metadata exists but cannot be read")
+
+// LoadOwnerGrants is GetOwnerGrants for a caller that must not mistake a
+// failure for an answer. GetOwnerGrants reads an unreadable or corrupt
+// metadata file as "no owner, no grants"; that is safe where it only narrows
+// access, but not where the answer drives deleting something (the canvas
+// storage purge on revoke). Here a missing file is still no owner and no
+// grants, but one that exists and cannot be read or parsed is an error
+// wrapping ErrMetaUnreadable.
+func LoadOwnerGrants(metaDir, id string) (owner string, grants []Grant, err error) {
+	if err := ValidateID(id); err != nil {
+		return "", nil, err
+	}
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return "", nil, err
+	}
+	return m.Owner, m.Grants, nil
+}
+
 // SetOwner writes canvas id's owner, preserving every other metadata field
 // (title/description/icon/grants). The write is atomic (temp+rename via
 // writeMeta).
@@ -269,15 +292,9 @@ func SetOwnerIf(metaDir, id, newOwner string, allow func(current string) bool) (
 	// Read strictly: readMeta's zero value on ANY failure would present an
 	// unreadable or corrupt file as "no owner", and an ownership decision must
 	// not be made on that. Only a missing file is genuinely ownerless.
-	var m meta
-	data, err := os.ReadFile(metaPath(metaDir, id))
-	switch {
-	case err == nil:
-		if err := json.Unmarshal(data, &m); err != nil {
-			return "", false, fmt.Errorf("parsing canvas metadata %s: %w", id, err)
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return "", false, fmt.Errorf("reading canvas metadata %s: %w", id, err)
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return "", false, err
 	}
 	if !allow(m.Owner) {
 		return m.Owner, false, nil
@@ -574,6 +591,24 @@ func writeMeta(metaDir, id string, m meta) error {
 		return fmt.Errorf("renaming metadata file into place: %w", err)
 	}
 	return nil
+}
+
+// readMetaStrict is readMeta for a decision that must not run on a failed
+// read: a missing file is the zero meta, but one that exists and cannot be
+// read or parsed is an error wrapping ErrMetaUnreadable.
+func readMetaStrict(metaDir, id string) (meta, error) {
+	var m meta
+	data, err := os.ReadFile(metaPath(metaDir, id)) //nolint:gosec // id is validated by every exported entry point before it reaches here
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return meta{}, nil
+		}
+		return meta{}, fmt.Errorf("%w: reading %s: %w", ErrMetaUnreadable, id, err)
+	}
+	if err := json.Unmarshal(data, &m); err != nil {
+		return meta{}, fmt.Errorf("%w: parsing %s: %w", ErrMetaUnreadable, id, err)
+	}
+	return m, nil
 }
 
 func readMeta(metaDir, id string) meta {

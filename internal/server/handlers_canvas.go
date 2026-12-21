@@ -19,6 +19,9 @@ var reloadScriptTemplate string
 //go:embed assets/frame.js
 var frameScript string
 
+//go:embed assets/frame-storage.js
+var frameStorageScript string
+
 // frameSandboxPolicy is the sandbox both halves of the framed canvas carry: the
 // shell's iframe `sandbox` attribute and the Content-Security-Policy `sandbox`
 // directive on every framed response. Deliberately WITHOUT allow-same-origin
@@ -183,15 +186,9 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
 		return
 	}
-	// Only the local daemon's deep path can hold an EventSource of its own. A
-	// framed page and a hub's sandboxed deep page both run on an opaque origin,
-	// where one would carry no cookie and fail CORS; they get the inert
-	// postMessage listener instead.
-	framed := mode != serveDirect
-
 	switch {
 	case ext == ".html" || ext == ".htm":
-		s.serveHTML(w, r, id, target, framed)
+		s.serveHTML(w, r, id, target, mode)
 		return
 	case viaIndex && ext == ".md":
 		// Only the index.md-as-directory-index case renders markdown; a
@@ -199,7 +196,7 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		// below, same as any other non-HTML file. indexFileNames (see
 		// staticpath.go) only ever yields "index.html"/"index.md", never
 		// "index.markdown", so there's no ".markdown" case to handle here.
-		s.serveMarkdownIndex(w, r, id, target, framed)
+		s.serveMarkdownIndex(w, r, id, target, mode)
 		return
 	}
 
@@ -227,7 +224,7 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 // containing <!doctype or <html) is served as-is aside from reload-script
 // injection; a bare fragment is first wrapped in scrim's default skeleton
 // (see wrapInSkeleton) so it gets a sensible presentation.
-func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, framed bool) {
+func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
 	data, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
 	if err != nil {
 		http.NotFound(w, r)
@@ -236,13 +233,13 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	if !looksLikeCompleteHTMLDocument(data) {
 		data = wrapInSkeleton(data)
 	}
-	s.writeHTML(w, id, data, framed)
+	s.writeHTML(w, r, id, data, mode)
 }
 
 // serveMarkdownIndex renders an index.md (reached via directory-index
 // fallback, never a direct .md request -- see resolveServablePath) to HTML
 // via goldmark and wraps it in scrim's default skeleton.
-func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string, framed bool) {
+func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
 	source, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
 	if err != nil {
 		http.NotFound(w, r)
@@ -253,16 +250,29 @@ func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, 
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.writeHTML(w, id, wrapInSkeleton(rendered), framed)
+	s.writeHTML(w, r, id, wrapInSkeleton(rendered), mode)
 }
 
 // writeHTML injects the live-reload script into html and writes it as the
-// response body. A framed response gets the postMessage listener instead (see
-// handleCanvasFrame).
-func (s *Server) writeHTML(w http.ResponseWriter, id string, html []byte, framed bool) {
+// response body. Only the local daemon's deep path can hold an EventSource of
+// its own: a framed page and a hub's sandboxed deep page both run on an opaque
+// origin, where one would carry no cookie and fail CORS, so they get the inert
+// postMessage listener instead (see handleCanvasFrame).
+func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, html []byte, mode canvasServeMode) {
 	var injected []byte
-	if framed {
+	if mode != serveDirect {
 		injected = injectFrameScript(html)
+		// A hub's frame also gets the scrim.storage client (#200), at the top
+		// of <head> so it exists before any canvas script runs. The default
+		// daemon has no storage, so its frames are left exactly as they were.
+		// The client carries this frame's bridge nonce, so the shell answers it
+		// and not a foreign page later navigated into the same frame. Only the
+		// frame route has a frame token to derive that nonce from and a shell
+		// to answer it: a hub's unframed deep page gets no client.
+		if s.isHub() && mode == serveFramed {
+			client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
+			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"))
+		}
 	} else {
 		injected = injectReloadScript(html, id)
 	}
@@ -310,6 +320,55 @@ func injectBeforeBodyEnd(html, snippet []byte) []byte {
 	out = append(out, html...)
 	out = append(out, snippet...)
 	return out
+}
+
+// injectAtHeadStart inserts snippet as early in the document as a script can
+// go without changing how the browser parses it: just after the opening <head>
+// tag; failing that, after <html>; failing that, after the doctype (inserting
+// ahead of one would drop the page into quirks mode); and otherwise at the very
+// start.
+func injectAtHeadStart(html, snippet []byte) []byte {
+	lower := bytes.ToLower(html)
+	at := -1
+	for _, tag := range [][]byte{[]byte("<head"), []byte("<html"), []byte("<!doctype")} {
+		if end := openTagEnd(lower, tag); end >= 0 {
+			at = end
+			break
+		}
+	}
+	if at < 0 {
+		at = 0
+	}
+	out := make([]byte, 0, len(html)+len(snippet))
+	out = append(out, html[:at]...)
+	out = append(out, snippet...)
+	out = append(out, html[at:]...)
+	return out
+}
+
+// openTagEnd returns the index just past the '>' closing the first occurrence
+// of tag (lowercase) that is followed by a tag boundary -- so "<head" never
+// matches "<header" -- or -1 when there is none.
+func openTagEnd(lower, tag []byte) int {
+	from := 0
+	for {
+		i := bytes.Index(lower[from:], tag)
+		if i < 0 {
+			return -1
+		}
+		i += from
+		next := i + len(tag)
+		if next < len(lower) {
+			switch lower[next] {
+			case '>', ' ', '\t', '\n', '\r', '\f', '/':
+				if gt := bytes.IndexByte(lower[next:], '>'); gt >= 0 {
+					return next + gt + 1
+				}
+				return -1
+			}
+		}
+		from = next
+	}
 }
 
 // isDocumentNavigation reports whether r is a browser loading a page into a
