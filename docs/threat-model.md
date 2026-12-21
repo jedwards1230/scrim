@@ -45,7 +45,7 @@ connected* peer.
   headers in the first place. Neither half suffices alone; together they bound
   attribution to "scrim-mcp, holding the admin token, on the allowed path."
 
-## Canvas script is sandboxed in the shell, not on deep paths
+## Canvas script never runs on the hub's origin
 
 Canvas content is agent-authored HTML and is never trusted. Before
 jedwards1230/scrim#138 the canvas shell framed it in a same-origin iframe, so
@@ -81,29 +81,42 @@ credentials, so the canvas can `fetch()` its own files, and
 is opaque too. Canvas script can read its own frame token. That gives it read
 access to the canvas it already is, which is nothing new.
 
-- **Residual gap:** only the canvas root is framed. A deeper path opened
-  directly — `/c/{id}/page2.html` from a link someone sent — is still served
-  unsandboxed on the hub's origin, with the viewer's session. Treat a link to a
-  deep canvas path from someone you don't trust like any other link to their
-  code. Closing this means framing every HTML document navigation, or serving
-  canvases from a separate origin (jedwards1230/scrim#184).
-- **Mitigation for deep paths (persistent credentials):** a session alone
+- **Deep paths are sandboxed too.** A canvas URL below the shell —
+  `/c/{id}/page2.html`, a link someone was sent — never serves canvas content on
+  the hub's origin. A browser's page navigation to a deep HTML page
+  (`Sec-Fetch-Dest: document`) is redirected into the shell
+  (`/c/{id}/?page=page2.html`), which frames that page exactly as it frames the
+  root; links between pages keep working inside the frame. Every other
+  response from a deep path, whatever its type, carries the same
+  `Content-Security-Policy: sandbox` (never `allow-same-origin`) plus
+  `X-Content-Type-Options: nosniff`, so an HTML, SVG or XML document, or a file
+  whose type a browser would sniff, is on an opaque origin wherever it is
+  opened. The CSP is the boundary and the redirect is the convenience: a
+  client sending no Fetch Metadata (curl, an agent checking its own output, an
+  old browser) gets the bytes, sandboxed. The two other routes that hand
+  canvas bytes to a browser session do the same: an authored
+  `/c/{id}/favicon.ico` (sandboxed, `nosniff`, served as `image/x-icon` rather
+  than a sniffed type) and the machine API's
+  `GET /api/canvases/{id}/files/{path}` (`Content-Security-Policy: sandbox`, no
+  scripts at all). The local daemon is unchanged.
+- **The frame holds only this hub's pages.** The shell sends
+  `Content-Security-Policy: frame-src 'self'`, so a canvas link cannot navigate
+  the frame to a third-party page, which would then sit under the shell's
+  `postMessage` relay.
+- **Defense in depth (persistent credentials):** a session alone still
   cannot mint a user token. Minting runs an OIDC step-up: the person signs in
   again at the IdP (`prompt=login`, `max_age=0`, verified from the ID token's
   `auth_time`), and the token is minted in the response to that step-up's
-  callback. That response
-  is refused to `fetch()` and frames, and is isolated from any window a canvas
-  opened (`Cross-Origin-Opener-Policy: same-origin`). Script alone cannot
-  complete the IdP sign-in, and it cannot read the page that shows the secret.
-  Details and the remaining gaps are in
+  callback. That response is refused to `fetch()` and frames, and is isolated
+  from any window a canvas opened (`Cross-Origin-Opener-Policy: same-origin`).
+  It predates the deep-path sandbox and stays as a second line should a page on
+  the hub's origin ever run canvas script again. Details are in
   [identity.md](identity.md#minting-needs-a-fresh-sign-in).
-- **Still exposed on deep paths:** everything else the session plane allows. A
-  canvas page opened directly can share, duplicate, or delete canvases the
-  viewer may write, claim admin-owned canvases the viewer can see, revoke the
-  viewer's tokens, and sign out their browsers or agent connections. A canvas
-  can also make the IdP ask the person to sign in again. Open a deep link to a
-  canvas from an agent you don't trust the way you would open any untrusted
-  page while signed in.
+- **What remains is the shared origin.** Canvases are sandboxed, not on a
+  separate origin, so the protection is only as strong as every response on
+  the hub's origin carrying canvas bytes keeping its sandbox. A new route that
+  serves canvas content must do the same. A separate content origin
+  (jedwards1230/scrim#184) would make that structural rather than per-route.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
   and `document.cookie` throw, fetches by absolute path or to other hub URLs
   fail (relative URLs work), and pages opened from a canvas stay sandboxed.
