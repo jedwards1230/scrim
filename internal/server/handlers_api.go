@@ -150,6 +150,16 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
+	// The canvas's stored data goes with it (#200). AFTER the files, so a
+	// storage write racing this delete either lands before the purge (and is
+	// purged) or re-checks after the canvas is gone (and is refused) -- see
+	// handlers_storage.go. Hub-only: the default daemon has no store.
+	if s.canvasData != nil {
+		if err := s.canvasData.DeleteCanvas(id); err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its stored data could not be removed")
+			return
+		}
+	}
 	w.WriteHeader(http.StatusNoContent)
 }
 

@@ -20,6 +20,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/agentconn"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/mdns"
@@ -102,6 +103,15 @@ type Server struct {
 	// default daemon has no forwarded actors at all. The BARE admin push token
 	// (no actor headers) never consults it, so it stays the recovery path.
 	agents *agentconn.Store
+
+	// canvasData is the per-canvas key/value store behind the shell's
+	// scrim.storage bridge and the /api/canvases/{id}/data machine API (#200).
+	// Non-nil only for a hub (set in NewHub): the default daemon has no storage
+	// routes and frames canvases without the storage client.
+	canvasData *canvasdata.Store
+	// storageLimiter rate-limits storage requests per caller. Hub-only, like
+	// canvasData.
+	storageLimiter *rateLimiter
 }
 
 // New returns a Server configured from cfg. Call Run to start it.

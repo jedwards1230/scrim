@@ -670,6 +670,17 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
+	// Canvas storage (#200) by a browser session: the shell's scrim.storage
+	// bridge. Shared data needs write access to the canvas, a viewer's own data
+	// needs view access; see serveStorageSessionWrite. The machine plane (user
+	// token, forwarded actor -- handled above) reaches the same routes through
+	// the ordinary write rule below, which covers the shared scope; the handler
+	// refuses it the viewer scope.
+	if id, scope, ok := storageScopeOf(r.URL.Path); ok && c.Email != "" && tok == nil && !machineActor {
+		s.serveStorageSessionWrite(w, r, next, c, id, scope)
+		return
+	}
+
 	// Every other write is a machine-API mutation: it needs the admin push token
 	// (served earlier) or a user bearer token. A session/anonymous write is
 	// unauthorized -- the browser plane is read-only.

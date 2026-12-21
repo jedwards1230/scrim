@@ -12,6 +12,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/authentik"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
@@ -200,6 +201,17 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	s.agents = agentconn.New(s.metaDir)
 	if err := s.agents.Err(); err != nil {
 		logging.Error(logging.CategoryAuth, err)
+	}
+
+	// Per-canvas storage for sandboxed canvases (#200). Nothing is read until a
+	// canvas's data is first touched, and each canvas fails closed on its own,
+	// so there is nothing to report here. Data a canvas removed out of band
+	// left behind is swept now, so a canvas later created with that id starts
+	// empty rather than inheriting it.
+	s.canvasData = canvasdata.New(s.metaDir)
+	s.storageLimiter = newRateLimiter(storageRateBurst, storageRatePerSec, storageLimiterKeys)
+	if err := s.canvasData.PruneOrphans(func(id string) bool { return canvas.Exists(s.canvasesDir, id) }); err != nil {
+		logging.Error(logging.CategoryConfig, err)
 	}
 
 	// Optional read-only Authentik directory feeder (#54). Built only when

@@ -88,6 +88,16 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("PATCH /api/canvases/{id}/files/{path...}", s.handleEditCanvasFile)
 		mux.HandleFunc("POST /api/canvases/{id}/copy", s.handleCopyCanvas)
 
+		// Canvas storage (#200): the data a sandboxed canvas keeps through the
+		// shell's scrim.storage bridge, and the machine API to a canvas's shared
+		// data. Reads are gated like any per-canvas read; writes are authorized
+		// in serveWrite (a browser session in its storage branch, the machine
+		// plane by the usual write rule). See handlers_storage.go.
+		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}", s.handleListStorage)
+		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}/{key}", s.handleGetStorage)
+		mux.HandleFunc("PUT /api/canvases/{id}/data/{scope}/{key}", s.handlePutStorage)
+		mux.HandleFunc("DELETE /api/canvases/{id}/data/{scope}/{key}", s.handleDeleteStorage)
+
 		// Per-canvas sharing grants (#52). GET is a read (visibility-gated like
 		// any other per-canvas read); POST/DELETE are writes authorized in
 		// withHubGate (owner/admin/forwarded actor), with POST additionally

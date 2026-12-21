@@ -18,6 +18,9 @@ var reloadScriptTemplate string
 //go:embed assets/frame.js
 var frameScript string
 
+//go:embed assets/frame-storage.js
+var frameStorageScript string
+
 // frameSandboxPolicy is the sandbox both halves of the framed canvas carry: the
 // shell's iframe `sandbox` attribute and the Content-Security-Policy `sandbox`
 // directive on every framed response. Deliberately WITHOUT allow-same-origin
@@ -201,6 +204,12 @@ func (s *Server) writeHTML(w http.ResponseWriter, id string, html []byte, framed
 	var injected []byte
 	if framed {
 		injected = injectFrameScript(html)
+		// A hub's frame also gets the scrim.storage client (#200), at the top
+		// of <head> so it exists before any canvas script runs. The default
+		// daemon has no storage, so its frames are left exactly as they were.
+		if s.isHub() {
+			injected = injectAtHeadStart(injected, []byte("<script>\n"+frameStorageScript+"</script>\n"))
+		}
 	} else {
 		injected = injectReloadScript(html, id)
 	}
@@ -248,4 +257,53 @@ func injectBeforeBodyEnd(html, snippet []byte) []byte {
 	out = append(out, html...)
 	out = append(out, snippet...)
 	return out
+}
+
+// injectAtHeadStart inserts snippet as early in the document as a script can
+// go without changing how the browser parses it: just after the opening <head>
+// tag; failing that, after <html>; failing that, after the doctype (inserting
+// ahead of one would drop the page into quirks mode); and otherwise at the very
+// start.
+func injectAtHeadStart(html, snippet []byte) []byte {
+	lower := bytes.ToLower(html)
+	at := -1
+	for _, tag := range [][]byte{[]byte("<head"), []byte("<html"), []byte("<!doctype")} {
+		if end := openTagEnd(lower, tag); end >= 0 {
+			at = end
+			break
+		}
+	}
+	if at < 0 {
+		at = 0
+	}
+	out := make([]byte, 0, len(html)+len(snippet))
+	out = append(out, html[:at]...)
+	out = append(out, snippet...)
+	out = append(out, html[at:]...)
+	return out
+}
+
+// openTagEnd returns the index just past the '>' closing the first occurrence
+// of tag (lowercase) that is followed by a tag boundary -- so "<head" never
+// matches "<header" -- or -1 when there is none.
+func openTagEnd(lower, tag []byte) int {
+	from := 0
+	for {
+		i := bytes.Index(lower[from:], tag)
+		if i < 0 {
+			return -1
+		}
+		i += from
+		next := i + len(tag)
+		if next < len(lower) {
+			switch lower[next] {
+			case '>', ' ', '\t', '\n', '\r', '\f', '/':
+				if gt := bytes.IndexByte(lower[next:], '>'); gt >= 0 {
+					return next + gt + 1
+				}
+				return -1
+			}
+		}
+		from = next
+	}
 }
