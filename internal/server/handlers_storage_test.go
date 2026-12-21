@@ -1316,6 +1316,13 @@ func TestStorageRateLimitKeys(t *testing.T) {
 		}
 		// Another person is untouched.
 		mustStatus(t, "dave", f.groupMember.do(t, f.s, http.MethodGet, shared, ""), 200)
+		// So is a forwarded actor under another id asserting bob's address: the
+		// address is bound to sub-bob, so it is withheld and the actor keys on
+		// its own subject (it reaches the canvas through its group).
+		other := storageCaller{name: "an actor under another id with bob's address", bearer: "test-push-token", headers: map[string]string{
+			actorHeaderID: "gw-bob", actorHeaderEmail: "bob@example.com", actorHeaderGroups: "team",
+		}}
+		mustStatus(t, other.name, other.do(t, f.s, http.MethodGet, shared, ""), 200)
 	})
 
 	t.Run("anonymous callers cannot starve signed-in ones", func(t *testing.T) {

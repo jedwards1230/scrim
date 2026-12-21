@@ -275,7 +275,11 @@ func TestOAuthMiddleware(t *testing.T) {
 	// The hub matches owners and grants on the email string, so an address the
 	// IdP has not verified must never become an actor: it may be someone
 	// else's. Refused at authentication, 403 (re-authorizing cannot help), with
-	// a body that says why.
+	// a body that says why -- and before connect-time registration, so the hub
+	// never records it as an agent connection either.
+	uv := newTestValidator(t, as, "https://scrim-mcp.example")
+	reg, registrations := countingRegistrar(t, agentRegistrarCap, nil)
+	uv.registrar = reg
 	for _, tc := range []struct {
 		name     string
 		verified any
@@ -294,19 +298,27 @@ func TestOAuthMiddleware(t *testing.T) {
 				extra["email_verified"] = tc.verified
 			}
 			tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeWrite, extra: extra, noEmailVerified: tc.absent})
-			rec, reached := callMCP(t, v, tok, rpcBody("list"))
+			rec, reached := callMCP(t, uv, tok, rpcBody("list"))
 			if reached || rec.Code != http.StatusForbidden {
 				t.Fatalf("code = %d reached = %v, want 403 and not reached", rec.Code, reached)
 			}
 			if !strings.Contains(rec.Body.String(), "email_verified") {
 				t.Errorf("body = %q, want it to say the email is not verified", rec.Body.String())
 			}
+			if n := registrations(); n != 0 {
+				t.Errorf("an unverified token triggered %d connect-time registration(s), want 0", n)
+			}
 		})
 	}
 	t.Run(`token whose email_verified is the string "true" is accepted`, func(t *testing.T) {
 		tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeRead, extra: map[string]any{"email": "u-1@example.com", "email_verified": "true"}})
-		if rec, reached := callMCP(t, v, tok, rpcBody("list")); !reached || rec.Code != http.StatusOK {
+		if rec, reached := callMCP(t, uv, tok, rpcBody("list")); !reached || rec.Code != http.StatusOK {
 			t.Fatalf("code = %d reached = %v, want 200 + reached", rec.Code, reached)
+		}
+		// The control: the same validator does register a verified token, so
+		// the zero above is the check's doing, not a dead registrar.
+		if n := registrations(); n != 1 {
+			t.Errorf("a verified token triggered %d registration(s), want 1", n)
 		}
 	})
 
