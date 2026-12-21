@@ -184,7 +184,10 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		resp.LinkID = linkID
 		resp.LinkSecret = secret
 	}
-	if err := canvas.AddGrant(s.metaDir, id, g); err != nil {
+	if err := canvas.AddGrant(s.metaDir, id, g); errors.Is(err, canvas.ErrTooManyLinks) {
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return
+	} else if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create grant: writing canvas metadata failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to record grant")
 		return

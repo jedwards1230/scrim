@@ -123,33 +123,64 @@ func TestFrameStoreReusesTokenPerViewer(t *testing.T) {
 	}
 }
 
+// TestFrameStoreEvictsLeastRecentlyUsedAtCap pins eviction within one
+// canvas: a canvas at frameCanvasCap gives up its own least-recently-used
+// entry to mint another.
 func TestFrameStoreEvictsLeastRecentlyUsedAtCap(t *testing.T) {
 	fs, clk := newClockedFrameStore()
 	first, _ := fs.mint(frameGrant{canvasID: "a", sessionID: "first"})
 	second, _ := fs.mint(frameGrant{canvasID: "a", sessionID: "second"})
+	other, _ := fs.mint(frameGrant{canvasID: "b", sessionID: "other"})
 	clk.t = clk.t.Add(time.Second)
-	if _, ok := fs.lookup(first, "a"); !ok { // touch first: second is now the LRU
+	if _, ok := fs.lookup(first, "a"); !ok { // touch first: second is now a's LRU
 		t.Fatal("first token not live")
 	}
-	for i := 2; i < frameStoreCap; i++ {
-		if _, err := fs.mint(frameGrant{canvasID: "a", sessionID: "filler-" + string(rune('a'+i%26)) + strings.Repeat("x", i)}); err != nil {
+	for i := 2; i < frameCanvasCap; i++ {
+		if _, err := fs.mint(frameGrant{canvasID: "a", sessionID: "filler-" + strconv.Itoa(i)}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := len(fs.grants); got != frameStoreCap {
-		t.Fatalf("store holds %d grants, want %d", got, frameStoreCap)
+	if got := fs.counts["a"]; got != frameCanvasCap {
+		t.Fatalf("canvas a holds %d grants, want %d", got, frameCanvasCap)
 	}
 	if _, err := fs.mint(frameGrant{canvasID: "a", sessionID: "one-too-many"}); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(fs.grants); got != frameStoreCap {
-		t.Errorf("store holds %d grants after a mint at the cap, want %d", got, frameStoreCap)
+	if got := fs.counts["a"]; got != frameCanvasCap {
+		t.Errorf("canvas a holds %d grants after a mint at its cap, want %d", got, frameCanvasCap)
 	}
 	if _, ok := fs.lookup(second, "a"); ok {
 		t.Error("the least-recently-used token survived eviction")
 	}
 	if _, ok := fs.lookup(first, "a"); !ok {
 		t.Error("a recently-used token was evicted instead of the LRU one")
+	}
+	if _, ok := fs.lookup(other, "b"); !ok {
+		t.Error("another canvas's token paid for canvas a's cap")
+	}
+}
+
+// TestFrameStoreFullEvictsFromTheHeaviestCanvas pins eviction across
+// canvases: a full store takes its victim from the canvas holding the most
+// entries, so many canvases each filled to their own cap cannot evict a
+// lightly used canvas's viewer.
+func TestFrameStoreFullEvictsFromTheHeaviestCanvas(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	light, _ := fs.mint(frameGrant{canvasID: "light", sessionID: "viewer"})
+	clk.t = clk.t.Add(time.Second)
+	// More canvases, each filled to its own cap, than the store holds.
+	for c := range frameStoreCap/frameCanvasCap + 2 {
+		for i := range frameCanvasCap {
+			if _, err := fs.mint(frameGrant{canvasID: "flood-" + strconv.Itoa(c), linkID: strconv.Itoa(i)}); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := len(fs.grants); got > frameStoreCap {
+		t.Errorf("store holds %d grants, over its cap %d", got, frameStoreCap)
+	}
+	if _, ok := fs.lookup(light, "light"); !ok {
+		t.Error("the lightly used canvas's oldest token was evicted; the heaviest canvas should pay")
 	}
 }
 
@@ -538,5 +569,114 @@ func TestFrameStoreFloodCannotEvictAnotherViewer(t *testing.T) {
 	}
 	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
 		t.Errorf("alice's frame after the flood = %d, want 200 (evicted)", rec.Code)
+	}
+}
+
+// TestGrantRouteCapsLinks proves the grants route refuses a share link past
+// canvas.MaxLinkGrants with 409, so no canvas can hold more links (and so
+// more anonymous frame-store entries) than that.
+func TestGrantRouteCapsLinks(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"c1"}`))); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	for i := range canvas.MaxLinkGrants {
+		if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/c1/grants", []byte(`{"kind":"link"}`))); rec.Code != http.StatusCreated {
+			t.Fatalf("link %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/c1/grants", []byte(`{"kind":"link"}`)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "share links") {
+		t.Errorf("link past the cap = %d %s, want 409 naming the cap", rec.Code, rec.Body)
+	}
+}
+
+// TestManyLinksCannotEvictAnotherCanvas loads every share link of one canvas
+// as anonymous link viewers, more times over than that canvas's share of the
+// store, and proves another canvas's viewer keeps their frame.
+func TestManyLinksCannotEvictAnotherCanvas(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	ownedCanvas(t, s, "flood", "mallory@example.com")
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	src := iframeSrc(t, getAs(t, s, "/c/mine/", alice, "text/html").Body.String())
+
+	secrets := make([]string, canvas.MaxLinkGrants)
+	for i := range secrets {
+		linkID, secret, err := canvas.NewLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := canvas.AddGrant(s.metaDir, "flood", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+			t.Fatal(err)
+		}
+		secrets[i] = secret
+	}
+	for range 4 {
+		for _, secret := range secrets {
+			if rec := getAs(t, s, "/c/flood/?k="+secret, nil, "text/html"); rec.Code != http.StatusOK {
+				t.Fatalf("link viewer shell = %d", rec.Code)
+			}
+		}
+	}
+	s.frames.mu.Lock()
+	flood := s.frames.counts["flood"]
+	s.frames.mu.Unlock()
+	if flood > canvas.MaxLinkGrants {
+		t.Errorf("one canvas's links hold %d frame entries, want at most one per link (%d)", flood, canvas.MaxLinkGrants)
+	}
+	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+		t.Errorf("alice's frame after the link loads = %d, want 200", rec.Code)
+	}
+}
+
+// TestSignedInViewerWithMatchingLink pins a signed-in viewer who also presents
+// a matching ?k=: the frame binds both, so it lives as long as either the
+// viewer's own grant or the link does.
+func TestSignedInViewerWithMatchingLink(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	linkID, secret, err := canvas.NewLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
+	src := iframeSrc(t, getAs(t, s, "/c/mine/?k="+secret, bob, "text/html").Body.String())
+	if g, ok := s.frames.lookup(frameTokenOf(t, src), "mine"); !ok || g.linkID != linkID || g.sessionID == "" {
+		t.Fatalf("frame grant = link %q session %q (live %v), want both bound", g.linkID, g.sessionID, ok)
+	}
+	if _, err := canvas.RemoveGrant(s.metaDir, "mine", func(g canvas.Grant) bool { return g.LinkID == linkID }); err != nil {
+		t.Fatal(err)
+	}
+	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+		t.Errorf("frame after the link was deleted = %d, want 200 (bob's own grant still admits him)", rec.Code)
+	}
+	if _, err := canvas.RemoveGrant(s.metaDir, "mine", func(g canvas.Grant) bool { return g.Target == "bob@example.com" }); err != nil {
+		t.Fatal(err)
+	}
+	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusNotFound {
+		t.Errorf("frame after both were removed = %d, want 404", rec.Code)
+	}
+}
+
+// TestIDlessLinkGrantOpensNothing pins that the gate and the frame agree on a
+// link grant with no id: neither admits it, rather than the shell answering
+// 200 for a frame that then refuses the viewer.
+func TestIDlessLinkGrantOpensNothing(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	const secret = "legacy-secret" //nolint:gosec // a test fixture, not a credential
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantLink, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	without := getAs(t, s, "/c/mine/", nil, "text/html").Code
+	if got := getAs(t, s, "/c/mine/?k="+secret, nil, "text/html").Code; got == http.StatusOK || got != without {
+		t.Errorf("shell via an id-less link grant = %d, want %d, as with no secret at all", got, without)
 	}
 }

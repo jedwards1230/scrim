@@ -1,6 +1,7 @@
 package fileedit
 
 import (
+	"context"
 	"errors"
 	"math"
 	"runtime"
@@ -184,7 +185,7 @@ func TestApplyBatch(t *testing.T) {
 	const maxBytes = 1024
 
 	t.Run("sequential edits apply in order against the running buffer", func(t *testing.T) {
-		got, n, err := ApplyBatch([]byte("alpha beta gamma"), []Edit{
+		got, n, err := ApplyBatch(context.Background(), []byte("alpha beta gamma"), []Edit{
 			{OldString: "alpha", NewString: "one"},
 			{OldString: "beta", NewString: "two"},
 			{OldString: "gamma", NewString: "three"},
@@ -201,7 +202,7 @@ func TestApplyBatch(t *testing.T) {
 	})
 
 	t.Run("a later edit can target an earlier edit's output", func(t *testing.T) {
-		got, _, err := ApplyBatch([]byte("a"), []Edit{
+		got, _, err := ApplyBatch(context.Background(), []byte("a"), []Edit{
 			{OldString: "a", NewString: "b"},
 			{OldString: "b", NewString: "c"},
 		}, maxBytes)
@@ -214,7 +215,7 @@ func TestApplyBatch(t *testing.T) {
 	})
 
 	t.Run("replace_all counts every occurrence", func(t *testing.T) {
-		_, n, err := ApplyBatch([]byte("x x x"), []Edit{
+		_, n, err := ApplyBatch(context.Background(), []byte("x x x"), []Edit{
 			{OldString: "x", NewString: "y", ReplaceAll: true},
 		}, maxBytes)
 		if err != nil {
@@ -226,14 +227,14 @@ func TestApplyBatch(t *testing.T) {
 	})
 
 	t.Run("empty slice is ErrNoEdits", func(t *testing.T) {
-		_, _, err := ApplyBatch([]byte("x"), nil, maxBytes)
+		_, _, err := ApplyBatch(context.Background(), []byte("x"), nil, maxBytes)
 		if !errors.Is(err, ErrNoEdits) {
 			t.Errorf("err = %v, want ErrNoEdits", err)
 		}
 	})
 
 	t.Run("failing edit aborts with a BatchError naming the index and unwrapping the cause", func(t *testing.T) {
-		_, _, err := ApplyBatch([]byte("alpha beta"), []Edit{
+		_, _, err := ApplyBatch(context.Background(), []byte("alpha beta"), []Edit{
 			{OldString: "alpha", NewString: "one"}, // ok
 			{OldString: "nope", NewString: "x"},    // not found -> abort at index 1
 		}, maxBytes)
@@ -253,7 +254,7 @@ func TestApplyBatch(t *testing.T) {
 	})
 
 	t.Run("ambiguous edit without replace_all unwraps to MultipleMatchesError", func(t *testing.T) {
-		_, _, err := ApplyBatch([]byte("x x"), []Edit{
+		_, _, err := ApplyBatch(context.Background(), []byte("x x"), []Edit{
 			{OldString: "x", NewString: "y"}, // occurs twice, no replace_all
 		}, maxBytes)
 		var multi *MultipleMatchesError
@@ -263,7 +264,7 @@ func TestApplyBatch(t *testing.T) {
 	})
 
 	t.Run("over-cap intermediate result trips TooLargeError", func(t *testing.T) {
-		_, _, err := ApplyBatch([]byte("aa"), []Edit{
+		_, _, err := ApplyBatch(context.Background(), []byte("aa"), []Edit{
 			{OldString: "a", NewString: strings.Repeat("z", 100), ReplaceAll: true},
 		}, 8)
 		var large *TooLargeError
@@ -271,4 +272,21 @@ func TestApplyBatch(t *testing.T) {
 			t.Fatalf("err = %v, want *TooLargeError via BatchError", err)
 		}
 	})
+}
+
+func TestApplyBatchCapAndCancel(t *testing.T) {
+	edit := Edit{OldString: "a", NewString: "b", ReplaceAll: true}
+	over := make([]Edit, MaxEdits+1)
+	for i := range over {
+		over[i] = edit
+	}
+	if _, _, err := ApplyBatch(context.Background(), []byte("a"), over, 1024); !errors.Is(err, ErrTooManyEdits) {
+		t.Errorf("batch of %d = %v, want ErrTooManyEdits", len(over), err)
+	}
+
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	if _, _, err := ApplyBatch(ctx, []byte("a"), []Edit{edit}, 1024); !errors.Is(err, context.Canceled) {
+		t.Errorf("batch under a cancelled context = %v, want context.Canceled", err)
+	}
 }

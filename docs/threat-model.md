@@ -115,8 +115,17 @@ must still be unrevoked, and on an OIDC hub the canvas's current grants must
 still admit the viewer. A share-link viewer's token remembers which link grant
 their `?k=` secret opened, not the secret, and lapses when that grant is
 deleted; a `?k=` that opens no link grant of the canvas (or is longer than any
-secret scrim mints) is ignored, so it adds nothing to the in-memory token store
-and cannot push another viewer's token out of it. The local daemon's capability token and a non-OIDC
+secret scrim mints) is ignored, so it adds nothing to the in-memory token store.
+A link grant with no id opens nothing at all, at the gate or in the frame. What
+can still add entries is bounded where it is made: a canvas holds at most 32
+share links (each adds one entry, however often it is loaded), and every other
+entry needs a signed-in session, a device token or an agent connection, each
+of which takes a real sign-in to create. The store holds 4096 tokens, and each
+canvas may hold at most 256 of them. A canvas at its share evicts its own
+least-recently-used token, and a full store evicts from the canvas holding the
+most, so loading one canvas heavily (its own links included) churns that
+canvas's viewers rather than other canvases'. An evicted tab recovers by
+reloading its shell. The local daemon's capability token and a non-OIDC
 hub's `--read-token` are not re-checked per request: both are fixed for the
 process's lifetime, so rotating either means a restart, which forgets every
 frame token. Framed responses send `Access-Control-Allow-Origin: *` without

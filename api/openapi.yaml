@@ -592,9 +592,10 @@ paths:
 
         Two mutually-exclusive body shapes:
         - **Single edit** — `old_string`/`new_string`/`replace_all`.
-        - **Batch** — a non-empty `edits` array applied transactionally in order.
+        - **Batch** — a non-empty `edits` array of at most 256 edits, applied transactionally in order.
 
-        Sending both a single edit and a non-empty `edits` array is `400`. Conflict outcomes are
+        Sending both a single edit and a non-empty `edits` array is `400`, and so is a batch of more
+        than 256 edits. Conflict outcomes are
         `409`: `old_string` matching nothing (`"old_string not found in file"`), or matching more
         than once without `replace_all` (`"old_string occurs N times; set replace_all or use a more
         unique string"`). In a batch, the failing
@@ -3057,6 +3058,7 @@ components:
         edits:
           type: array
           description: A transactional batch of edits applied in order; mutually exclusive with the single-edit fields.
+          maxItems: 256
           items:
             type: object
             properties:

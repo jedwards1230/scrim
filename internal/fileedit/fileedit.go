@@ -15,6 +15,7 @@ package fileedit
 
 import (
 	"bytes"
+	"context"
 	"errors"
 	"fmt"
 	"math"
@@ -58,6 +59,14 @@ func (e *TooLargeError) Error() string {
 // single edit whose old_string is empty (ErrOldStringEmpty).
 var ErrNoEdits = errors.New("edits is empty")
 
+// MaxEdits bounds one ApplyBatch. Each edit scans the whole file, so the batch
+// size, not the request body, is what bounds the work an edit request can
+// cost while it holds the canvas's write lock.
+const MaxEdits = 256
+
+// ErrTooManyEdits reports a batch longer than MaxEdits.
+var ErrTooManyEdits = fmt.Errorf("edits has more than %d entries; split the batch", MaxEdits)
+
 // Edit is one replacement in a batch: the same three fields a single Apply
 // call takes.
 type Edit struct {
@@ -92,20 +101,28 @@ func (e *BatchError) Unwrap() error { return e.Err }
 // FIRST edit that fails (not-found, ambiguous without replace_all, or a
 // result over maxBytes) aborts the whole batch with a *BatchError naming that
 // edit's index, and NO partial result is returned -- the caller writes the
-// original file untouched. An empty edits slice is ErrNoEdits.
+// original file untouched. An empty edits slice is ErrNoEdits, and one longer
+// than MaxEdits is ErrTooManyEdits. ctx is checked before every edit, so a
+// caller that has gone away stops the work; its error is returned as is.
 //
 // Each step reuses Apply, so single-edit and batch semantics can never drift:
 // a one-element batch behaves exactly like the matching Apply call (only the
 // error is wrapped in a *BatchError). The size cap is enforced at every step,
 // bounding memory even if an intermediate result would balloon before a later
 // edit shrinks it.
-func ApplyBatch(content []byte, edits []Edit, maxBytes int) ([]byte, int, error) {
+func ApplyBatch(ctx context.Context, content []byte, edits []Edit, maxBytes int) ([]byte, int, error) {
 	if len(edits) == 0 {
 		return nil, 0, ErrNoEdits
+	}
+	if len(edits) > MaxEdits {
+		return nil, 0, ErrTooManyEdits
 	}
 	buf := content
 	total := 0
 	for i, e := range edits {
+		if err := ctx.Err(); err != nil {
+			return nil, 0, err
+		}
 		edited, n, err := Apply(buf, e.OldString, e.NewString, e.ReplaceAll, maxBytes)
 		if err != nil {
 			return nil, 0, &BatchError{Index: i, Err: err}

@@ -232,9 +232,9 @@ func (b *localBackend) EditFile(_ context.Context, id, path, oldStr, newStr stri
 	})
 }
 
-func (b *localBackend) EditFileBatch(_ context.Context, id, path string, edits []fileedit.Edit) (EditInfo, error) {
+func (b *localBackend) EditFileBatch(ctx context.Context, id, path string, edits []fileedit.Edit) (EditInfo, error) {
 	return b.editFile(id, path, func(data []byte) ([]byte, int, error) {
-		return fileedit.ApplyBatch(data, edits, maxFileBytes)
+		return fileedit.ApplyBatch(ctx, data, edits, maxFileBytes)
 	})
 }
 

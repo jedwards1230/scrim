@@ -56,6 +56,7 @@ func TestCanView(t *testing.T) {
 		{"link grant rejects a wrong secret", owner, []canvas.Grant{linkGrant(linkSecret)}, anon, otherLinkSecret, false},
 		{"link grant rejects an empty presented secret", owner, []canvas.Grant{linkGrant(linkSecret)}, anon, "", false},
 		{"link grant with empty stored hash rejects any secret", owner, []canvas.Grant{{Kind: canvas.GrantLink}}, anon, linkSecret, false},
+		{"link grant without an id opens nothing", owner, []canvas.Grant{{Kind: canvas.GrantLink, LinkSecretHash: canvas.HashLinkSecret(linkSecret)}}, anon, linkSecret, false},
 
 		{"unknown grant kind is ignored", owner, []canvas.Grant{{Kind: "wat", Target: "bob@example.com"}}, bob, "", false},
 		{"first matching grant wins among several", owner, []canvas.Grant{{Kind: canvas.GrantUser, Target: "nobody@x"}, {Kind: canvas.GrantGroup, Target: "eng"}}, bob, "", true},

@@ -4,13 +4,17 @@ import (
 	"bytes"
 	"compress/gzip"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/jedwards1230/scrim/internal/fileedit"
 )
 
 // hubDo issues an authenticated (or, when token=="", unauthenticated) request
@@ -726,4 +730,73 @@ func gzipBytes(t *testing.T, raw []byte) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// TestHubEditFileOverCapReplaceAllIsRefusedUnbuilt proves the PATCH route
+// refuses an over-cap replace_all with 413 before building the result: the
+// unguarded result here is 64 MiB, and the whole request may allocate only a
+// fraction of that.
+func TestHubEditFileOverCapReplaceAllIsRefusedUnbuilt(t *testing.T) {
+	_, ts := newHubTestServer(t, nil, "")
+	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases", hubToken, []byte(`{"id":"c1"}`))
+	_ = resp.Body.Close()
+	resp = hubDo(t, http.MethodPut, ts.URL+"/api/canvases/c1/files/index.html", hubToken, bytes.Repeat([]byte("a"), maxFileBytes))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT = %d", resp.StatusCode)
+	}
+
+	body := []byte(`{"old_string":"a","new_string":"` + strings.Repeat("b", 32) + `","replace_all":true}`)
+	var before, after runtime.MemStats
+	runtime.GC()
+	runtime.ReadMemStats(&before)
+	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, body)
+	msg, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	runtime.ReadMemStats(&after)
+
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over-cap replace_all = %d %s, want 413", resp.StatusCode, msg)
+	}
+	if allocated := after.TotalAlloc - before.TotalAlloc; allocated > 24<<20 {
+		t.Errorf("the refused edit allocated %d bytes; its 64 MiB result must not be built", allocated)
+	}
+}
+
+// TestHubEditFileBatchCap proves a batch is capped at fileedit.MaxEdits: one
+// over is a 400 naming the cap, and exactly the cap applies.
+func TestHubEditFileBatchCap(t *testing.T) {
+	_, ts := newHubTestServer(t, nil, "")
+	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases", hubToken, []byte(`{"id":"c1"}`))
+	_ = resp.Body.Close()
+	var content strings.Builder
+	for i := range fileedit.MaxEdits + 1 {
+		fmt.Fprintf(&content, "<w%d>", i)
+	}
+	resp = hubDo(t, http.MethodPut, ts.URL+"/api/canvases/c1/files/index.html", hubToken, []byte(content.String()))
+	_ = resp.Body.Close()
+	batch := func(n int) []byte {
+		edits := make([]map[string]string, n)
+		for i := range edits {
+			edits[i] = map[string]string{"old_string": fmt.Sprintf("<w%d>", i), "new_string": fmt.Sprintf("<v%d>", i)}
+		}
+		b, err := json.Marshal(map[string]any{"edits": edits})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, batch(fileedit.MaxEdits+1))
+	msg, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(msg), "more than 256") {
+		t.Errorf("over-cap batch = %d %s, want 400 naming the cap", resp.StatusCode, msg)
+	}
+	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, batch(fileedit.MaxEdits))
+	msg, _ = io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("batch at the cap = %d %s, want 200", resp.StatusCode, msg)
+	}
 }

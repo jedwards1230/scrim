@@ -14,7 +14,7 @@ daemon has no canvas storage).
   times — no content) so an agent can discover what to read or edit.
 - `edit_file` applies an exact-string replacement server-side, so hub-mode
   edits cost tokens proportional to the change, not the file; it accepts an
-  `edits` array to apply many replacements in one transactional
+  `edits` array to apply up to 256 replacements in one transactional
   (all-or-nothing) call.
 - `write_file`/`read_file` accept an optional `encoding: "gzip+base64"` to move
   large or binary content compressed (the size cap applies to the decoded

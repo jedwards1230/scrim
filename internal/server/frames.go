@@ -62,13 +62,22 @@ const (
 	frameMaxLifetime = 7 * 24 * time.Hour
 	// frameStoreCap bounds the store's memory. Minting reuses a live token for
 	// the same viewer and canvas, so the store grows with distinct
-	// (viewer, canvas) pairs, not with page loads; past the cap the
-	// least-recently-used entry is evicted, and its tab recovers through the
-	// same shell reload a restart triggers. Every field of that pair comes
-	// from an authenticated credential or the canvas's own link grants --
-	// never from a caller-chosen value such as an unmatched `?k=` -- so an
-	// anonymous caller gets one entry per canvas and cannot drive eviction.
+	// (viewer, canvas) pairs, not with page loads. Every field of that pair
+	// comes from an authenticated credential or one of the canvas's own link
+	// grants -- never from a caller-chosen value such as an unmatched `?k=`
+	// -- so an anonymous caller adds at most one entry per link grant (at
+	// most canvas.MaxLinkGrants per canvas) plus one per canvas. What still
+	// grows it is signed-in people: one entry per (session, user token or
+	// agent connection, canvas), so sessions and devices -- each needing a
+	// real sign-in -- bound it. Evicted tabs recover through the same shell
+	// reload a restart triggers.
 	frameStoreCap = 4096
+	// frameCanvasCap is one canvas's share of the store. A canvas at it
+	// evicts its OWN least-recently-used entry to mint, and a store at
+	// frameStoreCap evicts from whichever canvas holds the most, so one
+	// heavily loaded canvas -- a busy one, or an owner loading every link of
+	// their own canvas -- churns its own entries, not other canvases'.
+	frameCanvasCap = 256
 	// frameTokenBytes is the token's entropy before encoding.
 	frameTokenBytes = 32
 )
@@ -113,6 +122,7 @@ type frameStore struct {
 	mu     sync.Mutex
 	grants map[string]*frameGrant // token -> grant
 	byKey  map[string]string      // reuse key -> token
+	counts map[string]int         // canvas id -> live entries
 	now    func() time.Time
 }
 
@@ -120,6 +130,7 @@ func newFrameStore() *frameStore {
 	return &frameStore{
 		grants: make(map[string]*frameGrant),
 		byKey:  make(map[string]string),
+		counts: make(map[string]int),
 		now:    time.Now,
 	}
 }
@@ -182,8 +193,11 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	}
 
 	fs.pruneLocked(now)
-	if len(fs.grants) >= frameStoreCap {
-		fs.evictLRULocked()
+	switch {
+	case fs.counts[g.canvasID] >= frameCanvasCap:
+		fs.evictLRULocked(g.canvasID)
+	case len(fs.grants) >= frameStoreCap:
+		fs.evictLRULocked(fs.heaviestCanvasLocked())
 	}
 
 	buf := make([]byte, frameTokenBytes)
@@ -194,6 +208,7 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	g.created, g.lastUsed = now, now
 	fs.grants[tok] = &g
 	fs.byKey[key] = tok
+	fs.counts[g.canvasID]++
 	return tok, nil
 }
 
@@ -228,6 +243,9 @@ func (fs *frameStore) removeLocked(tok string) {
 			delete(fs.byKey, g.reuseKey())
 		}
 		delete(fs.grants, tok)
+		if fs.counts[g.canvasID]--; fs.counts[g.canvasID] <= 0 {
+			delete(fs.counts, g.canvasID)
+		}
 	}
 }
 
@@ -239,10 +257,25 @@ func (fs *frameStore) pruneLocked(now time.Time) {
 	}
 }
 
-func (fs *frameStore) evictLRULocked() {
+// heaviestCanvasLocked returns the canvas holding the most entries.
+func (fs *frameStore) heaviestCanvasLocked() string {
+	var heaviest string
+	for id, n := range fs.counts {
+		if heaviest == "" || n > fs.counts[heaviest] {
+			heaviest = id
+		}
+	}
+	return heaviest
+}
+
+// evictLRULocked removes canvasID's least-recently-used entry.
+func (fs *frameStore) evictLRULocked(canvasID string) {
 	var oldest string
 	var oldestAt time.Time
 	for tok, g := range fs.grants {
+		if g.canvasID != canvasID {
+			continue
+		}
 		if oldest == "" || g.lastUsed.Before(oldestAt) {
 			oldest, oldestAt = tok, g.lastUsed
 		}

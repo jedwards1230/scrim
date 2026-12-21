@@ -109,7 +109,11 @@ func CanView(owner canvas.Ref, grants []canvas.Grant, c Claims, presentedLinkSec
 				return true
 			}
 		case canvas.GrantLink:
-			if presentedLinkSecret != "" && linkSecretMatches(presentedLinkSecret, g.LinkSecretHash) {
+			// A link grant is addressed by its id everywhere else -- the shell
+			// binds a frame to it, storage records it, deletion names it -- so
+			// one without an id opens nothing here either; otherwise the shell
+			// would admit a viewer whose frame then refuses them.
+			if g.LinkID != "" && presentedLinkSecret != "" && linkSecretMatches(presentedLinkSecret, g.LinkSecretHash) {
 				return true
 			}
 		}
