@@ -395,6 +395,14 @@ func (s *Store) save() error {
 		_ = tmp.Close()
 		return errors.New("agent connection store: writing temp registry file failed")
 	}
+	// Flush before the rename, as the device store does: otherwise a crash can
+	// leave the rename durable and the data not, so the registry loads corrupt
+	// (every forwarded-actor call fails closed) and a just-saved revocation is
+	// lost.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("agent connection store: syncing temp registry file failed")
+	}
 	if err := tmp.Close(); err != nil {
 		return errors.New("agent connection store: closing temp registry file failed")
 	}
