@@ -563,6 +563,9 @@ func TestCanvasDataErrorsLeakNothing(t *testing.T) {
 		case "oversize":
 			w.Header().Set("Content-Type", "application/json")
 			_, _ = w.Write([]byte(`{"keys":[],"pad":"` + strings.Repeat("p", maxFileBytes) + `"}`))
+		case "oversize-error":
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(strings.Repeat("<html>", maxFileBytes/6+1)))
 		}
 	}))
 	b := newHubBackend(hub.URL, "", "tok")
@@ -601,9 +604,15 @@ func TestCanvasDataErrorsLeakNothing(t *testing.T) {
 	t.Run("an oversize response is refused, not truncated", func(t *testing.T) {
 		mode.Store("oversize")
 		_, err := b.ListData(ctx, id)
-		check(t, err, "exceeds")
+		check(t, err, "limit")
 		_, err = b.ListFiles(ctx, id)
-		check(t, err, "exceeds")
+		check(t, err, "limit")
+		// An oversize refusal keeps its status.
+		mode.Store("oversize-error")
+		_, err = b.ListData(ctx, id)
+		check(t, err, "502")
+		_, err = b.ListFiles(ctx, id)
+		check(t, err, "502")
 	})
 	t.Run("a dead connection", func(t *testing.T) {
 		hub.Close()
@@ -714,5 +723,34 @@ func TestRedactTransportUnknownError(t *testing.T) {
 	}
 	if !strings.Contains(err.Error(), "hub request failed") || !errors.Is(err, cause) {
 		t.Errorf("error = %q (Is cause: %v), want a type-only message that unwraps to the cause", err, errors.Is(err, cause))
+	}
+}
+
+// TestRedactTransportEdgeCases: a DNS failure is described by its flags, never
+// by its resolver-internal text (which can name the DNS server); an OpError
+// with no Err does not panic; a malformed hub base names no canvas id or key.
+func TestRedactTransportEdgeCases(t *testing.T) {
+	resolver := "dial udp 10.9.8.7:53: i/o timeout"
+	for _, tc := range []struct {
+		dns  *net.DNSError
+		want string
+	}{
+		{&net.DNSError{Err: "no such host", Name: "hub.example", Server: "10.9.8.7:53", IsNotFound: true}, "no such host"},
+		{&net.DNSError{Err: resolver, Name: "hub.example", Server: "10.9.8.7:53", IsTimeout: true}, "lookup timed out"},
+		{&net.DNSError{Err: resolver, Name: "hub.example", Server: "10.9.8.7:53"}, "lookup failed"},
+	} {
+		err := redactTransport(&net.OpError{Op: "dial", Err: tc.dns})
+		if strings.Contains(err.Error(), "10.9.8.7") || strings.Contains(err.Error(), "hub.example") || !strings.Contains(err.Error(), tc.want) {
+			t.Errorf("DNS error -> %q, want %q and no resolver or host", err, tc.want)
+		}
+	}
+	if err := redactTransport(&net.OpError{Op: "dial"}); err.Error() != "dial" {
+		t.Errorf("OpError with no Err -> %q, want dial", err)
+	}
+
+	b := newHubBackend("http://bad host:77", "", "tok")
+	_, err := b.GetData(context.Background(), "idcanvas", "key-x")
+	if err == nil || strings.Contains(err.Error(), "idcanvas") || strings.Contains(err.Error(), "key-x") {
+		t.Errorf("malformed hub base -> %v, want an error naming no canvas id or key", err)
 	}
 }

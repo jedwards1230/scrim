@@ -356,7 +356,7 @@ func (b *hubBackend) ReadFile(ctx context.Context, id, path string) ([]byte, err
 	// covers that; the decoded size is still held to maxFileBytes below.
 	data, err := io.ReadAll(io.LimitReader(resp.Body, maxCompressedReadBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("reading file response: %w", err)
+		return nil, fmt.Errorf("reading file response: %w", transportError(err))
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		// An error body is small JSON, never gzip-encoded, so surface it as-is.
@@ -491,6 +491,13 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 	}
 	req, err := http.NewRequestWithContext(ctx, method, rawURL, r)
 	if err != nil {
+		// A *url.Error here carries the whole request URL (hub base, canvas
+		// id, path or key); keep only its cause, which describes the
+		// malformed base.
+		var ue *url.Error
+		if errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return nil, fmt.Errorf("building hub request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+b.token)
@@ -803,7 +810,9 @@ func readHubBody(resp *http.Response) ([]byte, error) {
 		return nil, fmt.Errorf("reading hub response: %w", transportError(err))
 	}
 	if len(data) > maxFileBytes {
-		return nil, fmt.Errorf("hub response exceeds the %d-byte limit", maxFileBytes)
+		// Name the status: the caller hasn't checked it yet, and an oversize
+		// body is as likely a proxy's error page as a bad 200.
+		return nil, fmt.Errorf("hub responded %d with a body over the %d-byte limit", resp.StatusCode, maxFileBytes)
 	}
 	return data, nil
 }
@@ -837,7 +846,16 @@ func redactTransport(err error) error {
 	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
-		return redactedError{msg: "lookup failed: " + dns.Err, cause: err}
+		// By flag, never by dns.Err: that is resolver-internal text and can
+		// name the DNS server ("dial udp <resolver>:53: ...").
+		switch {
+		case dns.IsNotFound:
+			return redactedError{msg: "lookup failed: no such host", cause: err}
+		case dns.IsTimeout:
+			return redactedError{msg: "lookup timed out", cause: err}
+		default:
+			return redactedError{msg: "lookup failed", cause: err}
+		}
 	}
 	var hostErr x509.HostnameError
 	var tlsErr *tls.CertificateVerificationError
@@ -846,6 +864,9 @@ func redactTransport(err error) error {
 	}
 	var op *net.OpError
 	if errors.As(err, &op) {
+		if op.Err == nil {
+			return redactedError{msg: op.Op, cause: err}
+		}
 		return redactedError{msg: op.Op + ": " + redactTransport(op.Err).Error(), cause: err}
 	}
 	switch {
