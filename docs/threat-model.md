@@ -101,10 +101,15 @@ directly. So a new mutating handler cannot serialize its write without also
 re-checking it.
 
 - **Scope:** the guarantee holds against every change that takes the same lock.
-  Creating a canvas (create, push, copy) does. Claim does not need to: it only
-  moves an `admin`-owned canvas, which only the admin push token may write, and
-  that token passes every write check. An ownership change that can move a
-  canvas away from a non-admin writer, such as an admin transfer, must take the
-  lock as well.
+  Creating a canvas (create, push, copy) does. Claim does not take it, and for
+  authorization it does not need to: it only moves an `admin`-owned canvas,
+  which only the admin push token may write, and that token passes every write
+  check. It does leave a lost update: an admin push, or an admin copy over an
+  existing canvas, reads the owner under the lock and writes it back
+  (`handlePush`, `CopyMetaKeepOwner`), so one already in flight when a claim
+  returns 200 can restore `admin` and undo the claim. That narrows access
+  rather than widening it, and the claimer can claim again. An ownership change
+  that can move a canvas away from a non-admin writer, such as an admin
+  transfer, must take the lock.
 - **Unchanged otherwise:** with no change in the window, the re-check admits
   exactly what the gate admitted. It can only narrow a decision, never widen it.
