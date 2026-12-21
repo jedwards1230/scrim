@@ -2,9 +2,14 @@ package mcpserver
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
+	"errors"
+	"net"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"regexp"
 	"strings"
 	"sync"
@@ -634,5 +639,80 @@ func TestCanvasDataHubRawValueCap(t *testing.T) {
 	err = admin.SetData(context.Background(), "rawcap", "k", []byte(padded))
 	if err == nil || !strings.Contains(err.Error(), "value_too_large") {
 		t.Fatalf("SetData = %v, want the same value_too_large refusal", err)
+	}
+}
+
+// TestTransportErrorsNameNoAddress covers the transport failures that carry
+// the hub's host in their own text -- a TLS hostname mismatch, a failed DNS
+// lookup, a timeout -- and checks the cause is still there for errors.As.
+func TestTransportErrorsNameNoAddress(t *testing.T) {
+	ctx := context.Background()
+	noAddr := func(t *testing.T, err error, want string, forbidden ...string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("want an error")
+		}
+		for _, f := range forbidden {
+			if strings.Contains(err.Error(), f) {
+				t.Errorf("error %q leaks %q", err, f)
+			}
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+
+	t.Run("TLS hostname mismatch", func(t *testing.T) {
+		ts := httptest.NewTLSServer(http.NotFoundHandler())
+		defer ts.Close()
+		// The test certificate covers 127.0.0.1 and example.com, not localhost.
+		port := ts.URL[strings.LastIndex(ts.URL, ":")+1:]
+		b := newHubBackend("https://localhost:"+port, "", "tok")
+		b.http.Transport = ts.Client().Transport
+		_, err := b.ListData(ctx, "tlscanvas")
+		noAddr(t, err, "TLS verification failed", "localhost", port, "127.0.0.1", "example.com", "tlscanvas")
+		var hostErr x509.HostnameError
+		var cve *tls.CertificateVerificationError
+		if !errors.As(err, &hostErr) && !errors.As(err, &cve) {
+			t.Errorf("the TLS cause is gone from %v", err)
+		}
+	})
+
+	t.Run("DNS lookup failure", func(t *testing.T) {
+		b := newHubBackend("http://scrim-hub-test.invalid:7788", "", "tok")
+		_, err := b.ListFiles(ctx, "dnscanvas")
+		noAddr(t, err, "lookup failed", "scrim-hub-test.invalid", "dnscanvas")
+		var dns *net.DNSError
+		if !errors.As(err, &dns) {
+			t.Errorf("the *net.DNSError is gone from %v", err)
+		}
+	})
+
+	t.Run("timeout", func(t *testing.T) {
+		block := make(chan struct{})
+		ts := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { <-block }))
+		defer ts.Close()
+		defer close(block)
+		b := newHubBackend(ts.URL, "", "tok")
+		tctx, cancel := context.WithTimeout(ctx, 50*time.Millisecond)
+		defer cancel()
+		_, err := b.GetData(tctx, "slowcanvas", "slow-key")
+		noAddr(t, err, "timed out", strings.TrimPrefix(ts.URL, "http://"), "slowcanvas", "slow-key")
+		if !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("errors.Is(DeadlineExceeded) lost from %v", err)
+		}
+	})
+}
+
+// TestRedactTransportUnknownError: an error of a type redactTransport does not
+// know is reported by its type alone, whatever its text, and stays unwrappable.
+func TestRedactTransportUnknownError(t *testing.T) {
+	cause := errors.New("handshake with scrim-hub.internal:7788 failed for canvas secret-canvas")
+	err := transportError(&url.Error{Op: "Get", URL: "http://scrim-hub.internal:7788/api/canvases/secret-canvas", Err: cause})
+	if strings.Contains(err.Error(), "scrim-hub") || strings.Contains(err.Error(), "secret-canvas") {
+		t.Errorf("error %q leaks the hub or canvas", err)
+	}
+	if !strings.Contains(err.Error(), "hub request failed") || !errors.Is(err, cause) {
+		t.Errorf("error = %q (Is cause: %v), want a type-only message that unwraps to the cause", err, errors.Is(err, cause))
 	}
 }

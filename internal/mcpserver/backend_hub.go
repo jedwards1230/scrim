@@ -3,6 +3,8 @@ package mcpserver
 import (
 	"bytes"
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -10,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"time"
@@ -76,7 +79,7 @@ func newHubBackend(baseURL, publicBaseURL, token string) *hubBackend {
 			// a body-less GET, silently degrading a PUT/PATCH into a read
 			// that "succeeds". Failing loudly beats that.
 			CheckRedirect: func(*http.Request, []*http.Request) error {
-				return errors.New("hub sent a redirect; refusing to follow it")
+				return errRedirectRefused
 			},
 		},
 	}
@@ -805,26 +808,66 @@ func readHubBody(resp *http.Response) ([]byte, error) {
 	return data, nil
 }
 
-// transportError reduces an error from the hub HTTP client to its cause. The
-// client wraps every failure in a *url.Error whose message names the request
-// URL -- the hub base, the canvas id, a file path or storage key -- and, for
-// the redirect this client refuses, the redirect's Location; a dial failure
-// beneath it (*net.OpError, *net.DNSError) names the hub's address again. Only
-// the cause is kept ("dial: connect: connection refused", "lookup failed: no
-// such host", a deadline), so none of that reaches an MCP client; errors.Is
-// still sees the cause.
+// errRedirectRefused is what the hub client's CheckRedirect returns.
+var errRedirectRefused = errors.New("hub sent a redirect; refusing to follow it")
+
+// transportError reduces an error from the hub HTTP client to text that names
+// no address. The client wraps every failure in a *url.Error whose message
+// holds the request URL -- the hub base, the canvas id, a file path or storage
+// key -- and, for a refused redirect, its Location; beneath it a dial, DNS or
+// TLS failure names the hub's host again. So the *url.Error is dropped, and
+// what is left is allowed through only when its text is known to be safe
+// (redactTransport); anything else is reported by its type alone. The original
+// error stays in the chain (redactedError.Unwrap), so errors.Is and errors.As
+// still see the cause -- a deadline, a *net.DNSError with its IsNotFound, a
+// TLS verification error -- for code, never for display.
 func transportError(err error) error {
 	var ue *url.Error
 	if errors.As(err, &ue) {
 		err = ue.Err
 	}
+	return redactTransport(err)
+}
+
+// redactTransport is transportError past the *url.Error. Ordered so the
+// address-bearing types are caught before the generic causes they may wrap.
+func redactTransport(err error) error {
+	if err == nil {
+		return nil
+	}
 	var dns *net.DNSError
 	if errors.As(err, &dns) {
-		return errors.New("lookup failed: " + dns.Err)
+		return redactedError{msg: "lookup failed: " + dns.Err, cause: err}
+	}
+	var hostErr x509.HostnameError
+	var tlsErr *tls.CertificateVerificationError
+	if errors.As(err, &hostErr) || errors.As(err, &tlsErr) {
+		return redactedError{msg: "TLS verification failed", cause: err}
 	}
 	var op *net.OpError
 	if errors.As(err, &op) {
-		return fmt.Errorf("%s: %w", op.Op, op.Err)
+		return redactedError{msg: op.Op + ": " + redactTransport(op.Err).Error(), cause: err}
 	}
-	return err
+	switch {
+	case errors.Is(err, context.DeadlineExceeded):
+		return redactedError{msg: "timed out", cause: err}
+	case errors.Is(err, context.Canceled):
+		return redactedError{msg: "canceled", cause: err}
+	}
+	var sys *os.SyscallError
+	switch {
+	case errors.Is(err, errRedirectRefused), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF),
+		errors.As(err, &sys): // "connect: connection refused" -- a syscall and an errno, no address
+		return err
+	}
+	return redactedError{msg: fmt.Sprintf("hub request failed (%T)", err), cause: err}
 }
+
+// redactedError shows msg and unwraps to the error it stands for.
+type redactedError struct {
+	msg   string
+	cause error
+}
+
+func (e redactedError) Error() string { return e.msg }
+func (e redactedError) Unwrap() error { return e.cause }
