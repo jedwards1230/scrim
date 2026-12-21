@@ -252,8 +252,8 @@ func TestHubRunLogsBrokenStores(t *testing.T) {
 		t.Fatalf("Run: %v", err)
 	}
 
-	// Once Run has returned, the logger must have stopped with it: give it
-	// many intervals and expect no new line.
+	// Run waits for the logger, so once it has returned no line can follow:
+	// give it many intervals and expect none.
 	before := strings.Count(out.String(), "is still unreadable")
 	time.Sleep(100 * time.Millisecond)
 	if after := strings.Count(out.String(), "is still unreadable"); after != before {
