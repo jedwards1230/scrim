@@ -331,6 +331,10 @@ it presents, with a `403`:
 - an **agent connection** (forwarded actor), matched by its `sub`, or by its
   email when that `sub` has no account (the HMAC gateway plane's actor id need
   not be the IdP `sub`);
+- the **canvas frame** the shell embeds. Its frame token re-checks the
+  credential the shell was loaded with on every request, using the same rule,
+  so a frame opened before the disable stops loading (as `404`, like a revoked
+  session's frame) rather than living out the frame token's lifetime;
 - a **new login**, which the callback refuses with a `403` before any session
   exists, and without refreshing the record, so a refused login cannot rewrite
   the identity an admin disabled.

@@ -465,31 +465,7 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // must not resolve to "let them in", and the bare admin token remains the way
 // out of it.
 func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token, sess *oidc.Session) bool {
-	if s.accounts == nil || c.Admin || !c.Authenticated() {
-		return true
-	}
-	var disabled bool
-	var err error
-	switch {
-	case sess != nil:
-		disabled, err = s.accounts.SubjectDisabled(sess.Subject)
-	case tok != nil && tok.OwnerSubject != "":
-		disabled, err = s.accounts.SubjectDisabled(tok.OwnerSubject)
-	case tok != nil:
-		disabled, err = s.accounts.EmailDisabled(tok.OwnerEmail)
-	case s.hasValidPushToken(r):
-		var known bool
-		_, known, err = s.accounts.Lookup(c.Subject)
-		switch {
-		case err != nil:
-		case known:
-			disabled, err = s.accounts.SubjectDisabled(c.Subject)
-		default:
-			disabled, err = s.accounts.EmailDisabled(c.Email)
-		}
-	default:
-		return true
-	}
+	disabled, err := s.accountDisabled(c, tok, sess != nil, sess == nil && tok == nil && s.hasValidPushToken(r))
 	if err != nil {
 		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
 		return false
@@ -501,6 +477,39 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 		return false
 	}
 	return true
+}
+
+// accountDisabled is admitAccount's decision without the response: whether the
+// account behind an already-resolved credential is disabled. c is the
+// credential's claims; tok is the user token it is, if any; session marks a
+// browser session (whose claims carry its IdP subject); forwarded marks the
+// admin-bearer forwarded-actor plane. It is shared with frameAuthorized, which
+// re-checks the credential a shell was loaded with on every framed request, so
+// the gate and the frame can't disagree about who is switched off. An error is
+// the store's fail-closed state; callers treat it as a refusal.
+func (s *Server) accountDisabled(c identity.Claims, tok *usertoken.Token, session, forwarded bool) (bool, error) {
+	if s.accounts == nil || c.Admin || !c.Authenticated() {
+		return false, nil
+	}
+	switch {
+	case session:
+		return s.accounts.SubjectDisabled(c.Subject)
+	case tok != nil && tok.OwnerSubject != "":
+		return s.accounts.SubjectDisabled(tok.OwnerSubject)
+	case tok != nil:
+		return s.accounts.EmailDisabled(tok.OwnerEmail)
+	case forwarded:
+		_, known, err := s.accounts.Lookup(c.Subject)
+		switch {
+		case err != nil:
+			return false, err
+		case known:
+			return s.accounts.SubjectDisabled(c.Subject)
+		default:
+			return s.accounts.EmailDisabled(c.Email)
+		}
+	}
+	return false, nil
 }
 
 // agentActor is the agent connection a forwarded-actor request speaks for:

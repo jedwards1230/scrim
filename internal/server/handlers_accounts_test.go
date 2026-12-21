@@ -9,8 +9,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -490,5 +492,100 @@ func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
 	}
 	if n := len(s.tokens.List("bob@example.com")); n != 0 {
 		t.Errorf("tokens minted for a disabled account = %d, want 0", n)
+	}
+}
+
+// TestDisabledAccountLosesItsFrame: the shell's sandboxed frame is served on a
+// frame token, not through the gate's account check, so disabling an account
+// must reach it through frameAuthorized's per-request re-check -- for every
+// credential a shell can be loaded with. A frame minted before the disable is
+// refused while disabled and served again once re-enabled; an unreadable
+// account store refuses it (fail closed).
+func TestDisabledAccountLosesItsFrame(t *testing.T) {
+	agentShell := func(t *testing.T, s *Server, sub string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/c/framed/", nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Authorization", "Bearer test-push-token")
+		req.Header.Set("X-Scrim-Actor-Id", sub)
+		req.Header.Set("X-Scrim-Actor-Email", "bob@example.com")
+		req.Header.Set("X-Scrim-Actor-Client-Id", "claude-desktop")
+		req.Header.Set("X-Scrim-Actor-Token-Issued-At", strconv.FormatInt(time.Now().Unix(), 10))
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell as a forwarded agent = %d, want 200", rec.Code)
+		}
+		return iframeSrc(t, rec.Body.String())
+	}
+	bearerShell := func(t *testing.T, s *Server, raw string) string {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, "/c/framed/", nil)
+		req.Header.Set("Accept", "text/html")
+		req.Header.Set("Authorization", "Bearer "+raw)
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell via user token = %d, want 200", rec.Code)
+		}
+		return iframeSrc(t, rec.Body.String())
+	}
+
+	cases := []struct {
+		name  string
+		shell func(t *testing.T, s *Server, idp *oidctest.IdP, session *http.Cookie) string
+	}{
+		{"browser session", func(t *testing.T, s *Server, _ *oidctest.IdP, session *http.Cookie) string {
+			return iframeSrc(t, getAs(t, s, "/c/framed/", session, "text/html").Body.String())
+		}},
+		{"step-up-minted user token (pinned to sub)", func(t *testing.T, s *Server, idp *oidctest.IdP, session *http.Cookie) string {
+			raw, tok := mintViaSession(t, s, idp, session, "sub-bob", "bob@example.com")
+			if tok.OwnerSubject != "sub-bob" {
+				t.Fatalf("minted token OwnerSubject = %q, want sub-bob", tok.OwnerSubject)
+			}
+			return bearerShell(t, s, raw)
+		}},
+		{"admin-minted user token (email only)", func(t *testing.T, s *Server, _ *oidctest.IdP, _ *http.Cookie) string {
+			raw, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+			if err != nil {
+				t.Fatal(err)
+			}
+			return bearerShell(t, s, raw)
+		}},
+		{"agent connection (OAuth plane, sub matches)", func(t *testing.T, s *Server, _ *oidctest.IdP, _ *http.Cookie) string {
+			return agentShell(t, s, "sub-bob")
+		}},
+		{"agent connection (HMAC plane, unknown actor id)", func(t *testing.T, s *Server, _ *oidctest.IdP, _ *http.Cookie) string {
+			return agentShell(t, s, "gw-bob")
+		}},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			s, _, idp := newOIDCHub(t)
+			ownedCanvas(t, s, "framed", "bob@example.com")
+			session := hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
+			src := tc.shell(t, s, idp, session)
+			frame := func() int { return getAs(t, s, src, nil, "").Code }
+
+			if code := frame(); code != http.StatusOK {
+				t.Fatalf("frame before disable = %d, want 200", code)
+			}
+			setDisabled(t, s, "sub-bob", true)
+			if code := frame(); code != http.StatusNotFound {
+				t.Errorf("frame while disabled = %d, want 404", code)
+			}
+			setDisabled(t, s, "sub-bob", false)
+			if code := frame(); code != http.StatusOK {
+				t.Errorf("frame after re-enable = %d, want 200", code)
+			}
+
+			if err := os.WriteFile(filepath.Join(s.metaDir, "accounts.json"), []byte("{ corrupt"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s.accounts = account.New(s.metaDir)
+			if code := frame(); code != http.StatusNotFound {
+				t.Errorf("frame with an unreadable account store = %d, want 404", code)
+			}
+		})
 	}
 }
