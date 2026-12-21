@@ -41,6 +41,12 @@ const (
 	scopeRead  = "scrim:read"
 	scopeWrite = "scrim:write"
 
+	// connectScope is the scope set a normal connection needs. Every 401
+	// challenge names it (SEP-835) so a client asks for a correctly scoped
+	// token up front, and the protected-resource metadata's scopes_supported
+	// is derived from it so the two cannot drift.
+	connectScope = scopeRead + " " + scopeWrite
+
 	// protectedResourceMetadataPath is the RFC 9728 well-known location the
 	// resource serves its protected-resource metadata at, UNAUTHENTICATED, so a
 	// client can discover the authorization server before it holds any token.
@@ -161,7 +167,7 @@ func (o *oauthValidator) handleMetadata(w http.ResponseWriter, r *http.Request) 
 	meta := protectedResourceMetadata{
 		Resource:               o.resourceBase(r),
 		AuthorizationServers:   []string{o.cfg.Issuer},
-		ScopesSupported:        []string{scopeRead, scopeWrite},
+		ScopesSupported:        strings.Fields(connectScope),
 		BearerMethodsSupported: []string{"header"},
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -200,7 +206,8 @@ func (o *oauthValidator) metadataURL(r *http.Request) string {
 // carry a valid bearer (signature/issuer/audience/expiry); a tools/call must
 // additionally carry the tool's required scope. Authentication failures are 401
 // and scope failures are 403, each with an RFC 6750 / RFC 9728 WWW-Authenticate
-// challenge pointing at the metadata document.
+// challenge pointing at the metadata document. A 401 names connectScope; a 403
+// names only the scope the refused request needed.
 //
 // Scope is enforced at THIS HTTP layer rather than inside each tool handler for
 // one reason: only here can a scope failure become a real HTTP 403 carrying a
@@ -224,9 +231,9 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 
 		token, ok := bearerToken(r)
 		if !ok {
-			// No credentials presented: a bare challenge (no error code) inviting
-			// the client to discover the AS and retry with a token.
-			o.challenge(w, http.StatusUnauthorized, metaURL, "", "", "missing bearer token")
+			// No credentials presented: a challenge with no error code inviting
+			// the client to discover the AS and retry with a connectScope token.
+			o.challenge(w, http.StatusUnauthorized, metaURL, "", connectScope, "missing bearer token")
 			return
 		}
 		idt, err := o.verifier.Verify(r.Context(), token)
@@ -234,7 +241,7 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 			// Signature/issuer/audience/expiry all funnel here as an invalid token.
 			// The error is deliberately not surfaced to the client or logged --
 			// it can echo token contents.
-			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "invalid or expired bearer token")
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", connectScope, "invalid or expired bearer token")
 			return
 		}
 
@@ -261,11 +268,11 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// rather than rewritten: a whitespace-only `sub` is as unattributable as
 		// a missing one.
 		if strings.TrimSpace(a.ID) == "" {
-			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no subject claim; scrim requires one to attribute the call")
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", connectScope, "bearer token has no subject claim; scrim requires one to attribute the call")
 			return
 		}
 		if a.Email == "" {
-			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", "", "bearer token has no email claim; scrim requires one to attribute the call")
+			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", connectScope, "bearer token has no email claim; scrim requires one to attribute the call")
 			return
 		}
 		r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
