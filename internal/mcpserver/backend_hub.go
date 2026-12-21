@@ -54,7 +54,10 @@ type hubBackend struct {
 	baseURL       string
 	publicBaseURL string
 	token         string
-	http          *http.Client
+	// attestor marks token as the hub's attestor credential (see
+	// HubTarget.Attestor): every request must then carry a verified actor.
+	attestor bool
+	http     *http.Client
 }
 
 func newHubBackend(baseURL, publicBaseURL, token string) *hubBackend {
@@ -468,6 +471,11 @@ func (b *hubBackend) filesURL(id, path string) string {
 	return b.baseURL + b.filesPath(id, path)
 }
 
+// errAttestorNeedsActor refuses a hub call that carries no verified actor
+// when this server's hub credential is the attestor (HubTarget.Attestor).
+var errAttestorNeedsActor = errors.New("this scrim mcp holds the hub's attestor credential, which acts only for an authenticated user; " +
+	"this call carries none (configure OAuth or the forwarded-identity HMAC secret, or use a push or user token)")
+
 // newRequest builds an authenticated request with the bearer token attached.
 // A nil body sends no body; a non-nil one is wrapped in a bytes.Reader.
 func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body []byte) (*http.Request, error) {
@@ -482,11 +490,18 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 	req.Header.Set("Authorization", "Bearer "+b.token)
 	// When the call carries a verified actor (gateway-forwarded, or derived
 	// from a validated OAuth token), attribute it to the hub via
-	// X-Scrim-Actor-* on top of the admin bearer. The hub trusts
-	// these headers ONLY because they ride the valid admin push token above; a
-	// call with no verified actor sends the admin bearer alone and is attributed
-	// to admin. localBackend, having no remote hub, ignores the actor entirely.
-	if a, ok := actorFromContext(ctx); ok {
+	// X-Scrim-Actor-* on top of the bearer. The hub trusts these headers ONLY
+	// because they ride a forwarding credential -- the attestor, or the admin
+	// push token; a call with no verified actor sends the bearer alone and is
+	// attributed to whoever the token belongs to ("admin" for the push token).
+	// An attestor has no such bare form: it speaks for an actor or not at all,
+	// so a call with none is refused here, before anything is sent.
+	// localBackend, having no remote hub, ignores the actor entirely.
+	a, ok := actorFromContext(ctx)
+	if !ok && b.attestor {
+		return nil, errAttestorNeedsActor
+	}
+	if ok {
 		// An actor with no email can own nothing and match no grant, and the
 		// hub refuses an actor-headered request without one. An actor with no
 		// subject is an agent connection the hub cannot revoke (agentconn keys

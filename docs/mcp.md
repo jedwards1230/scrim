@@ -53,7 +53,9 @@ instead.
   every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN` —
   and can be a [user token](identity.md#ownership-sharing--tokens) or the hub's
   admin push token; `scrim mcp --hub` fails closed with no token. **The token
-  decides who owns what the server creates** (see below).
+  decides who owns what the server creates** (see below). A shared, OAuth- or
+  gateway-authenticated server presents the hub's **attestor** instead (see
+  [below](#the-attestor-shared-servers)).
 
 ```jsonc
 // hub mode — SCRIM_PUSH_TOKEN in the environment
@@ -88,8 +90,34 @@ that person, so they can open it. The hub's admin push token makes every canvas
 owned by the pseudo-principal `admin`, which no person can sign in as: on a hub
 with OIDC, such a canvas is invisible to every signed-in person until it is
 shared. (With OAuth resource mode or a trusted gateway, a verified per-request
-actor rides the admin token and owns the canvas instead — see
+actor rides the server's hub credential — the [attestor](#the-attestor-shared-servers),
+or legacy the admin token — and owns the canvas instead; see
 [identity.md](identity.md#the-forwarded-identity-plane).)
+
+### The attestor (shared servers)
+
+A server that many people reach through OAuth resource mode or a trusted
+gateway has a different job: it acts for whoever authenticated each call. For it,
+the hub issues an **attestor** credential (`--hub-attestor-file PATH`, else
+`SCRIM_ATTESTOR_TOKEN`; the hub side is `--attestor-token-file`, see
+[hub.md](hub.md#hub-flags)). Its only power is "this call is on behalf of the
+person in these `X-Scrim-Actor-*` headers":
+
+- The hub honors it **only** with a complete actor — a subject and an email. A
+  bare attestor, or one with a partial actor, is `403`, never admin and never
+  anonymous.
+- It is **never admin**: it cannot mint tokens, use the accounts API, stop the
+  hub, or touch a canvas the named person couldn't. A disabled account and a
+  revoked agent connection are refused on it exactly as on any other plane.
+- scrim mcp refuses, locally, to send a call that carries no verified actor, and
+  refuses to **start** with an attestor where no user can be authenticated
+  (stdio, or `--http` with neither `--oauth-issuer` nor
+  `SCRIM_MCP_IDENTITY_HMAC_SECRET`). `--hub-token-file` and the attestor are
+  mutually exclusive; an ambient `SCRIM_PUSH_TOKEN` is ignored with a warning.
+
+With the attestor, the admin push token does not need to be in the MCP
+workload at all, so a compromised or misconfigured scrim mcp can act only for
+the people who actually call it. See [identity.md](identity.md#the-attestor-credential).
 
 So the outcome is never silent, `add`, `copy_canvas`, and `push` in hub mode
 report it: the structured result carries `owner` and a `visibility` summary

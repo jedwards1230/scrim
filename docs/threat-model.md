@@ -15,8 +15,12 @@ API (`scrim mcp --hub`): it can read canvas content and file bytes
 (`GET /api/canvases/{id}/files/...`), list, snapshot, and copy — not just push —
 and it owns every legacy canvas.
 
-- **Mitigation:** size its trust accordingly when you distribute it (e.g. to an
-  in-cluster MCP deployment), and rotate it as a read-capable secret. A
+- **Mitigation:** don't distribute it to the MCP workload at all: give
+  `scrim mcp` the [attestor](identity.md#the-attestor-credential) instead, which
+  can act only for the person a call authenticated as and never as admin (the
+  Helm chart does this with `mcp.hubCredential: attestor`). Where it must be
+  distributed, size its trust accordingly and rotate it as a read-capable
+  secret. A
   logged-in principal that wants its own scoped credential should mint a [user
   token](identity.md#ownership-sharing--tokens) instead of sharing the admin
   token. Browser reads remain separately gated either way — by OIDC login plus
@@ -39,11 +43,18 @@ connected* peer.
   a later phase. Until then, run the CIDR gate against direct connections, or
   gate reads with OIDC login instead.
 - **Mitigation (actor attribution):** the re-emitted `X-Scrim-Actor-*` identity
-  headers are trusted ONLY when they ride a valid admin push token, and a
-  network policy pins the hub's machine-API ingress to scrim-mcp — so a peer
-  that can't reach the hub over the allowed path can't present forged actor
-  headers in the first place. Neither half suffices alone; together they bound
-  attribution to "scrim-mcp, holding the admin token, on the allowed path."
+  headers are trusted ONLY when they ride a forwarding credential (the attestor,
+  or legacy the admin push token), and a network policy pins the hub's
+  machine-API ingress to scrim-mcp — so a peer that can't reach the hub over the
+  allowed path can't present forged actor headers in the first place. Neither
+  half suffices alone; together they bound attribution to "scrim-mcp, holding
+  its forwarding credential, on the allowed path."
+- **What a stolen attestor buys:** the ability to act as any person, by naming
+  them in the actor headers — but only as that person: never admin, no minting,
+  no account switch, no `/api/stop`, and every disabled account and revoked
+  agent connection still refused. It is a narrower credential than the admin
+  token, not a harmless one; protect and rotate it the same way, and keep the
+  network policy that limits who can present it.
 
 ## Canvas script is sandboxed in the shell, not on deep paths
 

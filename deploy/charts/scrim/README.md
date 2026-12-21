@@ -5,7 +5,7 @@ Deploys scrim as **two workloads from one chart**:
 | Workload | State | Role | Auth role |
 |---|---|---|---|
 | `hub` | **Stateful** — owns the canvases on a PVC | Serves the browser UI and the machine API | OIDC **relying party**: initiates login (client secret, redirect URL, session cookie) |
-| `mcp` | **Stateless** — no PVC, read-only root | Runs the same image with the `mcp` verb; drives the hub's machine API with the push token | OAuth **resource server**: validates a bearer JWT someone else minted (audience + JWKS); never logs anyone in |
+| `mcp` | **Stateless** — no PVC, read-only root | Runs the same image with the `mcp` verb; drives the hub's machine API with the attestor (or, legacy, the push token — see [The mcp workload's hub credential](#the-mcp-workloads-hub-credential)) | OAuth **resource server**: validates a bearer JWT someone else minted (audience + JWKS); never logs anyone in |
 
 Both run the same image. The hub uses the image's default entrypoint; `mcp`
 overrides the command.
@@ -28,6 +28,35 @@ an audience and a JWKS. This is why they need two IdP clients, not one.
 `mcp.oauth.audience` is a **stable contract value**. It stays constant across an
 IdP migration — only `issuer` moves. Don't change it to match a new provider's
 naming.
+
+## The mcp workload's hub credential
+
+`mcp.hubCredential` picks what the `mcp` pod presents to the hub:
+
+| Value | The `mcp` pod gets | When |
+|---|---|---|
+| `attestor` | `SCRIM_ATTESTOR_TOKEN` only — **no admin token** | OAuth (`mcp.oauth.issuer`) or a signing gateway (`SCRIM_MCP_IDENTITY_HMAC_SECRET` via `mcp.envFrom`) authenticates each caller |
+| `pushToken` | `SCRIM_PUSH_TOKEN` (legacy) | You accept the admin token in the internet-facing pod |
+| `""` (default) | `pushToken` when `mcp.oauth.issuer` is unset; **render fails** when it is set | — |
+
+The [attestor](../../../docs/identity.md#the-attestor-credential) can only speak
+for the person a call authenticated as: the hub honors it only with a complete
+forwarded actor, never as admin, so a compromised `mcp` pod is not an admin
+compromise. With `attestor` the hub pod reads the same key, and the chart
+refuses to render if nothing could authenticate a caller (no `mcp.oauth.issuer`
+and no `mcp.envFrom`).
+
+**Upgrading an OAuth install.** With `mcp.oauth.issuer` set and
+`mcp.hubCredential` unset, the render fails with a message naming the Secret
+and key to add — on purpose, so an upgrade neither silently keeps the admin token
+in the `mcp` pod nor silently needs a key that isn't there. To migrate:
+
+1. Add `SCRIM_ATTESTOR_TOKEN` (a fresh random value, distinct from the push
+   token) to the tokens Secret.
+2. Set `mcp.hubCredential: attestor` and sync. Both pods restart; the hub now
+   accepts the attestor, and the `mcp` pod no longer has the push token.
+
+`mcp.hubCredential: pushToken` keeps the old behavior if you need to defer.
 
 ## Hub mode
 
@@ -59,21 +88,23 @@ The chart references Secrets **by name** and never creates them:
 
 | Value | Default name | Keys |
 |---|---|---|
-| `secrets.tokensSecret` | `<hub fullname>-tokens` | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET` |
+| `secrets.tokensSecret` | `<hub fullname>-tokens` | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET`, and `SCRIM_ATTESTOR_TOKEN` when `mcp.hubCredential` resolves to `attestor` |
 | `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<hub fullname>-oidc` | `SCRIM_OIDC_CLIENT_SECRET` |
 
 The hub fullname is `<release>-hub` when the release name contains `scrim`
 (release `scrim` gives `scrim-hub-tokens` / `scrim-hub-oidc`) and
 `<release>-scrim-hub` otherwise (release `foo` gives `foo-scrim-hub-tokens`).
-Key names are configurable under `secrets.keys.*`. Both keys in the tokens
-Secret are always read, even with OIDC off.
+Key names are configurable under `secrets.keys.*`. The push token and session
+secret are always read by the hub, even with OIDC off; the attestor key is read
+by both pods only with `mcp.hubCredential: attestor`.
 
 Create them with whatever manages secrets in your cluster:
 
 ```bash
 kubectl create secret generic scrim-hub-tokens -n scrim \
   --from-literal=SCRIM_PUSH_TOKEN="$(openssl rand -hex 32)" \
-  --from-literal=SCRIM_OIDC_SESSION_SECRET="$(openssl rand -hex 32)"
+  --from-literal=SCRIM_OIDC_SESSION_SECRET="$(openssl rand -hex 32)" \
+  --from-literal=SCRIM_ATTESTOR_TOKEN="$(openssl rand -hex 32)"
 ```
 
 To ship a secrets-operator resource (External Secrets, Sealed Secrets, a
@@ -128,6 +159,9 @@ The chart refuses to render rather than ship an open door:
   combination would publish an unauthenticated MCP endpoint.
 - `hub`/`mcp` ingress enabled with an empty `host` fails.
 - `mcp.enabled` without `hub.enabled` fails.
+- `mcp.oauth.issuer` set with `mcp.hubCredential` unset fails, naming the
+  attestor key to add (see [above](#the-mcp-workloads-hub-credential)).
+- `mcp.hubCredential: attestor` with nothing to authenticate a caller fails.
 
 `NOTES.txt` warns when either component is running unauthenticated, since both
 are legitimate configurations for a private network but neither should be a

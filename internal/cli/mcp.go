@@ -66,6 +66,8 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	hubTokenFile := fs.String("hub-token-file", "", "read the hub bearer token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub. "+
 		"The token decides who owns the canvases this server creates: a user token minted on the hub's Devices & access page (<hub>/tokens) makes them that person's; "+
 		"the hub's admin push token makes them owned by \"admin\", which on a hub with sign-in no signed-in person can see")
+	hubAttestorFile := fs.String("hub-attestor-file", "", "read the hub's ATTESTOR credential from this file (overrides "+attestorTokenEnv+"); only meaningful with --hub, and exclusive with --hub-token-file. "+
+		"The attestor can only act for the OAuth- or gateway-authenticated user of each call, never as admin, so it needs --http with OAuth or the forwarded-identity HMAC secret")
 	oauthIssuer := fs.String("oauth-issuer", "", "OIDC/OAuth authorization server issuer URL; setting it makes --http an RFC 9728 protected resource (or set "+oauthIssuerEnv+")")
 	oauthAudience := fs.String("oauth-audience", "", "expected token audience (the scrim MCP resource id); required with --oauth-issuer (or set "+oauthAudienceEnv+")")
 	oauthResource := fs.String("oauth-resource", "", "canonical resource URL advertised in protected-resource metadata; default derived from the request (or set "+oauthResourceEnv+")")
@@ -73,7 +75,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		return exitForParseErr(err)
 	}
 	if fs.NArg() != 0 {
-		return usageError(stderr, "usage: scrim mcp [--http ADDR] [--allow-lan] [--hub URL] [--hub-public-url URL] [--hub-token-file PATH] [--oauth-issuer URL] [--oauth-audience AUD] [--oauth-resource URL]")
+		return usageError(stderr, "usage: scrim mcp [--http ADDR] [--allow-lan] [--hub URL] [--hub-public-url URL] [--hub-token-file PATH | --hub-attestor-file PATH] [--oauth-issuer URL] [--oauth-audience AUD] [--oauth-resource URL]")
 	}
 
 	// Resolve OAuth config (flag wins over env) and fail closed on a
@@ -100,9 +102,31 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		outf(stderr, "scrim mcp: warning: --oauth-issuer has no effect without --http (stdio carries no bearer to validate)\n")
 	}
 
-	hub, warnTokenFileNoHub, err := resolveHubTarget(*hubURL, orEnv(*hubPublicURL, hubPublicURLEnv), *hubTokenFile, os.Getenv(hubTokenEnv))
+	attestor, attestorWarns, err := resolveMcpAttestor(*hubURL, *hubAttestorFile, os.Getenv(attestorTokenEnv), *hubTokenFile, os.Getenv(hubTokenEnv))
 	if err != nil {
-		return usageError(stderr, "%s", err.Error())
+		return usageError(stderr, "scrim mcp: %s", err.Error())
+	}
+	for _, w := range attestorWarns {
+		outf(stderr, "scrim mcp: warning: %s\n", w)
+	}
+	var hub *mcpserver.HubTarget
+	warnTokenFileNoHub := false
+	if attestor != "" {
+		// The attestor speaks only for the user a call authenticated as. With
+		// no way to authenticate one -- stdio, or HTTP with neither OAuth nor
+		// the HMAC identity plane -- every call would be refused, so refuse to
+		// start instead.
+		if !plan.http || (!oauthCfg.Enabled() && os.Getenv(mcpserver.IdentitySecretEnv) == "") {
+			return usageError(stderr, "scrim mcp: the hub attestor credential acts only for an authenticated user, "+
+				"so it needs --http with OAuth (--oauth-issuer) or the forwarded-identity secret (%s); "+
+				"use a push or user token (--hub-token-file) otherwise", mcpserver.IdentitySecretEnv)
+		}
+		hub = &mcpserver.HubTarget{BaseURL: *hubURL, PublicBaseURL: orEnv(*hubPublicURL, hubPublicURLEnv), Token: attestor, Attestor: true}
+	} else {
+		hub, warnTokenFileNoHub, err = resolveHubTarget(*hubURL, orEnv(*hubPublicURL, hubPublicURLEnv), *hubTokenFile, os.Getenv(hubTokenEnv))
+		if err != nil {
+			return usageError(stderr, "%s", err.Error())
+		}
 	}
 	if warnTokenFileNoHub {
 		outf(stderr, "scrim mcp: warning: --hub-token-file has no effect without --hub (local mode uses no hub token)\n")
@@ -115,7 +139,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		outf(stderr, "scrim mcp: warning: --hub-public-url has no effect without --hub (local mode builds links from the local daemon's own address)\n")
 	}
 	if hub != nil && hubBearerInsecure(hub.BaseURL) {
-		outf(stderr, "scrim mcp: warning: --hub uses plain http to a non-loopback host — the push token is sent unencrypted; prefer https\n")
+		outf(stderr, "scrim mcp: warning: --hub uses plain http to a non-loopback host — the hub credential is sent unencrypted; prefer https\n")
 	}
 	// The forwarded-identity plane only reaches this server over the
 	// streamable-HTTP transport (stdio carries no inbound headers). When that
@@ -123,7 +147,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	// in hub mode WITHOUT the shared HMAC secret set, X-Forwarded-User-* identity
 	// is not verified and every call is attributed to the hub's admin push token
 	// alone -- a deliberately fail-closed default worth a one-line diagnostic.
-	if plan.http && hub != nil && os.Getenv(mcpserver.IdentitySecretEnv) == "" {
+	if plan.http && hub != nil && !hub.Attestor && os.Getenv(mcpserver.IdentitySecretEnv) == "" {
 		outf(stderr, "scrim mcp: note: %s is unset — forwarded-user identity headers are not verified; a call with no OAuth-validated user is attributed to whoever the hub token belongs to (\"admin\" for the hub admin push token)\n", mcpserver.IdentitySecretEnv)
 	}
 

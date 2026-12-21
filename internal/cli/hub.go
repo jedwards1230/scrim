@@ -59,6 +59,8 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	host := fs.String("host", envOr("SCRIM_HOST", defaultHubHost), "host the hub binds to -- 0.0.0.0 by design; the CIDR allowlist is the read security (env SCRIM_HOST)")
 	port := fs.Int("port", envIntOr("SCRIM_PORT", defaultHubPort), "port the hub listens on (env SCRIM_PORT)")
 	pushToken := fs.String("push-token", os.Getenv("SCRIM_PUSH_TOKEN"), "REQUIRED: bearer token a push client must present (env SCRIM_PUSH_TOKEN)")
+	attestorToken := fs.String("attestor-token", os.Getenv(attestorTokenEnv), "optional attestor credential for scrim mcp: honored ONLY with complete X-Scrim-Actor-* headers, acting as that person and never as admin; prefer --attestor-token-file (env "+attestorTokenEnv+")")
+	attestorTokenFile := fs.String("attestor-token-file", os.Getenv(attestorTokenFileEnv), "read the attestor credential from this file (overrides --attestor-token) (env "+attestorTokenFileEnv+")")
 	readToken := fs.String("read-token", os.Getenv("SCRIM_READ_TOKEN"), "optional token additionally required to read, once the CIDR check passes (env SCRIM_READ_TOKEN)")
 	allow := fs.String("allow", envOr("SCRIM_HUB_ALLOW", defaultHubAllowCSV), "comma-separated CIDR allowlist for reads, ignored when --oidc-issuer is set (env SCRIM_HUB_ALLOW, default loopback-only)")
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
@@ -102,6 +104,12 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 
+	attestor, err := secretFromFileOr(*attestorTokenFile, *attestorToken, "--attestor-token-file")
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+
 	cfg := config.Config{
 		Dir:         config.ResolveDir(*dataDir),
 		Host:        *host,
@@ -121,10 +129,11 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	}
 
 	opts := server.HubOptions{
-		Mode:       hubMode,
-		PushToken:  *pushToken,
-		ReadToken:  *readToken,
-		AllowCIDRs: splitCSV(*allow),
+		Mode:          hubMode,
+		PushToken:     *pushToken,
+		AttestorToken: attestor,
+		ReadToken:     *readToken,
+		AllowCIDRs:    splitCSV(*allow),
 		// One flag governs every cookie the hub sets -- the read-token cookie
 		// here and the OIDC cookies below both read *secureCookies -- so the
 		// two can never drift into a state where one credential rides HTTPS-only

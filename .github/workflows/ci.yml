@@ -296,6 +296,49 @@ jobs:
             echo "FAIL: render failed, but not on the OAuth guard:"; echo "$out"; exit 1; }
           echo "guard fired as expected"
 
+      - name: The mcp workload holds no admin token with the attestor
+        # #190: with mcp.hubCredential=attestor the internet-facing mcp pod must
+        # not receive the admin push token under ANY env name -- checked by the
+        # Secret key each env var reads, not by the variable's name -- and both
+        # workloads must receive the attestor.
+        run: |
+          set -euo pipefail
+          out=$(helm template scrim deploy/charts/scrim --namespace scrim \
+            -f deploy/charts/scrim/ci/example-values.yaml)
+          # One Secret key per line, for the named Deployment's containers.
+          keys() {
+            yq "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
+              | .spec.template.spec.containers[].env[].valueFrom.secretKeyRef.key | select(. != null)" <<<"$out"
+          }
+          mcp=$(keys scrim-mcp); hub=$(keys scrim-hub)
+          printf 'mcp secret keys:\n%s\nhub secret keys:\n%s\n' "$mcp" "$hub"
+          if grep -qx 'SCRIM_PUSH_TOKEN' <<<"$mcp"; then
+            echo "FAIL: the mcp Deployment reads the admin push token"; exit 1
+          fi
+          grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$mcp" || { echo "FAIL: mcp does not read the attestor"; exit 1; }
+          grep -qx 'SCRIM_ATTESTOR_TOKEN' <<<"$hub" || { echo "FAIL: hub does not read the attestor"; exit 1; }
+          echo "admin token stays out of the mcp workload"
+
+      - name: OAuth without a chosen hub credential fails clearly
+        # Upgrading an OAuth install must not silently keep the admin token in
+        # the mcp pod, nor silently need a Secret key that doesn't exist yet:
+        # the render fails until mcp.hubCredential is chosen. Likewise an
+        # attestor with nothing to authenticate a user is refused.
+        run: |
+          expect_fail() {
+            local want="$1"; shift
+            set +e
+            out=$(helm template scrim deploy/charts/scrim --namespace scrim "$@" 2>&1)
+            rc=$?
+            set -e
+            if [ "$rc" -eq 0 ]; then echo "FAIL: rendered with $*"; exit 1; fi
+            grep -q "$want" <<<"$out" || { echo "FAIL: render failed, but not on the $want guard:"; echo "$out"; exit 1; }
+          }
+          expect_fail "mcp.hubCredential is unset" --set mcp.oauth.issuer=https://idp.invalid
+          expect_fail "nothing authenticates one" --set mcp.hubCredential=attestor
+          expect_fail "must be attestor, pushToken or empty" --set mcp.hubCredential=bogus
+          echo "guards fired as expected"
+
       - name: Empty NetworkPolicy peers deny rather than allow
         # An ingress rule with an empty `from` admits EVERY source. With no
         # hubFrom/mcpFrom peers the mcp policy must render `ingress: []`

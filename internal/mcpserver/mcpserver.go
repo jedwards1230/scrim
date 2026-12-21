@@ -56,10 +56,17 @@ import (
 // returned to callers: set it when the API endpoint isn't browser-reachable
 // (e.g. an in-cluster address behind a public ingress). Empty means links are
 // built from BaseURL.
+//
+// Attestor marks Token as the hub's attestor credential (#190) rather than a
+// push or user token: a bearer whose only power is to speak for the person in
+// the X-Scrim-Actor-* headers. The backend then refuses, locally, any call
+// that carries no verified actor -- there is nobody for it to speak for, and
+// the hub would refuse it anyway.
 type HubTarget struct {
 	BaseURL       string
 	PublicBaseURL string
 	Token         string
+	Attestor      bool
 }
 
 // server holds the backend every tool handler delegates to, the resolved
@@ -129,6 +136,7 @@ func newServerWithBackend(cfg config.Config, ver string, hub *HubTarget) (*mcp.S
 	}
 	if hub != nil {
 		b := newHubBackend(hub.BaseURL, hub.PublicBaseURL, hub.Token)
+		b.attestor = hub.Attestor
 		return newServer(b, cfg, ver, false), b
 	}
 	b := newLocalBackend(cfg)

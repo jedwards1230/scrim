@@ -1,0 +1,418 @@
+package server
+
+import (
+	"bytes"
+	"encoding/json"
+	"net/http"
+	"net/http/httptest"
+	"strconv"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/apiclient"
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/usertoken"
+)
+
+// testAttestorToken is the attestor credential the tests in this file
+// configure on a hub. It is deliberately distinct from "test-push-token".
+const testAttestorToken = "test-attestor-token" //nolint:gosec // G101: a test fixture, not a credential
+
+// withAttestor configures s with the test attestor credential, exactly as
+// NewHub does from HubOptions.AttestorToken.
+func withAttestor(t *testing.T, s *Server) *Server {
+	t.Helper()
+	s.hubCfg.attestorToken = testAttestorToken
+	return s
+}
+
+// attestorRequest performs method path as scrim-mcp holding the attestor: the
+// attestor bearer plus whatever X-Scrim-Actor-* headers are given (none for a
+// bare attestor).
+func attestorRequest(t *testing.T, s *Server, method, path string, actor map[string]string, body string) *httptest.ResponseRecorder {
+	t.Helper()
+	req := httptest.NewRequest(method, path, bytes.NewReader([]byte(body)))
+	req.Header.Set("Authorization", "Bearer "+testAttestorToken)
+	if body != "" {
+		req.Header.Set("Content-Type", "application/json")
+	}
+	for k, v := range actor {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	return rec
+}
+
+// actorOf returns complete actor headers for the given person, as scrim-mcp's
+// OAuth plane sends them.
+func actorOf(sub, email string) map[string]string {
+	return map[string]string{
+		actorHeaderID:       sub,
+		actorHeaderEmail:    email,
+		actorHeaderClientID: "claude-desktop",
+		actorHeaderIssuedAt: strconv.FormatInt(time.Now().Unix(), 10),
+	}
+}
+
+// TestAttestorActsAsForwardedActor: the attestor with complete actor headers
+// acts AS that person -- the canvas it creates is the person's, it can write
+// that canvas, it cannot write another person's, and its reads are the
+// person's reads -- on both hub modes.
+func TestAttestorActsAsForwardedActor(t *testing.T) {
+	hubs := []struct {
+		name string
+		new  func(t *testing.T) *Server
+	}{
+		{"open hub", func(t *testing.T) *Server {
+			s, _ := newHubTestServer(t, []string{"0.0.0.0/0"}, "")
+			return s
+		}},
+		{"accounts hub", func(t *testing.T) *Server {
+			s, _, _ := newOIDCHub(t)
+			return s
+		}},
+	}
+	for _, h := range hubs {
+		t.Run(h.name, func(t *testing.T) {
+			s := withAttestor(t, h.new(t))
+			alice := actorOf("sub-alice", "alice@example.com")
+			bob := actorOf("sub-bob", "bob@example.com")
+
+			rec := attestorRequest(t, s, http.MethodPost, "/api/canvases", alice, `{"id":"alices"}`)
+			if rec.Code != http.StatusCreated {
+				t.Fatalf("attestor+alice create = %d (%s), want 201", rec.Code, rec.Body.String())
+			}
+			var got apiclient.CanvasResponse
+			if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+				t.Fatal(err)
+			}
+			if got.Owner != "alice@example.com" {
+				t.Errorf("owner in response = %q, want alice@example.com", got.Owner)
+			}
+			if owner, _, err := canvas.GetOwnerGrants(s.metaDir, "alices"); err != nil || owner != "alice@example.com" {
+				t.Errorf("stored owner = %q (%v), want alice@example.com, never admin", owner, err)
+			}
+
+			cases := []struct {
+				name   string
+				method string
+				path   string
+				actor  map[string]string
+				body   string
+				want   int
+			}{
+				{"owner writes own canvas", http.MethodPut, "/api/canvases/alices/files/index.html", alice, "<p>hi</p>", http.StatusNoContent},
+				{"another person writes it", http.MethodPut, "/api/canvases/alices/files/index.html", bob, "<p>no</p>", http.StatusForbidden},
+				{"another person deletes it", http.MethodDelete, "/api/canvases/alices", bob, "", http.StatusForbidden},
+				{"owner reads status", http.MethodGet, "/api/status", alice, "", http.StatusOK},
+			}
+			for _, c := range cases {
+				t.Run(c.name, func(t *testing.T) {
+					if rec := attestorRequest(t, s, c.method, c.path, c.actor, c.body); rec.Code != c.want {
+						t.Errorf("%s %s = %d (%s), want %d", c.method, c.path, rec.Code, rec.Body.String(), c.want)
+					}
+				})
+			}
+		})
+	}
+}
+
+// TestAttestorReadsAreTheActorsReads: on an Accounts hub the attestor sees
+// exactly what the named person may see -- never an admin-owned canvas, never
+// another person's.
+func TestAttestorReadsAreTheActorsReads(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+
+	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"admins"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("admin create = %d", rec.Code)
+	}
+	if rec := attestorRequest(t, s, http.MethodPost, "/api/canvases", actorOf("sub-bob", "bob@example.com"), `{"id":"bobs"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("bob create = %d", rec.Code)
+	}
+	if rec := attestorRequest(t, s, http.MethodPost, "/api/canvases", actorOf("sub-alice", "alice@example.com"), `{"id":"alices"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("alice create = %d", rec.Code)
+	}
+
+	rec := attestorRequest(t, s, http.MethodGet, "/api/canvases", actorOf("sub-alice", "alice@example.com"), "")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice list = %d", rec.Code)
+	}
+	var got []apiclient.CanvasResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatal(err)
+	}
+	if len(got) != 1 || got[0].ID != "alices" {
+		ids := make([]string, 0, len(got))
+		for _, c := range got {
+			ids = append(ids, c.ID)
+		}
+		t.Errorf("attestor+alice list = %v, want [alices] (no admin or bob canvas)", ids)
+	}
+	for _, id := range []string{"admins", "bobs"} {
+		if rec := attestorRequest(t, s, http.MethodGet, "/api/canvases/"+id+"/files", actorOf("sub-alice", "alice@example.com"), ""); rec.Code != http.StatusNotFound {
+			t.Errorf("attestor+alice read of %s = %d, want 404", id, rec.Code)
+		}
+	}
+}
+
+// TestAttestorWithoutCompleteActorIsRefused: the attestor's only power is to
+// speak for a named person, so a request carrying it with no actor, or with an
+// actor missing its subject or email, is refused -- reads and writes alike --
+// and never falls back to admin or to anonymous.
+func TestAttestorWithoutCompleteActorIsRefused(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+
+	actors := []struct {
+		name  string
+		actor map[string]string
+	}{
+		{"bare attestor", nil},
+		{"id only", map[string]string{actorHeaderID: "sub-alice"}},
+		{"email only", map[string]string{actorHeaderEmail: "alice@example.com"}},
+		{"blank email", map[string]string{actorHeaderID: "sub-alice", actorHeaderEmail: "  "}},
+		{"blank id", map[string]string{actorHeaderID: " ", actorHeaderEmail: "alice@example.com"}},
+		{"groups only", map[string]string{actorHeaderGroups: "eng"}},
+		{"client id and iat only", map[string]string{actorHeaderClientID: "claude-desktop", actorHeaderIssuedAt: "1700000000"}},
+	}
+	requests := []struct {
+		method, path, body string
+	}{
+		{http.MethodGet, "/api/status", ""},
+		{http.MethodGet, "/api/canvases", ""},
+		{http.MethodPost, "/api/canvases", `{"id":"sneaky"}`},
+		{http.MethodPost, "/api/push/sneaky", ""},
+		{http.MethodGet, accountsPath, ""},
+		{http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`},
+		{http.MethodPost, "/api/stop", ""},
+	}
+	for _, a := range actors {
+		t.Run(a.name, func(t *testing.T) {
+			for _, r := range requests {
+				rec := attestorRequest(t, s, r.method, r.path, a.actor, r.body)
+				if rec.Code != http.StatusForbidden {
+					t.Errorf("%s %s = %d (%s), want 403", r.method, r.path, rec.Code, rec.Body.String())
+				}
+			}
+		})
+	}
+	if canvas.Exists(s.canvasesDir, "sneaky") {
+		t.Error("a refused attestor request created a canvas")
+	}
+	if toks := s.tokens.List("alice@example.com"); len(toks) != 0 {
+		t.Errorf("a refused attestor request minted %d token(s)", len(toks))
+	}
+}
+
+// TestAttestorIsNeverAdmin: even with a complete actor, the attestor never
+// passes an admin check. It cannot mint a token, use the accounts API, stop
+// the hub, recover or fix an admin-owned canvas, or touch the session plane --
+// none of which the named person could do either.
+func TestAttestorIsNeverAdmin(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	withAttestor(t, s)
+	hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
+	bobToken, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	bobTok, ok := s.tokens.Lookup(bobToken)
+	if !ok {
+		t.Fatal("minted token not found")
+	}
+	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: "test-push-token"}, `{"id":"admins"}`); rec.Code != http.StatusCreated {
+		t.Fatalf("admin create = %d", rec.Code)
+	}
+	alice := actorOf("sub-alice", "alice@example.com")
+
+	cases := []struct {
+		name, method, path, body string
+	}{
+		{"mint a token", http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`},
+		{"start a browser mint", http.MethodPost, tokenMintPath, ""},
+		{"revoke another person's token", http.MethodDelete, "/api/tokens/" + bobTok.ID, ""},
+		{"list accounts", http.MethodGet, accountsPath, ""},
+		{"disable an account", http.MethodPatch, accountsPath + "/sub-bob", `{"disabled":true}`},
+		{"stop the hub", http.MethodPost, "/api/stop", ""},
+		{"fix an admin-owned canvas", http.MethodPut, "/api/canvases/admins/files/index.html", "fixed"},
+		{"delete an admin-owned canvas", http.MethodDelete, "/api/canvases/admins", ""},
+		{"revert an admin-owned canvas", http.MethodPost, "/api/canvases/admins/snapshots/x/revert", ""},
+		{"read an admin-owned canvas", http.MethodGet, "/api/canvases/admins/files", ""},
+		{"sign out a session", http.MethodDelete, "/api/sessions/whatever", ""},
+		{"revoke an agent connection", http.MethodDelete, agentConnsPath + "/whatever", ""},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			rec := attestorRequest(t, s, c.method, c.path, alice, c.body)
+			if rec.Code < 400 {
+				t.Errorf("attestor+alice %s %s = %d (%s), want refused", c.method, c.path, rec.Code, rec.Body.String())
+			}
+		})
+	}
+	if disabled, _ := s.accounts.SubjectDisabled("sub-bob"); disabled {
+		t.Error("the attestor disabled an account")
+	}
+	if t2, _ := s.tokens.Get(bobTok.ID); t2 == nil || t2.Revoked {
+		t.Error("the attestor revoked another person's token")
+	}
+	if toks := s.tokens.List("alice@example.com"); len(toks) != 0 {
+		t.Errorf("the attestor minted %d token(s)", len(toks))
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "admins"); ownerOrAdmin(owner) != "admin" {
+		t.Errorf("admin-owned canvas changed hands to %q", owner)
+	}
+}
+
+// TestAttestorDisabledAccountIsRefused: the account off switch reaches the
+// attestor plane exactly as it reaches the admin-bearer forwarded actor -- by
+// subject, and by email when the subject has no account (the HMAC plane).
+func TestAttestorDisabledAccountIsRefused(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	withAttestor(t, s)
+	hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
+
+	planes := []struct {
+		name  string
+		actor map[string]string
+	}{
+		{"OAuth plane (sub matches)", actorOf("sub-bob", "bob@example.com")},
+		{"HMAC plane (unknown actor id)", map[string]string{actorHeaderID: "gw-bob", actorHeaderEmail: "bob@example.com"}},
+	}
+	read := func(actor map[string]string) int {
+		return attestorRequest(t, s, http.MethodGet, "/api/canvases", actor, "").Code
+	}
+	for _, p := range planes {
+		if code := read(p.actor); code != http.StatusOK {
+			t.Fatalf("%s before disable = %d, want 200", p.name, code)
+		}
+	}
+	setDisabled(t, s, "sub-bob", true)
+	for _, p := range planes {
+		if code := read(p.actor); code != http.StatusForbidden {
+			t.Errorf("%s while disabled = %d, want 403", p.name, code)
+		}
+	}
+	if code := attestorRequest(t, s, http.MethodPost, "/api/canvases", planes[0].actor, `{"id":"while-off"}`).Code; code != http.StatusForbidden {
+		t.Errorf("attestor create while disabled = %d, want 403", code)
+	}
+	setDisabled(t, s, "sub-bob", false)
+	for _, p := range planes {
+		if code := read(p.actor); code != http.StatusOK {
+			t.Errorf("%s after re-enable = %d, want 200", p.name, code)
+		}
+	}
+}
+
+// TestAttestorAgentConnectionsAreRecordedAndRevocable: agent-connection keying
+// is unchanged by the credential -- an attestor-forwarded actor is recorded
+// under (subject, client id) and a revocation cuts it off.
+func TestAttestorAgentConnectionsAreRecordedAndRevocable(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+	issued := time.Now().Add(-time.Minute)
+	alice := actorOf("sub-alice", "alice@example.com")
+	alice[actorHeaderIssuedAt] = strconv.FormatInt(issued.Unix(), 10)
+
+	if rec := attestorRequest(t, s, http.MethodGet, "/api/status", alice, ""); rec.Code != http.StatusOK {
+		t.Fatalf("attestor+alice status = %d", rec.Code)
+	}
+	recs, err := s.agents.List("sub-alice")
+	if err != nil || len(recs) != 1 || recs[0].ClientID != "claude-desktop" {
+		t.Fatalf("agent connections for alice = %+v (%v), want one claude-desktop record", recs, err)
+	}
+	if ok, err := s.agents.Revoke(recs[0].ID, "sub-alice"); err != nil || !ok {
+		t.Fatalf("revoke = %v, %v", ok, err)
+	}
+	rec := attestorRequest(t, s, http.MethodGet, "/api/status", alice, "")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "revoked") {
+		t.Errorf("attestor+alice after revoke = %d (%s), want 403 revoked", rec.Code, rec.Body.String())
+	}
+}
+
+// TestAdminTokenUnchangedByAttestor: configuring an attestor changes nothing
+// about the admin push token -- bare, it is still the superuser; with actor
+// headers it still speaks for the actor; partial actor headers are still
+// refused -- and the two credentials never stand in for each other.
+func TestAdminTokenUnchangedByAttestor(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+
+	cases := []struct {
+		name   string
+		creds  apiCreds
+		method string
+		path   string
+		body   string
+		want   int
+	}{
+		{"bare admin lists accounts", apiCreds{bearer: "test-push-token"}, http.MethodGet, accountsPath, "", http.StatusOK},
+		{"bare admin mints", apiCreds{bearer: "test-push-token"}, http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`, http.StatusCreated},
+		{"admin+actor is not admin", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodGet, accountsPath, "", http.StatusForbidden},
+		{"admin+partial actor refused", apiCreds{bearer: "test-push-token", actorEmail: "alice@example.com"}, http.MethodGet, "/api/status", "", http.StatusForbidden},
+		{"admin+actor creates", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusCreated},
+		{"attestor-plus-admin-suffix is nothing", apiCreds{bearer: testAttestorToken + "test-push-token"}, http.MethodGet, "/api/status", "", http.StatusUnauthorized},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			if rec := apiRequest(t, s, c.method, c.path, c.creds, c.body); rec.Code != c.want {
+				t.Errorf("%s %s = %d (%s), want %d", c.method, c.path, rec.Code, rec.Body.String(), c.want)
+			}
+		})
+	}
+	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "via-admin"); owner != "alice@example.com" {
+		t.Errorf("admin+actor canvas owner = %q, want alice@example.com", owner)
+	}
+}
+
+// TestNoAttestorConfigured: a hub with no attestor recognizes none -- not even
+// an empty bearer -- so an "Authorization: Bearer " header with actor headers
+// is anonymous, not a forwarded actor.
+func TestNoAttestorConfigured(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	req := httptest.NewRequest(http.MethodPost, "/api/canvases", bytes.NewReader([]byte(`{"id":"empty-bearer"}`)))
+	req.Header.Set("Authorization", "Bearer ")
+	req.Header.Set("Content-Type", "application/json")
+	for k, v := range actorOf("sub-alice", "alice@example.com") {
+		req.Header.Set(k, v)
+	}
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Errorf("empty bearer + actor on a hub with no attestor = %d, want 401", rec.Code)
+	}
+	if rec := attestorRequest(t, s, http.MethodGet, "/api/status", actorOf("sub-alice", "alice@example.com"), ""); rec.Code != http.StatusUnauthorized {
+		t.Errorf("unconfigured attestor value = %d, want 401", rec.Code)
+	}
+}
+
+// TestNewHubValidatesAttestor: the attestor must be a credential of its own --
+// NewHub refuses one equal to the admin push token or the read token, and
+// carries a distinct one through.
+func TestNewHubValidatesAttestor(t *testing.T) {
+	cases := []struct {
+		name    string
+		opts    HubOptions
+		wantErr bool
+	}{
+		{"distinct", HubOptions{PushToken: "p", AttestorToken: "a"}, false},
+		{"unset", HubOptions{PushToken: "p"}, false},
+		{"equals push token", HubOptions{PushToken: "p", AttestorToken: "p"}, true},
+		{"equals read token", HubOptions{PushToken: "p", ReadToken: "r", AttestorToken: "r"}, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", NoAuth: true}
+			s, err := NewHub(cfg, c.opts)
+			if (err != nil) != c.wantErr {
+				t.Fatalf("NewHub err = %v, wantErr %v", err, c.wantErr)
+			}
+			if err == nil && s.hubCfg.attestorToken != c.opts.AttestorToken {
+				t.Errorf("attestorToken = %q, want %q", s.hubCfg.attestorToken, c.opts.AttestorToken)
+			}
+		})
+	}
+}

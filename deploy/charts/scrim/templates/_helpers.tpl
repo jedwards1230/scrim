@@ -61,3 +61,42 @@ app.kubernetes.io/component: {{ .component }}
 {{- define "scrim.hubOidcSecret" -}}
 {{- .Values.secrets.oidcSecret | default (printf "%s-oidc" (include "scrim.hubFullname" .)) -}}
 {{- end -}}
+
+{{/*
+The credential the mcp workload presents to the hub (#190): "attestor" or
+"pushToken". mcp.hubCredential pins it; empty derives it, and refuses to guess
+once OAuth is on:
+
+  - empty, mcp.oauth.issuer unset: "pushToken". An unauthenticated /mcp has no
+    user to attest for, so it can only act with a credential of its own.
+  - empty, mcp.oauth.issuer set: render FAILS. OAuth gives every call a user,
+    so the mcp workload should hold the attestor, not the admin push token; the
+    operator must add the attestor key to the tokens Secret and say so, or opt
+    back into the admin token on purpose.
+  - "attestor" with neither mcp.oauth.issuer nor any mcp.envFrom (the only way
+    to supply SCRIM_MCP_IDENTITY_HMAC_SECRET): render FAILS, since scrim mcp
+    refuses to start an attestor with no way to authenticate a user.
+*/}}
+{{- define "scrim.mcpHubCredential" -}}
+{{- $c := .Values.mcp.hubCredential | default "" -}}
+{{- if eq $c "" -}}
+{{- if .Values.mcp.oauth.issuer -}}
+{{- fail (printf "mcp.hubCredential is unset while mcp.oauth.issuer is set. The mcp workload no longer gets the admin push token by default (#190): add key %s to Secret %s (any random value, distinct from the push token) and set mcp.hubCredential=attestor, or set mcp.hubCredential=pushToken to keep the admin token in the mcp workload (not recommended)" .Values.secrets.keys.attestorToken (include "scrim.hubTokensSecret" .)) -}}
+{{- end -}}
+pushToken
+{{- else if eq $c "attestor" -}}
+{{- if and (not .Values.mcp.oauth.issuer) (not .Values.mcp.envFrom) -}}
+{{- fail "mcp.hubCredential=attestor acts only for an authenticated user, but nothing authenticates one: set mcp.oauth.issuer, or supply SCRIM_MCP_IDENTITY_HMAC_SECRET through mcp.envFrom, or use mcp.hubCredential=pushToken" -}}
+{{- end -}}
+attestor
+{{- else if eq $c "pushToken" -}}
+pushToken
+{{- else -}}
+{{- fail (printf "mcp.hubCredential must be attestor, pushToken or empty, got %q" $c) -}}
+{{- end -}}
+{{- end -}}
+
+{{/* "true" when the hub must be given the attestor credential. */}}
+{{- define "scrim.hubNeedsAttestor" -}}
+{{- if and .Values.hub.enabled .Values.mcp.enabled (eq (include "scrim.mcpHubCredential" .) "attestor") -}}true{{- end -}}
+{{- end -}}

@@ -151,6 +151,17 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// The attestor credential (#190) has exactly one power: to say "this
+		// request is on behalf of the person in these actor headers". Without a
+		// complete actor -- subject AND email -- it asserts nobody, so it is
+		// refused outright: never admin (it has no bare form, unlike the push
+		// token) and never anonymous (it must not quietly read a CIDR- or
+		// read-token-gated hub as a bystander).
+		if s.hasValidAttestor(r) && !completeForwardedActor(r) {
+			http.Error(w, "forbidden: the attestor credential acts only for a forwarded actor with a subject and an email", http.StatusForbidden)
+			return
+		}
+
 		// Resolve the request's identity ONCE and stash it (plus the resolving
 		// user token, if any) in the context so every downstream handler
 		// (gallery/list filtering, owner attribution, auto-share) reads the same
@@ -240,19 +251,21 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 	})
 }
 
-// Forwarded actor attribution headers. scrim-mcp verifies the HMAC-signed
-// X-Forwarded-User-* identity from the trusted gateway and re-emits the
-// verified principal to the hub as these headers, on top of the admin
-// push-token bearer (see internal/mcpserver's identity.go). The hub trusts them
-// ONLY when they ride a valid admin push token (resolveClaims branch 1); they
-// are never honored on any other request, so a spoofed header on a tokenless
-// (or session/user-token) request is ignored by construction.
+// Forwarded actor attribution headers. scrim-mcp derives the caller from a
+// validated OAuth JWT (or verifies the HMAC-signed X-Forwarded-User-* identity
+// from a trusted gateway) and re-emits the verified principal to the hub as
+// these headers, on top of its hub bearer (see internal/mcpserver's
+// backend_hub.go). The hub trusts them ONLY when they ride one of the two
+// forwarding credentials -- the attestor (resolveClaims branch 1a, the
+// intended one) or, for compatibility, the admin push token (branch 1) -- and
+// never on any other request, so a spoofed header on a tokenless (or
+// session/user-token) request is ignored by construction.
 //
-// Two-sided defense: this admin-bearer trust rule is one half. The other is a
+// Two-sided defense: this bearer trust rule is one half. The other is a
 // network policy pinning the hub's machine-API ingress to scrim-mcp, so only
 // the trusted attributor can even present these headers. Neither alone suffices
-// -- together they bound actor attribution to "scrim-mcp, holding the admin
-// push token, on the allowed network path".
+// -- together they bound actor attribution to "scrim-mcp, holding a forwarding
+// credential, on the allowed network path".
 const (
 	actorHeaderID     = "X-Scrim-Actor-Id"
 	actorHeaderEmail  = "X-Scrim-Actor-Email"
@@ -288,9 +301,25 @@ func hasActorHeaders(r *http.Request) bool {
 // the subject, and admits an empty one without recording it), and so must be
 // refused rather than treated as the bare admin bearer or let through.
 func partialForwardedActor(r *http.Request) bool {
-	return hasActorHeaders(r) &&
-		(strings.TrimSpace(r.Header.Get(actorHeaderEmail)) == "" ||
-			strings.TrimSpace(r.Header.Get(actorHeaderID)) == "")
+	return hasActorHeaders(r) && !completeForwardedActor(r)
+}
+
+// completeForwardedActor reports whether r names a usable actor: a non-blank
+// subject AND a non-blank email. It is the only shape the attestor credential
+// is ever honored with.
+func completeForwardedActor(r *http.Request) bool {
+	return strings.TrimSpace(r.Header.Get(actorHeaderEmail)) != "" &&
+		strings.TrimSpace(r.Header.Get(actorHeaderID)) != ""
+}
+
+// forwardedActorClaims builds the claims a forwarded actor's headers name. Its
+// callers have already established that r rides a forwarding credential.
+func forwardedActorClaims(r *http.Request) identity.Claims {
+	return identity.Claims{
+		Subject: r.Header.Get(actorHeaderID),
+		Email:   r.Header.Get(actorHeaderEmail),
+		Groups:  splitActorGroups(r.Header.Get(actorHeaderGroups)),
+	}
 }
 
 // resolveClaims determines the identity a hub request carries, in precedence
@@ -309,12 +338,8 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Tok
 		// actor (Admin:false) rather than as the raw admin superuser. This is the
 		// ONLY branch that honors those headers -- their trust derives entirely
 		// from the accompanying valid admin bearer.
-		if email := r.Header.Get(actorHeaderEmail); email != "" {
-			c := identity.Claims{
-				Subject: r.Header.Get(actorHeaderID),
-				Email:   email,
-				Groups:  splitActorGroups(r.Header.Get(actorHeaderGroups)),
-			}
+		if r.Header.Get(actorHeaderEmail) != "" {
+			c := forwardedActorClaims(r)
 			s.observeCFActor(c)
 			return c, nil, nil
 		}
@@ -325,6 +350,19 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *usertoken.Tok
 			return identity.Claims{}, nil, nil
 		}
 		return identity.Claims{Admin: true}, nil, nil
+	}
+
+	// 1a. The attestor: scrim-mcp speaking for the person in the actor headers.
+	// It is never Admin, in any shape. A complete actor becomes that person's
+	// claims; anything less resolves anonymous (withHubGate has already
+	// refused it -- this keeps resolveClaims fail-closed on its own).
+	if s.hasValidAttestor(r) {
+		if !completeForwardedActor(r) {
+			return identity.Claims{}, nil, nil
+		}
+		c := forwardedActorClaims(r)
+		s.observeCFActor(c)
+		return c, nil, nil
 	}
 
 	// 2. A valid user bearer token acts AS its owner. Looked up ABOVE the
@@ -465,7 +503,7 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // must not resolve to "let them in", and the bare admin token remains the way
 // out of it.
 func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token, sess *oidc.Session) bool {
-	disabled, err := s.accountDisabled(c, tok, sess != nil, sess == nil && tok == nil && s.hasValidPushToken(r))
+	disabled, err := s.accountDisabled(c, tok, sess != nil, sess == nil && tok == nil && s.hasForwardingBearer(r))
 	if err != nil {
 		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
 		return false
@@ -523,7 +561,7 @@ type agentActor struct {
 // on the forwarded-actor path (see admitAgentConn for exactly which callers
 // that excludes, and why).
 func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *usertoken.Token) *agentActor {
-	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasValidPushToken(r) {
+	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasForwardingBearer(r) {
 		return nil
 	}
 	return &agentActor{
@@ -603,7 +641,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// but acts AS the actor (Admin:false, no user token). It is distinguished
 	// from a browser session -- also non-admin and tokenless -- by the presence
 	// of the valid admin bearer, so recompute it once here.
-	machineActor := tok == nil && c.Authenticated() && s.hasValidPushToken(r)
+	machineActor := tok == nil && c.Authenticated() && s.hasForwardingBearer(r)
 
 	// Claiming ownership of a legacy (admin-owned) canvas is the one write the
 	// browser plane permits: it's how a logged-in principal takes ownership, so
@@ -836,7 +874,7 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Cl
 	switch {
 	case tok != nil:
 		http.Error(w, "forbidden: your token does not own this canvas", http.StatusForbidden)
-	case c.Authenticated() && s.hasValidPushToken(r):
+	case c.Authenticated() && s.hasForwardingBearer(r):
 		http.Error(w, "forbidden: your identity does not own this canvas", http.StatusForbidden)
 	default:
 		http.Error(w, "forbidden: you do not own this canvas", http.StatusForbidden)
@@ -1079,6 +1117,28 @@ func (s *Server) hasValidPushToken(r *http.Request) bool {
 		return false
 	}
 	return constantTimeEqual(strings.TrimPrefix(authz, bearerPrefix), s.hubCfg.pushToken)
+}
+
+// hasValidAttestor reports whether r carries the hub's attestor credential
+// (HubOptions.AttestorToken) as its bearer, compared in constant time. A hub
+// with no attestor configured recognizes none -- an empty configured value
+// never matches, not even an empty bearer.
+func (s *Server) hasValidAttestor(r *http.Request) bool {
+	if s.hubCfg.attestorToken == "" {
+		return false
+	}
+	raw, ok := bearerToken(r)
+	return ok && constantTimeEqual(raw, s.hubCfg.attestorToken)
+}
+
+// hasForwardingBearer reports whether r rides one of the two credentials a
+// forwarded actor may arrive on: the attestor, or the admin push token. It is
+// how the gate recognizes the forwarded-actor plane (agent-connection
+// admission, the account switch, the machine-actor write branch) once claims
+// are resolved; it confers nothing by itself -- an attestor with no complete
+// actor was already refused, and a bare push token resolved to Admin.
+func (s *Server) hasForwardingBearer(r *http.Request) bool {
+	return s.hasValidPushToken(r) || s.hasValidAttestor(r)
 }
 
 // clientIP extracts the request's client IP from r.RemoteAddr, stripping

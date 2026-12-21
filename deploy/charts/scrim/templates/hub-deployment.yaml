@@ -58,6 +58,15 @@ spec:
                 secretKeyRef:
                   name: {{ include "scrim.hubTokensSecret" . }}
                   key: {{ .Values.secrets.keys.sessionSecret }}
+            {{- if include "scrim.hubNeedsAttestor" . }}
+            # The credential the mcp workload presents (#190). The hub honors
+            # it only together with a complete forwarded actor, never as admin.
+            - name: SCRIM_ATTESTOR_TOKEN
+              valueFrom:
+                secretKeyRef:
+                  name: {{ include "scrim.hubTokensSecret" . }}
+                  key: {{ .Values.secrets.keys.attestorToken }}
+            {{- end }}
             {{- if .Values.hub.oidc.issuer }}
             - name: {{ .Values.secrets.keys.oidcClientSecret }}
               valueFrom:

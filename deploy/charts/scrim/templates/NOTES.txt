@@ -15,3 +15,9 @@ NOTE: mcp.oauth.issuer is unset, so /mcp is NOT authenticated. Reachability is
 then the only boundary - set networkPolicy.enabled=true and do not expose it.
 
 {{ end -}}
+{{- if and .Values.mcp.enabled (eq (include "scrim.mcpHubCredential" .) "pushToken") -}}
+NOTE: the mcp workload holds the hub's ADMIN push token (mcp.hubCredential
+resolves to pushToken). A compromise of that pod is an admin compromise. With
+OAuth or a signing gateway in front of it, switch to mcp.hubCredential=attestor.
+
+{{ end -}}
