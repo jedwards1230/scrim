@@ -225,7 +225,7 @@ parsers could read differently is refused with a plain `400`, whatever the
 token's scopes: a repeated `method`, `params` or `name` key (escapes decoded
 first, so `"name"` repeats `name`), a key that matches one of them only
 under Unicode case folding (`Method`, `NAME`, `paramſ`), or anything after the
-message. No honest client sends any of these; they are how a body can show one
+message. A body that could not be read in full is refused `400` too, and one that is not a JSON object or array needs `scrim:write`. No honest client sends any of these; they are how a body can show one
 call to `encoding/json` and another to the go-sdk, which matches keys exactly.
 
 The second check is the authoritative one. It runs as go-sdk receiving

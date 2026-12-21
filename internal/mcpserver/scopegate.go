@@ -48,6 +48,10 @@ const (
 	// message). Refused 400 whatever the token's scopes: no honest client
 	// sends one, and step-up would not make it unambiguous.
 	bodyAmbiguous
+	// bodyUnreadable: reading the body failed partway (a client that aborts
+	// mid-body, a read timeout). Nothing can be classified, so it is refused
+	// 400 rather than passed on as needing no scope.
+	bodyUnreadable
 )
 
 // codeInsufficientScope is the JSON-RPC error code scopeGateMiddleware returns
@@ -159,9 +163,9 @@ func scopeGateMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 // request), else the most-privileged scope any message in it requires (a
 // JSON-RPC BATCH is an array body).
 //
-// The verdict is bodyTooLarge for a body over the cap and bodyAmbiguous for one
-// the go-sdk could read differently (see readRPCMessage); the caller refuses
-// both. Fail-closed rule: a present-but-unparseable body, or a message whose
+// The verdict is bodyTooLarge for a body over the cap, bodyUnreadable for one
+// whose read failed, and bodyAmbiguous for one the go-sdk could read
+// differently (see readRPCMessage); the caller refuses all three. Fail-closed rule: a present-but-unparseable body, or a message whose
 // method or tool name is not a string, requires scopeWrite, so garbage can never
 // slip past as "no scope needed". An empty (or whitespace-only) body needs no
 // scope; the SDK rejects it.
@@ -171,17 +175,20 @@ func requiredScopeForBody(r *http.Request) (string, bodyVerdict) {
 	}
 	buf, err := io.ReadAll(io.LimitReader(r.Body, maxRPCPeekBytes+1))
 	if err != nil {
-		// A read error: restore whatever was read and let the MCP handler surface
-		// the failure; don't gate scope on an unreadable body.
-		r.Body = io.NopCloser(bytes.NewReader(buf))
-		return "", bodyOK
+		// Fail closed: a body that could not be read in full cannot be
+		// classified, so it never passes as needing no scope.
+		return "", bodyUnreadable
 	}
 	if len(buf) > maxRPCPeekBytes {
 		return "", bodyTooLarge
 	}
 	r.Body = io.NopCloser(bytes.NewReader(buf))
 
-	trimmed := bytes.TrimSpace(buf)
+	// Trim JSON whitespace only. bytes.TrimSpace would also strip Unicode
+	// spaces (U+00A0, U+0085) that no JSON parser accepts, and read a body the
+	// SDK rejects as a valid message. Left in place, they make the body
+	// unparseable here too, which fails closed below.
+	trimmed := bytes.Trim(buf, " \t\r\n")
 	if len(trimmed) == 0 {
 		return "", bodyOK
 	}

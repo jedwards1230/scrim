@@ -191,6 +191,16 @@ func TestOAuthScopeGateParserDifferential(t *testing.T) {
 			wantStatus: http.StatusBadRequest,
 		},
 		{
+			// U+00A0 is not JSON whitespace: the SDK rejects the body, and the
+			// pre-check must not strip it and read a valid call either. It
+			// fails closed, so a read token cannot even run a read tool.
+			name:          "leading non-JSON whitespace fails closed",
+			scope:         scopeRead,
+			body:          "\xc2\xa0" + `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"list"}}`,
+			wantStatus:    http.StatusForbidden,
+			wantChallenge: `Bearer error="insufficient_scope", scope="scrim:write", resource_metadata="` + wantMeta + `"`,
+		},
+		{
 			name:          "plain write call with a read token keeps its step-up 403",
 			scope:         scopeRead,
 			body:          `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_file",` + writeCallArgs + `}}`,
@@ -386,5 +396,35 @@ func TestScopeForMethod(t *testing.T) {
 		if got := scopeForMethod(tc.method, tc.tool); got != tc.want {
 			t.Errorf("scopeForMethod(%q, %q) = %q, want %q", tc.method, tc.tool, got, tc.want)
 		}
+	}
+}
+
+// errAfterReader yields its data, then a read error: a client that aborts
+// mid-body.
+type errAfterReader struct{ data *strings.Reader }
+
+func (r errAfterReader) Read(p []byte) (int, error) {
+	if r.data.Len() == 0 {
+		return 0, io.ErrUnexpectedEOF
+	}
+	return r.data.Read(p)
+}
+
+// TestOAuthScopeGateUnreadableBodyFailsClosed proves a body whose read fails
+// partway is refused 400 rather than passed on as needing no scope.
+func TestOAuthScopeGateUnreadableBodyFailsClosed(t *testing.T) {
+	as := newFakeAS(t)
+	v := newTestValidator(t, as, "https://scrim-mcp.example")
+	tok := as.mint(t, mintOpts{aud: testAudience, sub: "u-1", scope: scopeRead, extra: map[string]any{"email": "u-1@example.com"}})
+
+	reached := false
+	h := v.middleware(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { reached = true }))
+	body := errAfterReader{data: strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"write_`)}
+	req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, body)
+	req.Header.Set("Authorization", "Bearer "+tok)
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if reached || rec.Code != http.StatusBadRequest {
+		t.Fatalf("code = %d reached = %v, want 400 and not reached", rec.Code, reached)
 	}
 }

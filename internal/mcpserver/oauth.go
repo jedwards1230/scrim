@@ -316,6 +316,9 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		case bodyTooLarge:
 			http.Error(w, "request body too large", http.StatusRequestEntityTooLarge)
 			return
+		case bodyUnreadable:
+			http.Error(w, "could not read request body", http.StatusBadRequest)
+			return
 		case bodyAmbiguous:
 			http.Error(w, "ambiguous JSON-RPC body: duplicate or case-variant keys, or data after the message", http.StatusBadRequest)
 			return
