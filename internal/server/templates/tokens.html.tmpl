@@ -64,8 +64,6 @@
     border: 1px solid var(--border); color: var(--muted);
     margin-left: 0.4rem; white-space: nowrap;
   }
-  .secret-box { margin-top: 0.6rem; }
-  .secret-box input { width: 100%; font-size: 0.8rem; padding: 0.4rem 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); margin-bottom: 0.4rem; }
   .muted { color: var(--muted); font-size: 0.82rem; }
   .note { max-width: 42rem; line-height: 1.45; margin: 0 0 0.9rem; }
   .disclosure { margin-top: 0.5rem; }
@@ -122,27 +120,38 @@
       <button id="revoked-toggle" class="btn" type="button" aria-expanded="false" aria-controls="revoked-list">Show revoked</button>
       <div id="revoked-list" hidden></div>
     </div>
+    <div id="token-error" class="error" hidden></div>
   </section>
   <section id="mint">
     <h2>Create a new token</h2>
     <div class="card">
-      <div class="mint-row">
-        <input id="mint-name" type="text" placeholder="Token name (e.g. laptop CLI)">
-        <button id="mint-btn" class="btn" type="button">Mint</button>
-      </div>
-      <div class="options">
-        <label><input id="allow-everyone" type="checkbox"> allow sharing to everyone</label>
-        <label><input id="allow-links" type="checkbox"> allow minting share links</label>
-        <label>allow user emails: <input id="allow-emails" type="text" placeholder="comma-separated"></label>
-        <label>allow groups: <input id="allow-groups" type="text" placeholder="comma-separated"></label>
-        <label><input id="autoshare-everyone" type="checkbox"> auto-share new canvases to everyone</label>
-      </div>
-      <div id="secret-box" class="secret-box" hidden>
-        <p class="muted">Copy this token now &mdash; it is shown only once:</p>
-        <input id="secret-value" readonly>
-        <button id="secret-copy" class="btn" type="button">Copy token</button>
-      </div>
-      <div id="mint-error" class="error" hidden></div>
+{{- if .CanMint}}
+      <p class="muted note">
+        Creating a token asks you to <strong>sign in again</strong> at your identity provider, even
+        though you're already signed in here. That's deliberate: a token keeps working after this
+        browser signs out, so it takes you, not just this browser, to make one. The token is shown
+        once, on the page you land on afterwards.
+      </p>
+      <form id="mint-form" method="post" action="/tokens/mint">
+        <div class="mint-row">
+          <input id="mint-name" name="name" type="text" placeholder="Token name (e.g. laptop CLI)">
+          <button id="mint-btn" class="btn" type="submit">Sign in again &amp; create</button>
+        </div>
+        <div class="options">
+          <label><input id="allow-everyone" name="allow_everyone" type="checkbox"> allow sharing to everyone</label>
+          <label><input id="allow-links" name="allow_links" type="checkbox"> allow minting share links</label>
+          <label>allow user emails: <input id="allow-emails" name="allow_emails" type="text" placeholder="comma-separated"></label>
+          <label>allow groups: <input id="allow-groups" name="allow_groups" type="text" placeholder="comma-separated"></label>
+          <label><input id="autoshare-everyone" name="autoshare_everyone" type="checkbox"> auto-share new canvases to everyone</label>
+        </div>
+      </form>
+{{- else}}
+      <p class="muted note">
+        Minting a token from the browser needs OIDC login, so that it can ask you to sign in again
+        first. This hub has none configured; the operator mints tokens with the admin push token
+        (<code>POST /api/tokens</code>).
+      </p>
+{{- end}}
     </div>
   </section>
 </main>
@@ -153,9 +162,11 @@
 (function () {
   // Devices & access (#53). This page reads as an account's "devices / active
   // sessions" view: it LEADS with what currently has access, ordered by
-  // recency, and keeps minting below that. Everything is driven by the
-  // /api/tokens JSON endpoints (list/mint/revoke) -- no new auth surface, no
-  // new routes.
+  // recency, and keeps minting below that. Listing and revoking are driven by
+  // the /api/tokens JSON endpoints. Minting is NOT: it is a plain form POST to
+  // /tokens/mint, a top-level navigation that sends the person to the IdP to
+  // sign in again, and the secret comes back on the callback's own page -- never
+  // to script on this one, which any same-origin canvas could also drive.
   //
   // Every principal-supplied value (name, owner email, allowance targets) is
   // written via textContent / .value, never innerHTML.
@@ -167,17 +178,7 @@
   var revokedWrap = document.getElementById("revoked-wrap");
   var revokedToggle = document.getElementById("revoked-toggle");
   var revokedList = document.getElementById("revoked-list");
-  var nameEl = document.getElementById("mint-name");
-  var mintBtn = document.getElementById("mint-btn");
-  var errEl = document.getElementById("mint-error");
-  var secretBox = document.getElementById("secret-box");
-  var secretVal = document.getElementById("secret-value");
-  var secretCopy = document.getElementById("secret-copy");
-  var allowEveryone = document.getElementById("allow-everyone");
-  var allowLinks = document.getElementById("allow-links");
-  var allowEmails = document.getElementById("allow-emails");
-  var allowGroups = document.getElementById("allow-groups");
-  var autoshareEveryone = document.getElementById("autoshare-everyone");
+  var errEl = document.getElementById("token-error");
 
   // A token untouched for this long, or one never used at all since it was
   // minted this long ago, gets a neutral "worth a look" badge. Stated as
@@ -194,10 +195,6 @@
 
   function showError(msg) { errEl.textContent = msg; errEl.hidden = false; }
   function clearError() { errEl.textContent = ""; errEl.hidden = true; }
-
-  function csv(s) {
-    return s.split(",").map(function (x) { return x.trim(); }).filter(function (x) { return x !== ""; });
-  }
 
   function allowanceSummary(a) {
     if (!a) return "no sharing allowance";
@@ -354,40 +351,6 @@
         p.textContent = "Couldn't load your tokens.";
         listEl.appendChild(p);
       });
-  }
-
-  function mint() {
-    clearError();
-    secretBox.hidden = true;
-    var body = {
-      name: nameEl.value.trim(),
-      allowed_grant_targets: {
-        everyone: allowEveryone.checked,
-        links: allowLinks.checked,
-        emails: csv(allowEmails.value),
-        groups: csv(allowGroups.value)
-      }
-    };
-    if (autoshareEveryone.checked) body.auto_share = [{ kind: "everyone" }];
-    mintBtn.disabled = true;
-    fetch("/api/tokens", {
-      method: "POST",
-      credentials: "same-origin",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body)
-    })
-      .then(function (resp) {
-        if (!resp.ok) return resp.json().then(function (e) { throw new Error(e.error || ("HTTP " + resp.status)); });
-        return resp.json();
-      })
-      .then(function (r) {
-        secretVal.value = r.token;
-        secretBox.hidden = false;
-        nameEl.value = "";
-        load();
-      })
-      .catch(function (e) { showError(e.message || "Couldn't mint a token."); })
-      .finally(function () { mintBtn.disabled = false; });
   }
 
   function revoke(id) {
@@ -664,12 +627,6 @@
   }
 
   revokedToggle.addEventListener("click", function () { setRevokedOpen(revokedList.hidden); });
-  mintBtn.addEventListener("click", mint);
-  secretCopy.addEventListener("click", function () {
-    secretVal.select();
-    if (navigator.clipboard) navigator.clipboard.writeText(secretVal.value).catch(function () {});
-    else document.execCommand("copy");
-  });
   loadSessions();
   loadAgents();
   load();

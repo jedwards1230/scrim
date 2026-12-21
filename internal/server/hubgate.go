@@ -50,8 +50,10 @@ const bearerPrefix = "Bearer "
 // session. serveWrite dispatches by PATH before credential, so the bound each
 // one carries varies: claim is open to ANY authenticated caller (session, user
 // token, or forwarded actor) and skips the ownership check, which the claim
-// handler enforces itself along with visibility; /api/tokens* is session-only (a user token or the
-// machine plane gets 403); grant mutation, canvas duplication, and
+// handler enforces itself along with visibility; /api/tokens* lists and revokes
+// for a session only (a user token or the machine plane gets 403), while
+// POST /api/tokens mints for the admin push token only -- a session mints by
+// starting the OIDC step-up at /tokens/mint, also session-only; grant mutation, canvas duplication, and
 // whole-canvas deletion each need a session that OWNS the canvas;
 // and every other write needs a bearer, bounded by userTokenMayWrite.
 //
@@ -517,9 +519,9 @@ func (s *Server) observeCFActor(c identity.Claims) {
 
 // serveWrite authorizes a write (a non-GET/HEAD request) for a non-admin caller
 // (admin is served earlier). The token-management endpoints are open to any
-// session (a logged-in principal mints/revokes its own tokens); a session that
-// OWNS a canvas may additionally mutate its grants, duplicate it, and delete
-// it; every
+// session for revoking its own tokens, and minting is open to a session only
+// as the START of a step-up re-login (tokenMintPath); a session that OWNS a
+// canvas may additionally mutate its grants, duplicate it, and delete it; every
 // other write requires a user bearer token whose owner may write the target
 // canvas.
 func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, tok *usertoken.Token) {
@@ -543,8 +545,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
-	// Token management: a logged-in OIDC session mints/revokes its OWN tokens.
-	// A user-token principal may not mint further tokens (no privilege
+	// Token management: a logged-in OIDC session lists/revokes its OWN tokens
+	// (minting goes through the step-up -- see the tokenMintPath branch). A
+	// user-token principal may not mint further tokens (no privilege
 	// escalation); nor may the machine plane (admin bearer / forwarded actor)
 	// or an anonymous caller.
 	// Session management: a logged-in OIDC session ends its OWN browser
@@ -571,8 +574,36 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
+	// Starting a browser mint (POST /tokens/mint) is session-only, keyed on
+	// Subject for the same reason the session plane is: a user token and the
+	// machine plane carry no subject of their own, and neither has a person to
+	// re-authenticate. Reaching the handler starts a step-up and nothing more;
+	// the mint itself happens in the IdP callback that proves the person signed
+	// in again (handlers_token_mint.go).
+	if r.URL.Path == tokenMintPath {
+		if c.Subject != "" && tok == nil && !machineActor {
+			next.ServeHTTP(w, r)
+			return
+		}
+		if c.Authenticated() {
+			http.Error(w, "forbidden: minting a token requires a browser session", http.StatusForbidden)
+			return
+		}
+		http.Error(w, "unauthorized: login required", http.StatusUnauthorized)
+		return
+	}
+
 	if isTokenPath(r.URL.Path) {
 		if c.Email != "" && tok == nil && !machineActor {
+			// A session may list and revoke its tokens, but not mint one here.
+			// Canvas script runs on this origin with the viewer's session, so a
+			// session-authorized mint was a credential handed to any canvas the
+			// viewer opened. Minting goes through the step-up at tokenMintPath;
+			// POST /api/tokens stays the admin push token's.
+			if r.Method == http.MethodPost {
+				http.Error(w, "forbidden: minting a token requires signing in again -- use the Devices & access page (/tokens)", http.StatusForbidden)
+				return
+			}
 			next.ServeHTTP(w, r)
 			return
 		}

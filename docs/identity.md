@@ -312,14 +312,17 @@ and push again, or use a new id.
   ownership moves: re-creating an existing canvas (`POST /api/canvases`) or
   copying over one (`.../copy` with `overwrite`) is a write to it, refused
   unless you may write it, and never changes its owner.
-- **User tokens** (the "Devices & access" page at `/tokens`; `POST`/`GET /api/tokens`,
-  `DELETE /api/tokens/{id}`) — a logged-in session mints a named bearer token
-  that acts AS its owner on the Direct plane: canvases it creates or writes (via
+- **User tokens** (the "Devices & access" page at `/tokens`; `GET /api/tokens`,
+  `DELETE /api/tokens/{id}`) — a person mints a named bearer token that acts AS
+  them on the Direct plane: canvases it creates or writes (via
   `scrim push --token` or `scrim mcp --hub`) are owned by that principal, not
-  the shared admin credential. A token can carry `auto_share` grants (applied to
-  every canvas it creates) and an `allowed_grant_targets` allowance bounding what
-  it may later share interactively; minting a token for another principal is
-  admin-only (no privilege escalation). The page reads as an account's
+  the shared admin credential. Minting **asks the person to sign in again** at
+  the IdP first — see [Minting needs a fresh sign-in](#minting-needs-a-fresh-sign-in).
+  A token can carry `auto_share` grants (applied to every canvas it creates) and
+  an `allowed_grant_targets` allowance bounding what it may later share
+  interactively. The admin push token mints for any named owner through
+  `POST /api/tokens`, which is admin-only; a user token cannot mint at all (no
+  privilege escalation). The page reads as an account's
   "devices / active sessions" view — it leads with what currently has access,
   ordered most-recently-used first, flags long-unused credentials, collapses
   revoked ones behind a disclosure, and keeps minting below the list. Browser
@@ -357,6 +360,78 @@ unrestricted either way. That decision is made twice: once by the request gate,
 and again by the handler while it holds the canvas's lock, so a canvas that
 changes hands mid-request is refused rather than written (see
 [threat-model.md](threat-model.md#writes-are-re-authorized-under-the-canvas-lock)).
+
+### Minting needs a fresh sign-in
+
+A canvas is HTML an agent wrote. The shell frames it sandboxed on an opaque
+origin (see [the canvas frame](#the-canvas-frame-sandboxed-and-token-authorized)),
+but a deeper canvas path opened directly is still served from the hub's own
+origin, where its script runs with the viewer's session and can call any
+endpoint the viewer's browser can. Minting a token on the session alone would
+hand such a canvas a long-lived credential acting as the viewer — one that
+survives sign-out, since tokens are deliberately independent of sessions. A
+prompt-injected agent writing a canvas is the realistic way that happens.
+
+So the browser cannot mint on its session. `POST /api/tokens` refuses a session
+with `403` and stays the admin push token's endpoint. A person mints from the
+Devices & access page instead, and the page's form runs an **OIDC step-up**:
+
+1. The form posts to `POST /tokens/mint` as an ordinary top-level form
+   submission. The hub stores the request server-side, keyed to a fresh
+   `state` and to the browser session that sent it, and redirects to the IdP
+   with `prompt=login` and `max_age=0`, the two standard ways to demand a fresh
+   authentication.
+2. The person signs in again at the IdP.
+3. The IdP returns to the same `/auth/callback` the login flow uses, so
+   operators register nothing new. That callback recognises the step-up by its
+   `state`, consumes it (one use, success or failure), and verifies the code
+   exchange, ID token, and nonce exactly as a login does. It then also checks
+   that:
+   - the request is a top-level document navigation (`Sec-Fetch-Mode: navigate`,
+     `Sec-Fetch-Dest: document`), which a script's `fetch()` or a frame cannot
+     produce. A request without these headers is refused;
+   - it carries the same browser session that started the step-up, and that
+     session is still live;
+   - the ID token names the same subject;
+   - the ID token's `auth_time` is present and no earlier than the moment the
+     step-up started, allowing 30 seconds of clock skew. This does not rely on
+     the IdP honouring `prompt`.
+4. Only then is the token minted, **inside that callback's response**. The
+   response is the page that shows the secret, once. It is sent with
+   `Cross-Origin-Opener-Policy: same-origin`, `frame-ancestors 'none'`,
+   `X-Frame-Options: DENY`, and `Cache-Control: no-store`.
+
+There is no "recently re-authenticated" window during which an ordinary
+session request may mint. A canvas could poll for such a window and land its
+own request inside it right after a legitimate re-login.
+
+The step-up uses only standard OpenID Connect (`prompt`, `max_age`,
+`auth_time`), so it works with any conforming IdP. Pending step-ups live in
+memory for 10 minutes, at most 4 per session. A hub restart drops them, and
+the person starts again.
+
+**What it does not protect.** Residual risks, stated plainly:
+
+- **Everything else a session can do, an unsandboxed canvas can do.** Opened
+  at a deep path, its script can still share, duplicate, or delete canvases the
+  viewer may write, claim admin-owned canvases the viewer can see, revoke their
+  tokens, sign out their browsers, and cut off their agent connections. The
+  step-up protects the *creation of persistent credentials* only. The shell's
+  sandbox (jedwards1230/scrim#138) takes all of this away from the framed
+  canvas; deep paths remain, tracked under jedwards1230/scrim#184.
+- **A canvas can still trigger the prompt.** By navigating a window to the
+  mint flow, a canvas can make the IdP ask the person to sign in again. If they
+  do, a token is minted, but it is shown only to them, on the shielded page
+  above. That page names the token, says what it may share, and links to revoke
+  it. A canvas that then asks the person to paste the token somewhere is
+  social engineering this change cannot stop.
+- **The shield relies on current browser features.** Fetch Metadata and COOP
+  are supported by every current browser. On a browser too old to send Fetch
+  Metadata the callback is refused outright rather than left unprotected, so
+  minting fails there instead of becoming exposed.
+- **The clipboard.** "Copy token" writes the secret to the system clipboard,
+  where anything granted clipboard-read access can see it. Browsers gate that
+  permission behind a prompt.
 
 ## The forwarded-identity plane
 
