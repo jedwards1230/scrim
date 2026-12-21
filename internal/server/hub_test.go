@@ -103,6 +103,12 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		if rec.Code != http.StatusNotFound {
 			t.Errorf("%s %s status = %d, want 404 (hub-only route absent in default mode)", mr.method, mr.path, rec.Code)
 		}
+		// The mux's own not-found body, not a handler's: several hub handlers
+		// answer 404 themselves when their store is absent, which would pass
+		// the status check with the route registered.
+		if body := rec.Body.String(); body != "404 page not found\n" {
+			t.Errorf("%s %s body = %q, want the mux's not-found (route registered?)", mr.method, mr.path, body)
+		}
 	}
 
 	// 1c. No hub mode: the local daemon is not a hub, so it reports none and
