@@ -50,15 +50,19 @@ instead.
   call goes there. Since there's no shared disk, authoring is done entirely
   through `write_file`/`read_file` (inline content, ~2 MiB cap); `path` is absent
   (a server-local path is meaningless remotely). A bearer token authenticates
-  every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN` —
-  and can be a [user token](identity.md#ownership-sharing--tokens) or the hub's
-  admin push token; `scrim mcp --hub` fails closed with no token. **The token
+  every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN`, else
+  (on stdio only) the login [`scrim login`](hub.md#signing-in-scrim-login)
+  stored for that hub — and can be a [user token](identity.md#ownership-sharing--tokens)
+  or the hub's admin push token; `scrim mcp --hub` fails closed with no token.
+  `--http` never reads the stored login: it is a shared server and takes only
+  an explicit credential. **The token
   decides who owns what the server creates** (see below). A shared, OAuth- or
   gateway-authenticated server presents the hub's **attestor** instead (see
   [below](#the-attestor-shared-servers)).
 
 ```jsonc
-// hub mode — SCRIM_PUSH_TOKEN in the environment
+// hub mode — SCRIM_PUSH_TOKEN in the environment, or a prior
+// `scrim login --hub https://scrim-hub.example` on this machine
 { "command": "scrim", "args": ["mcp", "--hub", "https://scrim-hub.example"] }
 ```
 

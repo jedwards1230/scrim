@@ -2,7 +2,7 @@ package cli
 
 import (
 	"context"
-	"errors"
+	"flag"
 	"fmt"
 	"io"
 	"os"
@@ -15,12 +15,16 @@ import (
 	"github.com/jedwards1230/scrim/internal/pushclient"
 )
 
-// cmdPush implements `scrim push <id> --to URL --token TOKEN [--watch]`: it
+// cmdPush implements `scrim push <id> --to URL [--token TOKEN] [--watch]`: it
 // tars a LOCAL canvas directory and POSTs it to a hub's push endpoint (see
 // internal/server's hub mode). It never talks to a local scrim daemon at
 // all -- the canvas directory and its metadata are read straight off disk
 // via --dir/SCRIM_DIR, exactly like `scrim path`/`scrim snap` do, so a push
 // works whether or not anything is currently serving that canvas locally.
+//
+// The token is, in order: --token, SCRIM_PUSH_TOKEN, then the login `scrim
+// login` stored for this hub (resolveHubToken), with a stderr warning when an
+// explicit one shadows a stored login.
 //
 // It NEVER launches a browser: this is a background/scripted client
 // operation, not something a human is expected to watch happen.
@@ -28,8 +32,9 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("push", stderr)
 	dirFlag := fs.String("dir", config.FromEnv().Dir, "directory for the LOCAL canvas being pushed (env SCRIM_DIR)")
 	to := fs.String("to", "", "REQUIRED: the hub's base URL, e.g. http://127.0.0.1:7788")
-	token := secretFlag(fs, "token", "SCRIM_PUSH_TOKEN", "REQUIRED: hub bearer token (env SCRIM_PUSH_TOKEN). The token decides who OWNS the pushed canvas: "+
-		"use a user token minted on the hub's Devices & access page (<hub>/tokens) so the canvas belongs to that person. "+
+	token := fs.String("token", "", "hub bearer token; overrides SCRIM_PUSH_TOKEN and the stored login. Without it the token is "+
+		"SCRIM_PUSH_TOKEN if set, else the login `scrim login --hub URL` stored for this hub. The token decides who OWNS the pushed canvas: "+
+		"use your own device (scrim login, or one minted on the hub's Devices & access page, <hub>/tokens) so the canvas belongs to you. "+
 		"The hub's admin push token makes the canvas owned by \"admin\", which on a hub with sign-in no signed-in person can see")
 	watch := fs.Bool("watch", false, "watch the local canvas directory and re-push on every change, until interrupted")
 
@@ -38,7 +43,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	}
 	pos := fs.Args()
 	if len(pos) != 1 {
-		return usageError(stderr, "usage: scrim push <id> --to URL --token TOKEN [--watch]")
+		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--watch]")
 	}
 	id := pos[0]
 	if err := canvas.ValidateID(id); err != nil {
@@ -46,10 +51,17 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *to == "" {
-		return usageError(stderr, "usage: scrim push <id> --to URL --token TOKEN [--watch] (--to is required)")
+		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--watch] (--to is required)")
 	}
-	if *token == "" {
-		errOut(stderr, errors.New("--token (or SCRIM_PUSH_TOKEN) is required"))
+	tokenSet := false
+	fs.Visit(func(f *flag.Flag) { tokenSet = tokenSet || f.Name == "token" })
+	tok, err := resolveHubToken(*to, *token, tokenSet, os.Getenv(hubTokenEnv), stderr)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	if tok.token == "" {
+		errOut(stderr, fmt.Errorf("no token for %s: run `scrim login --hub %s` to push as yourself, or pass --token / set %s", *to, *to, hubTokenEnv))
 		return 1
 	}
 
@@ -80,7 +92,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
-		res, err := pushclient.Push(ctx, *to, id, *token, info.Title, info.Description, info.Icon, data)
+		res, err := pushclient.Push(ctx, *to, id, tok.token, info.Title, info.Description, info.Icon, data)
 		if err != nil {
 			return err
 		}

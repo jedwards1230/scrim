@@ -84,6 +84,10 @@ scrim status                  # Show daemon status
 scrim stop                    # Stop the daemon
 scrim serve                   # Run the daemon in the foreground
 scrim mcp [--http ADDR]       # Serve scrim's verbs as MCP tools (see docs/mcp.md)
+scrim push <id> --to URL      # Send a local canvas to a hub (see docs/hub.md)
+scrim login --hub URL         # Sign this machine in to a hub as you
+scrim whoami [--hub URL]      # Show who this machine is on a hub
+scrim logout [--hub URL]      # Revoke this machine's device on a hub and forget it
 ```
 
 The daemon self-starts on first use of any verb that needs it (`add`, `list`,
@@ -214,12 +218,30 @@ read, and one admin push token writes. **Accounts** adds OIDC sign-in: each
 person owns their canvases, which stay private until shared. Configuring
 `--oidc-issuer` is what makes a hub Accounts.
 
+Signing a machine in to an Accounts hub, then pushing as yourself:
+
+```bash
+scrim login --hub https://scrim.example   # opens the hub in your browser; sign in there
+scrim whoami                              # hub, account, device, expiry
+scrim push report --to https://scrim.example
+```
+
+`scrim login` makes this machine one of your devices on that hub: the browser
+sign-in is fresh (the identity provider asks you to log in again), and the
+device token it gets back is kept in one owner-only file under your user config
+directory, one entry per hub. Over SSH, add `--no-browser` and open the printed
+URL on the same machine, or mint a device on the hub's Devices & access page and
+pipe it in with `scrim login --hub URL --token-stdin`. An explicit `--token` or
+`SCRIM_PUSH_TOKEN` still wins over the stored login (with a warning). `scrim
+logout` revokes the device on the hub and removes it locally. See
+[docs/hub.md](docs/hub.md#signing-in-scrim-login).
+
 See:
 
 - **[docs/hub.md](docs/hub.md)** — running a hub, `scrim push`, the CIDR/read-token gate, the container image, and the machine API.
 - **[docs/mcp.md](docs/mcp.md)** — the `scrim mcp` server: tools, local vs hub mode, streamable HTTP, OAuth resource mode.
 - **[docs/identity.md](docs/identity.md)** — OIDC login, ownership/sharing/tokens, the trusted-gateway identity plane, and the Authentik feeder.
-- **[docs/threat-model.md](docs/threat-model.md)** — the hub's four documented security trade-offs and their mitigations, plus the write-path invariant.
+- **[docs/threat-model.md](docs/threat-model.md)** — the hub's five documented security trade-offs and their mitigations, plus the write-path invariant.
 - **[docs/stability.md](docs/stability.md)** — the pre-1.0 stability policy and on-disk/`/data` upgrade story.
 
 ## Contributing

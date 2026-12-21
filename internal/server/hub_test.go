@@ -72,6 +72,13 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		// So are the account-record admin endpoints (#187).
 		{http.MethodGet, "/api/accounts"},
 		{http.MethodPatch, "/api/accounts/sub-1"},
+		// And `scrim login`'s surface (#189): the bearer's whoami and
+		// self-logout, and the CLI login page and code exchange.
+		{http.MethodGet, "/api/whoami"},
+		{http.MethodPost, "/api/logout"},
+		{http.MethodGet, "/cli/login"},
+		{http.MethodPost, "/cli/login"},
+		{http.MethodPost, "/cli/token"},
 	} {
 		req := httptest.NewRequest(mr.method, mr.path, nil)
 		rec := httptest.NewRecorder()

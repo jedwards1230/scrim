@@ -189,11 +189,13 @@ The local `add`/`link` loop above is the default experience and is always
 enough on its own. Two more verbs bridge to a **hub** (a deployed,
 network-reachable central store — durable, shared, browsable by others):
 
-- `scrim push <id> --to URL --token TOKEN` **is agent-usable, on request**:
+- `scrim push <id> --to URL [--token TOKEN]` **is agent-usable, on request**:
   when the user asks to publish/share/persist a canvas to their hub, push it
   and surface the hub URL it prints (it's a different URL than `link`'s).
-  The hub URL and token come from the user or environment
-  (`SCRIM_PUSH_TOKEN`) — never invent them. `push` reads the canvas straight
+  The hub URL and token come from the user, the environment
+  (`SCRIM_PUSH_TOKEN`), or the human's own `scrim login` on this machine
+  (used automatically when neither `--token` nor the env is set) — never
+  invent them. `scrim whoami --hub URL` shows whose login that is. `push` reads the canvas straight
   off disk, never talks to the local daemon, and never launches a browser.
   Pushing is explicit per-canvas publishing — don't auto-push.
 - `scrim hub` (running the server itself) stays out of agent scope — that's
@@ -205,10 +207,14 @@ On a hub that requires login, a canvas is private to its **owner** and
 whoever it is shared with — and the owner is whoever the token you push with
 belongs to:
 
-- **Use a device token** (also called a user token). The human mints it on the
-  hub's Devices & access page (`<hub>/tokens`) while signed in; you then act as
-  them, so anything pushed or created with it is theirs and they can see it. If you don't have one, ask the human to mint one
-  and give it to you — don't fall back to another credential.
+- **Use a device token** (also called a user token). The simplest is the
+  human running `scrim login --hub URL` on this machine once: it signs them in
+  through the browser and stores a device token that `push` (and `scrim mcp
+  --hub` on stdio) then use. Or they mint one on the hub's Devices & access
+  page (`<hub>/tokens`) and give it to you. Either way you act as them, so
+  anything pushed or created with it is theirs and they can see it. If there is
+  none, ask the human to run `scrim login` (it needs them at a browser; don't
+  run it for them) — don't fall back to another credential.
 - **Never use the hub's admin push token** (the `--push-token` the hub itself
   was started with). It owns canvases as the pseudo-principal `admin`, which
   no person can sign in as: the human is told the canvas isn't available to

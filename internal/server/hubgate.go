@@ -105,6 +105,16 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// `scrim login`'s routes (handlers_cli_login.go) are reached before any
+		// credential exists: a browser that may have no session, and a CLI that
+		// is about to get its first token. Each authenticates on its own terms
+		// (a fresh IdP login; a single-use code plus PKCE verifier). Exact
+		// matches, OIDC only, where the routes are registered.
+		if s.oidcAuth != nil && isCLILoginPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		// The post-logout landing page must be reachable by someone whose
 		// session was just destroyed -- that is the only state it is ever seen
 		// in. Gating it would bounce them into the login flow, which is exactly
@@ -230,6 +240,21 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		// serveWrite's machine-plane branch, reads via serveOIDCRead's CanView.
 		if c.Admin {
 			next.ServeHTTP(w, r)
+			return
+		}
+
+		// whoami and self-logout describe or revoke the presenting bearer, so
+		// they are bearer-plane routes on either hub mode: a device token is
+		// answered here, before the Open hub's CIDR read gate (which never
+		// looks at a bearer) could refuse a laptop outside the allowlist, and
+		// before the write rules (which have no branch for a device acting on
+		// itself). The admin push token was served just above.
+		if isBearerSelfPath(r) {
+			if tok != nil {
+				next.ServeHTTP(w, r)
+				return
+			}
+			writeJSONError(w, http.StatusUnauthorized, "a device token is required; "+loginHint)
 			return
 		}
 
@@ -871,7 +896,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// (served earlier) or a user bearer token. A session/anonymous write is
 	// unauthorized -- the browser plane is read-only.
 	if tok == nil {
-		http.Error(w, "unauthorized: missing or invalid token", http.StatusUnauthorized)
+		writeNeedsLogin(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
 		return
 	}
 	// A user token may write only canvases its owner owns (admin is a superuser,
@@ -1173,6 +1198,26 @@ func (s *Server) denyRead(w http.ResponseWriter, r *http.Request, c identity.Cla
 		return
 	}
 	http.Error(w, "unauthorized: OIDC login required", http.StatusUnauthorized)
+}
+
+// isCLILoginPath reports whether path is exactly one of `scrim login`'s
+// routes. Exact matches only, for the reason isAuthPath gives.
+func isCLILoginPath(path string) bool {
+	return path == cliLoginPath || path == cliTokenPath
+}
+
+// loginHint is what the hub tells a client whose write needs a person behind
+// it: sign this machine in as a device of that person.
+const loginHint = "run `scrim login --hub <this hub's URL>` to sign this machine in as you, " +
+	"or pass a device token from the hub's Devices & access page (/tokens)"
+
+// writeNeedsLogin refuses a write a person should be making, telling the
+// client how to become that person's device. It is the one place that text is
+// attached, so every refusal of that kind -- today a bearer-less machine
+// write; with jedwards1230/scrim#192 an admin-token create on an Accounts hub
+// -- points old clients at `scrim login` the same way.
+func writeNeedsLogin(w http.ResponseWriter, status int, msg string) {
+	http.Error(w, msg+" -- "+loginHint, status)
 }
 
 // isAuthPath reports whether path is exactly one of the OIDC login routes the
