@@ -52,7 +52,9 @@ and key to add — on purpose, so an upgrade neither silently keeps the admin to
 in the `mcp` pod nor silently needs a key that isn't there. To migrate:
 
 1. Add `SCRIM_ATTESTOR_TOKEN` (a fresh random value, distinct from the push
-   token) to the tokens Secret.
+   token) to the tokens Secret, or put it in a Secret of its own and name it in
+   `secrets.attestorSecret` (then the `mcp` pod references no Secret that holds
+   the admin token).
 2. Set `mcp.hubCredential: attestor` and sync. Both pods restart; the hub now
    accepts the attestor, and the `mcp` pod no longer has the push token.
 
@@ -89,6 +91,7 @@ The chart references Secrets **by name** and never creates them:
 | Value | Default name | Keys |
 |---|---|---|
 | `secrets.tokensSecret` | `<hub fullname>-tokens` | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET`, and `SCRIM_ATTESTOR_TOKEN` when `mcp.hubCredential` resolves to `attestor` |
+| `secrets.attestorSecret` (only read with `mcp.hubCredential: attestor`; empty means the tokens Secret) | — | `SCRIM_ATTESTOR_TOKEN` |
 | `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<hub fullname>-oidc` | `SCRIM_OIDC_CLIENT_SECRET` |
 
 The hub fullname is `<release>-hub` when the release name contains `scrim`

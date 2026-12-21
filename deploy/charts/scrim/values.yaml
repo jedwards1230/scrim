@@ -223,6 +223,11 @@ secrets:
   # Keys: pushToken + sessionSecret below, plus attestorToken when
   # mcp.hubCredential resolves to attestor.
   tokensSecret: ""
+  # The Secret holding the attestor key (attestorToken below), read only when
+  # mcp.hubCredential resolves to attestor. Empty means tokensSecret. Naming a
+  # Secret of its own keeps the mcp pod from referencing the Secret that holds
+  # the admin push token at all.
+  attestorSecret: ""
   # Empty means "<hub fullname>-oidc" (release `scrim` -> scrim-hub-oidc).
   # Key: oidcClientSecret below. Only read when hub.oidc.issuer is set.
   oidcSecret: ""

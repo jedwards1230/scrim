@@ -57,6 +57,15 @@ app.kubernetes.io/component: {{ .component }}
 {{- .Values.secrets.tokensSecret | default (printf "%s-tokens" (include "scrim.hubFullname" .)) -}}
 {{- end -}}
 
+{{/*
+Name of the Secret holding the attestor credential (#190): secrets.attestorSecret,
+else the tokens Secret. A separate Secret keeps the mcp pod from referencing the
+Secret that holds the admin push token at all.
+*/}}
+{{- define "scrim.attestorSecret" -}}
+{{- .Values.secrets.attestorSecret | default (include "scrim.hubTokensSecret" .) -}}
+{{- end -}}
+
 {{/* Name of the Secret holding the OIDC client secret. */}}
 {{- define "scrim.hubOidcSecret" -}}
 {{- .Values.secrets.oidcSecret | default (printf "%s-oidc" (include "scrim.hubFullname" .)) -}}
@@ -81,7 +90,7 @@ once OAuth is on:
 {{- $c := .Values.mcp.hubCredential | default "" -}}
 {{- if eq $c "" -}}
 {{- if .Values.mcp.oauth.issuer -}}
-{{- fail (printf "mcp.hubCredential is unset while mcp.oauth.issuer is set. The mcp workload no longer gets the admin push token by default (#190): add key %s to Secret %s (any random value, distinct from the push token) and set mcp.hubCredential=attestor, or set mcp.hubCredential=pushToken to keep the admin token in the mcp workload (not recommended)" .Values.secrets.keys.attestorToken (include "scrim.hubTokensSecret" .)) -}}
+{{- fail (printf "mcp.hubCredential is unset while mcp.oauth.issuer is set. The mcp workload no longer gets the admin push token by default (#190): add key %s to Secret %s (or to a Secret named by secrets.attestorSecret; any random value, distinct from the push token) and set mcp.hubCredential=attestor, or set mcp.hubCredential=pushToken to keep the admin token in the mcp workload (not recommended)" .Values.secrets.keys.attestorToken (include "scrim.attestorSecret" .)) -}}
 {{- end -}}
 pushToken
 {{- else if eq $c "attestor" -}}

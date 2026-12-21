@@ -63,7 +63,7 @@ spec:
             - name: SCRIM_ATTESTOR_TOKEN
               valueFrom:
                 secretKeyRef:
-                  name: {{ include "scrim.hubTokensSecret" . }}
+                  name: {{ include "scrim.attestorSecret" . }}
                   key: {{ .Values.secrets.keys.attestorToken }}
             {{- else }}
             # Legacy: the hub's admin push token. Chosen explicitly with
