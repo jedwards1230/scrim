@@ -125,7 +125,8 @@ most one token per live share link of that canvas (at most 32) plus one
 without a link. A deleted link's token is not purged at once but ages out
 after 12 idle hours. A principal at its share evicts its own
 least-recently-used token, wherever its tokens are, and a full store evicts
-from the principal holding the most, so whoever loads heavily -- across one
+the least-recently-used token among the principals holding the most (the
+stalest one when several tie), so whoever loads heavily -- across one
 canvas or many -- churns their own tokens rather than other viewers'. An
 evicted tab recovers by reloading its shell. The local daemon's capability token and a non-OIDC
 hub's `--read-token` are not re-checked per request: both are fixed for the
