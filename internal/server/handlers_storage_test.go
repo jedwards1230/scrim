@@ -93,7 +93,7 @@ type storageFixture struct {
 	owner, grantee, stranger, link, anon    storageCaller
 	admin, ownerToken, granteeToken, forged storageCaller
 	groupMember, strangerWithLink           storageCaller
-	ownerActor, granteeActor                storageCaller
+	ownerActor, granteeActor, foreignActor  storageCaller
 	ownerCookieBobToken, ownerCookieAdmin   storageCaller
 }
 
@@ -127,9 +127,9 @@ func newStorageFixture(t *testing.T) storageFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
-	actor := func(name, email string) storageCaller {
+	actor := func(name, sub, email string) storageCaller {
 		return storageCaller{name: name, bearer: "test-push-token", headers: map[string]string{
-			actorHeaderID: "sub-" + email, actorHeaderEmail: email,
+			actorHeaderID: sub, actorHeaderEmail: email,
 		}}
 	}
 	ownerCookie := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
@@ -150,8 +150,9 @@ func newStorageFixture(t *testing.T) storageFixture {
 		forged:              storageCaller{name: "forged bearer", bearer: "not-a-token"},
 		groupMember:         storageCaller{name: "group grantee", cookie: hubLogin(t, s, idp, "sub-dave", "dave@example.com", true, []string{"team"})},
 		strangerWithLink:    storageCaller{name: "signed-in link viewer", cookie: strangerCookie, linkKey: secret},
-		ownerActor:          actor("owner forwarded actor", "alice@example.com"),
-		granteeActor:        actor("grantee forwarded actor", "bob@example.com"),
+		ownerActor:          actor("owner forwarded actor", "sub-alice", "alice@example.com"),
+		granteeActor:        actor("grantee forwarded actor", "sub-bob", "bob@example.com"),
+		foreignActor:        actor("forwarded actor naming the grantee's address under another id", "gw-bob", "bob@example.com"),
 		ownerCookieBobToken: storageCaller{name: "owner cookie + grantee device token", cookie: ownerCookie, bearer: bobTok},
 		ownerCookieAdmin:    storageCaller{name: "owner cookie + admin bearer", cookie: ownerCookie, bearer: "test-push-token"},
 	}
@@ -205,6 +206,10 @@ func TestStorageAuthzMatrix(t *testing.T) {
 		// a forwarded actor (an OAuth agent through scrim mcp) likewise.
 		{f.ownerActor, want{200, 204, 403, 403, 200, 403}},
 		{f.granteeActor, want{200, 403, 403, 403, 200, 403}},
+		// An address bound to an account matches only that account: a forwarded
+		// actor under any other id (an HMAC gateway's user id, or a subject that
+		// has never signed in) asserting it is a stranger.
+		{f.foreignActor, want{404, 403, 404, 403, 404, 404}},
 		// A bearer beside a cookie is the credential: the request is the
 		// token's, never the session's, so it gets no viewer scope.
 		{f.ownerCookieBobToken, want{200, 403, 403, 403, 200, 403}},
@@ -1291,9 +1296,7 @@ func TestStorageRateLimitKeys(t *testing.T) {
 		f := newStorageFixture(t)
 		freeze(f.s)
 		bob := []storageCaller{f.grantee, f.granteeToken, // session; an admin-minted device (email only, bound to sub-bob)
-			// On the HMAC plane the actor id is the gateway's, not the IdP
-			// subject bob's session is keyed on.
-			{name: "bob's forwarded agent", bearer: "test-push-token", headers: map[string]string{actorHeaderID: "gateway-user-42", actorHeaderEmail: "bob@example.com"}}}
+			{name: "bob's forwarded agent", bearer: "test-push-token", headers: map[string]string{actorHeaderID: "sub-bob", actorHeaderEmail: "bob@example.com"}}}
 		for i := range 5 {
 			tok, _, err := f.s.devices.Mint(fmt.Sprintf("bob-%d", i), "bob@example.com", "sub-bob")
 			if err != nil {

@@ -423,7 +423,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		// without relying on withHubGate having refused the rest first.
 		if completeForwardedActor(r) {
 			fc := forwardedActorClaims(r)
-			c := s.claimsWithoutForeignEmail(fc, fc.Subject, true)
+			c := s.claimsWithoutForeignEmail(fc, fc.Subject)
 			s.observeCFActor(c)
 			return c, nil, nil
 		}
@@ -445,7 +445,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 			return identity.Claims{}, nil, nil
 		}
 		fc := forwardedActorClaims(r)
-		c := s.claimsWithoutForeignEmail(fc, fc.Subject, true)
+		c := s.claimsWithoutForeignEmail(fc, fc.Subject)
 		s.observeCFActor(c)
 		return c, nil, nil
 	}
@@ -465,7 +465,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 				// admin-owned device it was minted as.
 				c = withoutAdminEmail(c, d.OwnerSubject)
 			}
-			return s.claimsWithoutForeignEmail(c, d.OwnerSubject, false), &d, nil
+			return s.claimsWithoutForeignEmail(c, d.OwnerSubject), &d, nil
 		}
 	}
 
@@ -481,7 +481,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 				Email:   sess.Email,
 				Name:    sess.Name,
 				Groups:  sess.Groups,
-			}, sess.Subject), sess.Subject, false), nil, &sess
+			}, sess.Subject), sess.Subject), nil, &sess
 		}
 	}
 
@@ -522,21 +522,17 @@ func withoutAdminEmail(c identity.Claims, subject string) identity.Claims {
 // an address) nothing changes. A store that cannot be read drops the email
 // too: it fails closed, and admitAccount answers such a request 503 anyway.
 //
-// knownOnly is set for a forwarded actor, whose id is a person's IdP subject
-// on the OAuth plane but a gateway's own user id on the HMAC plane: there the
-// email is withheld only when the id is itself a different account on this
-// hub, so an HMAC gateway's users keep their email. The account off switch
-// still sees the asserted email (admitAccount).
+// A forwarded actor is held to the same rule whether or not its id is an
+// account on this hub: an id that has never signed in is still not the
+// account the address is bound to. (On the HMAC gateway plane the id is the
+// gateway's own user id, never an account's subject, so an address bound to
+// an account is withheld there too.) The account off switch still sees the
+// asserted email (admitAccount).
 //
 // The warning is a constant string: the addresses involved are not logged.
-func (s *Server) claimsWithoutForeignEmail(c identity.Claims, subject string, knownOnly bool) identity.Claims {
+func (s *Server) claimsWithoutForeignEmail(c identity.Claims, subject string) identity.Claims {
 	if !s.emailBoundElsewhere(subject, c.Email) {
 		return c
-	}
-	if knownOnly {
-		if _, known, err := s.accounts.Lookup(subject); err == nil && !known {
-			return c
-		}
 	}
 	logging.Error(logging.CategoryAuth, errors.New("identity: a credential asserted an email address bound to another account; it is not matched by that address"))
 	c.Email = ""

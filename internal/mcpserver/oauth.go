@@ -284,6 +284,15 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", connectScope, "bearer token has no email claim; scrim requires one to attribute the call")
 			return
 		}
+		// The hub still matches owners and grants on the email string (#208),
+		// so an address the identity provider has not verified is not one this
+		// endpoint will act as: it may be someone else's. 403, not 401: the
+		// token is valid, and authorizing again yields the same claim until the
+		// address is verified at the IdP, so a re-auth challenge would only loop.
+		if !tokenEmailVerified(idt) {
+			http.Error(w, "forbidden: the identity provider has not verified this account's email address (email_verified is not true); scrim acts as a person by their email and refuses an unverified one", http.StatusForbidden)
+			return
+		}
 		r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
 		// Register the connection at CONNECT time (this runs on every request,
 		// `initialize` included) so a client that has authorized but not yet
@@ -407,6 +416,24 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 	// issued-at as "unprovable age", which fails closed against a revocation.
 	a.IssuedAt = idt.IssuedAt
 	return a
+}
+
+// tokenEmailVerified reports whether a validated token's `email_verified`
+// claim is true. It is read exactly as the hub's browser sign-in reads it: a
+// JSON true, or the string "true" some identity providers send. A missing
+// claim, false, any other value, or a claims-decode failure is unverified.
+func tokenEmailVerified(idt *coreoidc.IDToken) bool {
+	var c struct {
+		EmailVerified json.RawMessage `json:"email_verified"`
+	}
+	if idt.Claims(&c) != nil {
+		return false
+	}
+	switch string(c.EmailVerified) {
+	case "true", `"true"`:
+		return true
+	}
+	return false
 }
 
 // tokenClientIDClaim reads the OAuth client a validated token was minted for.

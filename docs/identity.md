@@ -387,8 +387,8 @@ send, is verified. A missing claim, `false`, or anything else is unverified.
 > Accounts hub applies a stopgap: when a credential's email is **bound to a
 > different account**, the credential is not matched by that address. That
 > covers a browser session (its IdP `sub`), a device minted from a session (the
-> `sub` it is pinned to), and a forwarded actor whose id is itself another
-> account on this hub. Such a credential keeps its subject and groups, so group
+> `sub` it is pinned to), and a forwarded actor whose id is not that account,
+> whether or not the id is an account on this hub. Such a credential keeps its subject and groups, so group
 > and `everyone` grants still apply, but it owns nothing and matches no user
 > grant through the address, and on an Accounts hub it creates nothing (it
 > would record the canvas as admin's). The hub logs a constant-string warning
@@ -396,27 +396,25 @@ send, is verified. A missing claim, `false`, or anything else is unverified.
 > is dropped at the next reconcile, by the same rule.
 >
 > What the stopgap does **not** cover: an address that is bound to nobody yet
-> (an unverified claimant of it still matches grants to it), a device minted
-> for an address with no `sub` on record, and a forwarded actor whose id is no
-> account here -- an HMAC gateway's own user id, or an OAuth subject that has
-> never signed in to the hub. Those still match by email until #208; the
-> protection for them is an IdP that verifies addresses or does not allow
-> self-registration. Ownership moves use the bindings too: a transfer or the
-> operator migration never sends a canvas to an unbound or unverified address.
-> On an Accounts hub a device minted for an address with no account bound to
-> it creates nothing (see [recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub)),
+> (an unverified browser claimant of it still matches grants to it), and a
+> device minted for an address with no `sub` on record. Those still match by
+> email until #208; the protection for them is an IdP that verifies addresses
+> or does not allow self-registration. Ownership moves use the bindings too: a
+> transfer or the operator migration never sends a canvas to an unbound or
+> unverified address. On an Accounts hub a device minted for an address with
+> no account bound to it creates nothing (see [recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub)),
 > but it still reads and writes what that address owns.
 >
-> **Open until #208: an IdP user who has never signed in to the hub can act as
-> someone else through MCP.** The stopgap recognises a forwarded actor's id only
-> when it is an account on this hub, and an account exists only after a browser
-> sign-in. So a person whose IdP lets them hold an address they have not
-> verified -- someone else's -- can authorize an MCP client against `scrim mcp`
-> and, as long as they never sign in to the hub in a browser, be matched by that
-> address: they read what it owns and what is shared with it, and write what it
-> owns. Signing in once closes it for them (their `sub` becomes an account, and
-> the address is not theirs). On an IdP that verifies addresses, or does not let
-> people choose one, this does not arise; on any other, treat it as open.
+> **Through MCP, the address must be verified.** `scrim mcp` refuses an OAuth
+> token whose `email_verified` claim is not true (`403`, see
+> [mcp.md](mcp.md#oauth-20-resource-mode---http-only)), so an agent can only
+> act under an address the IdP has verified for that person. A verified
+> address bound to an account matches only that account, by the stopgap above;
+> one bound to nobody yet matches whoever the IdP verified it for. The
+> forwarded-identity HMAC plane carries no such claim, and its actor id is the
+> gateway's own user id, so on an Accounts hub it matches only group and
+> `everyone` grants for an address bound to an account (see
+> [the forwarded-identity plane](#the-forwarded-identity-plane)).
 
 **The address `admin`.** `admin` is the owner recorded for what the admin push
 token made, and owners are matched on the email string, so an identity whose
@@ -941,6 +939,10 @@ authenticates the end user and forwards the principal as HMAC-signed
 `SCRIM_MCP_IDENTITY_HMAC_SECRET`); scrim mcp verifies them and re-emits the
 verified principal to the hub as `X-Scrim-Actor-*` on top of its own hub bearer,
 so a canvas is attributed to the real caller rather than the shared credential.
+On an Accounts hub this plane matches only group and `everyone` grants for an
+address bound to an account, because its actor id is the gateway's own user id
+and never that account's subject; the plane is slated for removal in
+[#221](https://github.com/jedwards1230/scrim/issues/221).
 
 The mechanism is generic and names no particular product: the gateway is any
 reverse proxy that authenticates the end user and forwards a signed principal in

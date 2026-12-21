@@ -543,9 +543,10 @@ func TestOperatorMigrationListsAdminDevices(t *testing.T) {
 // that asserts an address bound to another account (an IdP that let it sign in
 // with email_verified=false) is not matched by that address -- not by its
 // session, not by a device pinned to it, not as a forwarded actor naming its
-// subject. The operator's migrated canvas, and a grant to the operator's
-// address, stay the operator's. A forwarded actor whose id is no account here
-// (an HMAC gateway's user id) keeps its email.
+// subject, nor as a forwarded actor whose id is no account here at all (an
+// IdP user who has never signed in to the hub, or an HMAC gateway's user id).
+// The operator's migrated canvas, and a grant to the operator's address, stay
+// the operator's.
 func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	withAttestor(t, s)
@@ -578,14 +579,16 @@ func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
 		if code := read(id, via(apiCreds{cookie: holder})); code != http.StatusOK {
 			t.Errorf("holder's session reading %s = %d, want 200", id, code)
 		}
-		if code := read(id, attestor("gw-op")); code != http.StatusOK {
-			t.Errorf("forwarded actor with an id that is no account, reading %s = %d, want 200 (email kept)", id, code)
+		if code := read(id, attestor("sub-op")); code != http.StatusOK {
+			t.Errorf("forwarded actor naming the holder, reading %s = %d, want 200", id, code)
 		}
 	}
 	claimants := map[string]func(method, path, body string) *httptest.ResponseRecorder{
-		"session":                             via(apiCreds{cookie: claimant}),
-		"device pinned to the claimant":       via(apiCreds{bearer: claimantDevice}),
-		"forwarded actor naming the claimant": attestor("sub-mallory"),
+		"session":                                                  via(apiCreds{cookie: claimant}),
+		"device pinned to the claimant":                            via(apiCreds{bearer: claimantDevice}),
+		"forwarded actor naming the claimant":                      attestor("sub-mallory"),
+		"forwarded actor whose id is no account here":              attestor("sub-never-signed-in"),
+		"admin-bearer forwarded actor whose id is no account here": via(apiCreds{bearer: "test-push-token", actorSub: "gw-op", actorEmail: "op@example.com"}),
 	}
 	for name, do := range claimants {
 		for _, id := range []string{"migrated", "bobs"} {

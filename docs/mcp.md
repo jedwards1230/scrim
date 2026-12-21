@@ -203,8 +203,14 @@ required scope — `scrim:read` for lookups, `scrim:write` for everything else (
 write-scoped token also satisfies a read requirement). A missing/invalid token
 is `401`, and so is a valid token with no `sub` claim, or no `email` claim or
 one padded with whitespace: the hub attributes calls by those exact values, so
-such a token is refused rather than forwarded. An
-insufficient scope is `403`; both carry a `WWW-Authenticate`
+such a token is refused rather than forwarded. A token whose `email_verified`
+claim is not true (a JSON `true`, or the string `"true"`) is `403`, with no
+challenge and a body that says why: the hub still matches owners and grants on
+the email string, so an address the IdP has not verified is never acted as, and
+authorizing again cannot fix it until the IdP verifies the address. The IdP
+must put `email_verified` in the **access token** (in Keycloak, the `email`
+client scope's "email verified" mapper with "Add to access token" on). An
+insufficient scope is `403`; the `401`s and that `403` carry a `WWW-Authenticate`
 challenge pointing at the metadata document. stdio is unaffected — it carries no
 inbound HTTP request for this layer to check.
 
