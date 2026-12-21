@@ -550,8 +550,11 @@ device broader than the caller asked for.
 Like the session and account registries it holds its records in memory and
 writes through with an atomic temp-file rename, so authenticating a device
 never reads the disk. It **fails closed**: a `tokens.json` that exists but
-cannot be read or parsed puts the store in an error state, every device
-bearer gets `503`, and nothing (not even an admin mint) overwrites the file.
+cannot be read or parsed, or that repeats a device id or token hash, puts the
+store in an error state, every device bearer gets `503`, and nothing (not even
+an admin mint) overwrites the file. While broken, the store re-reads the file
+on each request, so repairing or restoring it from a backup recovers the hub
+with no restart.
 The old store read a corrupt file as empty, so the next mint replaced it and
 wiped every token. A *missing* file is an empty store. The admin push token
 never consults it and stays the recovery path.

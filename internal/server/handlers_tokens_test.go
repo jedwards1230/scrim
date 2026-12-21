@@ -175,6 +175,24 @@ func TestTokenListAndRevoke(t *testing.T) {
 		t.Fatalf("DELETE /api/tokens/%s = %d, want 204", id, delRec.Code)
 	}
 
+	// Revoking again is idempotent on both paths: the owner's session and the
+	// admin push token both get 204, not one 204 and one 404.
+	for _, again := range []struct {
+		name string
+		auth func(*http.Request)
+	}{
+		{"owner session", func(r *http.Request) { r.AddCookie(alice) }},
+		{"admin push token", func(r *http.Request) { r.Header.Set("Authorization", "Bearer test-push-token") }},
+	} {
+		req := httptest.NewRequest(http.MethodDelete, "/api/tokens/"+id, nil)
+		again.auth(req)
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Errorf("re-revoke via %s = %d, want 204", again.name, rec.Code)
+		}
+	}
+
 	// After revocation the token no longer authorizes a write -> 401 (not a
 	// valid credential anymore, and no session on the request).
 	if code := createCanvasWithToken(t, s, raw, "after"); code != http.StatusUnauthorized {

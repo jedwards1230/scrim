@@ -104,6 +104,28 @@ func TestFailsClosed(t *testing.T) {
 			},
 		},
 		{
+			// A repeated id would leave the first record's hash pointing at
+			// the second record, so its token would act as another owner.
+			name: "duplicate id",
+			setup: func(t *testing.T, path string) {
+				recs := `[{"id":"a","name":"x","owner_email":"alice@example.com","hash":"h1","created_at":"2026-12-01T00:00:00Z"},` +
+					`{"id":"a","name":"y","owner_email":"bob@example.com","hash":"h2","created_at":"2026-12-01T00:00:00Z"}]`
+				if err := os.WriteFile(path, []byte(recs), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
+			name: "duplicate hash",
+			setup: func(t *testing.T, path string) {
+				recs := `[{"id":"a","name":"x","owner_email":"alice@example.com","hash":"h1","created_at":"2026-12-01T00:00:00Z"},` +
+					`{"id":"b","name":"y","owner_email":"bob@example.com","hash":"H1","created_at":"2026-12-01T00:00:00Z"}]`
+				if err := os.WriteFile(path, []byte(recs), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+		{
 			name: "unreadable (a directory in the file's place)",
 			setup: func(t *testing.T, path string) {
 				if err := os.Mkdir(path, 0o700); err != nil {
@@ -149,6 +171,66 @@ func TestFailsClosed(t *testing.T) {
 			}
 			if strings.Contains(s.Err().Error(), dir) {
 				t.Errorf("error %q leaks the file path", s.Err())
+			}
+		})
+	}
+}
+
+// TestFailClosedRecoversWhenRepaired proves the fail-closed state is not
+// sticky: once an operator restores a good file, the next operation loads it,
+// with no restart.
+func TestFailClosedRecoversWhenRepaired(t *testing.T) {
+	tests := []struct {
+		name    string
+		breakIt func(t *testing.T, path string)
+		repair  func(t *testing.T, path string)
+	}{
+		{
+			name: "corrupt file replaced from backup",
+			breakIt: func(t *testing.T, path string) {
+				if err := os.WriteFile(path, []byte(`{`), 0o600); err != nil {
+					t.Fatal(err)
+				}
+			},
+			repair: func(t *testing.T, path string) {},
+		},
+		{
+			name: "directory in the file's place removed",
+			breakIt: func(t *testing.T, path string) {
+				if err := os.Mkdir(path, 0o700); err != nil {
+					t.Fatal(err)
+				}
+			},
+			repair: func(t *testing.T, path string) {
+				if err := os.Remove(path); err != nil {
+					t.Fatal(err)
+				}
+			},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			path := filepath.Join(dir, fileName)
+			tt.breakIt(t, path)
+			clock := &fakeClock{t: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)}
+			s := newTestStore(t, dir, clock)
+			if s.Err() == nil {
+				t.Fatal("Err = nil, want the fail-closed state")
+			}
+			if _, _, err := s.Authenticate(legacyDesktopRaw); err == nil {
+				t.Fatal("Authenticate succeeded while the file is broken")
+			}
+
+			tt.repair(t, path)
+			if err := os.WriteFile(path, readFile(t, filepath.Join("testdata", "usertoken-v0.json")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := s.Err(); err != nil {
+				t.Fatalf("Err after repair = %v, want nil", err)
+			}
+			if d, ok, err := s.Authenticate(legacyDesktopRaw); err != nil || !ok || d.Name != "omp-desktop-1" {
+				t.Fatalf("Authenticate after repair = %+v, %v, %v; want omp-desktop-1", d, ok, err)
 			}
 		})
 	}
@@ -391,7 +473,8 @@ func TestRevoke(t *testing.T) {
 		{"another owner cannot revoke it", d.ID, "bob@example.com", false},
 		{"an unknown id is a miss", "nope", "alice@example.com", false},
 		{"its owner revokes it", d.ID, "alice@example.com", true},
-		{"a second revoke is a miss", d.ID, "alice@example.com", false},
+		{"a second revoke is idempotent", d.ID, "alice@example.com", true},
+		{"another owner still cannot see it once revoked", d.ID, "bob@example.com", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

@@ -138,8 +138,9 @@ func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 
 // handleRevokeToken serves DELETE /api/tokens/{id} (hub mode only): a principal
 // revokes its OWN device; admin may revoke any. It takes effect on the
-// device's very next request. A miss (or another principal's
-// token) is a 404 -- never revealing that a token it can't touch exists.
+// device's very next request. Revoking an already-revoked device is a 204 on
+// both paths (idempotent). A miss (or another principal's token) is a 404 --
+// never revealing that a token it can't touch exists.
 func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
 	id := r.PathValue("id")
@@ -175,8 +176,9 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeDeviceStoreError answers a device-store failure: 503 when the store is
-// in its fail-closed state (an unreadable file -- retrying after the operator
-// repairs it can succeed), otherwise 500 with msg.
+// in its fail-closed state (an unreadable file -- the store re-reads it on
+// every request while broken, so a retry after the operator repairs it
+// succeeds with no restart), otherwise 500 with msg.
 func writeDeviceStoreError(w http.ResponseWriter, store *device.Store, msg string) {
 	if store.Err() != nil {
 		writeJSONError(w, http.StatusServiceUnavailable, "device store unreadable")

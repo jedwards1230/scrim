@@ -164,6 +164,17 @@ func New(metaDir string, idleTTL, maxLifetime time.Duration) *Store {
 func (s *Store) Err() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()
+	return s.ensureLoaded()
+}
+
+// ensureLoaded re-reads the file while the store is in its fail-closed state,
+// so an operator who repairs or restores tokens.json recovers the hub on the
+// next request, with no restart. Nothing is ever written in that state, so a
+// retry cannot clobber the file it failed to read. Callers hold s.mu.
+func (s *Store) ensureLoaded() error {
+	if s.loadErr != nil {
+		s.load()
+	}
 	return s.loadErr
 }
 
@@ -188,8 +199,8 @@ func (s *Store) Mint(name, ownerEmail, ownerSubject string) (raw string, d Devic
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return "", Device{}, s.loadErr
+	if err := s.ensureLoaded(); err != nil {
+		return "", Device{}, err
 	}
 
 	d = Device{
@@ -226,8 +237,8 @@ func (s *Store) Authenticate(raw string) (Device, bool, error) {
 
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return Device{}, false, s.loadErr
+	if err := s.ensureLoaded(); err != nil {
+		return Device{}, false, err
 	}
 
 	id, ok := s.byHash[hash]
@@ -254,8 +265,8 @@ func (s *Store) Authenticate(raw string) (Device, bool, error) {
 func (s *Store) Active(id string) (Device, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return Device{}, false, s.loadErr
+	if err := s.ensureLoaded(); err != nil {
+		return Device{}, false, err
 	}
 	d, ok := s.devices[id]
 	if !ok || !s.live(d, s.now()) {
@@ -269,8 +280,8 @@ func (s *Store) Active(id string) (Device, bool, error) {
 func (s *Store) Get(id string) (Device, bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return Device{}, false, s.loadErr
+	if err := s.ensureLoaded(); err != nil {
+		return Device{}, false, err
 	}
 	d, ok := s.devices[id]
 	return d, ok, nil
@@ -283,8 +294,8 @@ func (s *Store) Get(id string) (Device, bool, error) {
 func (s *Store) List(ownerEmail string) ([]Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return nil, s.loadErr
+	if err := s.ensureLoaded(); err != nil {
+		return nil, err
 	}
 	if ownerEmail == "" {
 		return nil, nil
@@ -301,18 +312,22 @@ func (s *Store) List(ownerEmail string) ([]Device, error) {
 
 // Revoke marks the device with the given id revoked, but only when ownerEmail
 // owns it -- so a person can revoke only their own devices; the admin path
-// resolves the owner via Get first. It reports whether a matching,
-// not-already-revoked device was found. Revocation takes effect on the
+// resolves the owner via Get first. It reports whether ownerEmail owns a
+// device with that id; revoking one already revoked is an idempotent success
+// that writes nothing. Revocation takes effect on the
 // device's next request: Authenticate reads the same in-memory record.
 func (s *Store) Revoke(id, ownerEmail string) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.loadErr != nil {
-		return false, s.loadErr
+	if err := s.ensureLoaded(); err != nil {
+		return false, err
 	}
 	d, ok := s.devices[id]
-	if !ok || d.OwnerEmail != ownerEmail || d.Revoked {
+	if !ok || d.OwnerEmail != ownerEmail {
 		return false, nil
+	}
+	if d.Revoked {
+		return true, nil
 	}
 	d.Revoked = true
 	s.devices[id] = d
@@ -389,8 +404,20 @@ func (s *Store) load() {
 		if d.ID == "" || d.Hash == "" {
 			continue
 		}
+		// A repeated id or hash means the file was hand-edited or mis-merged.
+		// Picking one record would leave a hash pointing at another record's
+		// id -- a token acting as someone else -- so refuse the whole file.
+		hash := strings.ToLower(d.Hash)
+		_, dupID := s.devices[d.ID]
+		_, dupHash := s.byHash[hash]
+		if dupID || dupHash {
+			s.devices = make(map[string]Device)
+			s.byHash = make(map[string]string)
+			s.loadErr = errCorrupt
+			return
+		}
 		s.devices[d.ID] = d
-		s.byHash[strings.ToLower(d.Hash)] = d.ID
+		s.byHash[hash] = d.ID
 	}
 }
 
@@ -428,6 +455,12 @@ func (s *Store) save() error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return errors.New("device store: writing temp file failed")
+	}
+	// Flush before the rename: otherwise a power loss just after it can leave
+	// a zero-length or torn file, which the next boot reads as corrupt.
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("device store: syncing temp file failed")
 	}
 	if err := tmp.Close(); err != nil {
 		return errors.New("device store: closing temp file failed")

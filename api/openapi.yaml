@@ -880,7 +880,8 @@ paths:
       summary: Revoke one of the caller's devices.
       description: >-
         Revokes a device; it is refused from its very next request. A principal may revoke only its
-        OWN devices; the admin push token may revoke any. A token that does not exist (or belongs to another principal) is `404` — never
+        OWN devices; the admin push token may revoke any. Revoking an already-revoked device is an
+        idempotent `204`. A token that does not exist (or belongs to another principal) is `404` — never
         revealing that a token the caller can't touch exists.
       security:
         - pushToken: []
