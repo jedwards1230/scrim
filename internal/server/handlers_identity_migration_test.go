@@ -538,9 +538,9 @@ func rollBackDevices(t *testing.T, s *Server) {
 }
 
 // TestPinningKeepsTheDisableOutcome: a device the migration pins is decided
-// on exactly as before -- by its owner address -- so a disabled account that
-// asserts the address after the pin still refuses it, and a rollback to a
-// binary that predates the pin leaves the device and that outcome unchanged.
+// on exactly as before -- by its owner address -- so in every disable state it
+// gets what an unpinned device of the same address gets, and a rollback to a
+// binary that predates the pin leaves the device and those outcomes unchanged.
 func TestPinningKeepsTheDisableOutcome(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	bindAccount(t, s, "sub-bob", "bob@example.com", true)
@@ -549,22 +549,71 @@ func TestPinningKeepsTheDisableOutcome(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	status := func() int {
-		return apiRequest(t, s, http.MethodGet, "/api/canvases/c/files", apiCreds{bearer: bobDevice}, "").Code
+	status := func(token string) int {
+		return apiRequest(t, s, http.MethodGet, "/api/canvases/c/files", apiCreds{bearer: token}, "").Code
 	}
-	if got := status(); got != http.StatusOK {
+	if got := status(bobDevice); got != http.StatusOK {
 		t.Fatalf("before the migration = %d, want 200", got)
 	}
 	runIdentityMigration(t, s, "?mode=apply")
 	if pinned, _, _ := s.devices.Get(d.ID); pinned.PinnedSubject != "sub-bob" || pinned.OwnerSubject != "" {
 		t.Fatalf("device after the migration = %+v, want pinned to sub-bob, owner subject untouched", pinned)
 	}
-	// Only the email check sees this: the claimant is not the pinned account.
-	bindAccount(t, s, "sub-claimant", "bob@example.com", false)
-	setDisabled(t, s, "sub-claimant", true)
-	if got := status(); got != http.StatusForbidden {
-		t.Errorf("pinned, with a disabled claimant of the address = %d, want 403 as an unpinned device gets", got)
+	// control is minted after the migration, so it is the same device unpinned.
+	control, _, err := s.devices.Mint("ci-control", "bob@example.com", "")
+	if err != nil {
+		t.Fatal(err)
 	}
+	bindAccount(t, s, "sub-claimant", "bob@example.com", false)
+	// Each state, and what an unpinned device gets in it (a bound address is
+	// decided by its own account alone).
+	check := func(when string) {
+		t.Helper()
+		for _, st := range []struct {
+			name              string
+			claimant, account bool
+			want              int
+		}{
+			{"every account enabled", false, false, http.StatusOK},
+			{"a disabled claimant of the address", true, false, http.StatusOK},
+			{"the bound account disabled", false, true, http.StatusForbidden},
+		} {
+			setDisabled(t, s, "sub-claimant", st.claimant)
+			setDisabled(t, s, "sub-bob", st.account)
+			if got, ctl := status(bobDevice), status(control); got != ctl || got != st.want {
+				t.Errorf("%s, %s = %d, unpinned control %d; want both %d", when, st.name, got, ctl, st.want)
+			}
+		}
+		setDisabled(t, s, "sub-claimant", false)
+		setDisabled(t, s, "sub-bob", false)
+	}
+	check("pinned")
+
+	// With the bound account's record gone, the address is bound to nobody,
+	// so any disabled account that asserted it refuses it. A pin honoured as
+	// an account would answer from the missing record instead.
+	accountsPath := filepath.Join(s.metaDir, "accounts.json")
+	saved, err := os.ReadFile(accountsPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var recs []map[string]any
+	if err := json.Unmarshal(saved, &recs); err != nil {
+		t.Fatal(err)
+	}
+	recs = slices.DeleteFunc(recs, func(r map[string]any) bool { return r["sub"] == "sub-bob" })
+	if err := os.WriteFile(accountsPath, []byte(mustJSON(t, recs)), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.accounts = account.New(s.metaDir)
+	setDisabled(t, s, "sub-claimant", true)
+	if got, ctl := status(bobDevice), status(control); got != ctl || got != http.StatusForbidden {
+		t.Errorf("pinned, bound account gone, a disabled claimant = %d, unpinned control %d; want both 403", got, ctl)
+	}
+	if err := os.WriteFile(accountsPath, saved, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	s.accounts = account.New(s.metaDir)
 
 	rollBackDevices(t, s)
 	after, _, _ := s.devices.Get(d.ID)
@@ -572,13 +621,7 @@ func TestPinningKeepsTheDisableOutcome(t *testing.T) {
 	if a, b := mustJSON(t, after), mustJSON(t, d); a != b {
 		t.Errorf("device after a rollback = %+v, want the pre-migration %+v", after, d)
 	}
-	if got := status(); got != http.StatusForbidden {
-		t.Errorf("rolled back, with a disabled claimant = %d, want 403", got)
-	}
-	setDisabled(t, s, "sub-claimant", false)
-	if got := status(); got != http.StatusOK {
-		t.Errorf("rolled back, every account enabled = %d, want 200", got)
-	}
+	check("rolled back")
 }
 
 // TestPinningChangesNoRecoveryOrWhoami: a pinned device answers whoami
