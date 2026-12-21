@@ -11,7 +11,7 @@ info:
     control, and canvas CRUD.
 
     **Mostly hub-only.** Every `push`/`files`/`copy`/`snapshots`/`grants`/`tokens`/`sessions`/
-    `agent-connections`/`claim`/`principals` path here, plus `GET /api/openapi.yaml` and `/healthz`, is registered ONLY when the
+    `agent-connections`/`accounts`/`claim`/`principals` path here, plus `GET /api/openapi.yaml` and `/healthz`, is registered ONLY when the
     daemon is started as a hub (`NewHub`). Five are NOT: `GET /api/status`, `GET`/`POST
     /api/canvases`, `DELETE /api/canvases/{id}`, and `POST /api/stop` are registered
     unconditionally, so the default local daemon (`scrim serve`) exposes them too — gated there by a
@@ -95,6 +95,10 @@ tags:
       The caller's own agent connections (list, revoke) — OAuth-authenticated MCP clients that have
       acted as the caller through scrim mcp's forwarded-actor plane. Session-authenticated only.
       Hub-only.
+  - name: accounts
+    description: >-
+      The hub's authoritative per-person account records (keyed on the IdP `sub`) and the hub-side
+      disable switch. Admin push token only. Hub-only.
   - name: grants
     description: >-
       Per-canvas view-only sharing grants (list, add, remove) — user/group/everyone/link. Hub-only.
@@ -1029,6 +1033,88 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           description: The agent-connection registry is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/accounts:
+    get:
+      tags: [accounts]
+      operationId: listAccounts
+      summary: List every account record (admin only).
+      description: >-
+        Lists every person's account record, sorted by email. A record is created at a person's
+        first OIDC login and refreshed from the verified ID token at every later one; its key is the
+        IdP `sub`. Accepts the bare admin push token only: a session, a user token, or a forwarded
+        agent is `403`, so no person can enumerate everyone who has signed in. `503` when the
+        registry cannot be read: the hub fails closed rather than reporting an empty list.
+      security:
+        - pushToken: []
+      responses:
+        '200':
+          description: Every account.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/Account'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: The account registry is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/accounts/{sub}:
+    patch:
+      tags: [accounts]
+      operationId: setAccountDisabled
+      summary: Disable or re-enable an account (admin only).
+      description: >-
+        The hub-side off switch, independent of the identity provider. While an account is
+        disabled, its browser sessions, user tokens, and agent connections are refused at the gate
+        with `403` on their next request, and its logins are refused. Disabling deletes nothing, so
+        `{"disabled": false}` restores every one of them. Setting the state an account already has
+        is a successful no-op. An unknown `sub` is `404`: accounts are created by a login, never by
+        this endpoint. Accepts the bare admin push token only; every other credential is refused.
+      security:
+        - pushToken: []
+      parameters:
+        - name: sub
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The account's IdP subject, URL-escaped, as returned by GET /api/accounts.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetAccountDisabledRequest'
+      responses:
+        '200':
+          description: The updated account.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Account'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: The account registry is unreadable or could not be written.
           content:
             application/json:
               schema:
@@ -2026,6 +2112,74 @@ components:
             When the principal revoked this connection; absent while it is live. A token issued
             after this instant is admitted (re-authorization), which also clears the field.
       required: [id, first_seen, last_seen]
+
+    Account:
+      type: object
+      description: >-
+        One person's authoritative account record. Carries no credential.
+      properties:
+        sub:
+          type: string
+          description: The IdP subject. The account's key and the hub's owner key.
+        email:
+          type: string
+          description: >-
+            The address asserted at the most recent login. A display and lookup attribute only.
+        email_verified:
+          type: boolean
+          description: >-
+            The IdP's `email_verified` claim at the most recent login. It does not gate signing in;
+            it decides whether the address binds to this account.
+        name:
+          type: string
+          description: Display name, best-effort.
+        groups:
+          type: array
+          items:
+            type: string
+          description: IdP group memberships from the most recent login (replaced, not merged).
+        bound_emails:
+          type: array
+          items:
+            type: string
+          description: >-
+            Addresses bound to this account, normalized to lower case: each one it signed in with
+            while verified, first-come. A pending email-targeted grant resolves to the account
+            its address is bound to.
+        seen_emails:
+          type: array
+          items:
+            type: string
+          description: >-
+            Every address any login of this account has asserted, verified or not, normalized. It
+            grants nothing; the disable switch uses it to reach a user token minted under an
+            address the account has since left.
+        disabled:
+          type: boolean
+          description: Whether the hub-side off switch is on.
+        disabled_at:
+          type: string
+          format: date-time
+          description: When the account was last disabled; absent while it is enabled.
+        created_at:
+          type: string
+          format: date-time
+        updated_at:
+          type: string
+          format: date-time
+        last_login_at:
+          type: string
+          format: date-time
+      required: [sub, email_verified, groups, bound_emails, seen_emails, disabled, created_at, updated_at, last_login_at]
+
+    SetAccountDisabledRequest:
+      type: object
+      additionalProperties: false
+      properties:
+        disabled:
+          type: boolean
+          description: true disables the account; false re-enables it.
+      required: [disabled]
 
     PrincipalSuggestion:
       type: object

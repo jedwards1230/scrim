@@ -319,6 +319,21 @@ func TestPruneOrphans(t *testing.T) {
 	if _, ok := get(t, s, "gone", shared, "k"); ok {
 		t.Fatal("PruneOrphans kept an orphan's data")
 	}
+	// Moved aside, not destroyed: the orphan's bytes are still on disk.
+	moved, err := filepath.Glob(filepath.Join(meta, DirName, orphanedDir, "gone.*.json"))
+	if err != nil || len(moved) != 1 {
+		t.Fatalf("orphaned data not quarantined: %v %v", moved, err)
+	}
+	if data, err := os.ReadFile(moved[0]); err != nil || !strings.Contains(string(data), `"k":1`) {
+		t.Fatalf("quarantined data = %q, %v", data, err)
+	}
+	// A second sweep leaves the quarantine alone.
+	if err := s.PruneOrphans(func(id string) bool { return id == "kept" }); err != nil {
+		t.Fatal(err)
+	}
+	if again, _ := filepath.Glob(filepath.Join(meta, DirName, orphanedDir, "*")); len(again) != 1 {
+		t.Fatalf("quarantine changed on a second sweep: %v", again)
+	}
 	if _, err := os.Stat(stray); !errors.Is(err, os.ErrNotExist) {
 		t.Fatal("PruneOrphans left a temp file behind")
 	}
@@ -341,4 +356,26 @@ func TestListSortedWithSizes(t *testing.T) {
 func itoa(i int) string {
 	b, _ := json.Marshal(i)
 	return string(b)
+}
+
+// TestDeleteCanvasFailureFailsClosed proves a data file that cannot be removed
+// does not leave the cached document readable: the canvas fails closed.
+func TestDeleteCanvasFailureFailsClosed(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	dir := filepath.Join(meta, DirName)
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+	if err := s.DeleteCanvas("demo"); err == nil {
+		t.Fatal("DeleteCanvas reported success for a file it could not remove")
+	}
+	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
+		t.Fatalf("Get after a failed delete = %v, want unavailable", err)
+	}
 }

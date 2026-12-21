@@ -140,6 +140,20 @@ func (s *Server) completeTokenMint(w http.ResponseWriter, _ *http.Request, su oi
 		http.Error(w, "unauthorized: your session has ended; sign in and try again", http.StatusUnauthorized)
 		return
 	}
+	// A disabled account mints nothing. The gate already refused it at
+	// POST /tokens/mint; this covers an account disabled while its holder was
+	// at the IdP (the token would be refused at use anyway, being pinned below).
+	if s.accounts != nil {
+		disabled, err := s.accounts.SubjectDisabled(su.Session.Subject)
+		if err != nil {
+			http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
+			return
+		}
+		if disabled {
+			http.Error(w, "forbidden: this account is disabled", http.StatusForbidden)
+			return
+		}
+	}
 	owner := su.Session.Email
 	if owner == "" {
 		http.Error(w, "bad request: cannot determine token owner", http.StatusBadRequest)
@@ -150,7 +164,9 @@ func (s *Server) completeTokenMint(w http.ResponseWriter, _ *http.Request, su oi
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	raw, tok, err := s.tokens.Mint(req.Name, owner, req.AutoShare, req.AllowedGrantTargets)
+	// Pin the token to the minting account's `sub`, so the hub's account
+	// disable switch reaches it whatever that account's email does later.
+	raw, tok, err := s.tokens.MintForSubject(req.Name, owner, su.Session.Subject, req.AutoShare, req.AllowedGrantTargets)
 	if err != nil {
 		logging.Error(logging.CategoryAuth, errors.New("step-up mint: minting token failed"))
 		http.Error(w, "internal error: minting token failed", http.StatusInternalServerError)

@@ -496,7 +496,7 @@ CIDR gate replacing the local capability token.
   principal may do; ownership and grants still decide which canvas it may do it to, so this adds a
   ceiling rather than a second ACL.
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json`, `meta/tokens.json`
-  (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600),
+  (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json` (0600),
   `meta/principals.json`, `versions/<id>/<timestamp>[-label]/`, `push-staging/`. Comments
   would add `meta/comments/<id>.json` (§7.9).
 

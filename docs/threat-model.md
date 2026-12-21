@@ -100,7 +100,8 @@ access to the canvas it already is, which is nothing new.
 - **Still exposed on deep paths:** everything else the session plane allows. A
   canvas page opened directly can share, duplicate, or delete canvases the
   viewer may write, claim admin-owned canvases the viewer can see, revoke the
-  viewer's tokens, and sign out their browsers or agent connections. A canvas
+  viewer's tokens, sign out their browsers or agent connections, and read or
+  write the `scrim.storage` data of any canvas the viewer can see. A canvas
   can also make the IdP ask the person to sign in again. Open a deep link to a
   canvas from an agent you don't trust the way you would open any untrusted
   page while signed in.

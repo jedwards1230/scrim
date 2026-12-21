@@ -10,6 +10,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/authentik"
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -229,8 +230,20 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	if _, err := rand.Read(s.storageBridgeKey); err != nil {
 		return nil, fmt.Errorf("generating the storage bridge key: %w", err)
 	}
-	if err := s.canvasData.PruneOrphans(func(id string) bool { return canvas.Exists(s.canvasesDir, id) }); err != nil {
+	if err := s.pruneOrphanedCanvasData(); err != nil {
 		logging.Error(logging.CategoryConfig, err)
+	}
+
+	// The account record is the authoritative per-person store (keyed on the
+	// IdP subject) that the disable switch lives on. Unconditional in hub mode
+	// for the same reason as the agent registry: a forwarded actor can reach a
+	// hub with no OIDC, and its subject is checked against this store. A
+	// corrupt file is reported ONCE here; the hub still starts and the gate
+	// refuses every account-bearing request (fail closed), while the bare
+	// admin push token -- which never consults it -- stays the recovery path.
+	s.accounts = account.New(s.metaDir)
+	if err := s.accounts.Err(); err != nil {
+		logging.Error(logging.CategoryAuth, err)
 	}
 
 	// Optional read-only Authentik directory feeder (#54). Built only when
@@ -279,6 +292,27 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 				if err := registry.Observe(email, name, groups, principal.SourceLogin); err != nil {
 					logging.Error(logging.CategoryAuth, fmt.Errorf("principal registry: %w", err))
 				}
+			}
+		}
+		// Create or refresh the person's account at every login, and refuse
+		// the login of a disabled one. FAIL-CLOSED inside oidc: an error here
+		// aborts the login before any session exists.
+		if oc.UpsertAccount == nil {
+			oc.UpsertAccount = func(p oidc.Profile) error {
+				rec, _, err := s.accounts.Upsert(account.Profile{
+					Subject:       p.Subject,
+					Email:         p.Email,
+					EmailVerified: p.EmailVerified,
+					Name:          p.Name,
+					Groups:        p.Groups,
+				})
+				if err != nil {
+					return err
+				}
+				if rec.Disabled {
+					return oidc.ErrAccountDisabled
+				}
+				return nil
 			}
 		}
 		// The server-side session registry exists only alongside OIDC (there are

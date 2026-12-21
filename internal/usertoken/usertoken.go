@@ -42,9 +42,16 @@ const (
 // Token is one user-minted credential. Hash is the SHA-256 hex of the raw
 // token; the raw value is shown ONCE at mint and never stored.
 type Token struct {
-	ID                  string         `json:"id"`
-	Name                string         `json:"name"`
-	OwnerEmail          string         `json:"owner_email"`
+	ID         string `json:"id"`
+	Name       string `json:"name"`
+	OwnerEmail string `json:"owner_email"`
+	// OwnerSubject is the IdP `sub` of the account that minted the token from
+	// a browser session, pinning the token to that account (internal/account)
+	// whatever its email later does: the hub's disable switch keys on it.
+	// Empty for a token minted by the admin push token for a named owner, and
+	// for every token minted before the field existed; those fall back to
+	// matching OwnerEmail.
+	OwnerSubject        string         `json:"owner_subject,omitempty"`
 	Hash                string         `json:"hash"`
 	CreatedAt           time.Time      `json:"created_at"`
 	LastUsed            *time.Time     `json:"last_used,omitempty"`
@@ -105,6 +112,13 @@ func New(metaDir string) *Store {
 // stored Token metadata. autoShare grants are applied to canvases the token
 // creates; allowance bounds what it may later share interactively.
 func (s *Store) Mint(name, ownerEmail string, autoShare []canvas.Grant, allowance Allowance) (raw string, tok Token, err error) {
+	return s.MintForSubject(name, ownerEmail, "", autoShare, allowance)
+}
+
+// MintForSubject is Mint for a token whose owner is a signed-in account:
+// ownerSubject (the IdP `sub`) is recorded as Token.OwnerSubject. An empty
+// ownerSubject is exactly Mint.
+func (s *Store) MintForSubject(name, ownerEmail, ownerSubject string, autoShare []canvas.Grant, allowance Allowance) (raw string, tok Token, err error) {
 	if ownerEmail == "" {
 		return "", Token{}, fmt.Errorf("usertoken: owner email is required")
 	}
@@ -125,6 +139,7 @@ func (s *Store) Mint(name, ownerEmail string, autoShare []canvas.Grant, allowanc
 		ID:                  id,
 		Name:                name,
 		OwnerEmail:          ownerEmail,
+		OwnerSubject:        ownerSubject,
 		Hash:                hashToken(raw),
 		CreatedAt:           s.now(),
 		AutoShare:           autoShare,

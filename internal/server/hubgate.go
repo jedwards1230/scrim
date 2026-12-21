@@ -165,6 +165,14 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		}
 		r = r.WithContext(ctx)
 
+		// A disabled account is refused whatever credential it presents --
+		// session, user token, or forwarded actor -- and BEFORE its session is
+		// renewed, so a disabled session never slides forward. Re-enabling
+		// restores access on the next request: nothing is deleted.
+		if !s.admitAccount(w, r, c, tok, sess) {
+			return
+		}
+
 		// A browser session that just authenticated slides forward: its idle
 		// deadline is pushed out and its cookie re-issued to match. This lives
 		// here, not in resolveClaims, for one reason -- resolveClaims takes
@@ -436,6 +444,72 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 		return false
 	}
 	return true
+}
+
+// admitAccount enforces the hub-side account off switch (internal/account). It
+// reports whether the request may proceed, having already written the response
+// when it may not. Which account a request belongs to depends on the
+// credential:
+//
+//   - a browser session: its IdP subject, the account's key;
+//   - a forwarded actor (admin bearer + verified actor headers): its subject,
+//     and -- only when that subject has no account, as on the HMAC plane whose
+//     actor id need not be the IdP `sub` -- its email;
+//   - a user token: the minting account's subject (Token.OwnerSubject), or --
+//     for a token with none (admin-minted, or minted before the field existed)
+//     -- its owner email, through account.Store.EmailDisabled.
+//
+// The BARE admin push token (Admin) and an anonymous caller carry no account
+// and are untouched. A store in its fail-closed state answers 503 for every
+// account-bearing request: "we can't tell whether this person was disabled"
+// must not resolve to "let them in", and the bare admin token remains the way
+// out of it.
+func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *usertoken.Token, sess *oidc.Session) bool {
+	disabled, err := s.accountDisabled(c, tok, sess != nil, sess == nil && tok == nil && s.hasValidPushToken(r))
+	if err != nil {
+		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
+		return false
+	}
+	if disabled {
+		// 403, not 401: the credential is valid and signing in again changes
+		// nothing; only an admin re-enabling the account does.
+		http.Error(w, "forbidden: this account is disabled", http.StatusForbidden)
+		return false
+	}
+	return true
+}
+
+// accountDisabled is admitAccount's decision without the response: whether the
+// account behind an already-resolved credential is disabled. c is the
+// credential's claims; tok is the user token it is, if any; session marks a
+// browser session (whose claims carry its IdP subject); forwarded marks the
+// admin-bearer forwarded-actor plane. It is shared with frameAuthorized, which
+// re-checks the credential a shell was loaded with on every framed request, so
+// the gate and the frame can't disagree about who is switched off. An error is
+// the store's fail-closed state; callers treat it as a refusal.
+func (s *Server) accountDisabled(c identity.Claims, tok *usertoken.Token, session, forwarded bool) (bool, error) {
+	if s.accounts == nil || c.Admin || !c.Authenticated() {
+		return false, nil
+	}
+	switch {
+	case session:
+		return s.accounts.SubjectDisabled(c.Subject)
+	case tok != nil && tok.OwnerSubject != "":
+		return s.accounts.SubjectDisabled(tok.OwnerSubject)
+	case tok != nil:
+		return s.accounts.EmailDisabled(tok.OwnerEmail)
+	case forwarded:
+		_, known, err := s.accounts.Lookup(c.Subject)
+		switch {
+		case err != nil:
+			return false, err
+		case known:
+			return s.accounts.SubjectDisabled(c.Subject)
+		default:
+			return s.accounts.EmailDisabled(c.Email)
+		}
+	}
+	return false, nil
 }
 
 // agentActor is the agent connection a forwarded-actor request speaks for:

@@ -197,7 +197,12 @@ The canvas never holds a credential. Its client posts each call to the shell
 page, which checks the message came from its own frame and carries that frame's
 bridge nonce (so a page navigated into the frame can't use it), makes the call against
 `/api/canvases/<its own id>/data/...` with the viewer's session, and posts the
-result back. Canvas script can reach its own canvas's data and nothing else.
+result back. Script in the framed canvas can reach its own canvas's data and
+nothing else. That holds for the frame only: a deeper canvas path opened
+directly (`/c/<id>/page.html`) still runs unsandboxed on the hub's origin with
+the viewer's session, so script there can call these routes for any canvas the
+viewer can see, like the rest of the session plane. See
+[threat-model.md](threat-model.md#canvas-script-is-sandboxed-in-the-shell-not-on-deep-paths).
 
 There are two scopes:
 
@@ -237,8 +242,11 @@ names the reason (`quota_exceeded`, `forbidden`, `rate_limited`, ...).
 in memory. It fails closed per canvas: a file that exists but cannot be read
 answers `503 storage_unavailable` for that canvas until it is repaired and the
 hub restarts, or the canvas is deleted. A missing file is empty data. At startup
-the hub removes data whose canvas no longer exists, so a canvas deleted out of
-band never hands its data to a later canvas with the same id.
+the hub moves aside data whose canvas directory is confirmed gone, into
+`<dir>/meta/canvas-data/orphaned/<id>.<unix-nanos>.json`, so a canvas deleted out
+of band never hands its data to a later canvas with the same id. It moves rather
+than deletes, and sweeps nothing when the canvases directory can't be listed, so
+a volume that is missing or unreadable at boot costs no data.
 
 **Machine API.** An agent reads and writes a canvas's `shared` data with the
 credential it already pushes with (`GET`/`PUT`/`DELETE

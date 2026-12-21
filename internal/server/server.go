@@ -19,6 +19,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
@@ -115,6 +116,14 @@ type Server struct {
 	// storageBridgeKey keys the per-frame storage bridge nonce (see
 	// storageBridgeNonce). Random per process, hub-only, never persisted.
 	storageBridgeKey []byte
+
+	// accounts is the hub's AUTHORITATIVE per-person account record, keyed on
+	// the IdP subject: created and refreshed at each OIDC login, and carrying
+	// the admin-set disabled flag the gate refuses on (admitAccount). Non-nil
+	// only for a hub (set in NewHub); the default daemon leaves it nil and so
+	// gains no behavior from it. The bare admin push token never consults it,
+	// which keeps that token the recovery path when the file is corrupt.
+	accounts *account.Store
 }
 
 // New returns a Server configured from cfg. Call Run to start it.

@@ -4,7 +4,9 @@ import (
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -680,5 +682,110 @@ func TestStorageBridgeNonce(t *testing.T) {
 	sum := sha256.Sum256([]byte(tok[len(tok)-1]))
 	if nonce == base64.RawURLEncoding.EncodeToString(sum[:]) {
 		t.Error("bridge nonce is an unkeyed hash of the frame token")
+	}
+}
+
+// TestStorageDisabledAccountIsRefused proves the account off switch covers
+// storage: a disabled account's live session reaches neither scope.
+func TestStorageDisabledAccountIsRefused(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "notes", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "notes", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	bob := storageCaller{name: "bob", cookie: hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)}
+	if rec := bob.do(t, s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`); rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT before disable = %d %s", rec.Code, rec.Body)
+	}
+	setDisabled(t, s, "sub-bob", true)
+	for _, p := range []string{"/api/canvases/notes/data/viewer/v", "/api/canvases/notes/data/shared"} {
+		if rec := bob.do(t, s, http.MethodGet, p, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("disabled account GET %s = %d, want 403", p, rec.Code)
+		}
+	}
+	if rec := bob.do(t, s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `2`); rec.Code != http.StatusForbidden {
+		t.Errorf("disabled account PUT = %d, want 403", rec.Code)
+	}
+}
+
+// TestStorageOrphanSweepNeverEatsLiveData: the startup sweep moves aside only
+// the data of a canvas confirmed gone. A canvases directory that cannot be
+// listed (an unmounted volume) sweeps nothing, and a canvas whose directory
+// stat fails for another reason is kept.
+func TestStorageOrphanSweepNeverEatsLiveData(t *testing.T) {
+	f := newStorageFixture(t)
+	for _, id := range []string{"notes", "other"} {
+		if rec := f.admin.do(t, f.s, http.MethodPut, "/api/canvases/"+id+"/data/shared/k", `1`); rec.Code != http.StatusNoContent {
+			t.Fatalf("seed %s = %d", id, rec.Code)
+		}
+	}
+	dataFile := func(id string) string { return filepath.Join(f.s.metaDir, canvasdata.DirName, id+".json") }
+
+	// "other" stats with ELOOP, not ENOENT: kept.
+	otherDir := canvas.Dir(f.s.canvasesDir, "other")
+	if err := os.RemoveAll(otherDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(otherDir, otherDir); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.pruneOrphanedCanvasData(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dataFile("other")); err != nil {
+		t.Errorf("a canvas whose stat failed (not ENOENT) lost its data: %v", err)
+	}
+
+	// The whole canvases directory missing: nothing is swept, even though no
+	// canvas would stat.
+	moved := f.s.canvasesDir + ".unmounted"
+	if err := os.Rename(f.s.canvasesDir, moved); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.pruneOrphanedCanvasData(); err == nil {
+		t.Error("sweep over an unreadable canvases directory reported success")
+	}
+	if _, err := os.Stat(dataFile("notes")); err != nil {
+		t.Errorf("an unreadable canvases directory swept live data: %v", err)
+	}
+	if err := os.Rename(moved, f.s.canvasesDir); err != nil {
+		t.Fatal(err)
+	}
+
+	// Truly gone: moved aside.
+	if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, "notes")); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.pruneOrphanedCanvasData(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(dataFile("notes")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("a deleted canvas's data was not swept: %v", err)
+	}
+}
+
+// TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails: once the canvas
+// directory is gone its data goes too, even if removing the metadata then
+// fails, so a canvas recreated under the id cannot inherit it.
+func TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	if rec := f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/k", `1`); rec.Code != http.StatusNoContent {
+		t.Fatalf("seed = %d", rec.Code)
+	}
+	// Removing <meta>/notes.json needs write on the meta dir; the data file
+	// lives one level down and is unaffected.
+	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	rec := f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/notes", "")
+	_ = os.Chmod(f.s.metaDir, 0o700)
+	if rec.Code != http.StatusInternalServerError {
+		t.Fatalf("delete with unremovable metadata = %d, want 500", rec.Code)
+	}
+	if _, err := os.Stat(filepath.Join(f.s.metaDir, canvasdata.DirName, "notes.json")); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("data survived a delete that removed the canvas directory: %v", err)
 	}
 }

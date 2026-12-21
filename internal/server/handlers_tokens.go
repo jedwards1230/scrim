@@ -88,6 +88,9 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		owner = "admin"
 	}
 
+	// An admin-minted token names its owner by email only and carries no
+	// subject: the account disable switch matches it by that email (see
+	// admitAccount). Session mints are pinned to a sub in completeTokenMint.
 	raw, tok, err := s.tokens.Mint(body.Name, owner, body.AutoShare, body.AllowedGrantTargets)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "minting token failed")

@@ -75,6 +75,9 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodGet, "/api/canvases/foo/data/viewer/k"},
 		{http.MethodPut, "/api/canvases/foo/data/shared/k"},
 		{http.MethodDelete, "/api/canvases/foo/data/shared/k"},
+		// So are the account-record admin endpoints (#187).
+		{http.MethodGet, "/api/accounts"},
+		{http.MethodPatch, "/api/accounts/sub-1"},
 	} {
 		req := httptest.NewRequest(mr.method, mr.path, nil)
 		rec := httptest.NewRecorder()

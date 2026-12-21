@@ -7,7 +7,9 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"io/fs"
 	"net/http"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -43,7 +45,10 @@ import (
 //   - viewer: one private key space per signed-in viewer, keyed by the
 //     session's IdP subject (`sub`), NOT its email: a subject is the IdP's
 //     stable, never-reassigned id, while an email can be reused or (with an
-//     IdP that lets users edit it) claimed by someone else. Only a
+//     IdP that lets users edit it) claimed by someone else. It is the same key
+//     the account record (internal/account) uses, so the data already belongs
+//     to the account when ownership moves onto `sub` (#192), and a disabled
+//     account is refused by the gate (admitAccount) before it gets here. Only a
 //     BROWSER SESSION has one: it is the localStorage replacement, so a
 //     credential that is not a person at a browser (the admin push token, a
 //     user token, a forwarded agent) is refused, and so is a viewer with no
@@ -78,6 +83,21 @@ func storageScopeOf(p string) (id, scope string, ok bool) {
 		return "", "", false
 	}
 	return parts[0], parts[2], true
+}
+
+// pruneOrphanedCanvasData moves aside the stored data of canvases that are
+// confirmed gone (see canvasdata.Store.PruneOrphans). It sweeps nothing when
+// the canvases directory cannot be listed -- an unmounted or unreadable volume
+// at boot must not read as "every canvas was deleted" -- and a canvas whose
+// directory stat fails for any reason other than not-existing is kept.
+func (s *Server) pruneOrphanedCanvasData() error {
+	if _, err := os.ReadDir(s.canvasesDir); err != nil {
+		return errors.New("canvas data: canvases directory unreadable; orphan sweep skipped")
+	}
+	return s.canvasData.PruneOrphans(func(id string) bool {
+		_, err := os.Stat(canvas.Dir(s.canvasesDir, id))
+		return !errors.Is(err, fs.ErrNotExist)
+	})
 }
 
 // storageBridgeNonce is the secret a frame's storage client must present to the

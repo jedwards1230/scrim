@@ -47,8 +47,10 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
@@ -351,17 +353,46 @@ func (s *Store) DeleteCanvas(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		// The file is still there, but the canvas is going: fail closed rather
+		// than keep serving the cached document.
+		e.doc, e.err, e.loaded = document{}, errUnreadable, true
 		return errors.New("canvas data: removing data file failed")
 	}
 	e.doc, e.err, e.loaded = document{}, nil, true
 	return nil
 }
 
-// PruneOrphans deletes the data of every canvas keep reports false for -- the
-// data a canvas removed out of band (not through DeleteCanvas) left behind, so
-// a canvas later created with the same id never inherits it. It also removes
-// abandoned temp files. Best-effort: the first error is returned after the
-// whole sweep has been attempted.
+// orphanedDir is where PruneOrphans moves data it finds without a canvas.
+const orphanedDir = "orphaned"
+
+// quarantine moves canvas id's data file into orphanedDir and empties its
+// cached entry, so the id starts empty but nothing is destroyed.
+func (s *Store) quarantine(id string) error {
+	e := s.entryFor(id)
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	dir := filepath.Join(s.dir, orphanedDir)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return errors.New("canvas data: creating the orphaned-data directory failed")
+	}
+	dst := filepath.Join(dir, id+"."+strconv.FormatInt(time.Now().UnixNano(), 10)+".json")
+	if err := os.Rename(s.path(id), dst); err != nil && !errors.Is(err, fs.ErrNotExist) {
+		e.doc, e.err, e.loaded = document{}, errUnreadable, true
+		return errors.New("canvas data: moving orphaned data aside failed")
+	}
+	e.doc, e.err, e.loaded = document{}, nil, true
+	return nil
+}
+
+// PruneOrphans moves aside the data of every canvas keep reports false for --
+// the data a canvas removed out of band (not through DeleteCanvas) left behind,
+// so a canvas later created with the same id never inherits it. It MOVES rather
+// than deletes, into <dir>/orphaned/<id>.<unix-nanos>.json: a startup sweep
+// runs before anyone can look, and a canvases volume that is briefly missing
+// or empty at boot would otherwise erase every canvas's data. keep should
+// report false only for a canvas confirmed gone. It also removes abandoned
+// temp files. Best-effort: the first error is returned after the whole sweep
+// has been attempted.
 func (s *Store) PruneOrphans(keep func(id string) bool) error {
 	ents, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -384,7 +415,7 @@ func (s *Store) PruneOrphans(keep func(id string) bool) error {
 		if !ok || canvas.ValidateID(id) != nil || keep(id) {
 			continue
 		}
-		if err := s.DeleteCanvas(id); err != nil && first == nil {
+		if err := s.quarantine(id); err != nil && first == nil {
 			first = err
 		}
 	}
