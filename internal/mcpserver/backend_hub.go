@@ -7,6 +7,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -341,7 +342,7 @@ func (b *hubBackend) ReadFile(ctx context.Context, id, path string) ([]byte, err
 	req.Header.Set("Accept-Encoding", "gzip")
 	resp, err := b.http.Do(req)
 	if err != nil {
-		return nil, fmt.Errorf("reading file from hub: %w", err)
+		return nil, fmt.Errorf("reading file from hub: %w", transportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	// Cap the response so a misbehaving hub can't stream unbounded bytes. For a
@@ -404,7 +405,7 @@ func (b *hubBackend) WriteFile(ctx context.Context, id, path string, content []b
 	}
 	resp, err := b.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("writing file to hub: %w", err)
+		return fmt.Errorf("writing file to hub: %w", transportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -558,13 +559,13 @@ func (b *hubBackend) doJSON(ctx context.Context, method, path string, body, out 
 	}
 	resp, err := b.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("calling hub %s %s: %w", method, path, err)
+		return fmt.Errorf("calling hub (%s): %w", method, transportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
+	data, err := readHubBody(resp)
 	if err != nil {
-		return fmt.Errorf("reading hub response: %w", err)
+		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return hubStatusError(resp.StatusCode, data)
@@ -670,10 +671,15 @@ func (b *hubBackend) SetData(ctx context.Context, id, key string, value []byte) 
 	if err != nil {
 		return err
 	}
-	// The hub's own cap, checked the way it checks it (on the body as sent),
-	// so an oversize value fails before it crosses the wire. Everything else
-	// about the value -- strict JSON, depth, duplicate keys -- is the hub's
-	// call: the body is sent verbatim, exactly as the HTTP API receives it.
+	// The PUT route's own cap, checked the way it checks it: handlePutStorage
+	// refuses a RAW body over MaxValueBytes (value_too_large) before the store
+	// sees it. The store's Set alone would take a raw value up to twice that
+	// and hold only its canonical form to MaxValueBytes, but no HTTP caller
+	// reaches Set with one, so a padded value whose canonical form would fit
+	// is refused here exactly as the hub would refuse it -- this is parity
+	// with the API, not a stricter rule (TestCanvasDataCaps pins the hub
+	// side). Everything else about the value -- strict JSON, depth, duplicate
+	// keys -- is the hub's call: the body is sent verbatim.
 	if len(value) > canvasdata.MaxValueBytes {
 		return fmt.Errorf("value_too_large: a value may be at most %d bytes", canvasdata.MaxValueBytes)
 	}
@@ -690,8 +696,11 @@ func (b *hubBackend) DeleteData(ctx context.Context, id, key string) error {
 
 // doStorage is doJSON for the storage routes: body is sent verbatim (a PUT's
 // value is already JSON text, and re-marshalling it would hide what the hub
-// would refuse), and a refusal keeps the hub's stable error code. Neither the
-// value nor the path is put in an error.
+// would refuse), and a refusal keeps the hub's stable error code. No error it
+// returns carries the value, the request URL or path (so no canvas id or key),
+// or any response body other than the hub's own {error, code} JSON: a
+// transport error is reduced to its cause (transportError), and a refusal in
+// any other shape is reported by status alone (newHubStorageError).
 func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []byte, out any) error {
 	req, err := b.newRequest(ctx, method, b.baseURL+path, body)
 	if err != nil {
@@ -702,12 +711,12 @@ func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []
 	}
 	resp, err := b.http.Do(req)
 	if err != nil {
-		return fmt.Errorf("calling hub canvas storage (%s): %w", method, err)
+		return fmt.Errorf("calling hub canvas storage (%s): %w", method, transportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
+	data, err := readHubBody(resp)
 	if err != nil {
-		return fmt.Errorf("reading hub response: %w", err)
+		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		return newHubStorageError(resp, data)
@@ -731,19 +740,44 @@ type hubStorageError struct {
 	RetryAfter string
 }
 
+// newHubStorageError builds the error for a refused storage request.
+//
+// Only a body in the storage routes' own shape -- a JSON object carrying both a
+// non-empty "error" and "code" -- is quoted. Any other body is reported by its
+// status alone, with a fixed description written here, because it is not known
+// to come from the hub: a proxy that echoes the request would hand back the
+// value just written. That includes the hub's own gate refusals, which are
+// plain text (403 "forbidden: your identity does not own this canvas", a 404
+// for a canvas the caller may not see).
 func newHubStorageError(resp *http.Response, body []byte) *hubStorageError {
 	e := &hubStorageError{Status: resp.StatusCode, RetryAfter: resp.Header.Get("Retry-After")}
-	trimmed := bytes.TrimSpace(body)
 	var je struct {
 		Error string `json:"error"`
 		Code  string `json:"code"`
 	}
-	if json.Unmarshal(trimmed, &je) == nil && (je.Error != "" || je.Code != "") {
+	if json.Unmarshal(bytes.TrimSpace(body), &je) == nil && je.Error != "" && je.Code != "" {
 		e.Code, e.Message = je.Code, capExcerpt(je.Error)
-	} else {
-		e.Message = capExcerpt(string(trimmed))
+		return e
 	}
+	e.Message = statusDescription(resp.StatusCode)
 	return e
+}
+
+// statusDescription is the fixed text a storage refusal with no hub error
+// body is reported with. It never comes from the response.
+func statusDescription(status int) string {
+	switch status {
+	case http.StatusUnauthorized:
+		return "the hub did not accept this server's credential"
+	case http.StatusForbidden:
+		return "forbidden: the identity this call acts for may not do this on this canvas (writing shared data needs write access)"
+	case http.StatusNotFound:
+		return "not found: no such canvas, or it is not visible to the identity this call acts for"
+	case http.StatusTooManyRequests:
+		return "rate limited"
+	default:
+		return http.StatusText(status)
+	}
 }
 
 func (e *hubStorageError) Error() string {
@@ -756,4 +790,41 @@ func (e *hubStorageError) Error() string {
 		msg += " (retry after " + e.RetryAfter + "s)"
 	}
 	return msg
+}
+
+// readHubBody reads a hub response body up to maxFileBytes, refusing a larger
+// one outright rather than truncating it into a misleading decode error.
+func readHubBody(resp *http.Response) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
+	if err != nil {
+		return nil, fmt.Errorf("reading hub response: %w", transportError(err))
+	}
+	if len(data) > maxFileBytes {
+		return nil, fmt.Errorf("hub response exceeds the %d-byte limit", maxFileBytes)
+	}
+	return data, nil
+}
+
+// transportError reduces an error from the hub HTTP client to its cause. The
+// client wraps every failure in a *url.Error whose message names the request
+// URL -- the hub base, the canvas id, a file path or storage key -- and, for
+// the redirect this client refuses, the redirect's Location; a dial failure
+// beneath it (*net.OpError, *net.DNSError) names the hub's address again. Only
+// the cause is kept ("dial: connect: connection refused", "lookup failed: no
+// such host", a deadline), so none of that reaches an MCP client; errors.Is
+// still sees the cause.
+func transportError(err error) error {
+	var ue *url.Error
+	if errors.As(err, &ue) {
+		err = ue.Err
+	}
+	var dns *net.DNSError
+	if errors.As(err, &dns) {
+		return errors.New("lookup failed: " + dns.Err)
+	}
+	var op *net.OpError
+	if errors.As(err, &op) {
+		return fmt.Errorf("%s: %w", op.Op, op.Err)
+	}
+	return err
 }

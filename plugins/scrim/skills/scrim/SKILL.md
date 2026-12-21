@@ -118,8 +118,9 @@ reads them with `scrim.storage.get(key, {scope: "shared"})`. `value` is JSON
 *text* (one document, up to 64 KiB), so quote a string: `"\"hello\""`. Keys
 are 1-128 of `A-Z a-z 0-9 . _ : -`, starting with a letter or digit; the shared
 scope holds 256 keys and 512 KiB. A viewer's private `viewer` scope is out of
-reach by design. Refusals come back as tool errors naming the hub's code
-(`quota_exceeded`, `rate_limited`, `forbidden`, ...).
+reach by design. Refusals come back as tool errors: the storage routes name
+a code (`quota_exceeded`, `rate_limited`, `invalid_value`, `key_not_found`,
+...), and a canvas that isn't yours to write or see is a bare `403` or `404`.
 
 The tools honor every rule below unchanged: there is **no** `open` tool and
 no browser-launch anywhere — the `link` tool only ever returns the URL, which

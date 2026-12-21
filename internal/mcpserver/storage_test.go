@@ -478,3 +478,161 @@ func TestCanvasDataScopeGate(t *testing.T) {
 		})
 	}
 }
+
+// TestCanvasDataActsForTheOAuthCaller is the end-to-end proof that every
+// storage tool acts for the verified caller, not for the hub credential this
+// server holds: over the real streamable-HTTP stack with OAuth, a push-token
+// HubTarget (the legacy forwarding bearer, which alone would be the admin) and
+// an Accounts hub, alice's canvas is closed to bob -- holding scrim:write -- on
+// every tool. A handler that stopped calling actorContext would send bob's
+// calls as the bare admin token, and they would succeed.
+func TestCanvasDataActsForTheOAuthCaller(t *testing.T) {
+	h := startStorageHub(t, true)
+	as := newFakeAS(t)
+	v := newTestValidator(t, as, "https://scrim-mcp.example")
+	handler := newHTTPHandler(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: h.url, Token: h.push}, v)
+	ts := httptest.NewServer(handler)
+	t.Cleanup(ts.Close)
+
+	connect := func(sub string) *mcp.ClientSession {
+		tok := as.mint(t, mintOpts{aud: testAudience, sub: sub, scope: scopeRead + " " + scopeWrite,
+			extra: map[string]any{"email": sub + "@example.com", "azp": "test-client"}})
+		transport := &mcp.StreamableClientTransport{
+			Endpoint:             ts.URL + mcpPath,
+			HTTPClient:           &http.Client{Transport: bearerRoundTripper{base: http.DefaultTransport, bearer: tok}},
+			DisableStandaloneSSE: true,
+		}
+		session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(context.Background(), transport, nil)
+		if err != nil {
+			t.Fatalf("connect as %s: %v", sub, err)
+		}
+		t.Cleanup(func() { _ = session.Close() })
+		return session
+	}
+	alice, bob := connect("alice"), connect("bob")
+
+	_, sc := callTool(t, alice, "add", map[string]any{"id": "alices"})
+	if sc["owner"] != "alice@example.com" {
+		t.Fatalf("canvas owner = %v, want alice@example.com (the actor, not the push token)", sc["owner"])
+	}
+	callTool(t, alice, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `42`})
+	if text, _ := callTool(t, alice, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}); text != "42" {
+		t.Fatalf("alice's get = %q, want 42", text)
+	}
+
+	wantToolError(t, callToolRaw(t, bob, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `0`}), "403")
+	wantToolError(t, callToolRaw(t, bob, "delete_canvas_data", map[string]any{"id": "alices", "key": "score"}), "403")
+	wantToolError(t, callToolRaw(t, bob, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}), "404")
+	wantToolError(t, callToolRaw(t, bob, "list_canvas_data", map[string]any{"id": "alices"}), "404")
+
+	// Bob's refused writes changed nothing.
+	if text, _ := callTool(t, alice, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}); text != "42" {
+		t.Errorf("after bob's refused writes, alice's get = %q, want 42", text)
+	}
+}
+
+// TestCanvasDataErrorsLeakNothing: no storage error carries the value, the hub
+// URL, the canvas id or the key -- not a refusal whose body is not the hub's
+// {error, code} JSON (a proxy echoing the request), not a refused redirect
+// (whose Location the hub controls), not a dead connection.
+func TestCanvasDataErrorsLeakNothing(t *testing.T) {
+	const (
+		id    = "leakcanvas"
+		key   = "leak-key"
+		value = `{"secret":"hunter2-value"}`
+	)
+	var mode atomic.Value
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch mode.Load().(string) {
+		case "echo":
+			// A misbehaving proxy: refuses, echoing the request back.
+			body := make([]byte, 1024)
+			n, _ := r.Body.Read(body)
+			w.WriteHeader(http.StatusBadGateway)
+			_, _ = w.Write([]byte(r.URL.String() + " " + string(body[:n])))
+		case "json-no-code":
+			w.WriteHeader(http.StatusForbidden)
+			_, _ = w.Write([]byte(`{"error":"` + key + `"}`))
+		case "redirect":
+			http.Redirect(w, r, "https://elsewhere.example/"+id+"/"+key+"?v=hunter2-value", http.StatusFound)
+		case "oversize":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"keys":[],"pad":"` + strings.Repeat("p", maxFileBytes) + `"}`))
+		}
+	}))
+	b := newHubBackend(hub.URL, "", "tok")
+	ctx := context.Background()
+	hostport := strings.TrimPrefix(hub.URL, "http://")
+	forbidden := []string{"hunter2", id, key, hostport, "elsewhere.example"}
+	check := func(t *testing.T, err error, want string) {
+		t.Helper()
+		if err == nil {
+			t.Fatal("want an error")
+		}
+		for _, f := range forbidden {
+			if strings.Contains(err.Error(), f) {
+				t.Errorf("error %q leaks %q", err, f)
+			}
+		}
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("error %q does not mention %q", err, want)
+		}
+	}
+
+	t.Run("a non-hub error body is reported by status only", func(t *testing.T) {
+		mode.Store("echo")
+		check(t, b.SetData(ctx, id, key, []byte(value)), "502")
+		mode.Store("json-no-code")
+		check(t, b.SetData(ctx, id, key, []byte(value)), "403")
+	})
+	t.Run("a refused redirect", func(t *testing.T) {
+		mode.Store("redirect")
+		_, err := b.GetData(ctx, id, key)
+		check(t, err, "refusing to follow")
+		// doJSON shares the rule.
+		_, err = b.ListFiles(ctx, id)
+		check(t, err, "refusing to follow")
+	})
+	t.Run("an oversize response is refused, not truncated", func(t *testing.T) {
+		mode.Store("oversize")
+		_, err := b.ListData(ctx, id)
+		check(t, err, "exceeds")
+		_, err = b.ListFiles(ctx, id)
+		check(t, err, "exceeds")
+	})
+	t.Run("a dead connection", func(t *testing.T) {
+		hub.Close()
+		check(t, b.SetData(ctx, id, key, []byte(value)), "calling hub")
+		_, err := b.ListFiles(ctx, id)
+		check(t, err, "calling hub")
+	})
+}
+
+// TestCanvasDataHubRawValueCap pins the hub side of SetData's local cap: the
+// PUT route refuses a RAW body over MaxValueBytes even when its canonical form
+// would fit, so refusing it locally is parity, not a stricter rule.
+func TestCanvasDataHubRawValueCap(t *testing.T) {
+	h := startStorageHub(t, false)
+	admin := newHubBackend(h.url, "", h.push)
+	if _, err := admin.Add(context.Background(), "rawcap", "", "", ""); err != nil {
+		t.Fatal(err)
+	}
+	padded := "1" + strings.Repeat(" ", canvasdata.MaxValueBytes) // canonical form: "1"
+	req, err := http.NewRequest(http.MethodPut, h.url+"/api/canvases/rawcap/data/shared/k", strings.NewReader(padded))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+h.push)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("hub status for a padded %d-byte body = %d, want 413", len(padded), resp.StatusCode)
+	}
+	err = admin.SetData(context.Background(), "rawcap", "k", []byte(padded))
+	if err == nil || !strings.Contains(err.Error(), "value_too_large") {
+		t.Fatalf("SetData = %v, want the same value_too_large refusal", err)
+	}
+}

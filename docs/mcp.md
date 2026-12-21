@@ -30,10 +30,15 @@ daemon has no canvas storage).
 - `list_canvas_data`/`get_canvas_data`/`set_canvas_data`/`delete_canvas_data`
   read and write a canvas's **shared** [stored data](hub.md#canvas-storage),
   the data its script keeps with `scrim.storage` (scope `"shared"`), e.g. to
-  seed a canvas before a person opens it. They take the same limits and return
-  the hub's error codes (`invalid_key`, `invalid_value`, `value_too_large`,
-  `quota_exceeded`, `rate_limited` with its `Retry-After`, `forbidden`,
-  `not_found`, `key_not_found`) as tool errors. `value` is JSON **text** sent
+  seed a canvas before a person opens it. They take the same limits, and a
+  refusal comes back as a tool error. A refusal by the storage routes names
+  its code: `invalid_key`, `invalid_value`, `value_too_large`,
+  `quota_exceeded`, `rate_limited` (with its `Retry-After`), `key_not_found`,
+  or `not_found` for a canvas that does not exist. A refusal by the hub's
+  access gate carries no code and is reported by its status: `403` when the
+  identity the call acts for may not write the canvas, `404` when it may not
+  see it. Any other refusal body (a proxy's, say) is also reported by status
+  alone, so no error quotes a value. `value` is JSON **text** sent
   to the hub verbatim and validated there exactly as the HTTP API validates a
   `PUT` body, so a string must be quoted (`"\"hello\""`); `get_canvas_data`
   returns the canonical encoding. Reading needs `scrim:read`, writing
