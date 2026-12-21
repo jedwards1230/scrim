@@ -118,6 +118,30 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// A forwarded actor with no email or no subject is refused outright. The
+		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
+		// "this call is someone else's"; an actor with no email can own nothing
+		// and match no grant -- before this check it fell through resolveClaims
+		// to the admin superuser -- and one with no subject is an agent
+		// connection that can never be recorded or revoked. Only the BARE admin bearer (no actor headers at
+		// all) is the machine/recovery credential, and it is unaffected.
+		if s.hasValidPushToken(r) && partialForwardedActor(r) {
+			http.Error(w, "forbidden: forwarded actor has no email or subject", http.StatusForbidden)
+			return
+		}
+
+		// The attestor credential (#190) has exactly one power: to say "this
+		// request is on behalf of the person in these actor headers". Without a
+		// complete actor -- subject AND email -- it asserts nobody, so it is
+		// refused outright: never admin (it has no bare form, unlike the push
+		// token) and never anonymous (it must not quietly read a CIDR- or
+		// read-token-gated hub as a bystander). Both refusals run before the
+		// frame branch, so no path -- frame paths included -- serves them.
+		if s.hasValidAttestor(r) && !completeForwardedActor(r) {
+			http.Error(w, "forbidden: the attestor credential acts only for a forwarded actor with a subject and an email", http.StatusForbidden)
+			return
+		}
+
 		// The shell's sandboxed canvas frame (#138). Its requests come from an
 		// opaque origin with no cookie, so the frame token in the path is the
 		// credential -- token-only, never a fall-through to the session or
@@ -139,18 +163,6 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
-		// A forwarded actor with no email or no subject is refused outright. The
-		// admin bearer carrying ANY X-Scrim-Actor-* header is scrim mcp asserting
-		// "this call is someone else's"; an actor with no email can own nothing
-		// and match no grant -- before this check it fell through resolveClaims
-		// to the admin superuser -- and one with no subject is an agent
-		// connection that can never be recorded or revoked. Only the BARE admin bearer (no actor headers at
-		// all) is the machine/recovery credential, and it is unaffected.
-		if s.hasValidPushToken(r) && partialForwardedActor(r) {
-			http.Error(w, "forbidden: forwarded actor has no email or subject", http.StatusForbidden)
-			return
-		}
-
 		// A device bearer cannot be checked while the device store is in its
 		// fail-closed state (an unreadable or corrupt file): answer 503 rather
 		// than let the request fall through as anonymous or onto a session
@@ -160,17 +172,6 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		// registries, not the device store.
 		if s.deviceStoreFailed(r) {
 			http.Error(w, "service unavailable: device store unreadable", http.StatusServiceUnavailable)
-			return
-		}
-
-		// The attestor credential (#190) has exactly one power: to say "this
-		// request is on behalf of the person in these actor headers". Without a
-		// complete actor -- subject AND email -- it asserts nobody, so it is
-		// refused outright: never admin (it has no bare form, unlike the push
-		// token) and never anonymous (it must not quietly read a CIDR- or
-		// read-token-gated hub as a bystander).
-		if s.hasValidAttestor(r) && !completeForwardedActor(r) {
-			http.Error(w, "forbidden: the attestor credential acts only for a forwarded actor with a subject and an email", http.StatusForbidden)
 			return
 		}
 

@@ -577,3 +577,25 @@ func TestAgentConnClientIDIsTrimmed(t *testing.T) {
 		t.Errorf("padded client id recorded a second connection: %+v", recs)
 	}
 }
+
+// TestAttestorRefusedOnFramePaths: the frame-token branch runs early, but the
+// attestor's "refused outright without a complete actor" holds there too --
+// no path serves a bare or partial attestor.
+func TestAttestorRefusedOnFramePaths(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+	path := "/c/any/__raw/" + strings.Repeat("A", 43) + "/"
+	for name, actor := range map[string]map[string]string{
+		"bare attestor":  nil,
+		"partial actor":  {actorHeaderEmail: "alice@example.com"},
+		"admin as email": {actorHeaderID: "x", actorHeaderEmail: "admin"},
+	} {
+		if rec := attestorRequest(t, s, http.MethodGet, path, actor, ""); rec.Code != http.StatusForbidden {
+			t.Errorf("%s on a frame path = %d (%s), want 403", name, rec.Code, rec.Body.String())
+		}
+	}
+	partialAdmin := apiRequest(t, s, http.MethodGet, path, apiCreds{bearer: "test-push-token", actorEmail: "alice@example.com"}, "")
+	if partialAdmin.Code != http.StatusForbidden {
+		t.Errorf("admin + partial actor on a frame path = %d, want 403", partialAdmin.Code)
+	}
+}
