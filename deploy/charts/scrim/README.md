@@ -93,6 +93,17 @@ makes the hub refuse to start, so an issuer lost from the values can't quietly
 turn an Accounts hub into an Open one. The running mode is reported as
 `hub_mode` by `GET /api/status` and in the hub's startup log.
 
+### Probes
+
+The hub's liveness probe is `/healthz` and its readiness probe is `/readyz`.
+`/readyz` fails while one of the hub's state stores (`accounts.json`,
+`tokens.json`, `sessions.json`, `agent-connections.json`) can't be read. The hub
+then leaves its Service, so ingress traffic fails, admin token included, while
+the pod keeps running. Recover through
+`kubectl port-forward pod/<hub-pod> 7788`, following
+[Recovering a corrupt store](../../../docs/hub.md#recovering-a-corrupt-store).
+The mcp workload has no state stores, so both of its probes stay on `/healthz`.
+
 ## Install
 
 ```bash

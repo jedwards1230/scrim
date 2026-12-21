@@ -182,6 +182,10 @@ func (s *Server) routes() http.Handler {
 		// withHubGate (exact match) so a cookie-less probe gets a 200 rather than
 		// the 401 an OIDC read gate would otherwise return (#47).
 		mux.HandleFunc("GET "+healthzPath, s.handleHealthz)
+		// The readiness probe: 503 while a state store the hub fails closed on
+		// cannot be read (handlers_readyz.go). Hub-only and gate-exempt like
+		// /healthz.
+		mux.HandleFunc("GET "+readyzPath, s.handleReadyz)
 
 		gate = s.withHubGate
 

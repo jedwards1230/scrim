@@ -8,7 +8,8 @@ import "net/http"
 const healthzPath = "/healthz"
 
 // handleHealthz serves GET /healthz (hub mode only, see routes.go): a
-// dependency-free liveness/readiness probe returning 200 with no body. It is
+// dependency-free liveness probe returning 200 with no body. Readiness, which
+// does depend on the hub's state stores, is /readyz (handlers_readyz.go). It is
 // gate-exempt (see withHubGate) so an orchestrator's probe -- a cookie-less,
 // non-browser client -- gets a clean 200 instead of the 401 an OIDC-configured
 // read gate would otherwise answer. It reveals nothing (no canvas content, no

@@ -11,7 +11,7 @@ info:
     control, and canvas CRUD.
 
     **Mostly hub-only.** Every `push`/`files`/`copy`/`snapshots`/`grants`/`tokens`/`sessions`/
-    `agent-connections`/`accounts`/`transfer`/`operator-migration`/`principals` path here, plus `GET /api/openapi.yaml` and `/healthz`, is registered ONLY when the
+    `agent-connections`/`accounts`/`transfer`/`operator-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
     daemon is started as a hub (`NewHub`). Five are NOT: `GET /api/status`, `GET`/`POST
     /api/canvases`, `DELETE /api/canvases/{id}`, and `POST /api/stop` are registered
     unconditionally, so the default local daemon (`scrim serve`) exposes them too — gated there by a
@@ -159,16 +159,59 @@ paths:
     get:
       tags: [status]
       operationId: getHealthz
-      summary: Liveness/readiness probe.
+      summary: Liveness probe.
       description: >-
-        A dependency-free liveness/readiness probe for orchestrators (e.g. a kubelet). Returns `200`
-        with no body and reveals nothing (no canvas content, no identity). Hub-only and gate-exempt
+        A dependency-free liveness probe for orchestrators (e.g. a kubelet). Returns `200`
+        with no body and reveals nothing (no canvas content, no identity). It stays `200` while a
+        state store is unreadable, since a restart repairs nothing; readiness is `/readyz`. Hub-only and gate-exempt
         (no bearer, OIDC session, or CIDR match required) so a cookie-less, non-browser probe is not
         answered with the `401` an OIDC-configured read gate would otherwise return.
       security: []
       responses:
         '200':
           description: The hub is up. No body.
+
+  /readyz:
+    get:
+      tags: [status]
+      operationId: getReadyz
+      summary: Readiness probe.
+      description: >-
+        `200` when every state store the hub fails closed on can be read, else `503` naming the
+        unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, and
+        on an OIDC hub `sessions.json`). While a store is unreadable the hub answers `503` to every
+        request that needs it; the bare admin push token, which needs none, keeps working. The body
+        never carries error text or file contents. Hub-only and gate-exempt like `/healthz`.
+        See docs/hub.md, "Recovering a corrupt store".
+      security: []
+      responses:
+        '200':
+          description: Every state store is readable.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+              example:
+                status: ready
+        '503':
+          description: At least one state store cannot be read.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Readiness'
+              example:
+                status: unavailable
+                failed_stores: [accounts.json]
 
   /api/status:
     get:
@@ -2123,6 +2166,22 @@ components:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    Readiness:
+      type: object
+      description: The `/readyz` body.
+      required: [status]
+      properties:
+        status:
+          type: string
+          enum: [ready, unavailable]
+          example: unavailable
+        failed_stores:
+          type: array
+          description: The unreadable state stores, by file name under the hub's `meta/` directory. Present only when `status` is `unavailable`.
+          items:
+            type: string
+            enum: [accounts.json, tokens.json, agent-connections.json, sessions.json]
+          example: [accounts.json]
     Error:
       type: object
       description: The common error envelope for every non-2xx JSON response.

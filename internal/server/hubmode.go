@@ -126,6 +126,9 @@ type hubConfig struct {
 	// seam only -- it lets a test change ownership inside the exact window the
 	// under-lock re-check closes. Always nil in production.
 	beforeWriteLock func(ids []string)
+	// storeLogEvery is how often Run logs a state store the hub cannot read
+	// (storeLogInterval; a test shortens it).
+	storeLogEvery time.Duration
 }
 
 // keyedMutex hands out a distinct mutex per string key, so callers can
@@ -219,6 +222,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		operatorEmail: strings.TrimSpace(opts.OperatorEmail),
 		secureCookies: opts.SecureCookies,
 		allowedNets:   nets,
+		storeLogEvery: storeLogInterval,
 	}
 	// Cap concurrent SSE (live-reload) connections in hub mode only: a hub
 	// binds beyond loopback, so an allowed client could otherwise open

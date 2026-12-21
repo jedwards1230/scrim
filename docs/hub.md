@@ -499,6 +499,78 @@ scope or the purge.
 client and it serves no storage routes, so a canvas meant for both should
 feature-detect `window.scrim?.storage` and fall back to memory.
 
+## Recovering a corrupt store
+
+### What a hub keeps on disk
+
+Everything lives under the hub's data directory (`/data/hub` in the chart):
+
+| Path | What it holds | If it is unreadable |
+|---|---|---|
+| `canvases/<id>/` | Canvas files | That canvas only |
+| `versions/<id>/` | Snapshots | That canvas's snapshots only |
+| `meta/<id>.json` | A canvas's title, icon, owner and grants | That canvas is refused (`500` or a denial), never read as unowned |
+| `meta/accounts.json` | Accounts: disable flags, email bindings | **Store failure**, see below |
+| `meta/tokens.json` | Devices (user tokens) | **Store failure** |
+| `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
+| `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
+| `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
+| `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
+| `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
+| `push-staging/` | Pushes and copies in progress | Nothing; temporary |
+| `daemon.json` | Running process state | Rewritten at start |
+
+### What failing closed means
+
+The four store files fail closed. If one exists but can't be read or parsed,
+the hub never reads it as empty and never writes over it. It still starts,
+but refuses every request that needs that store with `503`:
+
+- `accounts.json`: every session, user token and agent connection. Logins fail too.
+- `tokens.json`: every user token.
+- `sessions.json`: every browser session, and every new login.
+- `agent-connections.json`: every forwarded agent call (`scrim mcp` on behalf of a person).
+
+A *missing* file is an empty store, which is how a hub first boots.
+
+The bare admin push token consults none of these stores, so it keeps working
+and is the recovery credential. `/healthz` stays `200`, because restarting
+the pod repairs nothing. `GET /readyz` answers `503` and names the broken
+files:
+
+```json
+{"status":"unavailable","failed_stores":["accounts.json"]}
+```
+
+The body names files only. Error text and file contents stay in the log. The
+hub logs each broken store at startup and again every 5 minutes while it
+stays broken.
+
+The chart points the hub's readiness probe at `/readyz`. A hub with a broken
+store therefore leaves its Service, and requests through the ingress fail too,
+admin token included. Reach the pod directly with
+`kubectl port-forward pod/<hub-pod> 7788`.
+
+### Restoring or resetting
+
+Prefer a restore. Put the file back from a backup (a volume snapshot or a copy
+of `meta/`), keeping the `0600` mode. The image has no shell, so edit the file
+from a helper pod that mounts the volume while the hub is scaled to zero. The
+hub re-reads `tokens.json` on the next request. The other three are read only at
+start, so restart the hub after restoring them. A restore loses whatever changed
+after the backup was taken: tokens minted since, plus revocations and disables
+made since. Redo those.
+
+Reset (move the file aside, so the hub starts it empty) only when there is no
+backup, and know what each reset loses:
+
+| File | A reset loses | Before or after resetting |
+|---|---|---|
+| `sessions.json` | Every browser sign-in. People sign in again. | Nothing; this is the safe one |
+| `tokens.json` | Every device. Every CLI and agent token stops working. | People re-run `scrim login` or re-mint tokens |
+| `agent-connections.json` | Every **revocation**. A revoked client is admitted again on its next call. | Revoke unwanted connections again once they reappear |
+| `accounts.json` | Every **disable flag** and email binding. A disabled person's sessions, tokens and agents work again. The next person to sign in with a verified address takes its binding. | Revoke their sessions and tokens first, then disable each account as it reappears ([identity.md](identity.md#account-records)) |
+
 ## Machine API reference
 
 The hub's machine API — the bearer-gated HTTP surface `scrim mcp --hub` drives

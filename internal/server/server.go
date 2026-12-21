@@ -241,6 +241,10 @@ func (s *Server) Run(ctx context.Context) error {
 	runCtx, cancel := context.WithCancel(ctx)
 	defer cancel()
 	go s.reap(runCtx)
+	if s.isHub() {
+		// A hub keeps logging a state store it cannot read (handlers_readyz.go).
+		go s.logBrokenStores(runCtx, s.hubCfg.storeLogEvery)
+	}
 
 	httpServer := s.newHTTPServer(s.routes())
 	serveErrCh := make(chan error, 1)
