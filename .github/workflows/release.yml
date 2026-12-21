@@ -243,6 +243,11 @@ jobs:
       - name: Build binaries
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
+          # Static binaries everywhere. A native build (linux/amd64 on this
+          # runner) otherwise links cgo for net/os/user and depends on glibc, so
+          # it would not run on musl hosts such as Alpine. Cross builds were
+          # already cgo-free; scrim needs no cgo (docs/PRD.md: "no CGO").
+          CGO_ENABLED: "0"
         run: |
           set -euo pipefail
           COMMIT=$(git rev-parse --short HEAD)
@@ -262,6 +267,18 @@ jobs:
             GOOS=$GOOS GOARCH=$GOARCH go build -ldflags "$LDFLAGS" -o "dist/${output}" .
           done
           ls -lh dist/
+
+      - name: Verify linux binaries are statically linked
+        run: |
+          set -euo pipefail
+          for bin in dist/scrim-linux-*; do
+            info=$(file -b "$bin")
+            echo "${bin}: ${info}"
+            case "$info" in
+              *"statically linked"*) ;;
+              *) echo "::error::${bin} is not statically linked"; exit 1 ;;
+            esac
+          done
 
       - name: Upload binary artifacts
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
