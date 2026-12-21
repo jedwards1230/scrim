@@ -138,6 +138,34 @@ func TestAdmissionSaturation(t *testing.T) {
 		}
 	})
 
+	t.Run("large requests waiting for a large slot do not starve small ones", func(t *testing.T) {
+		hold := newHoldingHandler()
+		h := newAdmission(2, 1, 2*time.Second).wrap(hold)
+		done := startHeld(t, h, hold, largeBodyBytes+1)
+
+		// A second large request queues for the one large slot.
+		queued := make(chan *httptest.ResponseRecorder, 1)
+		go func() { queued <- post(h, largeBodyBytes+1, strings.NewReader("{}")) }()
+		time.Sleep(50 * time.Millisecond)
+
+		// The second general slot must still be free for a small request.
+		small := make(chan *httptest.ResponseRecorder, 1)
+		go func() { small <- post(h, 2, strings.NewReader("{}")) }()
+		select {
+		case <-hold.entered:
+		case rec := <-small:
+			t.Fatalf("small request was refused (%d) while a large one only queued", rec.Code)
+		case <-time.After(time.Second):
+			t.Fatal("small request was not admitted while a large one only queued")
+		}
+		close(hold.release)
+		for _, ch := range []<-chan *httptest.ResponseRecorder{done, queued, small} {
+			if rec := <-ch; rec.Code != http.StatusOK {
+				t.Errorf("code = %d, want 200 once slots free up", rec.Code)
+			}
+		}
+	})
+
 	t.Run("a short burst waits for a slot rather than failing", func(t *testing.T) {
 		hold := newHoldingHandler()
 		h := newAdmission(1, 1, 5*time.Second).wrap(hold)

@@ -83,11 +83,8 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 
 		ctx, cancel := context.WithTimeout(r.Context(), a.wait)
 		defer cancel()
-		if !acquire(ctx, a.all) {
-			busy(w)
-			return
-		}
-		defer func() { <-a.all }()
+		// A large request takes its large slot first, so one waiting for a
+		// large slot holds no general slot and cannot crowd out small ones.
 		if large {
 			if !acquire(ctx, a.large) {
 				busy(w)
@@ -95,6 +92,11 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			}
 			defer func() { <-a.large }()
 		}
+		if !acquire(ctx, a.all) {
+			busy(w)
+			return
+		}
+		defer func() { <-a.all }()
 
 		next.ServeHTTP(w, r)
 	})
