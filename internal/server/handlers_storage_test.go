@@ -1323,6 +1323,16 @@ func TestStorageRateLimitKeys(t *testing.T) {
 			actorHeaderID: "gw-bob", actorHeaderEmail: "bob@example.com", actorHeaderGroups: "team",
 		}}
 		mustStatus(t, other.name, other.do(t, f.s, http.MethodGet, shared, ""), 200)
+		// Its bucket is its own, not one shared by every withheld actor: once
+		// gw-bob drains it, a second withheld id is still served.
+		for range storageRateBurst {
+			other.do(t, f.s, http.MethodGet, shared, "")
+		}
+		mustStatus(t, other.name+", drained", other.do(t, f.s, http.MethodGet, shared, ""), 429)
+		carol := storageCaller{name: "a second actor under another id with bob's address", bearer: "test-push-token", headers: map[string]string{
+			actorHeaderID: "gw-carol", actorHeaderEmail: "bob@example.com", actorHeaderGroups: "team",
+		}}
+		mustStatus(t, carol.name, carol.do(t, f.s, http.MethodGet, shared, ""), 200)
 	})
 
 	t.Run("anonymous callers cannot starve signed-in ones", func(t *testing.T) {
