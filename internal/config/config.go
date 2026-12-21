@@ -180,3 +180,17 @@ func (c Config) HardenPermissions() error {
 	}
 	return hardenFile(c.LogFilePath())
 }
+
+// HardenDir creates dir if missing and makes it owner-only, with the same
+// per-platform primitive HardenPermissions uses for the daemon's own dir. It
+// is exported for the CLI's credential store (internal/credstore), whose
+// directory sits under the user config dir rather than under c.Dir.
+func HardenDir(dir string) error { return hardenDir(dir) }
+
+// RequireOwnerOnly decides whether the existing file at path may be trusted
+// to hold a secret. On Unix it refuses a file any other user can read or
+// write (mode bits outside 0600) rather than silently repairing it: a looser
+// mode means the secret may already have been read, which the person should
+// hear about. On Windows, where there are no mode bits to read, it applies the
+// same owner-only DACL HardenPermissions applies and accepts the file.
+func RequireOwnerOnly(path string) error { return requireOwnerOnly(path) }

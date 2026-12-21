@@ -132,6 +132,13 @@ func (s *Server) routes() http.Handler {
 		// behind.
 		mux.HandleFunc("GET /api/principals", s.handlePrincipals)
 
+		// The presenting bearer, described (GET whoami) or revoked by itself
+		// (POST logout) -- `scrim whoami` / `scrim logout` (#189). Bearer plane
+		// only: the gate admits a device token (and the admin push token, which
+		// whoami names and logout refuses) on Open and Accounts hubs alike.
+		mux.HandleFunc("GET "+whoamiPath, s.handleWhoami)
+		mux.HandleFunc("POST "+deviceLogoutPath, s.handleDeviceLogout)
+
 		// The account record's admin surface: list accounts and flip the
 		// hub-side disable switch. Admin push token only (the handlers check);
 		// every other credential is refused.
@@ -193,6 +200,15 @@ func (s *Server) routes() http.Handler {
 			// handlers_token_mint.go). OIDC-only, since a step-up needs an IdP.
 			// Authorized in withHubGate for a browser session only.
 			mux.HandleFunc("POST "+tokenMintPath, s.handleBeginTokenMint)
+
+			// `scrim login` (#189): the confirmation page and its Continue (which
+			// starts a fresh IdP login), and the CLI's code-for-token exchange.
+			// OIDC-only -- there is no person to sign in without an IdP -- and
+			// gate-exempt by exact match (isCLILoginPath): the browser arriving
+			// here may have no session, and the CLI has no credential yet.
+			mux.HandleFunc("GET "+cliLoginPath, s.handleCLILoginPage)
+			mux.HandleFunc("POST "+cliLoginPath, s.handleCLILoginStart)
+			mux.HandleFunc("POST "+cliTokenPath, s.handleCLIToken)
 		}
 	}
 

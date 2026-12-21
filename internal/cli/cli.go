@@ -1,6 +1,6 @@
 // Package cli implements scrim's verb parsing and dispatch: add, path, list,
-// link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, and
-// mcp. Each verb is a thin wrapper that either talks to a running daemon over
+// link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, mcp,
+// login, logout, and whoami. Each verb is a thin wrapper that either talks to a running daemon over
 // its local HTTP API (self-starting it first if needed) or, for path/rm's
 // fallback/snap/snaps/revert/status/stop, works directly against the
 // filesystem/daemon state. hub and push are the two exceptions: hub runs
@@ -9,6 +9,9 @@
 // that tars a local canvas and POSTs it to a hub -- neither self-starts or
 // talks to a local daemon at all. mcp runs the MCP server (see
 // internal/mcpserver), which drives either the local daemon or a remote hub.
+// login/logout/whoami manage this machine's per-hub device credentials
+// (internal/credstore, internal/loginclient); like push they talk only to a
+// hub, never to a local daemon.
 package cli
 
 import (
@@ -48,14 +51,26 @@ Verbs:
                           dir + port, with a push/read-token + CIDR gate in
                           place of the local daemon's auth (see "scrim hub
                           --help"). Foreground only, like serve.
-  push <id> --to URL --token TOKEN [--watch]
+  push <id> --to URL [--token TOKEN] [--watch]
                           Tar a LOCAL canvas and POST it to a hub's push
-                          endpoint (see "scrim push --help"). TOKEN decides
-                          who owns the canvas: use a user token from the
-                          hub's /tokens page, not its admin push token.
-                          Prints the URL on stdout, then the owner and who
-                          can see it on stderr. Never self-starts or talks
-                          to a local daemon.
+                          endpoint (see "scrim push --help"). The token
+                          decides who owns the canvas: --token, else
+                          SCRIM_PUSH_TOKEN, else this machine's stored
+                          "scrim login" for that hub. Prints the URL on
+                          stdout, then the owner and who can see it on
+                          stderr. Never self-starts or talks to a local
+                          daemon.
+  login --hub URL [--name NAME] [--no-browser] [--token-stdin]
+                          Sign this machine in to a hub as you: a browser
+                          sign-in makes it one of your devices and stores
+                          its token (one per hub, owner-only file under the
+                          user config dir). --token-stdin stores a device
+                          token minted on the hub's /tokens page instead.
+  logout [--hub URL]      Revoke this machine's device on the hub and forget
+                          the stored login (removed locally even when the hub
+                          is unreachable; the output says so)
+  whoami [--hub URL]      Show the hub, account, device and expiry the hub
+                          sees for this machine's token
   mcp [--http ADDR] [--allow-lan] [--hub URL] [--hub-public-url URL]
       [--hub-token-file PATH] [--oauth-issuer URL] [--oauth-audience AUD]
       [--oauth-resource URL]
@@ -73,7 +88,7 @@ Verbs:
                           overriding the advertised resource URL (see "scrim
                           mcp --help").
 
-Flags (all verbs except hub/push, which have their own -- see their --help):
+Flags (all verbs except hub/push/mcp/login/logout/whoami, which have their own -- see their --help):
   --dir DIR              Directory for canvases + daemon state (env SCRIM_DIR, default ~/.scrim)
   --host HOST            Host the daemon binds to (env SCRIM_HOST, default 127.0.0.1)
   --port PORT            Port the daemon listens on (env SCRIM_PORT, default 7777)
@@ -130,6 +145,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdPush(rest, stdout, stderr)
 	case "mcp":
 		return cmdMcp(rest, stdout, stderr)
+	case "login":
+		return cmdLogin(rest, stdout, stderr)
+	case "logout":
+		return cmdLogout(rest, stdout, stderr)
+	case "whoami":
+		return cmdWhoami(rest, stdout, stderr)
 	case "--version", "-v", "version":
 		outln(stdout, "scrim", version.Info())
 		return 0

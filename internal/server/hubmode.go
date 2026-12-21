@@ -352,6 +352,12 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 			oc.OnStepUp = s.completeTokenMint
 		}
 
+		// `scrim login` completes inside a fresh-login callback
+		// (handlers_cli_login.go), wired here for the same reason.
+		if oc.OnFreshLogin == nil {
+			oc.OnFreshLogin = s.completeCLILogin
+		}
+
 		auth, err := oidc.New(context.Background(), oc)
 		if err != nil {
 			return nil, err

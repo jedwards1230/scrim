@@ -370,3 +370,17 @@ var errACLsUnsupported = errors.New(
 		"the scrim data directory does not support access-control lists, so " +
 		"--dir, the state file, and the log file are not being tightened",
 )
+
+// requireOwnerOnly makes sure the file at path carries the owner-only DACL
+// and accepts it. Windows has no mode bits to refuse on, so the file is put
+// in the owner-only state hardenFile maintains instead. See RequireOwnerOnly.
+func requireOwnerOnly(path string) error {
+	fi, err := os.Stat(path)
+	if err != nil {
+		return err
+	}
+	if !fi.Mode().IsRegular() {
+		return fmt.Errorf("%s is not a regular file", path)
+	}
+	return hardenFile(path)
+}

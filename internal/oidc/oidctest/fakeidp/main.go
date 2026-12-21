@@ -1,0 +1,37 @@
+// Command fakeidp runs oidctest's fake OpenID Connect provider as a standalone
+// process, for scripts/e2e.sh: an OIDC hub refuses to start without a live
+// issuer, and the e2e suite drives the real binary rather than Go tests.
+//
+// It signs every authorization request in as one fixed person, so it is a
+// test fixture and nothing else. It is never part of a release build.
+package main
+
+import (
+	"flag"
+	"fmt"
+	"os"
+	"os/signal"
+	"syscall"
+
+	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
+)
+
+func main() {
+	addr := flag.String("addr", "127.0.0.1:0", "listen address")
+	subject := flag.String("subject", "user-abc", "the sub claim every issued ID token carries")
+	email := flag.String("email", "user@example.com", "the email claim every issued ID token carries")
+	flag.Parse()
+
+	idp, err := oidctest.Start(*addr)
+	if err != nil {
+		fmt.Fprintln(os.Stderr, "fakeidp:", err)
+		os.Exit(1)
+	}
+	idp.Subject, idp.Email = *subject, *email
+	fmt.Println(idp.Issuer())
+
+	sig := make(chan os.Signal, 1)
+	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)
+	<-sig
+	idp.Close()
+}

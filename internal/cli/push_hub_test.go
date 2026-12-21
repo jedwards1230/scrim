@@ -101,7 +101,7 @@ func TestCmdPushUsageErrors(t *testing.T) {
 
 // TestCmdPushTokenPrecedence proves the push token comes from --token or, in
 // its absence, SCRIM_PUSH_TOKEN -- and that with neither, push fails closed at
-// the "token required" gate. The two supplied-token cases get PAST that gate
+// the "no token" gate (which points at scrim login). The two supplied-token cases get PAST that gate
 // and fail later at "canvas not found" (the canvas dir is empty), which is how
 // the test distinguishes "token accepted" from "token missing" without any
 // network I/O.
@@ -113,7 +113,7 @@ func TestCmdPushTokenPrecedence(t *testing.T) {
 		wantCode int
 		wantErr  string
 	}{
-		{name: "no token anywhere fails closed", wantCode: 1, wantErr: "is required"},
+		{name: "no token anywhere fails closed", wantCode: 1, wantErr: "no token for"},
 		{name: "SCRIM_PUSH_TOKEN accepted", env: "envtok", wantCode: 1, wantErr: "not found"},
 		{name: "--token accepted", tokenArg: []string{"--token", "flagtok"}, wantCode: 1, wantErr: "not found"},
 	}

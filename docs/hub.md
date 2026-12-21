@@ -133,15 +133,17 @@ For OIDC login, per-user tokens, ownership, and sharing, see
 
 ## Push
 
-`scrim push <id> --to URL --token TOKEN [--watch]` tars a **local** canvas
+`scrim push <id> --to URL [--token TOKEN] [--watch]` tars a **local** canvas
 directory (read straight off disk via `--dir`/`SCRIM_DIR` — it never talks to a
 local daemon) and POSTs it to a hub's push endpoint, printing the hub's canvas
 URL on success. The hub extracts it into a staged temp dir (outside the
 servable canvases tree) and atomically swaps it into place — one clean
 filesystem event, one SSE reload, never a partial-serve.
 
-`TOKEN` is a [user token](identity.md#ownership-sharing--tokens) or the admin
-push token, and **it decides who owns the canvas**: a new canvas is owned by the
+The token is, in order: `--token`, else `SCRIM_PUSH_TOKEN`, else the login
+[`scrim login`](#signing-in-scrim-login) stored for that hub. It is a
+[device token](identity.md#devices-device-tokens) or the admin push token, and
+**it decides who owns the canvas**: a new canvas is owned by the
 principal the token resolves to (a re-push keeps the existing owner). `--watch`
 re-pushes on every local change (200ms debounce) until interrupted. `push` never
 launches a browser.
@@ -168,11 +170,68 @@ copy responses of the [machine API](#machine-api-reference). The warning
 appears only on a hub with OIDC: without it, visibility is not enforced and every
 canvas is visible to anyone past the CIDR/read-token gate, whoever owns it.
 
+### Signing in: scrim login
+
+```bash
+scrim login --hub https://scrim.example [--name NAME] [--no-browser]
+scrim login --hub https://scrim.example --token-stdin < device-token.txt
+scrim whoami [--hub URL]
+scrim logout [--hub URL]
+```
+
+`scrim login` makes the machine one of your
+[devices](identity.md#devices-device-tokens) on an Accounts hub, without
+copying a token by hand. It listens on a random loopback port, opens
+`<hub>/cli/login` in your browser (or prints it with `--no-browser`), and the
+hub shows a confirmation page naming the device and the port. Continue sends you
+to the identity provider for a fresh sign-in; the hub then redirects to the
+loopback port with a one-time code, which the CLI exchanges (with its PKCE
+verifier) for the device token. The device is named after the machine's hostname
+plus `scrim cli` unless `--name` says otherwise, and it appears on your Devices
+& access page like any other. Details and the reasoning are in
+[identity.md](identity.md#scrim-login).
+
+`--token-stdin` stores a device token you minted on the Devices & access page
+instead, for SSH sessions and other places without a browser on the same
+machine. It also works against an Open hub (with an admin-minted device). The
+hub is asked about the token first: one it refuses, or the admin push token, is
+not stored.
+
+Logins live in one file, `<user config dir>/scrim/credentials.json`
+(`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on
+macOS, `%AppData%` on Windows), one entry per hub keyed by its normalized URL,
+so you can be logged in to several hubs at once. The file is written atomically
+and owner-only (`0600`; on Windows an owner-only ACL), and scrim refuses to read
+it if its permissions have been loosened. `SCRIM_CREDENTIALS_FILE` points
+elsewhere; a directory you name that way is created `0700` if missing but never
+re-permissioned. `scrim login` checks it can write the file before you sign
+in. There is no OS keyring integration.
+
+`scrim whoami` asks the hub who the token is: account (email and IdP `sub`),
+device name and id, and expiry. With the hub down it prints the stored login,
+labeled as such, and exits 1. `scrim logout` revokes the device on the hub
+(`POST /api/logout`, which a device can call only on itself) and removes the
+local entry. If the hub can't be reached it still removes the entry and says the
+device is still active there, so you can revoke it from the Devices page.
+`whoami` and `logout` pick the hub automatically when only one login is stored.
+
+**Which credential wins.** Every client verb that talks to a hub resolves its
+token the same way: an explicit flag (`scrim push --token`, `scrim mcp
+--hub-token-file`), then `SCRIM_PUSH_TOKEN`, then the stored login. Explicit
+beats ambient beats remembered, so a CI job or a Kubernetes Secret that sets the
+env keeps working on a machine that also has a login. When a flag or the env
+shadows a different stored login for the same hub, the CLI says so on stderr.
+`scrim push` and `scrim mcp --hub` on stdio read the stored login; `scrim mcp
+--http` does not (it is a shared server and takes only an explicit credential).
+
+An older client that pushes with no token gets a `401` whose message says to
+run `scrim login`.
+
 ### Which token should an agent use
 
-A **device token** (the API calls it a user token), minted by the person the
-canvas is for on the hub's Devices & access page (`<hub>/tokens`) while signed
-in. The agent is then a [device of that person](identity.md#devices-device-tokens):
+A **device token** (the API calls it a user token) of the person the canvas is
+for: from [`scrim login`](#signing-in-scrim-login) on their machine, or minted
+on the hub's Devices & access page (`<hub>/tokens`) while signed in. The agent is then a [device of that person](identity.md#devices-device-tokens):
 canvases it creates are theirs and owner-only until shared, so they can open
 them, and the agent can share them exactly as the person could. A device stops
 working after 90 days unused and a year after it was minted; revoke it from the
