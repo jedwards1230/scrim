@@ -12,7 +12,6 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -89,19 +88,14 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		defer unlock()
 		owner = ownerFromClaims(claimsFrom(r.Context()))
 	}
-	// A create is idempotent, so apply auto-share only for a genuinely new
-	// canvas (checked before Create), never on a repeat POST for an existing id.
-	isNew := !canvas.Exists(s.canvasesDir, body.ID)
-	if isNew && !s.clearStorageForCreate(w, body.ID) {
+	if !canvas.Exists(s.canvasesDir, body.ID) && !s.clearStorageForCreate(w, body.ID) {
+		// A new canvas must not inherit stored data left under its id.
 		return
 	}
 	if _, err := canvas.Create(s.canvasesDir, s.metaDir, body.ID, body.Title, body.Description, body.Icon, owner); err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: writing canvas failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to create canvas")
 		return
-	}
-	if s.isHub() && isNew {
-		s.applyAutoShare(body.ID, tokenFrom(r.Context()))
 	}
 	info, err := canvas.Get(s.canvasesDir, s.metaDir, body.ID)
 	if err != nil {
@@ -247,29 +241,6 @@ func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, b
 		return ownershipResponse{}, false
 	}
 	return ownershipResponse{Owner: ownerOrAdmin(owner), Visibility: s.canvasVisibility(owner, grants)}, true
-}
-
-// applyAutoShare adds a resolving user token's auto-share grants to a
-// newly-created canvas, attributing each to the token's owner. It is best-effort
-// -- a grant-write failure is logged (scrubbed) but never fails the create/push
-// that already succeeded, and a nil token (admin/session/anonymous create) is a
-// no-op. The caller must apply it only for genuinely new canvases so a re-push
-// never duplicates grants.
-func (s *Server) applyAutoShare(id string, tok *usertoken.Token) {
-	if tok == nil || len(tok.AutoShare) == 0 {
-		return
-	}
-	now := time.Now()
-	for _, g := range tok.AutoShare {
-		g.CreatedBy = tok.OwnerEmail
-		if g.CreatedAt.IsZero() {
-			g.CreatedAt = now
-		}
-		if err := canvas.AddGrant(s.metaDir, id, g); err != nil {
-			logging.Error(logging.CategoryAuth, errors.New("applying auto-share grant failed"))
-			return
-		}
-	}
 }
 
 // publicGrants projects a canvas's stored grants into the secret-free shape

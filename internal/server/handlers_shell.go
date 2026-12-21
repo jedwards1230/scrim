@@ -157,7 +157,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// share-link secret -- so the frame keeps exactly the shell's access and
 	// loses it the moment the shell would.
 	linkKey := linkSecretFrom(r)
-	claims, userTok := claimsFrom(r.Context()), tokenFrom(r.Context())
+	claims, userTok := claimsFrom(r.Context()), deviceFrom(r.Context())
 	var userTokenID string
 	if userTok != nil {
 		userTokenID = userTok.ID

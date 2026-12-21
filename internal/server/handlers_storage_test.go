@@ -22,7 +22,6 @@ import (
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // storageCaller is one way of presenting a storage request: a session cookie,
@@ -119,11 +118,11 @@ func newStorageFixture(t *testing.T) storageFixture {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	aliceTok, _, err := s.tokens.Mint("alice-cli", "alice@example.com", nil, usertoken.Allowance{})
+	aliceTok, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobTok, _, err := s.tokens.Mint("bob-cli", "bob@example.com", nil, usertoken.Allowance{})
+	bobTok, _, err := s.devices.Mint("bob-cli", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -145,14 +144,14 @@ func newStorageFixture(t *testing.T) storageFixture {
 		link:                storageCaller{name: "link viewer", linkKey: secret},
 		anon:                storageCaller{name: "anonymous"},
 		admin:               storageCaller{name: "admin bearer", bearer: "test-push-token"},
-		ownerToken:          storageCaller{name: "owner user token", bearer: aliceTok},
-		granteeToken:        storageCaller{name: "grantee user token", bearer: bobTok},
+		ownerToken:          storageCaller{name: "owner device token", bearer: aliceTok},
+		granteeToken:        storageCaller{name: "grantee device token", bearer: bobTok},
 		forged:              storageCaller{name: "forged bearer", bearer: "not-a-token"},
 		groupMember:         storageCaller{name: "group grantee", cookie: hubLogin(t, s, idp, "sub-dave", "dave@example.com", true, []string{"team"})},
 		strangerWithLink:    storageCaller{name: "signed-in link viewer", cookie: strangerCookie, linkKey: secret},
 		ownerActor:          actor("owner forwarded actor", "alice@example.com"),
 		granteeActor:        actor("grantee forwarded actor", "bob@example.com"),
-		ownerCookieBobToken: storageCaller{name: "owner cookie + grantee token", cookie: ownerCookie, bearer: bobTok},
+		ownerCookieBobToken: storageCaller{name: "owner cookie + grantee device token", cookie: ownerCookie, bearer: bobTok},
 		ownerCookieAdmin:    storageCaller{name: "owner cookie + admin bearer", cookie: ownerCookie, bearer: "test-push-token"},
 	}
 }

@@ -47,9 +47,6 @@
     border: 1px solid var(--border); background: var(--bg); color: var(--fg);
   }
   .mint-row input { flex: 1; min-width: 10rem; }
-  .options { display: flex; flex-wrap: wrap; gap: 1rem; margin-top: 0.6rem; font-size: 0.82rem; color: var(--muted); }
-  .options label { display: inline-flex; align-items: center; gap: 0.3rem; }
-  .options input[type="text"] { flex: none; width: 12rem; }
   .token { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
   .token .name { font-weight: 600; }
   /* Recency leads: it's the one fact this page exists to surface, so it sits
@@ -110,46 +107,42 @@
     <div id="agent-error" class="error" hidden></div>
   </section>
   <section id="access">
-    <h2>What has access to your canvases</h2>
+    <h2>Devices that act as you</h2>
     <p class="muted note">
-      Tokens are the credentials you hand to a CLI, an agent, or an MCP client &mdash; separate
-      from the browser sign-ins above, and unaffected by signing a browser out.
+      A device is a CLI, an agent, or an MCP client you gave a device token to. It acts as you
+      &mdash; anything it creates is yours, and it can do anything you can &mdash; so the control
+      is revocation: revoking one cuts it off on its next request. Signing a browser out does not
+      affect devices. A device stops working on its own after 90 days unused, and a year after it
+      was created however busy it is.
     </p>
     <div id="token-list"><p class="muted">Loading&hellip;</p></div>
     <div class="disclosure" id="revoked-wrap" hidden>
-      <button id="revoked-toggle" class="btn" type="button" aria-expanded="false" aria-controls="revoked-list">Show revoked</button>
+      <button id="revoked-toggle" class="btn" type="button" aria-expanded="false" aria-controls="revoked-list">Show revoked and expired</button>
       <div id="revoked-list" hidden></div>
     </div>
     <div id="token-error" class="error" hidden></div>
   </section>
   <section id="mint">
-    <h2>Create a new token</h2>
+    <h2>Add a device</h2>
     <div class="card">
 {{- if .CanMint}}
       <p class="muted note">
-        Creating a token asks you to <strong>sign in again</strong> at your identity provider, even
-        though you're already signed in here. That's deliberate: a token keeps working after this
-        browser signs out, so it takes you, not just this browser, to make one. The token is shown
-        once, on the page you land on afterwards.
+        Creating a device token asks you to <strong>sign in again</strong> at your identity
+        provider, even though you're already signed in here. That's deliberate: a device keeps
+        working after this browser signs out, so it takes you, not just this browser, to add one.
+        The token is shown once, on the page you land on afterwards. Give each device its own.
       </p>
       <form id="mint-form" method="post" action="/tokens/mint">
         <div class="mint-row">
-          <input id="mint-name" name="name" type="text" placeholder="Token name (e.g. laptop CLI)">
+          <input id="mint-name" name="name" type="text" placeholder="Device name (e.g. laptop CLI)">
           <button id="mint-btn" class="btn" type="submit">Sign in again &amp; create</button>
-        </div>
-        <div class="options">
-          <label><input id="allow-everyone" name="allow_everyone" type="checkbox"> allow sharing to everyone</label>
-          <label><input id="allow-links" name="allow_links" type="checkbox"> allow minting share links</label>
-          <label>allow user emails: <input id="allow-emails" name="allow_emails" type="text" placeholder="comma-separated"></label>
-          <label>allow groups: <input id="allow-groups" name="allow_groups" type="text" placeholder="comma-separated"></label>
-          <label><input id="autoshare-everyone" name="autoshare_everyone" type="checkbox"> auto-share new canvases to everyone</label>
         </div>
       </form>
 {{- else}}
       <p class="muted note">
-        Minting a token from the browser needs OIDC login, so that it can ask you to sign in again
-        first. This hub has none configured; the operator mints tokens with the admin push token
-        (<code>POST /api/tokens</code>).
+        Creating a device token from the browser needs OIDC login, so that it can ask you to sign
+        in again first. This hub has none configured; the operator mints device tokens with the
+        admin push token (<code>POST /api/tokens</code>).
       </p>
 {{- end}}
     </div>
@@ -168,8 +161,8 @@
   // sign in again, and the secret comes back on the callback's own page -- never
   // to script on this one, which any same-origin canvas could also drive.
   //
-  // Every principal-supplied value (name, owner email, allowance targets) is
-  // written via textContent / .value, never innerHTML.
+  // Every principal-supplied value (a device name, an owner email) is written
+  // via textContent / .value, never innerHTML.
   var sessionListEl = document.getElementById("session-list");
   var sessionErrEl = document.getElementById("session-error");
   var agentListEl = document.getElementById("agent-list");
@@ -180,11 +173,11 @@
   var revokedList = document.getElementById("revoked-list");
   var errEl = document.getElementById("token-error");
 
-  // A token untouched for this long, or one never used at all since it was
-  // minted this long ago, gets a neutral "worth a look" badge. Stated as
-  // information, not alarm: an unused token is not evidence of anything wrong.
-  var STALE_USED_DAYS = 90;
+  // A device never used since it was created this long ago gets a neutral
+  // "worth a look" badge, and one that will expire within EXPIRY_SOON_DAYS
+  // says so. Stated as information, not alarm.
   var STALE_UNUSED_DAYS = 30;
+  var EXPIRY_SOON_DAYS = 14;
 
 {{template "timefmt-js" .}}
   function daysSince(iso) {
@@ -195,22 +188,6 @@
 
   function showError(msg) { errEl.textContent = msg; errEl.hidden = false; }
   function clearError() { errEl.textContent = ""; errEl.hidden = true; }
-
-  function allowanceSummary(a) {
-    if (!a) return "no sharing allowance";
-    var parts = [];
-    if (a.everyone) parts.push("everyone");
-    if (a.links) parts.push("links");
-    if (a.emails && a.emails.length) parts.push("users: " + a.emails.join(", "));
-    if (a.groups && a.groups.length) parts.push("groups: " + a.groups.join(", "));
-    return parts.length ? "may share to " + parts.join("; ") : "no sharing allowance";
-  }
-
-  function autoShareSummary(grants) {
-    if (!grants || !grants.length) return "";
-    var kinds = grants.map(function (g) { return g.kind === "user" || g.kind === "group" ? g.kind + ":" + g.target : g.kind; });
-    return "auto-shares: " + kinds.join(", ");
-  }
 
   // Most recently active first, then the never-used, then newest-minted within
   // each group. The API sorts by creation date, which answers a different
@@ -226,23 +203,27 @@
   }
 
   function staleLabel(t) {
-    if (t.last_used) {
-      return daysSince(t.last_used) >= STALE_USED_DAYS ? "not used in " + STALE_USED_DAYS + "+ days" : "";
+    if (t.expires_at && -daysSince(t.expires_at) < EXPIRY_SOON_DAYS) {
+      return "expires " + until(t.expires_at);
     }
-    return daysSince(t.created_at) >= STALE_UNUSED_DAYS ? "never used since it was created" : "";
+    if (!t.last_used && daysSince(t.created_at) >= STALE_UNUSED_DAYS) return "never used since it was created";
+    return "";
   }
+
+  // A device that can no longer authenticate: revoked, or past its expiry.
+  function gone(t) { return t.revoked || t.expired; }
 
   function tokenCard(t) {
     var card = document.createElement("div");
-    card.className = "card token" + (t.revoked ? " revoked" : "");
+    card.className = "card token" + (gone(t) ? " revoked" : "");
 
     var left = document.createElement("div");
     var name = document.createElement("div");
     name.className = "name";
-    name.textContent = t.name || "(unnamed)"; // textContent: a token name is principal-supplied
+    name.textContent = t.name || "(unnamed)"; // textContent: a device name is principal-supplied
 
     var stale = staleLabel(t);
-    if (stale && !t.revoked) {
+    if (stale && !gone(t)) {
       var badge = document.createElement("span");
       badge.className = "badge";
       badge.textContent = stale;
@@ -269,19 +250,20 @@
     var detail = document.createElement("div");
     detail.className = "detail";
     var bits = ["created " + relative(t.created_at)];
-    bits.push(allowanceSummary(t.allowed_grant_targets));
-    var as = autoShareSummary(t.auto_share);
-    if (as) bits.push(as);
+    if (t.expires_at && !t.revoked) {
+      // until() is the forward formatter; a past expiry reads "expired".
+      bits.push(t.expired ? "expired " + relative(t.expires_at) : "expires " + until(t.expires_at));
+    }
     detail.textContent = bits.join(" · ");
     var created = absolute(t.created_at);
     if (created) detail.title = "Created " + created;
     left.appendChild(detail);
     card.appendChild(left);
 
-    if (t.revoked) {
+    if (gone(t)) {
       var pill = document.createElement("span");
       pill.className = "pill";
-      pill.textContent = "revoked";
+      pill.textContent = t.revoked ? "revoked" : "expired";
       card.appendChild(pill);
     } else {
       var btn = document.createElement("button");
@@ -296,20 +278,20 @@
 
   // Frames the absence for what it is -- nothing else can reach these canvases
   // -- rather than as a missing thing to go create. The second sentence has to
-  // stay true when revoked tokens exist, so it differs in that case.
-  function emptyState(hasRevoked) {
+  // stay true when revoked or expired devices exist, so it differs in that case.
+  function emptyState(hasGone) {
     var p = document.createElement("p");
     p.className = "muted";
-    p.textContent = hasRevoked
-      ? "Nothing else has access to your canvases. Every token you've created has been revoked, so only your own browser sign-in can reach them."
-      : "Nothing else has access to your canvases. You haven't created any tokens, so only your own browser sign-in can reach them.";
+    p.textContent = hasGone
+      ? "No device can act as you. Every device token you've created has been revoked or has expired."
+      : "No device can act as you. You haven't created any device tokens.";
     return p;
   }
 
   function setRevokedOpen(open) {
     revokedList.hidden = !open;
     revokedToggle.setAttribute("aria-expanded", open ? "true" : "false");
-    revokedToggle.textContent = (open ? "Hide revoked (" : "Show revoked (") + revokedList.childElementCount + ")";
+    revokedToggle.textContent = (open ? "Hide revoked and expired (" : "Show revoked and expired (") + revokedList.childElementCount + ")";
   }
 
   function renderTokens(tokens) {
@@ -319,8 +301,8 @@
     // who had it open.
     var wasOpen = revokedToggle.getAttribute("aria-expanded") === "true";
     var all = (tokens || []).slice();
-    var live = all.filter(function (t) { return !t.revoked; }).sort(byRecency);
-    var dead = all.filter(function (t) { return t.revoked; }).sort(byRecency);
+    var live = all.filter(function (t) { return !gone(t); }).sort(byRecency);
+    var dead = all.filter(function (t) { return gone(t); }).sort(byRecency);
 
     if (live.length === 0) {
       listEl.appendChild(emptyState(dead.length > 0));
@@ -328,7 +310,7 @@
       live.forEach(function (t) { listEl.appendChild(tokenCard(t)); });
     }
 
-    // Revoked credentials are history, not access: they stay out of the live
+    // Revoked and expired devices are history, not access: they stay out of the live
     // list entirely and behind a disclosure that disappears when empty.
     if (dead.length === 0) {
       revokedWrap.hidden = true;
@@ -348,7 +330,7 @@
         revokedWrap.hidden = true;
         var p = document.createElement("p");
         p.className = "muted";
-        p.textContent = "Couldn't load your tokens.";
+        p.textContent = "Couldn't load your devices.";
         listEl.appendChild(p);
       });
   }
@@ -360,7 +342,7 @@
         if (!resp.ok && resp.status !== 404) throw new Error("HTTP " + resp.status);
         load();
       })
-      .catch(function () { showError("Couldn't revoke that token."); });
+      .catch(function () { showError("Couldn't revoke that device."); });
   }
 
   // ---- Browser sessions (#145) -------------------------------------------

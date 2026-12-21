@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // TestSessionOwnerMayCopyCanvas pins the gate widening the shell's Duplicate
@@ -79,7 +78,7 @@ func TestCopyBearerPathsUnchanged(t *testing.T) {
 		t.Fatalf("admin POST copy = %d, want 200 (body %q)", rec.Code, rec.Body.String())
 	}
 
-	raw, _, err := s.tokens.Mint("alice-cli", "alice@example.com", nil, usertoken.Allowance{})
+	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}

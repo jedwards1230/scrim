@@ -16,9 +16,9 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // hubLogin drives a full login through the HUB's own authenticator -- the one
@@ -205,7 +205,7 @@ func TestDisabledAccountIsRefusedEverywhere(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	bobSession := hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
 	aliceSession := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
-	bobToken, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+	bobToken, _, err := s.devices.Mint("laptop", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,7 +266,7 @@ func TestDisabledAccountIsRefusedEverywhere(t *testing.T) {
 func TestCorruptAccountStoreFailsClosed(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	session := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
-	tokenRaw, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+	tokenRaw, _, err := s.devices.Mint("laptop", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -314,7 +314,7 @@ func TestCorruptAccountStoreFailsClosed(t *testing.T) {
 func TestAccountEndpointsAreAdminOnly(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	bobSession := hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
-	bobToken, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+	bobToken, _, err := s.devices.Mint("laptop", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -389,7 +389,7 @@ func TestAccountEndpointsAreAdminOnly(t *testing.T) {
 func TestDisabledAccountTokenAfterEmailChange(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	hubLogin(t, s, idp, "sub-alice", "alice@example.com", false, nil)
-	token, _, err := s.tokens.Mint("laptop", "alice@example.com", nil, usertoken.Allowance{})
+	token, _, err := s.devices.Mint("laptop", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -414,14 +414,14 @@ func TestDisabledAccountTokenAfterEmailChange(t *testing.T) {
 // mintViaSession mints a user token the way a person does -- the step-up
 // flow, which pins the token to the session's sub -- and returns the secret
 // and the stored token.
-func mintViaSession(t *testing.T, s *Server, idp *oidctest.IdP, cookie *http.Cookie, sub, email string) (string, usertoken.Token) {
+func mintViaSession(t *testing.T, s *Server, idp *oidctest.IdP, cookie *http.Cookie, sub, email string) (string, device.Device) {
 	t.Helper()
 	raw := mintTokenViaStepUp(t, s, idp, cookie, sub, email, url.Values{"name": {"laptop"}})
-	tok, ok := s.tokens.Lookup(raw)
-	if !ok {
-		t.Fatal("minted token does not look up")
+	d, ok, err := s.devices.Authenticate(raw)
+	if err != nil || !ok {
+		t.Fatalf("minted token does not authenticate: ok=%v err=%v", ok, err)
 	}
-	return raw, *tok
+	return raw, d
 }
 
 // TestSessionMintedTokenIsPinnedToItsAccount: a token minted from a session is
@@ -440,7 +440,7 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	}
 	// An email-only token for the same address, as the admin mints or as every
 	// token minted before pinning existed.
-	legacyToken, _, err := s.tokens.Mint("old", "alice@example.com", nil, usertoken.Allowance{})
+	legacyToken, _, err := s.devices.Mint("old", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -490,7 +490,7 @@ func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
 	if strings.Contains(cb.Body.String(), "secret-value") {
 		t.Error("a disabled account was shown a minted secret")
 	}
-	if n := len(s.tokens.List("bob@example.com")); n != 0 {
+	if n := len(listDevices(t, s, "bob@example.com")); n != 0 {
 		t.Errorf("tokens minted for a disabled account = %d, want 0", n)
 	}
 }
@@ -546,7 +546,7 @@ func TestDisabledAccountLosesItsFrame(t *testing.T) {
 			return bearerShell(t, s, raw)
 		}},
 		{"admin-minted user token (email only)", func(t *testing.T, s *Server, _ *oidctest.IdP, _ *http.Cookie) string {
-			raw, _, err := s.tokens.Mint("laptop", "bob@example.com", nil, usertoken.Allowance{})
+			raw, _, err := s.devices.Mint("laptop", "bob@example.com", "")
 			if err != nil {
 				t.Fatal(err)
 			}

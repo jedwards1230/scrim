@@ -203,11 +203,6 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "writing canvas metadata: "+err.Error())
 		return
 	}
-	// Apply the pushing token's auto-share grants, but only when this push
-	// created the canvas (no prior owner) -- a re-push must never re-add them.
-	if existingOwner == "" {
-		s.applyAutoShare(id, tokenFrom(r.Context()))
-	}
 
 	// Report who now owns the canvas and who can see it, so the pusher learns
 	// at once when (say) an admin-token push landed somewhere no signed-in

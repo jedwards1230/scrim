@@ -11,8 +11,8 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // The canvas shell frames a canvas in an iframe sandboxed WITHOUT
@@ -320,16 +320,16 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 	if g.sessionID != "" && !s.sessionLive(g.sessionID) {
 		return false
 	}
-	var userTok *usertoken.Token
+	var userTok *device.Device
 	if g.userTokenID != "" {
-		if s.tokens == nil {
+		if s.devices == nil {
 			return false
 		}
-		t, ok := s.tokens.Get(g.userTokenID)
-		if !ok || t.Revoked {
+		d, ok, err := s.devices.Active(g.userTokenID)
+		if err != nil || !ok {
 			return false
 		}
-		userTok = t
+		userTok = &d
 	}
 	if disabled, err := s.accountDisabled(g.claims, userTok, g.sessionID != "", g.agent != nil); err != nil || disabled {
 		return false

@@ -39,7 +39,7 @@ import (
 //   - shared: anyone who may VIEW the canvas reads it (the gate's ordinary
 //     per-canvas read check); writing needs WRITE access to the canvas --
 //     CanWrite for a browser session (serveWrite's storage branch), and the
-//     usual machine-plane rule for the admin push token, a user token or a
+//     usual machine-plane rule for the admin push token, a device token or a
 //     forwarded actor. That is the machine API: an agent can seed or read a
 //     canvas's shared data with the credential it already pushes with. It is
 //     last-write-wins: there is no compare-and-swap.
@@ -52,7 +52,7 @@ import (
 //     account is refused by the gate (admitAccount) before it gets here. Only a
 //     BROWSER SESSION has one: it is the localStorage replacement, so a
 //     credential that is not a person at a browser (the admin push token, a
-//     user token, a forwarded agent) is refused, and so is a viewer with no
+//     device token, a forwarded agent) is refused, and so is a viewer with no
 //     principal at all (a share-link visitor, every visitor to a hub without
 //     OIDC). Reading or writing it needs view access to the canvas. It is
 //     private from every other viewer -- not from the canvas's author, whose
@@ -61,7 +61,7 @@ import (
 //   - viewers (DELETE only): clears every viewer's scope without reading it,
 //     so an owner whose viewers filled the canvas's viewer quota can free it.
 //     The canvas's owner in a browser session, or the bare admin push token;
-//     no user token or forwarded agent.
+//     no device token or forwarded agent.
 //
 // A viewer's scope lives exactly as long as their access. Removing a grant
 // drops the scope of every viewer it leaves unable to view the canvas
@@ -444,7 +444,7 @@ func sameOrigin(r *http.Request) bool {
 // handlePurgeViewerStorage serves DELETE /api/canvases/{id}/data/viewers: it
 // clears every viewer's scope of the canvas, leaving shared, and never returns
 // what was in them. Allowed to the canvas's owner in a browser session and to
-// the bare admin push token -- not to a user token or a forwarded agent, which
+// the bare admin push token -- not to a device token or a forwarded agent, which
 // act for a person on the machine plane and have no business erasing other
 // people's data in bulk. Answers 204 whether or not there was any.
 func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request) {
@@ -458,7 +458,7 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	c := claimsFrom(r.Context())
-	session := sessionIDFrom(r.Context()) != "" && tokenFrom(r.Context()) == nil && !c.Admin
+	session := sessionIDFrom(r.Context()) != "" && deviceFrom(r.Context()) == nil && !c.Admin
 	if !c.Admin && !session {
 		storageError(w, http.StatusForbidden, "forbidden", "only the canvas's owner, signed in, or the hub's admin token may clear viewer storage")
 		return
@@ -560,7 +560,7 @@ func (s *Server) purgeStorageForNewAuthor(id string) error {
 }
 
 // storagePrincipal is who a storage request is rate-limited as on one canvas:
-// the account behind a browser session, the user token, the forwarded actor,
+// the account behind a browser session, the device token, the forwarded actor,
 // the admin push token -- and every anonymous caller (a share-link visitor, a
 // visitor to a hub without OIDC) as ONE caller. Anonymous callers are
 // deliberately not told apart by client address: behind a reverse proxy every
@@ -568,11 +568,11 @@ func (s *Server) purgeStorageForNewAuthor(id string) error {
 // The per-canvas limit bounds them all together.
 func storagePrincipal(r *http.Request) string {
 	c := claimsFrom(r.Context())
-	switch tok := tokenFrom(r.Context()); {
+	switch tok := deviceFrom(r.Context()); {
 	case c.Admin:
 		return "admin"
 	case tok != nil:
-		return "tok:" + tok.ID
+		return "device:" + tok.ID
 	case sessionIDFrom(r.Context()) != "" && c.Subject != "":
 		return "sub:" + c.Subject
 	case c.Subject != "":

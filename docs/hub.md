@@ -152,10 +152,13 @@ canvas is visible to anyone past the CIDR/read-token gate, whoever owns it.
 
 ### Which token should an agent use
 
-A **user token**, minted by the person the canvas is for on the hub's Devices &
-access page (`<hub>/tokens`) while signed in. Canvases it creates are that
-person's, so they can open them, and it can carry `auto_share` grants for
-everyone else who should see them. The admin push token is the wrong credential
+A **device token** (the API calls it a user token), minted by the person the
+canvas is for on the hub's Devices & access page (`<hub>/tokens`) while signed
+in. The agent is then a [device of that person](identity.md#devices-device-tokens):
+canvases it creates are theirs and owner-only until shared, so they can open
+them, and the agent can share them exactly as the person could. A device stops
+working after 90 days unused and a year after it was minted; revoke it from the
+same page to cut it off at once. The admin push token is the wrong credential
 for this: on a hub with OIDC, an admin-owned canvas that isn't shared is
 invisible to every signed-in person, including the one who asked for it, while
 every step of the push reports success. Keep the admin token for the operator,
@@ -253,7 +256,7 @@ budgeted apart, so viewers can never crowd the owner out of `shared`:
 When the viewers' 4 MiB is full, new `viewer` writes reject with
 `quota_exceeded`. The owner clears every viewer scope at once, without reading
 any of it, with `DELETE /api/canvases/{id}/data/viewers` (from their signed-in
-browser, or with the bare admin push token; not with a user token or a
+browser, or with the bare admin push token; not with a device token or a
 forwarded agent). Requests are rate-limited twice: each caller gets a burst of
 120 requests per canvas, refilling at 20 a second, and each canvas a burst of
 600 across all its callers, refilling at 100 a second. Every anonymous caller

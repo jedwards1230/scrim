@@ -10,6 +10,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 )
 
 // createCanvasWithToken creates a canvas via POST /api/canvases using a user
@@ -83,37 +84,15 @@ func TestUserTokenActsAsOwner(t *testing.T) {
 	}
 }
 
-// TestUserTokenAutoShareAppliedOnCreate proves a token minted with an
-// auto_share policy applies its grants when the token creates a canvas -- so a
-// grantee immediately sees it.
-func TestUserTokenAutoShareAppliedOnCreate(t *testing.T) {
-	s, auth, idp := newOIDCHub(t)
-	// A token that auto-shares everything it creates with bob. Per-user
-	// auto_share is the admin's JSON surface (the browser form offers only
-	// "everyone"), so the admin mints it for alice.
-	aliceToken := mintTokenAsAdmin(t, s,
-		`{"name":"agent","owner_email":"alice@example.com","auto_share":[{"kind":"user","target":"bob@example.com"}]}`)
-
-	if code := createCanvasWithToken(t, s, aliceToken, "shared"); code != http.StatusCreated {
-		t.Fatalf("create = %d, want 201", code)
-	}
-
-	_, grants, err := canvas.GetOwnerGrants(s.metaDir, "shared")
+// listDevices returns owner's devices from the hub's store, failing the test
+// on a store error.
+func listDevices(t *testing.T, s *Server, owner string) []device.Device {
+	t.Helper()
+	list, err := s.devices.List(owner)
 	if err != nil {
-		t.Fatal(err)
+		t.Fatalf("listing devices: %v", err)
 	}
-	if len(grants) != 1 || grants[0].Kind != canvas.GrantUser || grants[0].Target != "bob@example.com" {
-		t.Fatalf("auto-share grants = %+v, want a single bob user grant", grants)
-	}
-	if grants[0].CreatedBy != "alice@example.com" {
-		t.Errorf("grant CreatedBy = %q, want alice@example.com", grants[0].CreatedBy)
-	}
-
-	// Bob (session) now sees the auto-shared canvas.
-	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
-	if ids := listCanvasIDs(t, s, bob, ""); !contains(ids, "shared") {
-		t.Errorf("bob's gallery = %v, want it to include the auto-shared canvas", ids)
-	}
+	return list
 }
 
 // TestTokenMintingRestrictedToSessions proves POST /api/tokens -- now the
@@ -194,6 +173,24 @@ func TestTokenListAndRevoke(t *testing.T) {
 	s.routes().ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusNoContent {
 		t.Fatalf("DELETE /api/tokens/%s = %d, want 204", id, delRec.Code)
+	}
+
+	// Revoking again is idempotent on both paths: the owner's session and the
+	// admin push token both get 204, not one 204 and one 404.
+	for _, again := range []struct {
+		name string
+		auth func(*http.Request)
+	}{
+		{"owner session", func(r *http.Request) { r.AddCookie(alice) }},
+		{"admin push token", func(r *http.Request) { r.Header.Set("Authorization", "Bearer test-push-token") }},
+	} {
+		req := httptest.NewRequest(http.MethodDelete, "/api/tokens/"+id, nil)
+		again.auth(req)
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != http.StatusNoContent {
+			t.Errorf("re-revoke via %s = %d, want 204", again.name, rec.Code)
+		}
 	}
 
 	// After revocation the token no longer authorizes a write -> 401 (not a

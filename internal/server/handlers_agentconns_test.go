@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/agentconn"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // agentRead performs an ordinary authenticated read AS a forwarded agent: the
@@ -299,7 +298,7 @@ func TestAgentConnEndpointsAreSessionOnly(t *testing.T) {
 		t.Fatalf("alice has %d agent connections, want 1", len(alices))
 	}
 
-	raw, _, err := s.tokens.Mint("cli", "alice@example.com", nil, usertoken.Allowance{})
+	raw, _, err := s.devices.Mint("cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatalf("minting a user token: %v", err)
 	}

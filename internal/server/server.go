@@ -23,13 +23,13 @@ import (
 	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/mdns"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/principal"
 	"github.com/jedwards1230/scrim/internal/session"
 	"github.com/jedwards1230/scrim/internal/state"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -82,11 +82,12 @@ type Server struct {
 	// same handler without touching it. Nil for the default daemon.
 	directory principalLister
 
-	// tokens is the hub's user-minted bearer-token store: a bearer that isn't
-	// the admin push token is looked up here and, when valid, acts AS its owner
-	// (owner attribution + owner-only writes). Non-nil only for a hub (set in
-	// NewHub); the default daemon leaves it nil. #52/#51 reach it via s.tokens.
-	tokens *usertoken.Store
+	// devices is the hub's device store (internal/device): a bearer that isn't
+	// the admin push token is authenticated here and, when it names a live
+	// device, acts AS that device's owner (owner attribution + owner-only
+	// writes). Non-nil only for a hub (set in NewHub); the default daemon
+	// leaves it nil.
+	devices *device.Store
 
 	// sessions is the hub's server-side registry of browser sign-ins: what
 	// makes an OIDC session listable on the devices page and revocable before
