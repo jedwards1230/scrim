@@ -17,7 +17,7 @@ fail-closed**: with no `--oidc-issuer` the hub behaves as documented in
 [hub.md](hub.md); with it set the hub performs OIDC discovery at startup and
 **refuses to start** if the issuer is unreachable or a required field is
 missing, so there's no half-configured state. Writes are unaffected: they still
-need a bearer token (the admin push token or a [user token](#ownership-sharing--tokens)),
+need a bearer token (the admin push token or a [device token](#devices-device-tokens)),
 apart from the few session-plane writes listed below.
 
 The flow is a standard authorization-code login with state, nonce, and PKCE; the
@@ -110,7 +110,7 @@ the gate re-checks that on **every** framed request:
 |---|---|
 | A browser session | the session is signed out or revoked from the devices page |
 | A share link (`?k=`) | the link grant is deleted |
-| A user token | the token is revoked |
+| A device token | the device is revoked or expires |
 | A forwarded agent (OAuth via `scrim mcp`) | the agent connection is revoked from the devices page |
 | Any of these | the canvas's current owner and grants no longer admit the viewer |
 
@@ -126,8 +126,9 @@ connection.
 
 Every login is recorded server-side, in a whole-file JSON registry
 (`sessions.json`) under the hub's meta dir — the `internal/session` package,
-shaped exactly like `internal/usertoken` with the parsed records additionally
-held in memory, since the gate consults them on every authenticated request.
+held in memory, since the gate consults them on every authenticated request
+(the same storage pattern as `internal/agentconn`, `internal/account`, and the
+[device store](#devices-device-tokens)).
 Each record holds the session id its cookie carries, the principal, the
 **User-Agent string**, and the created/last-seen/expiry timestamps. **No IP
 address is recorded**, and none is displayed. `last_seen` is persisted at most
@@ -429,10 +430,10 @@ person at all**. The create, push, and copy responses report `owner` and a
 `visibility` summary for exactly this reason, and `scrim push` and the MCP tools
 turn that case into a warning (see [hub.md](hub.md#push)).
 
-**Which token should an agent use?** A user token, minted by the person the
-work is for on the "Devices & access" page (`/tokens`). Whatever the agent
-creates with it is theirs, so they can see it, and its `auto_share` grants can
-widen that to anyone else. The admin push token is for the operator, CI, and
+**Which token should an agent use?** A device token, minted by the person the
+work is for on the "Devices & access" page (`/tokens`). The agent is then a
+device of that person: whatever it creates is theirs and owner-only until
+shared, so they can see it, and it can share it exactly as they could. The admin push token is for the operator, CI, and
 recovery. An agent that publishes with it makes canvases nobody can open, and
 every step still reports success. A re-push keeps a canvas's existing owner,
 so switching tokens afterwards does not fix an admin-owned canvas: remove it
@@ -454,21 +455,21 @@ and push again, or use a new id.
   ownership moves: re-creating an existing canvas (`POST /api/canvases`) or
   copying over one (`.../copy` with `overwrite`) is a write to it, refused
   unless you may write it, and never changes its owner.
-- **User tokens** (the "Devices & access" page at `/tokens`; `GET /api/tokens`,
-  `DELETE /api/tokens/{id}`) — a person mints a named bearer token that acts AS
+- **Devices** (the "Devices & access" page at `/tokens`; `GET /api/tokens`,
+  `DELETE /api/tokens/{id}`) — a person mints a named device token that acts AS
   them on the Direct plane: canvases it creates or writes (via
   `scrim push --token` or `scrim mcp --hub`) are owned by that principal, not
   the shared admin credential. Minting **asks the person to sign in again** at
   the IdP first — see [Minting needs a fresh sign-in](#minting-needs-a-fresh-sign-in).
-  A token can carry `auto_share` grants (applied to every canvas it creates) and
-  an `allowed_grant_targets` allowance bounding what it may later share
-  interactively. The admin push token mints for any named owner through
-  `POST /api/tokens`, which is admin-only; a user token cannot mint at all (no
-  privilege escalation). The page reads as an account's
-  "devices / active sessions" view — it leads with what currently has access,
-  ordered most-recently-used first, flags long-unused credentials, collapses
-  revoked ones behind a disclosure, and keeps minting below the list. Browser
-  sign-ins lead the page above the tokens, each individually signable-out — see
+  The admin push token mints for any named owner through `POST /api/tokens`,
+  which is admin-only; a device cannot mint at all (no privilege escalation).
+  See [Devices](#devices-device-tokens) for what a device is and how it
+  expires. The page reads as an account's "devices / active sessions" view —
+  it leads with what currently has access, ordered most-recently-used first,
+  shows each device's created, last-used and expiry times, flags one never
+  used or about to expire, collapses revoked and expired ones behind a
+  disclosure, and keeps minting below the list. Browser sign-ins lead the page
+  above the devices, each individually signable-out — see
   [Browser sessions](#browser-sessions-devices).
 - **Sharing** — `GET`/`POST /api/canvases/{id}/grants`,
   `DELETE .../grants/{grantRef}`. Grant kinds: `user` (one email), `group`,
@@ -502,6 +503,53 @@ unrestricted either way. That decision is made twice: once by the request gate,
 and again by the handler while it holds the canvas's lock, so a canvas that
 changes hands mid-request is refused rather than written (see
 [threat-model.md](threat-model.md#writes-are-re-authorized-under-the-canvas-lock)).
+
+### Devices (device tokens)
+
+A device is a device **of a person**: a CLI, an agent, or an MCP client the
+person handed a token to. It acts fully as them. There is no per-device
+allowance; the control is revocation. (The API, `/api/tokens`, and older
+docs call a device token a *user token*; they are the same thing.)
+
+- **One opaque token.** It is stored only as its SHA-256 hash and shown once,
+  at mint. New tokens start `scrim_dev_`, so GitHub and other secret scanners
+  can match a leaked one. There is no access/refresh pair: rotating refresh
+  secrets would break a static token in a plugin config or a Kubernetes
+  Secret, and parallel `scrim mcp` processes would race each other on rotation.
+- **Owner.** Each device records its owner's email and, when a signed-in
+  person minted it, their account `sub` (`owner_subject`), which the
+  [account disable switch](#account-records) keys on. A
+  device the admin push token minted for a named owner has no `sub` and is
+  matched by email.
+- **Expiry.** A device stops working **90 days after its last use** (or its
+  creation, if never used), and in any case **a year after it was minted**,
+  however busy it is. Neither is stored: both are derived from the created
+  and last-used timestamps, and the Devices page shows the result. Last-used
+  is persisted at most once every five minutes, so a busy device does not
+  write the file on every request.
+- **Revocation** takes effect on the device's very next request, including
+  the canvas frame it loaded.
+
+The store (`internal/device`) is the file the old user-token store wrote,
+`tokens.json` under the meta dir, in the same record shape. **Existing user
+tokens are devices unchanged**: their ids, hashes, owners, and timestamps are
+read as they are, so a token already deployed to an agent keeps working with
+no re-mint. The two fields the device model dropped, `auto_share` and
+`allowed_grant_targets`, are ignored when the file is loaded and disappear the
+next time it is written. A device that used to carry an allowance can now
+share anything its owner can, and one that used to auto-share no longer does:
+canvases it creates are owner-only until shared. `POST /api/tokens` refuses a
+request that still sends either field with `400`, rather than minting a
+device broader than the caller asked for.
+
+Like the session and account registries it holds its records in memory and
+writes through with an atomic temp-file rename, so authenticating a device
+never reads the disk. It **fails closed**: a `tokens.json` that exists but
+cannot be read or parsed puts the store in an error state, every device
+bearer gets `503`, and nothing (not even an admin mint) overwrites the file.
+The old store read a corrupt file as empty, so the next mint replaced it and
+wiped every token. A *missing* file is an empty store. The admin push token
+never consults it and stays the recovery path.
 
 ### Minting needs a fresh sign-in
 
@@ -594,11 +642,10 @@ given gateway at it is a configuration/adapter task, not a code change.
 An unset secret is fail-closed: identity is not verified and every call is
 attributed to whatever hub credential scrim mcp itself holds. This is why a
 deployment that wants agent output visible to a human *without* wiring up
-per-request header signing instead mints the agent a [user
-token](#ownership-sharing--tokens) with an `auto_share` grant to that human's
-email or group — the agent's calls own their own canvases under its own service
-identity, auto-shared to the human, rather than depending on per-request
-forwarded identity.
+per-request header signing instead mints the agent a [device
+token](#devices-device-tokens) for that human — the agent is then a device of
+the person, and the canvases it creates are theirs, rather than depending on
+per-request forwarded identity.
 
 On the OAuth path the same handoff additionally carries the OAuth client id and
 the token's `iat` (`X-Scrim-Actor-Client-Id` / `X-Scrim-Actor-Token-Issued-At`),

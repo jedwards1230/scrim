@@ -13,7 +13,6 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // TestClaimTransfersOwnership proves #55 core: a user-token principal claims a
@@ -32,11 +31,11 @@ func TestClaimTransfersOwnership(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
+	aliceTok, _, err := s.devices.Mint("alice", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	bobTok, _, err := s.tokens.Mint("bob", "bob@example.com", nil, usertoken.Allowance{})
+	bobTok, _, err := s.devices.Mint("bob", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +123,7 @@ func TestClaimRequiresView(t *testing.T) {
 	}
 	ownedCanvas(t, s, "carols", "carol@example.com") // someone else's, private
 
-	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
+	aliceTok, _, err := s.devices.Mint("alice", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +187,7 @@ func TestClaimRequiresView(t *testing.T) {
 	}
 
 	// A canvas the caller can see but someone else owns keeps its 409.
-	bobTok, _, err := s.tokens.Mint("bob", "bob@example.com", nil, usertoken.Allowance{})
+	bobTok, _, err := s.devices.Mint("bob", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -222,7 +221,7 @@ func TestClaimLinkAndGroupGrants(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
+	aliceTok, _, err := s.devices.Mint("alice", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -270,7 +269,7 @@ func TestConcurrentClaimsHaveOneWinner(t *testing.T) {
 	h := s.routes()
 	toks := map[string]string{}
 	for _, who := range []string{"alice", "bob"} {
-		raw, _, err := s.tokens.Mint(who, who+"@example.com", nil, usertoken.Allowance{})
+		raw, _, err := s.devices.Mint(who, who+"@example.com", "")
 		if err != nil {
 			t.Fatal(err)
 		}

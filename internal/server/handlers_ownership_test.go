@@ -48,8 +48,7 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 	oidcHub, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 	aliceToken := mintTokenViaStepUp(t, oidcHub, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"agent"}})
-	sharingToken := mintTokenAsAdmin(t, oidcHub,
-		`{"name":"sharing","owner_email":"alice@example.com","auto_share":[{"kind":"user","target":"bob@example.com"}]}`)
+	adminMinted := mintTokenAsAdmin(t, oidcHub, `{"name":"agent","owner_email":"alice@example.com"}`)
 	plainHub, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 
 	tarBody := buildTar(t, []tarEntry{regFile("index.html", "<p>hi</p>")})
@@ -113,9 +112,9 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 			wantSummary: "only alice@example.com",
 		},
 		{
-			name: "auto-share token push reports the grant", hub: oidcHub, bearer: sharingToken, call: push("alice-shared"),
-			wantOwner: "alice@example.com", wantEnforced: true, wantKinds: []string{"user"},
-			wantSummary: "alice@example.com and bob@example.com",
+			name: "admin-minted device push is owner-only (nothing auto-shared)", hub: oidcHub, bearer: adminMinted, call: push("alice-shared"),
+			wantOwner: "alice@example.com", wantEnforced: true, wantOwnerOnly: true,
+			wantSummary: "only alice@example.com",
 		},
 		{
 			name: "user-token copy reports the copy's owner", hub: oidcHub, bearer: aliceToken,

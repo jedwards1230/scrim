@@ -10,8 +10,7 @@
 // revocation instant, and the hub's gate consults it on every forwarded-actor
 // request, so revoking a connection blocks that client on its very next call.
 //
-// Shape and storage mirror internal/session deliberately (which in turn mirrors
-// internal/usertoken): a whole-file JSON document under the meta directory,
+// Shape and storage mirror internal/session deliberately: a whole-file JSON document under the meta directory,
 // written atomically (temp file + rename) under a mutex, with the parsed
 // records held IN MEMORY and written through on mutation because the check runs
 // on a hot path. LastSeen is persisted at most once per TouchInterval for the

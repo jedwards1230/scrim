@@ -10,7 +10,6 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/session"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // authedRead does an ordinary authenticated read (GET /api/canvases, a
@@ -193,7 +192,7 @@ func TestSessionEndpointsAreSessionOnly(t *testing.T) {
 		t.Fatalf("alice has %d sessions, want 1", len(alices))
 	}
 
-	raw, _, err := s.tokens.Mint("cli", "alice@example.com", nil, usertoken.Allowance{})
+	raw, _, err := s.devices.Mint("cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatalf("minting a user token: %v", err)
 	}

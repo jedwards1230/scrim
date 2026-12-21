@@ -11,7 +11,6 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // takeoverCaller is one non-admin credential a canvas-takeover attempt can ride:
@@ -24,7 +23,7 @@ type takeoverCaller struct {
 // takeoverCallers returns bob as a user token and as a forwarded actor.
 func takeoverCallers(t *testing.T, s *Server) []takeoverCaller {
 	t.Helper()
-	bobTok, _, err := s.tokens.Mint("bob", "bob@example.com", nil, usertoken.Allowance{})
+	bobTok, _, err := s.devices.Mint("bob", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -97,7 +96,7 @@ func TestCreateCannotTakeOverExistingCanvas(t *testing.T) {
 	}
 
 	// The owner re-creating its own canvas is the idempotent 201.
-	aliceTok, _, err := s.tokens.Mint("alice", "alice@example.com", nil, usertoken.Allowance{})
+	aliceTok, _, err := s.devices.Mint("alice", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -6,18 +6,18 @@ import (
 	"strings"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // claimsCtxKey is the private context key under which withHubGate stashes the
 // request's resolved identity.Claims, read back by handlers via claimsFrom.
 type claimsCtxKey struct{}
 
-// tokenCtxKey is the private context key under which withHubGate stashes the
-// user token that resolved the request's claims (nil for admin/session/
-// anonymous), so handlers can apply its auto-share grants and allowance.
-type tokenCtxKey struct{}
+// deviceCtxKey is the private context key under which withHubGate stashes the
+// device whose token resolved the request's claims (nil for admin/session/
+// anonymous), so the canvas shell can bind the frame token it mints to it.
+type deviceCtxKey struct{}
 
 // sessionIDCtxKey is the private context key under which withHubGate stashes
 // the id of the browser session that authenticated the request, so the canvas
@@ -36,15 +36,15 @@ func sessionIDFrom(ctx context.Context) string {
 	return id
 }
 
-// withToken returns ctx carrying the resolving user token.
-func withToken(ctx context.Context, tok *usertoken.Token) context.Context {
-	return context.WithValue(ctx, tokenCtxKey{}, tok)
+// withDevice returns ctx carrying the resolving device.
+func withDevice(ctx context.Context, tok *device.Device) context.Context {
+	return context.WithValue(ctx, deviceCtxKey{}, tok)
 }
 
-// tokenFrom returns the user token that resolved the request's claims, or nil
+// deviceFrom returns the device that resolved the request's claims, or nil
 // when the caller is admin, an OIDC session, or anonymous.
-func tokenFrom(ctx context.Context) *usertoken.Token {
-	tok, _ := ctx.Value(tokenCtxKey{}).(*usertoken.Token)
+func deviceFrom(ctx context.Context) *device.Device {
+	tok, _ := ctx.Value(deviceCtxKey{}).(*device.Device)
 	return tok
 }
 
