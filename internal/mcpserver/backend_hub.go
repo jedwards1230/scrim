@@ -687,7 +687,7 @@ func (b *hubBackend) SetData(ctx context.Context, id, key string, value []byte) 
 	// and hold only its canonical form to MaxValueBytes, but no HTTP caller
 	// reaches Set with one, so a padded value whose canonical form would fit
 	// is refused here exactly as the hub would refuse it -- this is parity
-	// with the API, not a stricter rule (TestCanvasDataCaps pins the hub
+	// with the API, not a stricter rule (TestCanvasDataHubRawValueCap pins the hub
 	// side). Everything else about the value -- strict JSON, depth, duplicate
 	// keys -- is the hub's call: the body is sent verbatim.
 	if len(value) > canvasdata.MaxValueBytes {
