@@ -97,9 +97,9 @@ surface it to the user in the same reply or mint a new link grant.
 `list_grants` reports a canvas's owner plus its current grants (each grant's
 kind, target, and public link id) and deliberately never returns link secrets
 or their hashes. **`?k=` URLs only work against a hub with OIDC configured.**
-Such a hub enforces ownership and whatever allowance is bound to the calling
-token, rejecting a target that isn't permitted, and honors a link secret
-presented as `?k=`. Nothing else consults the secret. Local mode is
+Such a hub enforces ownership -- a device token shares exactly as the person
+it belongs to could, and nobody else's canvas can be shared -- and honors a
+link secret presented as `?k=`. Nothing else consults the secret. Local mode is
 single-user: a grant is recorded on the canvas but nothing enforces it, and the
 local daemon never reads `?k=` at all — its gate is the capability token
 (`?t=`/cookie). So in local mode a `user`/`group`/`everyone` `share_canvas`
@@ -205,9 +205,9 @@ On a hub that requires login, a canvas is private to its **owner** and
 whoever it is shared with — and the owner is whoever the token you push with
 belongs to:
 
-- **Use a user token.** The human mints it on the hub's Devices & access page
-  (`<hub>/tokens`) while signed in; anything pushed or created with it is
-  theirs, so they can see it. If you don't have one, ask the human to mint one
+- **Use a device token** (also called a user token). The human mints it on the
+  hub's Devices & access page (`<hub>/tokens`) while signed in; you then act as
+  them, so anything pushed or created with it is theirs and they can see it. If you don't have one, ask the human to mint one
   and give it to you — don't fall back to another credential.
 - **Never use the hub's admin push token** (the `--push-token` the hub itself
   was started with). It owns canvases as the pseudo-principal `admin`, which

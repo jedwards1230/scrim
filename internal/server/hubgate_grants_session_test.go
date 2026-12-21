@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // sessionReq builds a grant-mutation request carrying a session cookie (and a
@@ -78,35 +77,23 @@ func TestSessionOwnerMayMutateGrants(t *testing.T) {
 }
 
 // TestUserTokenGrantPathUnchanged proves the PR2 session widening left the
-// pre-existing user-token grant path intact: a token whose owner owns the
-// canvas and whose allowance permits the target still adds a grant (201), and
-// an out-of-allowance target is still refused by the handler (403).
+// device grant path intact: a device whose owner owns the canvas adds a grant
+// (201) -- to any target, since a device shares as its owner.
 func TestUserTokenGrantPathUnchanged(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "alices", "alice@example.com")
 
-	raw, _, err := s.tokens.Mint("alice-cli", "alice@example.com", nil,
-		usertoken.Allowance{Emails: []string{"carol@example.com"}})
+	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}
 
-	// Allowed target -> 201.
 	req := httptest.NewRequest(http.MethodPost, "/api/canvases/alices/grants",
 		bytes.NewReader([]byte(`{"kind":"user","target":"carol@example.com"}`)))
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Authorization", "Bearer "+raw)
 	if rec := do(t, s, req); rec.Code != http.StatusCreated {
-		t.Fatalf("user-token allowed grant = %d, want 201 (body %q)", rec.Code, rec.Body.String())
-	}
-
-	// Out-of-allowance target -> 403 (handler-enforced allowance, unchanged).
-	req2 := httptest.NewRequest(http.MethodPost, "/api/canvases/alices/grants",
-		bytes.NewReader([]byte(`{"kind":"user","target":"mallory@example.com"}`)))
-	req2.Header.Set("Content-Type", "application/json")
-	req2.Header.Set("Authorization", "Bearer "+raw)
-	if rec := do(t, s, req2); rec.Code != http.StatusForbidden {
-		t.Fatalf("user-token out-of-allowance grant = %d, want 403", rec.Code)
+		t.Fatalf("device grant = %d, want 201 (body %q)", rec.Code, rec.Body.String())
 	}
 
 	// Sanity: the allowed grant really landed.

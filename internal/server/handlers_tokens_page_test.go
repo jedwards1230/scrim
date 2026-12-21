@@ -311,3 +311,30 @@ func TestAgentRevokeStatesItsBounds(t *testing.T) {
 		t.Errorf("agent revoke does not confirm before the DELETE (confirm=%d, delete=%d)", confirm, del)
 	}
 }
+
+// TestAccessPageHasNoPerDevicePolicy pins the device model (#184): a device
+// acts fully as its owner, so the page offers no sharing allowance or
+// auto-share to set, shows none on a device, and says what a device can do.
+func TestAccessPageHasNoPerDevicePolicy(t *testing.T) {
+	body := aliceAccessPage(t)
+
+	for _, gone := range []string{
+		"allow_everyone", "allow_links", "allow_emails", "allow_groups", "autoshare_everyone",
+		"allowed_grant_targets", "auto_share", "allowanceSummary", "may share to",
+	} {
+		if strings.Contains(body, gone) {
+			t.Errorf("access page still carries per-device policy %q", gone)
+		}
+	}
+	for _, want := range []string{
+		"Devices that act as you",
+		"it can do anything you can",
+		"90 days unused",
+		`until(t.expires_at)`,
+		"Show revoked and expired",
+	} {
+		if !strings.Contains(body, want) {
+			t.Errorf("access page missing %q", want)
+		}
+	}
+}

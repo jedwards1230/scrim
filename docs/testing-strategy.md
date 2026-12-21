@@ -61,7 +61,7 @@ where it is faster, debuggable, and race-detected.
 
 Do **not** duplicate what shell already covers well. `e2e.sh` numbers scenarios
 only through 22; everything after it — user-minted tokens (#50), actor
-attribution (#51), grants and allowance (#52), principal autocomplete (#53),
+attribution (#51), grants and devices (#52, #188), principal autocomplete (#53),
 legacy migration and claim (#55), OAuth protected-resource mode (#33) — runs
 under unnumbered section headers rather than scenario numbers. Those sections are
 thorough and correct; the answer to them is to *run* them in CI, not to
@@ -165,11 +165,11 @@ here is not a benchmark, it's a **growth assertion**: a test that takes 50
 snapshots of a fixed canvas and asserts total disk stays under a bound. It fails
 today; it passes once #45 lands. Write it with #45, not before.
 
-**4. Token and principal stores are whole-file rewrites under one global mutex.**
+**4. Device and principal stores are whole-file rewrites under one global mutex.**
 `tokens.json` and `principals.json` marshal the entire list on every write
-(`usertoken.go:253`, `principal.go:139`), each behind a single package-level
+(`device.Store.save`, `principal.go:139`), each behind a single
 `sync.Mutex` — unlike canvas metadata, which is sharded per-canvas. Minting one
-token rewrites every token. Benchmark create/revoke at n = 10 / 100 / 1000 to
+device rewrites every device (authentication itself is in memory). Benchmark create/revoke at n = 10 / 100 / 1000 to
 find where it bends. This is the sleeper: it is fine now and quadratic later.
 
 **5. The hub index at many canvases.** The gallery reads `meta/<id>.json` per

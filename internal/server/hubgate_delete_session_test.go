@@ -7,7 +7,6 @@ import (
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 )
 
 // TestSessionOwnerMayDeleteCanvas pins the gate widening the shell's Delete
@@ -70,7 +69,7 @@ func TestDeleteBearerPathsUnchanged(t *testing.T) {
 		t.Fatalf("admin DELETE = %d, want 204 (body %q)", rec.Code, rec.Body.String())
 	}
 
-	raw, _, err := s.tokens.Mint("alice-cli", "alice@example.com", nil, usertoken.Allowance{})
+	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)
 	}

@@ -12,6 +12,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
 )
@@ -87,9 +89,8 @@ func mintTokenViaStepUp(t *testing.T, s *Server, idp *oidctest.IdP, cookie *http
 	return mintedSecret(t, cb.Body.String())
 }
 
-// mintTokenAsAdmin mints a token through POST /api/tokens with the admin push
-// token -- the machine path, which keeps the full JSON surface (arbitrary
-// owner and auto_share grants).
+// mintTokenAsAdmin mints a device through POST /api/tokens with the admin push
+// token -- the machine path, which can name an arbitrary owner.
 func mintTokenAsAdmin(t *testing.T, s *Server, body string) string {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewReader([]byte(body)))
@@ -220,7 +221,7 @@ func TestTokenMintRequiresStepUp(t *testing.T) {
 			if rec.Code != tt.wantCode {
 				t.Fatalf("status = %d, want %d (body: %q)", rec.Code, tt.wantCode, rec.Body.String())
 			}
-			if got := len(s.tokens.List(alice)); got != tt.wantTokens {
+			if got := len(listDevices(t, s, alice)); got != tt.wantTokens {
 				t.Fatalf("alice owns %d tokens, want %d", got, tt.wantTokens)
 			}
 			if tt.wantTokens == 0 && strings.Contains(rec.Body.String(), "secret-value") {
@@ -238,10 +239,12 @@ func TestTokenMintStepUpResult(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 
+	// The removed allowance / auto-share fields are ignored if a stale form
+	// still posts them: the device acts fully as its owner either way.
 	form := url.Values{
-		"name":               {"agent"},
+		"name":               {" agent "},
 		"allow_links":        {"on"},
-		"allow_emails":       {" bob@example.com , ,carol@example.com"},
+		"allow_emails":       {"bob@example.com"},
 		"autoshare_everyone": {"on"},
 	}
 	begin := beginMint(t, s, alice, form, nil)
@@ -272,22 +275,28 @@ func TestTokenMintStepUpResult(t *testing.T) {
 	}
 
 	raw := mintedSecret(t, cb.Body.String())
-	toks := s.tokens.List("alice@example.com")
+	toks := listDevices(t, s, "alice@example.com")
 	if len(toks) != 1 {
 		t.Fatalf("alice owns %d tokens, want 1", len(toks))
 	}
 	tok := toks[0]
-	if tok.Name != "agent" || !tok.AllowedGrantTargets.Links || tok.AllowedGrantTargets.Everyone {
-		t.Errorf("minted token = %+v, want the form's name and allowance", tok)
+	if tok.Name != "agent" || tok.OwnerSubject != "sub-alice" {
+		t.Errorf("minted device = %+v, want the form's trimmed name pinned to sub-alice", tok)
 	}
-	if got := tok.AllowedGrantTargets.Emails; len(got) != 2 || got[0] != "bob@example.com" || got[1] != "carol@example.com" {
-		t.Errorf("allowed emails = %q, want the trimmed, blank-free list", got)
-	}
-	if len(tok.AutoShare) != 1 || tok.AutoShare[0].Kind != "everyone" {
-		t.Errorf("auto_share = %+v, want everyone", tok.AutoShare)
+	if !strings.HasPrefix(raw, device.TokenPrefix) {
+		t.Errorf("minted token %q lacks the %q prefix", raw, device.TokenPrefix)
 	}
 	if code := createCanvasWithToken(t, s, raw, "made-by-stepup-token"); code != http.StatusCreated {
 		t.Errorf("create with the minted token = %d, want 201", code)
+	}
+	// Nothing was shared automatically: the new canvas is owner-only.
+	if _, grants, err := canvas.GetOwnerGrants(s.metaDir, "made-by-stepup-token"); err != nil || len(grants) != 0 {
+		t.Errorf("grants on the device's canvas = %+v (err %v), want none", grants, err)
+	}
+	for _, field := range []string{"May share to", "Auto-shares to"} {
+		if strings.Contains(cb.Body.String(), field) {
+			t.Errorf("minted page still shows %q", field)
+		}
 	}
 
 	// The login session is untouched: the step-up issued no cookies.

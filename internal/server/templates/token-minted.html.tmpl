@@ -3,7 +3,7 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>scrim &mdash; token created</title>
+<title>scrim &mdash; device token created</title>
 <style>
 {{template "theme-css" .}}
   * { box-sizing: border-box; }
@@ -35,21 +35,23 @@
 </head>
 <body>
 <main>
-  <h1>Token created</h1>
+  <h1>Device token created</h1>
   <div class="card">
     <dl>
       <dt>Name</dt><dd>{{if .Meta.Name}}{{.Meta.Name}}{{else}}(unnamed){{end}}</dd>
       <dt>Acts as</dt><dd>{{.Meta.OwnerEmail}}</dd>
-      <dt>May share to</dt><dd>{{$a := .Meta.AllowedGrantTargets}}{{if or $a.Everyone $a.Links $a.Emails $a.Groups}}{{if $a.Everyone}}everyone; {{end}}{{if $a.Links}}share links; {{end}}{{range $a.Emails}}{{.}}; {{end}}{{range $a.Groups}}group {{.}}; {{end}}{{else}}nobody{{end}}</dd>
-      <dt>Auto-shares to</dt><dd>{{if .Meta.AutoShare}}{{range .Meta.AutoShare}}{{.Kind}}{{if .Target}} {{.Target}}{{end}}; {{end}}{{else}}nobody{{end}}</dd>
+      <dt>Can do</dt><dd>anything you can &mdash; it acts as you, not as a restricted copy of you</dd>
+      {{- if .Meta.ExpiresAt}}
+      <dt>Expires</dt><dd>after 90 days unused, and in any case by {{.Meta.ExpiresAt.UTC.Format "2 Jan 2006"}}</dd>
+      {{- end}}
     </dl>
     <label class="muted" for="secret-value">Copy this token now &mdash; it is shown only once and cannot be recovered:</label>
     <input id="secret-value" class="secret" readonly value="{{.Value}}">
     <button id="secret-copy" class="btn" type="button">Copy token</button>
   </div>
   <p class="muted">
-    If you didn't mean to create this token, revoke it from
-    <a href="/tokens">Devices &amp; access</a> &mdash; it works until you do.
+    Give this token to one device only. If you didn't mean to create it, or the device is lost,
+    revoke it from <a href="/tokens">Devices &amp; access</a> &mdash; it works until you do.
   </p>
   <a class="btn" href="/tokens">Done</a>
 </main>

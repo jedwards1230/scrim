@@ -7,10 +7,9 @@ import (
 	"net/http"
 	"strings"
 
-	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
-	"github.com/jedwards1230/scrim/internal/usertoken"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -20,9 +19,9 @@ import (
 // person to re-authenticate.
 const tokenMintPath = "/tokens/mint"
 
-// maxMintFormBytes bounds the mint form. Its fields are a name and a few
-// comma-separated lists; this is generous for them and well under the cap the
-// step-up puts on the payload they become.
+// maxMintFormBytes bounds the mint form. Its one field is a name; this is
+// generous for it and well under the cap the step-up puts on the payload it
+// becomes.
 const maxMintFormBytes = 16 * 1024
 
 //go:embed templates/token-minted.html.tmpl
@@ -97,34 +96,9 @@ func (s *Server) handleBeginTokenMint(w http.ResponseWriter, r *http.Request) {
 }
 
 // mintRequestFromForm maps the Devices & access page's mint form onto a mint
-// request. Checkboxes are present-or-absent; the lists are comma-separated,
-// with blanks dropped (the same parsing the page did client-side before).
+// request. The form has one field, the device's name.
 func mintRequestFromForm(r *http.Request) mintRequest {
-	req := mintRequest{
-		Name: strings.TrimSpace(r.PostForm.Get("name")),
-		AllowedGrantTargets: usertoken.Allowance{
-			Everyone: r.PostForm.Get("allow_everyone") != "",
-			Links:    r.PostForm.Get("allow_links") != "",
-			Emails:   splitCSV(r.PostForm.Get("allow_emails")),
-			Groups:   splitCSV(r.PostForm.Get("allow_groups")),
-		},
-	}
-	if r.PostForm.Get("autoshare_everyone") != "" {
-		req.AutoShare = []canvas.Grant{{Kind: canvas.GrantEveryone}}
-	}
-	return req
-}
-
-// splitCSV splits a comma-separated list, trimming each entry and dropping
-// blanks; an empty input is nil, not an empty slice, so it omits from JSON.
-func splitCSV(raw string) []string {
-	var out []string
-	for _, part := range strings.Split(raw, ",") {
-		if p := strings.TrimSpace(part); p != "" {
-			out = append(out, p)
-		}
-	}
-	return out
+	return mintRequest{Name: strings.TrimSpace(r.PostForm.Get("name"))}
 }
 
 // completeTokenMint is the hub's oidc.Config.OnStepUp: it runs inside the
@@ -164,15 +138,22 @@ func (s *Server) completeTokenMint(w http.ResponseWriter, _ *http.Request, su oi
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	// Pin the token to the minting account's `sub`, so the hub's account
-	// disable switch reaches it whatever that account's email does later.
-	raw, tok, err := s.tokens.MintForSubject(req.Name, owner, su.Session.Subject, req.AutoShare, req.AllowedGrantTargets)
+	// Pin the device to the minting account's `sub`, so the hub's account
+	// disable switch reaches it whatever that account's email does later. A
+	// payload parked by an older version may still carry the removed
+	// auto_share / allowed_grant_targets fields; decoding into mintRequest
+	// drops them, so they are ignored.
+	raw, d, err := s.devices.Mint(req.Name, owner, su.Session.Subject)
 	if err != nil {
-		logging.Error(logging.CategoryAuth, errors.New("step-up mint: minting token failed"))
-		http.Error(w, "internal error: minting token failed", http.StatusInternalServerError)
+		logging.Error(logging.CategoryAuth, errors.New("step-up mint: minting device failed"))
+		if s.devices.Err() != nil {
+			http.Error(w, "service unavailable: device store unreadable", http.StatusServiceUnavailable)
+			return
+		}
+		http.Error(w, "internal error: minting device failed", http.StatusInternalServerError)
 		return
 	}
-	writeTokenMinted(w, raw, tok)
+	s.writeTokenMinted(w, raw, d)
 }
 
 // writeTokenMinted renders the page that shows a freshly minted secret, the
@@ -195,7 +176,7 @@ func (s *Server) completeTokenMint(w http.ResponseWriter, _ *http.Request, su oi
 //
 // Fetch is already excluded upstream: the callback refuses anything but a
 // top-level navigation, and a same-origin fetch() cannot forge that.
-func writeTokenMinted(w http.ResponseWriter, raw string, tok usertoken.Token) {
+func (s *Server) writeTokenMinted(w http.ResponseWriter, raw string, d device.Device) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
 	h.Set("Cache-Control", "no-store")
@@ -204,7 +185,7 @@ func writeTokenMinted(w http.ResponseWriter, raw string, tok usertoken.Token) {
 	h.Set("Content-Security-Policy",
 		"default-src 'none'; style-src 'unsafe-inline'; script-src 'unsafe-inline'; "+
 			"frame-ancestors 'none'; base-uri 'none'; form-action 'none'")
-	data := tokenMintedData{Version: version.Short(), Value: raw, Meta: toTokenResponse(tok)}
+	data := tokenMintedData{Version: version.Short(), Value: raw, Meta: s.toTokenResponse(d)}
 	if err := tokenMintedTemplate.Execute(w, data); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}

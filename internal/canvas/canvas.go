@@ -28,11 +28,11 @@ import (
 // read -> mutate -> writeMeta, and without a per-id lock two concurrent
 // writers race on the same file: a last-writer-wins over a stale read loses an
 // update -- most dangerously, a grant revoke (RemoveGrant) racing a concurrent
-// AddGrant/auto-share can RESURRECT a revoked share. Keyed by canvas id so
+// AddGrant can RESURRECT a revoked share. Keyed by canvas id so
 // different canvases never contend; the same id is mutually exclusive across
 // every caller of those four. Package-level so the serialization holds
 // regardless of which handler/goroutine drives the write, mirroring the
-// whole-file mutex the usertoken.Store and principal.Registry hold over their
+// whole-file mutex the device.Store and principal.Registry hold over their
 // own RMW. Scope is exactly those four functions -- the other two mutators of
 // the file take no lock at all: CopyMeta writes (and removes) it directly, and
 // Delete removes it directly, so neither is serialized against them.
