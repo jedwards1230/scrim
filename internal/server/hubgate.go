@@ -340,12 +340,14 @@ func completeForwardedActor(r *http.Request) bool {
 		strings.TrimSpace(r.Header.Get(actorHeaderID)) != ""
 }
 
-// forwardedActorClaims builds the claims a forwarded actor's headers name. Its
-// callers have already established that r rides a forwarding credential.
+// forwardedActorClaims builds the claims a forwarded actor's headers name,
+// trimmed exactly as completeForwardedActor checks them, so the identity it
+// produces is the one that check approved. Its callers have already
+// established that r rides a forwarding credential and names a complete actor.
 func forwardedActorClaims(r *http.Request) identity.Claims {
 	return identity.Claims{
-		Subject: r.Header.Get(actorHeaderID),
-		Email:   r.Header.Get(actorHeaderEmail),
+		Subject: strings.TrimSpace(r.Header.Get(actorHeaderID)),
+		Email:   strings.TrimSpace(r.Header.Get(actorHeaderEmail)),
 		Groups:  splitActorGroups(r.Header.Get(actorHeaderGroups)),
 	}
 }
@@ -365,13 +367,15 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		// attaches verified X-Scrim-Actor-* headers, the request acts AS that
 		// actor (Admin:false) rather than as the raw admin superuser. This is the
 		// ONLY branch that honors those headers -- their trust derives entirely
-		// from the accompanying valid admin bearer.
-		if r.Header.Get(actorHeaderEmail) != "" {
+		// from the accompanying valid admin bearer. The predicate is branch
+		// 1a's, so both forwarded-actor paths agree on what a usable actor is
+		// without relying on withHubGate having refused the rest first.
+		if completeForwardedActor(r) {
 			c := forwardedActorClaims(r)
 			s.observeCFActor(c)
 			return c, nil, nil
 		}
-		// Actor headers without an email never become Admin. withHubGate
+		// Incomplete actor headers never become Admin. withHubGate
 		// refuses such a request before it gets here; this keeps resolveClaims
 		// fail-closed on its own (anonymous, not superuser) all the same.
 		if hasActorHeaders(r) {

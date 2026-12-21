@@ -518,3 +518,35 @@ func TestAttestorDoesNotConsultTheDeviceStore(t *testing.T) {
 		}
 	}
 }
+
+// TestForwardedActorClaimsMatchTheCompletenessCheck: resolveClaims must build
+// the same identity the completeness check approved, on its own and on both
+// forwarding credentials -- trimmed, and never an actor the gate would refuse
+// (an "admin" email, or a missing subject), whatever order its callers run in.
+func TestForwardedActorClaimsMatchTheCompletenessCheck(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+	req := func(bearer string, actor map[string]string) *http.Request {
+		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
+		r.Header.Set("Authorization", "Bearer "+bearer)
+		for k, v := range actor {
+			r.Header.Set(k, v)
+		}
+		return r
+	}
+	padded := map[string]string{actorHeaderID: " sub-alice ", actorHeaderEmail: " alice@example.com "}
+	for _, bearer := range []string{"test-push-token", testAttestorToken} {
+		c, _, _ := s.resolveClaims(req(bearer, padded))
+		if c.Subject != "sub-alice" || c.Email != "alice@example.com" || c.Admin {
+			t.Errorf("%s + padded actor = %+v, want trimmed sub-alice / alice@example.com", bearer, c)
+		}
+		for _, bad := range []map[string]string{
+			{actorHeaderID: "x", actorHeaderEmail: "admin"},
+			{actorHeaderEmail: "alice@example.com"},
+		} {
+			if c, _, _ := s.resolveClaims(req(bearer, bad)); c.Authenticated() || c.Admin {
+				t.Errorf("%s + %v resolved to %+v, want anonymous", bearer, bad, c)
+			}
+		}
+	}
+}
