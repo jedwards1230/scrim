@@ -114,7 +114,10 @@ type Server struct {
 	// storageLimiter rate-limits storage requests per (caller, canvas), and
 	// storageCanvasLimiter per canvas across all callers. Hub-only, like
 	// canvasData.
-	storageLimiter       *rateLimiter
+	storageLimiter *rateLimiter
+	// publicOrigin is the hub's external origin (scheme://host:port), taken
+	// from the OIDC redirect URL; "" without OIDC. See sameOrigin.
+	publicOrigin         string
 	storageCanvasLimiter *rateLimiter
 	// storageBridgeKey keys the per-frame storage bridge nonce (see
 	// storageBridgeNonce). Random per process, hub-only, never persisted.

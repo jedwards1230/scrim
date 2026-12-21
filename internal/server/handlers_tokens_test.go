@@ -121,6 +121,7 @@ func TestTokenMintingRestrictedToSessions(t *testing.T) {
 			req.Header.Set("Content-Type", "application/json")
 			if tt.cookie != nil {
 				req.AddCookie(tt.cookie)
+				req.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 			}
 			if tt.bearer != "" {
 				req.Header.Set("Authorization", "Bearer "+tt.bearer)
@@ -169,6 +170,7 @@ func TestTokenListAndRevoke(t *testing.T) {
 	// Revoke it.
 	delReq := httptest.NewRequest(http.MethodDelete, "/api/tokens/"+id, nil)
 	delReq.AddCookie(alice)
+	delReq.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 	delRec := httptest.NewRecorder()
 	s.routes().ServeHTTP(delRec, delReq)
 	if delRec.Code != http.StatusNoContent {
@@ -181,7 +183,7 @@ func TestTokenListAndRevoke(t *testing.T) {
 		name string
 		auth func(*http.Request)
 	}{
-		{"owner session", func(r *http.Request) { r.AddCookie(alice) }},
+		{"owner session", func(r *http.Request) { r.AddCookie(alice); r.Header.Set("Sec-Fetch-Site", "same-origin") }},
 		{"admin push token", func(r *http.Request) { r.Header.Set("Authorization", "Bearer test-push-token") }},
 	} {
 		req := httptest.NewRequest(http.MethodDelete, "/api/tokens/"+id, nil)

@@ -1173,6 +1173,9 @@ func TestStorageSessionWritesNeedSameOrigin(t *testing.T) {
 	f := newStorageFixture(t)
 	const p = "/api/canvases/notes/data/viewer/v"
 	host := httptest.NewRequest(http.MethodGet, "/", nil).Host
+	if f.s.publicOrigin != "https://hub.test:443" {
+		t.Fatalf("fixture public origin = %q", f.s.publicOrigin)
+	}
 	for _, c := range []struct {
 		name, site, origin string
 		want               int
@@ -1181,8 +1184,14 @@ func TestStorageSessionWritesNeedSameOrigin(t *testing.T) {
 		{"same-site", "same-site", "", 403},
 		{"cross-site", "cross-site", "", 403},
 		{"user-initiated", "none", "", 403},
-		{"no metadata, matching Origin", "-", "http://" + host, 204},
-		{"no metadata, other Origin", "-", "http://evil." + host, 403},
+		{"no metadata, the hub's Origin", "-", "https://hub.test", 204},
+		{"no metadata, the hub's Origin, default port spelled out", "-", "https://HUB.test:443", 204},
+		// The Origin fallback compares scheme, host and port, against the
+		// origin the operator configured -- not merely the Host header.
+		{"no metadata, the hub's host over http", "-", "http://hub.test", 403},
+		{"no metadata, the hub's host on another port", "-", "https://hub.test:8443", 403},
+		{"no metadata, the request's Host but not the hub's origin", "-", "http://" + host, 403},
+		{"no metadata, other Origin", "-", "https://evil.hub.test", 403},
 		{"no metadata, null Origin", "-", "null", 403},
 		{"no metadata, no Origin", "-", "", 403},
 	} {
@@ -1254,15 +1263,63 @@ func TestStorageRateLimitKeys(t *testing.T) {
 		f := newStorageFixture(t)
 		f.s.storageCanvasLimiter = newRateLimiter(3, 1, storageLimiterKeys)
 		freeze(f.s)
-		callers := []storageCaller{f.owner, f.grantee, f.groupMember, f.admin}
-		for i, c := range callers {
-			want := 200
-			if i == len(callers)-1 {
-				want = 429
-			}
-			mustStatus(t, c.name, c.do(t, f.s, http.MethodGet, "/api/canvases/notes/data/shared", ""), want)
+		const shared = "/api/canvases/notes/data/shared"
+		for _, c := range []storageCaller{f.grantee, f.groupMember, f.strangerWithLink} {
+			mustStatus(t, c.name, c.do(t, f.s, http.MethodGet, shared, ""), 200)
 		}
-		mustStatus(t, "another canvas", f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/data/shared", ""), 200)
+		mustStatus(t, "the canvas-wide bucket, drained", f.grantee.do(t, f.s, http.MethodGet, shared, ""), 429)
+		if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
+			t.Fatal(err)
+		}
+		mustStatus(t, "another canvas", f.grantee.do(t, f.s, http.MethodGet, "/api/canvases/other/data/shared", ""), 200)
+
+		// Recovery and the canvas's writers do not draw from that bucket (N1).
+		mustStatus(t, "owner read", f.owner.do(t, f.s, http.MethodGet, shared, ""), 200)
+		mustStatus(t, "owner viewer write", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/k", `1`), 204)
+		mustStatus(t, "owner purge", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes/data/viewers", ""), 204)
+		mustStatus(t, "bare admin read", f.admin.do(t, f.s, http.MethodGet, shared, ""), 200)
+		mustStatus(t, "bare admin purge", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/notes/data/viewers", ""), 204)
+		mustStatus(t, "owner's device", f.ownerToken.do(t, f.s, http.MethodGet, shared, ""), 200)
+	})
+
+	t.Run("one person is one caller, whatever the credential", func(t *testing.T) {
+		f := newStorageFixture(t)
+		freeze(f.s)
+		bob := []storageCaller{f.grantee, f.granteeToken, // session; an admin-minted device (email only, bound to sub-bob)
+			{name: "bob's forwarded agent", bearer: "test-push-token", headers: map[string]string{actorHeaderID: "sub-bob", actorHeaderEmail: "bob@example.com"}}}
+		for i := range 5 {
+			tok, _, err := f.s.devices.Mint(fmt.Sprintf("bob-%d", i), "bob@example.com", "sub-bob")
+			if err != nil {
+				t.Fatal(err)
+			}
+			bob = append(bob, storageCaller{name: fmt.Sprintf("bob's device %d", i), bearer: tok})
+		}
+		const shared = "/api/canvases/notes/data/shared"
+		for i := range storageRateBurst {
+			c := bob[i%len(bob)]
+			mustStatus(t, c.name, c.do(t, f.s, http.MethodGet, shared, ""), 200)
+		}
+		for _, c := range bob {
+			if rec := c.do(t, f.s, http.MethodGet, shared, ""); rec.Code != http.StatusTooManyRequests {
+				t.Errorf("%s after bob's bucket drained = %d, want 429", c.name, rec.Code)
+			}
+		}
+		// Another person is untouched.
+		mustStatus(t, "dave", f.groupMember.do(t, f.s, http.MethodGet, shared, ""), 200)
+	})
+
+	t.Run("anonymous callers cannot starve signed-in ones", func(t *testing.T) {
+		f := newStorageFixture(t)
+		f.s.storageCanvasLimiter = newRateLimiter(3, 1, storageLimiterKeys)
+		freeze(f.s)
+		const shared = "/api/canvases/notes/data/shared"
+		for range storageRateBurst {
+			f.link.do(t, f.s, http.MethodGet, shared, "")
+		}
+		mustStatus(t, "share-link visitor, drained", f.link.do(t, f.s, http.MethodGet, shared, ""), 429)
+		for _, c := range []storageCaller{f.grantee, f.groupMember, f.strangerWithLink} {
+			mustStatus(t, c.name+" after an anonymous loop", c.do(t, f.s, http.MethodGet, shared, ""), 200)
+		}
 	})
 
 	t.Run("anonymous is one caller", func(t *testing.T) {
@@ -1447,5 +1504,119 @@ func TestStorageBridgeUnderTheShellCSP(t *testing.T) {
 				t.Errorf("%s get after set via %s = %s, want %s", scope, tc.shell, got.Body, v)
 			}
 		}
+	}
+}
+
+// TestSessionPlaneWritesNeedSameOrigin proves every write a browser session
+// can make refuses a request that does not prove it came from this hub's own
+// pages (#202 review, N2), and that the shell's and the Devices & access
+// page's own requests -- same-origin fetches and a same-origin form POST --
+// still pass. Each refused variant runs first and must change nothing.
+func TestSessionPlaneWritesNeedSameOrigin(t *testing.T) {
+	f := newStorageFixture(t)
+	ownedCanvas(t, f.s, "legacy", "admin")
+	if err := canvas.AddGrant(f.s.metaDir, "legacy", canvas.Grant{Kind: canvas.GrantEveryone}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "bob stores", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
+	devs, err := f.s.devices.List("alice@example.com")
+	if err != nil || len(devs) == 0 {
+		t.Fatalf("alice's devices = %v, %v", devs, err)
+	}
+	navigation := map[string]string{"Sec-Fetch-Mode": "navigate", "Sec-Fetch-Dest": "document", "Content-Type": "application/x-www-form-urlencoded"}
+
+	refused := []struct {
+		name, site, origin string
+	}{
+		{"same-site", "same-site", ""},
+		{"cross-site", "cross-site", ""},
+		{"user-initiated", "none", ""},
+		{"no metadata, no Origin", "-", ""},
+		{"no metadata, foreign Origin", "-", "https://evil.hub.test"},
+	}
+	for _, c := range []struct {
+		name         string
+		caller       storageCaller
+		method, path string
+		body         string
+		headers      map[string]string
+		want         int // for the same-origin request
+		unchanged    func() bool
+	}{
+		{"claim", f.grantee, http.MethodPost, "/api/canvases/legacy/claim", "", nil, 200,
+			func() bool { o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); return o == "admin" }},
+		{"grant delete", f.owner, http.MethodDelete, "/api/canvases/notes/grants/bob@example.com", "", nil, 204,
+			func() bool { return viewerHas(t, f.s, "notes", "sub-bob", "v") }},
+		{"grant create", f.owner, http.MethodPost, "/api/canvases/other/grants", `{"kind":"user","target":"erin@example.com"}`, nil, 201,
+			func() bool { _, g, _ := canvas.GetOwnerGrants(f.s.metaDir, "other"); return len(g) == 0 }},
+		{"copy", f.owner, http.MethodPost, "/api/canvases/notes/copy", `{"to":"notes-dup"}`, nil, 200,
+			func() bool { return !canvas.Exists(f.s.canvasesDir, "notes-dup") }},
+		{"canvas delete", f.owner, http.MethodDelete, "/api/canvases/other", "", nil, 204,
+			func() bool { return canvas.Exists(f.s.canvasesDir, "other") }},
+		{"token revoke", f.owner, http.MethodDelete, "/api/tokens/" + devs[0].ID, "", nil, 204,
+			func() bool { d, _ := f.s.devices.List("alice@example.com"); return len(d) > 0 && !d[0].Revoked }},
+		{"token mint step-up", f.owner, http.MethodPost, tokenMintPath, "name=x", navigation, http.StatusSeeOther, nil},
+		{"session sign-out", f.owner, http.MethodDelete, "/api/sessions/no-such-session", "", nil, 404, nil},
+		{"agent connection revoke", f.owner, http.MethodDelete, agentConnsPath + "/no-such-connection", "", nil, 404, nil},
+		{"storage write", f.owner, http.MethodPut, "/api/canvases/notes/data/viewer/k", `1`, nil, 204,
+			func() bool { return !viewerHas(t, f.s, "notes", "sub-alice", "k") }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			for _, v := range refused {
+				caller := c.caller
+				caller.site = v.site
+				caller.headers = map[string]string{}
+				for k, val := range c.headers {
+					caller.headers[k] = val
+				}
+				if v.origin != "" {
+					caller.headers["Origin"] = v.origin
+				}
+				rec := caller.do(t, f.s, c.method, c.path, c.body)
+				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), "own pages") {
+					t.Errorf("%s %s = %d %s, want the cross-origin 403", v.name, c.path, rec.Code, rec.Body)
+				}
+				if c.unchanged != nil && !c.unchanged() {
+					t.Fatalf("a %s request changed state", v.name)
+				}
+			}
+			caller := c.caller
+			caller.site = "same-origin"
+			caller.headers = c.headers
+			if rec := caller.do(t, f.s, c.method, c.path, c.body); rec.Code != c.want {
+				t.Errorf("same-origin %s = %d %s, want %d", c.path, rec.Code, rec.Body, c.want)
+			}
+		})
+	}
+	// The machine plane is not ambient, so it is not subject to the check.
+	tok, _, err := f.s.devices.Mint("alice-cli-2", "alice@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if rec := (storageCaller{name: "device", bearer: tok}).do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"notes-dup2"}`); rec.Code != http.StatusOK {
+		t.Errorf("device token copy with no Fetch Metadata = %d %s, want 200", rec.Code, rec.Body)
+	}
+}
+
+// TestStorageClientOnlyInTheFrame proves the scrim.storage client is injected
+// only into the shell's frame (#202 review, N4). A hub's unframed deep page
+// has no frame token to derive a bridge nonce from and no shell to answer it,
+// so it gets no client -- never one keyed on an empty token.
+func TestStorageClientOnlyInTheFrame(t *testing.T) {
+	s := newDeepHub(t)
+	for _, hdr := range []map[string]string{nil, {"Sec-Fetch-Dest": "iframe"}, {"Sec-Fetch-Dest": "empty"}} {
+		for _, p := range []string{"/c/deep/page2.html", "/c/deep/sub/", "/c/deep/notes/"} {
+			rec := getWithHeaders(t, s, p, nil, hdr)
+			if rec.Code != http.StatusOK {
+				t.Fatalf("GET %s = %d", p, rec.Code)
+			}
+			if body := rec.Body.String(); strings.Contains(body, "scrim.storage") || strings.Contains(body, s.storageBridgeNonce("")) {
+				t.Errorf("unframed deep page %s (%v) carries the storage client", p, hdr)
+			}
+		}
+	}
+	framed := getWithHeaders(t, s, frameURL(t, s, "deep")+"page2.html", nil, map[string]string{"Sec-Fetch-Dest": "iframe"})
+	if !strings.Contains(framed.Body.String(), "window.scrim.storage") {
+		t.Error("the framed page lost the storage client")
 	}
 }

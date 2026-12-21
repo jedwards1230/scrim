@@ -53,6 +53,7 @@ func deleteSession(t *testing.T, s *Server, cookie *http.Cookie, id string) int 
 	req := httptest.NewRequest(http.MethodDelete, "/api/sessions/"+id, nil)
 	if cookie != nil {
 		req.AddCookie(cookie)
+		req.Header.Set("Sec-Fetch-Site", "same-origin") // the hub's own pages
 	}
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, req)

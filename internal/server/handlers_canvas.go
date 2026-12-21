@@ -186,15 +186,9 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
 		return
 	}
-	// Only the local daemon's deep path can hold an EventSource of its own. A
-	// framed page and a hub's sandboxed deep page both run on an opaque origin,
-	// where one would carry no cookie and fail CORS; they get the inert
-	// postMessage listener instead.
-	framed := mode != serveDirect
-
 	switch {
 	case ext == ".html" || ext == ".htm":
-		s.serveHTML(w, r, id, target, framed)
+		s.serveHTML(w, r, id, target, mode)
 		return
 	case viaIndex && ext == ".md":
 		// Only the index.md-as-directory-index case renders markdown; a
@@ -202,7 +196,7 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		// below, same as any other non-HTML file. indexFileNames (see
 		// staticpath.go) only ever yields "index.html"/"index.md", never
 		// "index.markdown", so there's no ".markdown" case to handle here.
-		s.serveMarkdownIndex(w, r, id, target, framed)
+		s.serveMarkdownIndex(w, r, id, target, mode)
 		return
 	}
 
@@ -230,7 +224,7 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 // containing <!doctype or <html) is served as-is aside from reload-script
 // injection; a bare fragment is first wrapped in scrim's default skeleton
 // (see wrapInSkeleton) so it gets a sensible presentation.
-func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, framed bool) {
+func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
 	data, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
 	if err != nil {
 		http.NotFound(w, r)
@@ -239,13 +233,13 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	if !looksLikeCompleteHTMLDocument(data) {
 		data = wrapInSkeleton(data)
 	}
-	s.writeHTML(w, r, id, data, framed)
+	s.writeHTML(w, r, id, data, mode)
 }
 
 // serveMarkdownIndex renders an index.md (reached via directory-index
 // fallback, never a direct .md request -- see resolveServablePath) to HTML
 // via goldmark and wraps it in scrim's default skeleton.
-func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string, framed bool) {
+func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
 	source, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
 	if err != nil {
 		http.NotFound(w, r)
@@ -256,22 +250,26 @@ func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, 
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	s.writeHTML(w, r, id, wrapInSkeleton(rendered), framed)
+	s.writeHTML(w, r, id, wrapInSkeleton(rendered), mode)
 }
 
 // writeHTML injects the live-reload script into html and writes it as the
-// response body. A framed response gets the postMessage listener instead (see
-// handleCanvasFrame).
-func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, html []byte, framed bool) {
+// response body. Only the local daemon's deep path can hold an EventSource of
+// its own: a framed page and a hub's sandboxed deep page both run on an opaque
+// origin, where one would carry no cookie and fail CORS, so they get the inert
+// postMessage listener instead (see handleCanvasFrame).
+func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, html []byte, mode canvasServeMode) {
 	var injected []byte
-	if framed {
+	if mode != serveDirect {
 		injected = injectFrameScript(html)
 		// A hub's frame also gets the scrim.storage client (#200), at the top
 		// of <head> so it exists before any canvas script runs. The default
 		// daemon has no storage, so its frames are left exactly as they were.
 		// The client carries this frame's bridge nonce, so the shell answers it
-		// and not a foreign page later navigated into the same frame.
-		if s.isHub() {
+		// and not a foreign page later navigated into the same frame. Only the
+		// frame route has a frame token to derive that nonce from and a shell
+		// to answer it: a hub's unframed deep page gets no client.
+		if s.isHub() && mode == serveFramed {
 			client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
 			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"))
 		}

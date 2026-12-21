@@ -283,6 +283,10 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// it to.
 	if opts.OIDC != nil {
 		oc := *opts.OIDC
+		// The hub's external origin, for sameOrigin's Origin-header fallback:
+		// the redirect URL is the one place the operator states it (a hub
+		// behind a TLS-terminating proxy sees plain HTTP itself).
+		s.publicOrigin = canonicalOrigin(oc.RedirectURL)
 		// Wire coarse auth-failure logging to the daemon's scrubbed logging
 		// surface here (rather than in the CLI) so the server package owns its
 		// own logging. The reasons oidc passes are static, PII-free strings;

@@ -7,6 +7,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/url"
 	"strconv"
@@ -183,19 +184,29 @@ func (s *Server) storagePrelude(w http.ResponseWriter, r *http.Request) (id stri
 		storageError(w, http.StatusBadRequest, "invalid_id", "invalid canvas id")
 		return "", canvasdata.Bucket{}, false
 	}
-	if !s.storageRateAllowed(w, r, id) || !s.storageCanvasExists(w, id) {
+	if !s.storageRateAllowed(w, r, id, false) || !s.storageCanvasExists(w, id) {
 		return "", canvasdata.Bucket{}, false
 	}
 	b, ok = s.storageBucket(w, r)
 	return id, b, ok
 }
 
-// storageRateAllowed spends one request from both of the canvas's rate limits
-// -- the caller's own on this canvas, and the canvas's overall -- writing the
-// 429 itself when either is empty.
-func (s *Server) storageRateAllowed(w http.ResponseWriter, r *http.Request, id string) bool {
-	wait, allowed := s.storageLimiter.allow(storagePrincipal(r) + "|" + id)
-	if allowed {
+// storageRateAllowed spends one request from the canvas's rate limits,
+// writing the 429 itself when one is empty. Every caller spends from their
+// own bucket on the canvas -- keyed on the PERSON (storagePrincipal), so one
+// person's devices, agents and browser share one -- and signed-in callers
+// also from the canvas-wide bucket, which bounds a crowd. Not from that one:
+//
+//   - anonymous callers: they are already ONE caller with one bucket, which is
+//     their whole share, so a share-link visitor looping on the bridge can
+//     drain only the anonymous bucket, never the pool signed-in viewers use;
+//   - the bare admin token, the canvas's writers (its owner, the admin), and
+//     the viewer purge: recovery must work while viewers are hammering the
+//     canvas, and a writer is trusted with the canvas already.
+func (s *Server) storageRateAllowed(w http.ResponseWriter, r *http.Request, id string, purge bool) bool {
+	who := s.storagePrincipal(r)
+	wait, allowed := s.storageLimiter.allow(who + "|" + id)
+	if allowed && who != storageAnon && !purge && !s.storageWriter(r, id) {
 		wait, allowed = s.storageCanvasLimiter.allow(id)
 	}
 	if !allowed {
@@ -203,6 +214,21 @@ func (s *Server) storageRateAllowed(w http.ResponseWriter, r *http.Request, id s
 		storageError(w, http.StatusTooManyRequests, "rate_limited", "too many storage requests; slow down")
 	}
 	return allowed
+}
+
+// storageWriter reports whether the caller may write canvas id -- the admin
+// token, or its owner -- for the rate limit only. Any doubt (unreadable
+// metadata) is "no", which just means the canvas-wide bucket applies.
+func (s *Server) storageWriter(r *http.Request, id string) bool {
+	c := claimsFrom(r.Context())
+	if c.Admin {
+		return true
+	}
+	if !c.Authenticated() {
+		return false
+	}
+	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	return err == nil && identity.CanWrite(ownerOrAdmin(owner), c)
 }
 
 // storageCanvasExists writes the 404 itself when canvas id does not exist.
@@ -393,14 +419,9 @@ func (s *Server) storageFailure(w http.ResponseWriter, err error) {
 // branch. Like a read, a canvas the session may not view answers 404, so a
 // write never reveals that a canvas exists.
 //
-// It is not left to SameSite=Lax alone to keep these cross-site-proof: a
-// same-SITE page on another origin (a sibling subdomain) still sends a Lax
-// cookie. So a write must also prove it came from this origin (sameOrigin).
+// serveWrite has already required the write to come from this hub's own
+// origin (sameOrigin), as it does for every session-plane write.
 func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, id, rawScope, key string) {
-	if !sameOrigin(r) {
-		storageError(w, http.StatusForbidden, "cross_origin", "storage writes must come from this hub's own pages")
-		return
-	}
 	purge := rawScope == viewersScope && key == "" && r.Method == http.MethodDelete
 	scope, ok := canvasdata.ParseScope(rawScope)
 	if !ok && !purge {
@@ -426,19 +447,49 @@ func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request
 
 // sameOrigin reports whether a cookie-authenticated write provably comes from
 // this hub's own origin: Fetch Metadata says so, or -- from a browser too old
-// to send it -- an Origin header naming this host does. A request carrying
-// neither is refused (fail closed): every browser that runs the shell sends
-// at least one of them on a fetch() PUT or DELETE.
-func sameOrigin(r *http.Request) bool {
+// to send it -- an Origin header naming this hub's origin does, scheme, host
+// and port alike. A request carrying neither is refused (fail closed): every
+// browser that runs the shell sends at least one of them on a fetch() PUT or
+// DELETE, and on a same-origin form POST.
+func (s *Server) sameOrigin(r *http.Request) bool {
 	if site := r.Header.Get("Sec-Fetch-Site"); site != "" {
 		return site == "same-origin"
 	}
-	origin := r.Header.Get("Origin")
-	if origin == "" || origin == "null" {
+	origin := canonicalOrigin(r.Header.Get("Origin"))
+	if origin == "" {
 		return false
 	}
-	u, err := url.Parse(origin)
-	return err == nil && u.Host != "" && strings.EqualFold(u.Host, r.Host)
+	want := s.publicOrigin
+	if want == "" {
+		scheme := "http"
+		if r.TLS != nil {
+			scheme = "https"
+		}
+		want = canonicalOrigin(scheme + "://" + r.Host)
+	}
+	return want != "" && origin == want
+}
+
+// canonicalOrigin reduces an absolute http(s) URL to scheme://host:port,
+// lowercased and with the scheme's default port made explicit, so two
+// spellings of one origin compare equal. Anything else -- "null", a relative
+// or opaque URL, another scheme -- is "".
+func canonicalOrigin(raw string) string {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" || u.User != nil {
+		return ""
+	}
+	scheme := strings.ToLower(u.Scheme)
+	port := u.Port()
+	switch {
+	case scheme == "https" && port == "":
+		port = "443"
+	case scheme == "http" && port == "":
+		port = "80"
+	case scheme != "https" && scheme != "http":
+		return ""
+	}
+	return scheme + "://" + net.JoinHostPort(strings.ToLower(u.Hostname()), port)
 }
 
 // handlePurgeViewerStorage serves DELETE /api/canvases/{id}/data/viewers: it
@@ -454,7 +505,7 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 		storageError(w, http.StatusBadRequest, "invalid_id", "invalid canvas id")
 		return
 	}
-	if !s.storageRateAllowed(w, r, id) || !s.storageCanvasExists(w, id) {
+	if !s.storageRateAllowed(w, r, id, true) || !s.storageCanvasExists(w, id) {
 		return
 	}
 	c := claimsFrom(r.Context())
@@ -565,28 +616,45 @@ func (s *Server) purgeStorageForNewAuthor(id string) error {
 	return nil
 }
 
-// storagePrincipal is who a storage request is rate-limited as on one canvas:
-// the account behind a browser session, the device token, the forwarded actor,
-// the admin push token -- and every anonymous caller (a share-link visitor, a
-// visitor to a hub without OIDC) as ONE caller. Anonymous callers are
-// deliberately not told apart by client address: behind a reverse proxy every
-// request has the proxy's address, and an address is cheap to vary anyway.
-// The per-canvas limit bounds them all together.
-func storagePrincipal(r *http.Request) string {
+// storageAnon is the one rate-limit identity every anonymous caller shares.
+const storageAnon = "anon"
+
+// storagePrincipal is who a storage request is rate-limited as: the PERSON,
+// not the credential (#202 review). A browser session, a forwarded agent
+// acting for someone and their device tokens are all "sub:<IdP subject>", so
+// minting more devices buys no more requests. A device minted without a
+// subject (by the admin) and an actor with only an email resolve through the
+// account their address is bound to, else key on the address. The admin push
+// token is "admin". Every anonymous caller (a share-link visitor, a visitor to
+// a hub without OIDC) is ONE caller, deliberately not told apart by client
+// address: behind a reverse proxy every request has the proxy's address, and
+// an address is cheap to vary anyway.
+func (s *Server) storagePrincipal(r *http.Request) string {
 	c := claimsFrom(r.Context())
 	switch tok := deviceFrom(r.Context()); {
 	case c.Admin:
 		return "admin"
+	case tok != nil && tok.OwnerSubject != "":
+		return "sub:" + tok.OwnerSubject
 	case tok != nil:
-		return "device:" + tok.ID
-	case sessionIDFrom(r.Context()) != "" && c.Subject != "":
-		return "sub:" + c.Subject
+		return s.personByEmail(tok.OwnerEmail)
 	case c.Subject != "":
-		return "actor:" + c.Subject
+		return "sub:" + c.Subject
 	case c.Email != "":
-		return "actor-email:" + c.Email
+		return s.personByEmail(c.Email)
 	}
-	return "anon"
+	return storageAnon
+}
+
+// personByEmail is the rate-limit identity of a person known only by email:
+// the account the address is bound to, when there is one.
+func (s *Server) personByEmail(email string) string {
+	if s.accounts != nil {
+		if rec, ok, err := s.accounts.ResolveEmail(email); err == nil && ok && rec.Subject != "" {
+			return "sub:" + rec.Subject
+		}
+	}
+	return "email:" + strings.ToLower(strings.TrimSpace(email))
 }
 
 // Storage rate limits: a token bucket per (caller, canvas), and one per canvas
