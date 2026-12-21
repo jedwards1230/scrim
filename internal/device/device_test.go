@@ -221,6 +221,37 @@ func TestLegacyUserTokensBecomeDevices(t *testing.T) {
 	}
 }
 
+// TestLegacyIdleTokensExpireOnUpgrade pins that upgraded records are not
+// grandfathered: the idle window runs from the last use the old store
+// recorded, so a legacy token idle for more than 90 days stops working when
+// the device store loads it, and one used inside the window keeps working.
+func TestLegacyIdleTokensExpireOnUpgrade(t *testing.T) {
+	// Both legacy tokens were last used 2026-12-19T12:00Z.
+	lastUsed := time.Date(2026, 12, 19, 12, 0, 0, 0, time.UTC)
+	tests := []struct {
+		name   string
+		now    time.Time
+		wantOK bool
+	}{
+		{"used within the idle window", lastUsed.Add(DefaultIdleTTL - time.Minute), true},
+		{"idle for the whole window", lastUsed.Add(DefaultIdleTTL), false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			dir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(dir, fileName), readFile(t, filepath.Join("testdata", "usertoken-v0.json")), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			s := newTestStore(t, dir, &fakeClock{t: tt.now})
+			for _, raw := range []string{legacyDesktopRaw, legacyPaseoRaw} {
+				if _, ok, err := s.Authenticate(raw); err != nil || ok != tt.wantOK {
+					t.Errorf("Authenticate = %v, %v; want %v", ok, err, tt.wantOK)
+				}
+			}
+		})
+	}
+}
+
 // TestExpiry pins the two expiries on a fake clock: 90 days idle, sliding with
 // use, and the absolute cap from creation that use cannot extend.
 func TestExpiry(t *testing.T) {

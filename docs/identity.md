@@ -538,7 +538,12 @@ no re-mint. The two fields the device model dropped, `auto_share` and
 `allowed_grant_targets`, are ignored when the file is loaded and disappear the
 next time it is written. A device that used to carry an allowance can now
 share anything its owner can, and one that used to auto-share no longer does:
-canvases it creates are owner-only until shared. `POST /api/tokens` refuses a
+canvases it creates are owner-only until shared. The expiries apply to
+upgraded tokens too, from the timestamps the old store recorded, with no grace
+period: a token whose last use (or creation, if never used) is more than 90
+days old stops working on upgrade. Before upgrading, check the "Last used"
+times on the Devices & access page and re-mint any token you still need that
+has sat idle that long. `POST /api/tokens` refuses a
 request that still sends either field with `400`, rather than minting a
 device broader than the caller asked for.
 

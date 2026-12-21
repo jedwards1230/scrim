@@ -24,6 +24,12 @@
 // part of Device: the JSON decoder ignores them on load, nothing reads them,
 // and the next write-through rewrites the file without them.
 //
+// The expiries apply to those upgraded records too, from their recorded
+// timestamps: nothing is grandfathered. A token in use keeps working, but one
+// whose last use (or, if never used, creation) is more than IdleTTL old stops
+// authenticating the moment the new store loads it -- that is the idle expiry
+// doing its job on a credential nobody has used in three months.
+//
 // The store follows internal/session and internal/agentconn: records are held
 // IN MEMORY and written through on mutation, atomically (temp file + rename)
 // under a mutex, so authenticating a device never reads the disk. A last-used
