@@ -5,10 +5,8 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"testing"
-	"time"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -53,7 +51,6 @@ func actorOf(sub, email string) map[string]string {
 		actorHeaderID:       sub,
 		actorHeaderEmail:    email,
 		actorHeaderClientID: "claude-desktop",
-		actorHeaderIssuedAt: strconv.FormatInt(time.Now().Unix(), 10),
 	}
 }
 
@@ -177,7 +174,7 @@ func TestAttestorWithoutCompleteActorIsRefused(t *testing.T) {
 		{"blank email", map[string]string{actorHeaderID: "sub-alice", actorHeaderEmail: "  "}},
 		{"blank id", map[string]string{actorHeaderID: " ", actorHeaderEmail: "alice@example.com"}},
 		{"groups only", map[string]string{actorHeaderGroups: "eng"}},
-		{"client id and iat only", map[string]string{actorHeaderClientID: "claude-desktop", actorHeaderIssuedAt: "1700000000"}},
+		{"client id only", map[string]string{actorHeaderClientID: "claude-desktop"}},
 		// "admin" is the owner string of a legacy canvas (ownerOrAdmin), so an
 		// actor asserting it as its email would match those canvases.
 		{"admin email", map[string]string{actorHeaderID: "x", actorHeaderEmail: "admin"}},
@@ -318,9 +315,7 @@ func TestAttestorDisabledAccountIsRefused(t *testing.T) {
 func TestAttestorAgentConnectionsAreRecordedAndRevocable(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
-	issued := time.Now().Add(-time.Minute)
 	alice := actorOf("sub-alice", "alice@example.com")
-	alice[actorHeaderIssuedAt] = strconv.FormatInt(issued.Unix(), 10)
 
 	if rec := attestorRequest(t, s, http.MethodGet, "/api/status", alice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("attestor+alice status = %d", rec.Code)
@@ -563,7 +558,6 @@ func TestAgentConnClientIDIsTrimmed(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
 	alice := actorOf("sub-alice", "alice@example.com")
-	alice[actorHeaderIssuedAt] = strconv.FormatInt(time.Now().Add(-time.Minute).Unix(), 10)
 	if rec := attestorRequest(t, s, http.MethodGet, "/api/status", alice, ""); rec.Code != http.StatusOK {
 		t.Fatalf("attestor+alice = %d", rec.Code)
 	}

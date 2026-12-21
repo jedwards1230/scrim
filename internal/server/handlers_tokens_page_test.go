@@ -287,18 +287,32 @@ func TestAgentConnTimestampsUseThePastFormatter(t *testing.T) {
 // that looks like it did more than it did. Revoking an agent blocks it AT SCRIM
 // and does not touch the identity provider's grant, so the page must say so --
 // in the section copy and again in the confirmation, at the moment it matters.
+// It must also say the block lasts until the owner restores it here.
 func TestAgentRevokeStatesItsBounds(t *testing.T) {
 	body := aliceAccessPage(t)
 
 	for _, want := range []string{
 		"Revoking blocks that client here, immediately",
-		"does <strong>not</strong> remove anything at your identity provider",
-		"authorizing scrim again re-establishes the", // line-wrapped in the template
-		"This does NOT remove scrim's ",
+		"stays blocked until you restore it on this page",
+		"Authorizing scrim\n      again does not reconnect it", // line-wrapped in the template
+		"does <strong>not</strong> remove anything at your identity",
+		"authorizing it again does not reconnect it",
+		"This does NOT ",
 	} {
 		if !strings.Contains(body, want) {
 			t.Errorf("agent section does not state what Revoke does and does not do: missing %q", want)
 		}
+	}
+	// A revocation is sticky (only the owner's Restore lifts it), so the page
+	// must never promise that authorizing again reconnects the client.
+	for _, gone := range []string{"re-establishes the", "will reconnect it"} {
+		if strings.Contains(body, gone) {
+			t.Errorf("agent section still says re-authorizing reconnects the client: %q", gone)
+		}
+	}
+	if !strings.Contains(body, "function restoreAgent(a) {") ||
+		!strings.Contains(body, `"/restore", { method: "POST", credentials: "same-origin" }`) {
+		t.Error("no same-origin agent restore control on the page")
 	}
 	if !strings.Contains(body, "function revokeAgent(a) {") {
 		t.Fatal("no agent revoke handler on the page")

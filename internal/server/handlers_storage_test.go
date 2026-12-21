@@ -1959,7 +1959,7 @@ func TestStorageRevokedCredentials(t *testing.T) {
 
 	agent := storageCaller{name: "agent", bearer: "test-push-token", headers: map[string]string{
 		actorHeaderID: "sub-alice", actorHeaderEmail: "alice@example.com",
-		actorHeaderClientID: "claude-desktop", actorHeaderIssuedAt: fmt.Sprint(time.Now().Add(-time.Hour).Unix()),
+		actorHeaderClientID: "claude-desktop",
 	}}
 	mustStatus(t, "agent write", agent.do(t, f.s, http.MethodPut, shared, `3`), 204)
 	conns, _ := listAgentConns(t, f.s, f.owner.cookie)

@@ -7,7 +7,6 @@ import (
 	"log"
 	"net/http"
 	"net/http/httptest"
-	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -47,8 +46,7 @@ func countingRegistrar(t *testing.T, capacity int, err error) (*agentRegistrar, 
 // sequences of validated actors collapse to a single hub registration and which
 // legitimately register again.
 func TestAgentRegistrarDedupe(t *testing.T) {
-	t0 := time.Unix(1_700_000_000, 0)
-	base := actor{ID: "u-1", ClientID: "claude-desktop", IssuedAt: t0}
+	base := actor{ID: "u-1", ClientID: "claude-desktop"}
 
 	cases := []struct {
 		name  string
@@ -67,35 +65,23 @@ func TestAgentRegistrarDedupe(t *testing.T) {
 			want: 1,
 		},
 		{
-			name: "a NEWER iat for the same subject+client registers again",
-			// This is what lets re-authorizing at the IdP clear a revocation:
-			// the hub only lifts one for a token issued after it.
-			seq:  []actor{base, withIat(base, t0.Add(time.Hour))},
-			want: 2,
-		},
-		{
-			name: "an older iat is a different credential and also registers",
-			seq:  []actor{base, withIat(base, t0.Add(-time.Hour))},
-			want: 2,
-		},
-		{
 			name: "a different OAuth client for the same subject is its own connection",
-			seq:  []actor{base, {ID: "u-1", ClientID: "other-agent", IssuedAt: t0}},
+			seq:  []actor{base, {ID: "u-1", ClientID: "other-agent"}},
 			want: 2,
 		},
 		{
 			name: "a different subject for the same client is its own connection",
-			seq:  []actor{base, {ID: "u-2", ClientID: "claude-desktop", IssuedAt: t0}},
+			seq:  []actor{base, {ID: "u-2", ClientID: "claude-desktop"}},
 			want: 2,
 		},
 		{
 			name: "an actor with no subject registers nothing",
-			seq:  []actor{{ClientID: "claude-desktop", IssuedAt: t0}},
+			seq:  []actor{{ClientID: "claude-desktop"}},
 			want: 0,
 		},
 		{
-			name: "a token with no iat still registers, once",
-			seq:  []actor{{ID: "u-3", ClientID: "claude-desktop"}, {ID: "u-3", ClientID: "claude-desktop"}},
+			name: "a connection with no client id registers once",
+			seq:  []actor{{ID: "u-3"}, {ID: "u-3"}},
 			want: 1,
 		},
 		{
@@ -105,8 +91,8 @@ func TestAgentRegistrarDedupe(t *testing.T) {
 			capsz: 2,
 			seq: []actor{
 				base,
-				{ID: "u-2", ClientID: "c", IssuedAt: t0},
-				{ID: "u-3", ClientID: "c", IssuedAt: t0},
+				{ID: "u-2", ClientID: "c"},
+				{ID: "u-3", ClientID: "c"},
 				base,
 			},
 			want: 4,
@@ -114,7 +100,7 @@ func TestAgentRegistrarDedupe(t *testing.T) {
 		{
 			name:  "under the cap a repeat is still suppressed",
 			capsz: 2,
-			seq:   []actor{base, {ID: "u-2", ClientID: "c", IssuedAt: t0}, base},
+			seq:   []actor{base, {ID: "u-2", ClientID: "c"}, base},
 			want:  2,
 		},
 	}
@@ -136,11 +122,6 @@ func TestAgentRegistrarDedupe(t *testing.T) {
 	}
 }
 
-func withIat(a actor, at time.Time) actor {
-	a.IssuedAt = at
-	return a
-}
-
 // TestAgentRegistrarNilIsInert pins that a registrar that was never constructed
 // (local mode, stdio, OAuth off) is safe to call and does nothing.
 func TestAgentRegistrarNilIsInert(t *testing.T) {
@@ -155,7 +136,7 @@ func TestAgentRegistrarNilIsInert(t *testing.T) {
 // old timing rather than to one call per request.
 func TestAgentRegistrarSurvivesAFailingHub(t *testing.T) {
 	a, calls := countingRegistrar(t, agentRegistrarCap, errors.New("hub is down"))
-	act := actor{ID: "u-1", ClientID: "c", IssuedAt: time.Unix(1, 0)}
+	act := actor{ID: "u-1", ClientID: "c"}
 	a.Register(act)
 	a.Register(act)
 	if got := calls(); got != 1 {
@@ -187,7 +168,7 @@ func (h *hubRecorder) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		auth:     r.Header.Get("Authorization"),
 		actorID:  r.Header.Get(hdrActorID),
 		clientID: r.Header.Get(hdrActorClientID),
-		issuedAt: r.Header.Get(hdrActorIssuedAt),
+		issuedAt: r.Header.Get("X-Scrim-Actor-Token-Issued-At"),
 	})
 	delay, status := h.delay, h.status
 	h.mu.Unlock()
@@ -293,8 +274,8 @@ func TestRegisterAtConnect(t *testing.T) {
 	if h.clientID != "claude-desktop" {
 		t.Errorf("registration %s = %q, want claude-desktop (a connection with no client id is unnameable)", hdrActorClientID, h.clientID)
 	}
-	if h.issuedAt != strconv.FormatInt(iat.Unix(), 10) {
-		t.Errorf("registration %s = %q, want %d (without it a revocation could never be lifted)", hdrActorIssuedAt, h.issuedAt, iat.Unix())
+	if h.issuedAt != "" {
+		t.Errorf("registration carried a token issued-at %q, want none (the hub no longer reads it)", h.issuedAt)
 	}
 }
 
@@ -325,31 +306,23 @@ func TestRegisterAtConnectDedupesAcrossRequests(t *testing.T) {
 	}
 }
 
-// TestRegisterAtConnectReRegistersOnNewerToken pins the re-authorization path:
-// a fresh token for the SAME subject+client, issued later, registers again.
-// Without that call a hub-side revocation could never be lifted from this
-// process, since the dedupe would suppress the only thing that clears it.
-func TestRegisterAtConnectReRegistersOnNewerToken(t *testing.T) {
+// TestRegisterAtConnectIgnoresATokenRefresh: a refreshed token for the SAME
+// subject+client is the same connection, so it does not register again. A
+// hub-side revocation is lifted only by the principal, never by a new token.
+func TestRegisterAtConnectIgnoresATokenRefresh(t *testing.T) {
 	as := newFakeAS(t)
 	rec := &hubRecorder{}
 	hub := httptest.NewServer(rec)
 	defer hub.Close()
 
 	ts, v := oauthStack(t, as, hub.URL)
-	old := time.Now().Add(-time.Hour).Truncate(time.Second)
-	fresh := time.Now().Truncate(time.Second)
-
-	connect(t, ts, mintFor(t, as, "u-1", "claude-desktop", old))
+	connect(t, ts, mintFor(t, as, "u-1", "claude-desktop", time.Now().Add(-time.Hour)))
 	v.registrar.wait()
-	connect(t, ts, mintFor(t, as, "u-1", "claude-desktop", fresh))
+	connect(t, ts, mintFor(t, as, "u-1", "claude-desktop", time.Now()))
 	v.registrar.wait()
 
-	hits := rec.matching("/api/status")
-	if len(hits) != 2 {
-		t.Fatalf("hub saw %d registration call(s), want 2 (a re-authorized token must re-register)", len(hits))
-	}
-	if hits[1].issuedAt != strconv.FormatInt(fresh.Unix(), 10) {
-		t.Errorf("second registration iat = %q, want the NEW token's %d", hits[1].issuedAt, fresh.Unix())
+	if n := len(rec.matching("/api/status")); n != 1 {
+		t.Fatalf("hub saw %d registration call(s), want 1 (a refreshed token is the same connection)", n)
 	}
 }
 

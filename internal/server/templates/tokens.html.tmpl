@@ -98,9 +98,10 @@
     </p>
     <p class="muted note">
       <strong>Revoking blocks that client here, immediately</strong> &mdash; its very next request to
-      scrim is refused. It does <strong>not</strong> remove anything at your identity provider: the
-      client keeps the access it was granted there, and authorizing scrim again re-establishes the
-      connection. To cut it off for good, remove scrim's authorization for that application at your
+      scrim is refused, and it stays blocked until you restore it on this page. Authorizing scrim
+      again does not reconnect it. It does <strong>not</strong> remove anything at your identity
+      provider: the client keeps the access it was granted there, and scrim refuses what it
+      presents. To end that grant too, remove scrim's authorization for that application at your
       identity provider as well.
     </p>
     <div id="agent-list"><p class="muted">Loading&hellip;</p></div>
@@ -551,6 +552,12 @@
       pill.className = "pill";
       pill.textContent = "revoked";
       card.appendChild(pill);
+      var restore = document.createElement("button");
+      restore.className = "btn";
+      restore.type = "button";
+      restore.textContent = "Restore";
+      restore.addEventListener("click", function () { restoreAgent(a); });
+      card.appendChild(restore);
     } else {
       var btn = document.createElement("button");
       btn.className = "btn";
@@ -597,8 +604,9 @@
     // Say what it does and what it doesn't before doing it -- the same promise
     // the section text makes, at the moment it matters.
     if (!window.confirm("Block " + (a.client_id || "this client") +
-      " from your canvases? It stops working here immediately. This does NOT remove scrim's " +
-      "authorization at your identity provider, so authorizing it again will reconnect it.")) return;
+      " from your canvases? It stops working here immediately and stays blocked until you " +
+      "restore it on this page; authorizing it again does not reconnect it. This does NOT " +
+      "remove scrim's authorization at your identity provider.")) return;
     clearAgentError();
     fetch("/api/agent-connections/" + encodeURIComponent(a.id), { method: "DELETE", credentials: "same-origin" })
       .then(function (resp) {
@@ -606,6 +614,18 @@
         loadAgents();
       })
       .catch(function () { showAgentError("Couldn't revoke that agent connection."); });
+  }
+
+  function restoreAgent(a) {
+    if (!window.confirm("Restore " + (a.client_id || "this client") +
+      "? It can reach your canvases again on its next request.")) return;
+    clearAgentError();
+    fetch("/api/agent-connections/" + encodeURIComponent(a.id) + "/restore", { method: "POST", credentials: "same-origin" })
+      .then(function (resp) {
+        if (!resp.ok && resp.status !== 404) throw new Error("HTTP " + resp.status);
+        loadAgents();
+      })
+      .catch(function () { showAgentError("Couldn't restore that agent connection."); });
   }
 
   revokedToggle.addEventListener("click", function () { setRevokedOpen(revokedList.hidden); });

@@ -1292,10 +1292,10 @@ paths:
       summary: Block one of the caller's agent connections.
       description: >-
         Revokes one of the calling principal's own agent connections: that client's very next
-        request to the hub is refused (`403`). It does **not** delete anything at the identity
-        provider — the client keeps its refresh token, and authorizing scrim again mints a token
-        whose `iat` postdates the revocation, which the hub admits (that is how re-authorizing
-        restores access). A connection that does not exist, is already revoked, or belongs to
+        request to the hub is refused (`403`), and so is every later one until the principal
+        restores it (`POST /api/agent-connections/{id}/restore`): neither a refreshed token nor one
+        from authorizing scrim again lifts it. It does **not** delete anything at the identity
+        provider — the client keeps its refresh token; scrim refuses what it presents. A connection that does not exist, is already revoked, or belongs to
         another principal is `404` — never revealing that one the caller can't touch exists (the
         same semantics `DELETE /api/sessions/{id}` has). Session-authenticated only: a user token or
         the machine plane is rejected, and the admin push token has no agent connections of its own
@@ -1320,6 +1320,44 @@ paths:
           $ref: '#/components/responses/NotFound'
         '503':
           description: The agent-connection registry is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/agent-connections/{id}/restore:
+    post:
+      tags: [agent-connections]
+      operationId: restoreAgentConnection
+      summary: Lift a revocation on one of the caller's agent connections.
+      description: >-
+        Clears the revocation on one of the calling principal's own agent connections, so that
+        client is admitted again on its next request. This is the only way a revocation ends. A
+        connection that does not exist, is not revoked, or belongs to another principal is `404`.
+        Session-authenticated only, and like every session-plane write it must come from the hub's
+        own origin: a user token, the machine plane (including the agent itself) and a cross-origin
+        request are refused, and the admin push token has no agent connections of its own (`404`).
+        A restore that cannot be saved is `503` and admits nothing.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: id
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The connection id, as returned by GET /api/agent-connections.
+      responses:
+        '204':
+          description: Connection restored. No body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: The agent-connection registry is unreadable or could not be saved; the hub is failing closed.
           content:
             application/json:
               schema:
@@ -2617,8 +2655,8 @@ components:
           type: string
           format: date-time
           description: >-
-            When the principal revoked this connection; absent while it is live. A token issued
-            after this instant is admitted (re-authorization), which also clears the field.
+            When the principal revoked this connection; absent while it is live. The connection
+            stays refused until the principal restores it, which clears the field.
       required: [id, first_seen, last_seen]
 
     Account:

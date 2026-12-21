@@ -143,8 +143,7 @@ func (g frameGrant) reuseKey() string {
 	}
 	parts = append(parts, groups...)
 	if g.agent != nil {
-		parts = append(parts, "agent", g.agent.subject, g.agent.clientID,
-			fmt.Sprint(g.agent.issuedAt.Unix()))
+		parts = append(parts, "agent", g.agent.subject, g.agent.clientID)
 	}
 	// Quote every field: claims and agent fields come from IdP and forwarded
 	// headers and can hold any byte, so a bare delimiter could be forged to

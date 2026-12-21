@@ -141,6 +141,7 @@ func (s *Server) routes() http.Handler {
 		// that client at the hub gate on its very next request.
 		mux.HandleFunc("GET "+agentConnsPath, s.handleListAgentConns)
 		mux.HandleFunc("DELETE "+agentConnsPath+"/{id}", s.handleRevokeAgentConn)
+		mux.HandleFunc("POST "+agentConnsPath+"/{id}/restore", s.handleRestoreAgentConn)
 
 		// Principal autocomplete (#53): the share dialog's grantee suggestions.
 		// A session-gated read (general non-canvas read at the gate), thin over

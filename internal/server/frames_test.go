@@ -339,7 +339,6 @@ func TestOIDCFrameFollowsTheShellCredential(t *testing.T) {
 		req.Header.Set("X-Scrim-Actor-Id", "sub-alice")
 		req.Header.Set("X-Scrim-Actor-Email", "alice@example.com")
 		req.Header.Set("X-Scrim-Actor-Client-Id", "claude-desktop")
-		req.Header.Set("X-Scrim-Actor-Token-Issued-At", strconv.FormatInt(time.Now().Unix(), 10))
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

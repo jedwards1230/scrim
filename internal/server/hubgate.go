@@ -9,9 +9,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
-	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/device"
@@ -349,19 +347,17 @@ const (
 	actorHeaderID     = "X-Scrim-Actor-Id"
 	actorHeaderEmail  = "X-Scrim-Actor-Email"
 	actorHeaderGroups = "X-Scrim-Actor-Groups"
-	// The OAuth-only pair, read from the SAME trusted plane as the three above
-	// (scrim mcp sets them from an already-validated bearer JWT): the client the
-	// token was minted for and its `iat` as decimal Unix seconds. They name and
-	// date an agent connection; both are absent on the HMAC forwarded-identity
-	// plane, which has no JWT, and their absence is handled fail-closed by
-	// agentconn.Admit rather than by trusting the request.
+	// OAuth-only, read from the SAME trusted plane as the three above (scrim
+	// mcp sets it from an already-validated bearer JWT): the client the token
+	// was minted for. It names an agent connection; it is absent on the HMAC
+	// forwarded-identity plane, which has no JWT, and such a caller keys on the
+	// principal's client-less row in agentconn.
 	actorHeaderClientID = "X-Scrim-Actor-Client-Id"
-	actorHeaderIssuedAt = "X-Scrim-Actor-Token-Issued-At"
 )
 
 // actorHeaders lists every X-Scrim-Actor-* header. The presence of any one of
 // them on an admin-bearer request means scrim mcp is forwarding an actor.
-var actorHeaders = []string{actorHeaderID, actorHeaderEmail, actorHeaderGroups, actorHeaderClientID, actorHeaderIssuedAt}
+var actorHeaders = []string{actorHeaderID, actorHeaderEmail, actorHeaderGroups, actorHeaderClientID}
 
 // hasActorHeaders reports whether r carries any X-Scrim-Actor-* header at all,
 // including one present with an empty value.
@@ -754,7 +750,6 @@ func (s *Server) accountDisabled(c identity.Claims, tok *device.Device, session,
 // everything agentconn.Admit needs to decide whether it is still admitted.
 type agentActor struct {
 	subject, clientID, email string
-	issuedAt                 time.Time
 }
 
 // agentActorOf returns the agent connection r presents, or nil when r is not
@@ -768,7 +763,6 @@ func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *device.De
 		subject:  c.Subject,
 		clientID: strings.TrimSpace(r.Header.Get(actorHeaderClientID)), // normalized like subject and email
 		email:    c.Email,
-		issuedAt: actorIssuedAt(r),
 	}
 }
 
@@ -777,24 +771,7 @@ func (s *Server) admitAgent(a agentActor) (bool, error) {
 	if s.agents == nil {
 		return false, errors.New("agent connection registry not configured")
 	}
-	return s.agents.Admit(a.subject, a.clientID, a.email, a.issuedAt)
-}
-
-// actorIssuedAt parses the forwarded token's `iat` (decimal Unix seconds) from
-// the actor headers. Anything missing or unparseable yields the zero time,
-// which agentconn.Admit reads as "cannot prove this token postdates a
-// revocation" and treats fail-closed -- so a malformed value can never widen
-// access, only narrow it.
-func actorIssuedAt(r *http.Request) time.Time {
-	raw := strings.TrimSpace(r.Header.Get(actorHeaderIssuedAt))
-	if raw == "" {
-		return time.Time{}
-	}
-	secs, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || secs <= 0 {
-		return time.Time{}
-	}
-	return time.Unix(secs, 0)
+	return s.agents.Admit(a.subject, a.clientID, a.email)
 }
 
 // splitActorGroups parses the comma-separated X-Scrim-Actor-Groups header into a
@@ -1198,7 +1175,8 @@ func (s *Server) admitSessionPlaneRead(w http.ResponseWriter, r *http.Request, c
 }
 
 // isAgentConnPath reports whether path addresses the agent-connection endpoints
-// (GET /api/agent-connections, DELETE /api/agent-connections/{id}). Same plane
+// (GET /api/agent-connections, DELETE /api/agent-connections/{id}, POST
+// /api/agent-connections/{id}/restore). Same plane
 // as /api/sessions: a logged-in browser session listing and cutting off its OWN
 // agent connections.
 func isAgentConnPath(path string) bool {

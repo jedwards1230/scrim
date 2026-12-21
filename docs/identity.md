@@ -259,10 +259,9 @@ forwarded-identity plane](#the-forwarded-identity-plane) below) — neither a
 browser session nor a user token, so an agent holding a live refresh token had
 ongoing access that nothing on the devices page mentioned.
 
-`scrim mcp` therefore forwards two more verified values off the *already
+`scrim mcp` therefore forwards one more verified value off the *already
 validated* JWT, on that same trusted plane: the OAuth client (`azp`, falling
-back to `client_id`) as `X-Scrim-Actor-Client-Id`, and the token's `iat` as
-`X-Scrim-Actor-Token-Issued-At` (Unix seconds). The hub keeps one record per
+back to `client_id`) as `X-Scrim-Actor-Client-Id`. The hub keeps one record per
 **(IdP subject, client id)** pair in `agent-connections.json` under its meta dir
 — the `internal/agentconn` package, shaped exactly like `internal/session`,
 in-memory with a throttled `last_seen` write — and the gate consults it on every
@@ -277,29 +276,33 @@ the background so the gate records the connection at connect. See
 [mcp.md § OAuth 2.0 resource mode](mcp.md#oauth-20-resource-mode---http-only) for the dedupe and
 fail-open rules; nothing about the hub's records or enforcement changes.
 
-`GET /api/agent-connections` and
-`DELETE /api/agent-connections/{id}` list and revoke them from the same
-session-only plane `/api/sessions*` uses; the devices page renders them between
-the browser sign-ins and the tokens.
+`GET /api/agent-connections`, `DELETE /api/agent-connections/{id}` and
+`POST /api/agent-connections/{id}/restore` list, revoke and restore them from
+the same session-only plane `/api/sessions*` uses; the devices page renders them
+between the browser sign-ins and the tokens, with a Restore button on each
+revoked one.
 
 What revoking does, exactly:
 
 - **It blocks that client at scrim, on its very next request** (`403`). That
   half is immediate and unconditional.
+- **It stays until the owner restores it.** Nothing the client does lifts it: a
+  refreshed token, or a new one from authorizing scrim again, is still the same
+  (subject, client) pair and is still refused. Only the owner's own Restore on
+  the devices page (`POST /api/agent-connections/{id}/restore`) clears it.
 - **It does not touch the identity provider.** The client keeps the grant and
-  the refresh token it already holds. Authorizing scrim again mints a token
-  whose `iat` postdates the revocation, and the hub admits that one — clearing
-  the revocation, so the page stops calling a working connection revoked. That
-  is deliberate and the page says so outright, because a control that looks like
-  it did more than it did is precisely the bug
-  [#146](https://github.com/jedwards1230/scrim/pull/146) had to fix. Cutting an
-  agent off for good means removing scrim's authorization at the IdP too.
+  the refresh token it already holds; scrim simply refuses what it presents. The
+  page says so outright, because a control that looks like it did more than it
+  did is precisely the bug
+  [#146](https://github.com/jedwards1230/scrim/pull/146) had to fix. Removing
+  scrim's authorization at the IdP as well is still the way to end the grant
+  itself.
 - **It binds the honest scrim mcp, not the forwarding credential.** The client
-  id and `iat` reach the hub as actor headers that scrim mcp copies from a token
-  it verified. The hub never sees that token: it trusts the credential the
-  headers ride on (the attestor, or the admin push token). Whoever holds that
-  credential can assert a later `iat` or a fresh client id, so a revocation is no
-  barrier against a stolen attestor. Two things are: disabling the account
+  id reaches the hub as an actor header that scrim mcp copies from a token it
+  verified. The hub never sees that token: it trusts the credential the headers
+  ride on (the attestor, or the admin push token). Whoever holds that credential
+  can assert a fresh client id, so a revocation is no barrier against a stolen
+  attestor. Two things are: disabling the account
   (see [Account records](#account-records); both its `sub` and its email are
   refused whatever the headers claim), and rotating the attestor.
 
@@ -318,10 +321,12 @@ reasons:
   it, which is what keeps `scrim push` and CI working while the rest fails
   closed.
 - **A revocation is never silently unenforceable.** A caller with no client id
-  (the HMAC forwarded-identity plane, which carries no JWT) or no `iat` cannot
-  satisfy the re-authorization exemption, so a matching revocation blocks it
-  unconditionally. A client-id-less caller keys on the principal's empty-client
-  row, so revoking that row cuts off that whole plane for the principal.
+  (the HMAC forwarded-identity plane, which carries no JWT) keys on the
+  principal's empty-client row, so revoking that row cuts off that whole plane
+  for the principal until it is restored.
+- **Restoring is the owner's alone**, on the same session-only, same-origin
+  plane: another principal's id, an unknown id, or a connection that is not
+  revoked is `404`. A restore that cannot be saved admits nothing.
 
 ### Account records
 
@@ -961,11 +966,11 @@ token](#devices-device-tokens) for that human — the agent is then a device of
 the person, and the canvases it creates are theirs, rather than depending on
 per-request forwarded identity.
 
-On the OAuth path the same handoff additionally carries the OAuth client id and
-the token's `iat` (`X-Scrim-Actor-Client-Id` / `X-Scrim-Actor-Token-Issued-At`),
-which is what makes the connection listable and revocable — see [Agent
-connections](#agent-connections). The HMAC plane has no JWT, so it sets neither
-header, and the hub reads that absence fail-closed rather than as consent.
+On the OAuth path the same handoff additionally carries the OAuth client id
+(`X-Scrim-Actor-Client-Id`), which is what makes the connection listable and
+revocable — see [Agent connections](#agent-connections). The HMAC plane has no
+JWT, so it does not set it, and its connection is the principal's
+empty-client row.
 
 The hub trusts the re-emitted `X-Scrim-Actor-*` headers ONLY when they ride a
 forwarding credential — the [attestor](#the-attestor-credential), or (legacy)
@@ -995,7 +1000,7 @@ headers":
 | Attestor alone, or with a partial actor (or the email `admin`, a legacy canvas's owner string) | `403`. Never admin, never anonymous |
 | Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`), the session plane, or the device-self routes (`/api/whoami`, `/api/logout`: the attestor is no device, so it is never described as admin and can revoke nothing) | Refused |
 | Attestor + actor of a disabled account (by `sub` or by email) | `403`, exactly as on the admin-bearer plane |
-| Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards. A holder of the attestor itself can assert a later `iat` or a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
+| Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards, until the owner restores it. A holder of the attestor itself can assert a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
 
 Agent-connection keying is unchanged: a connection is still (IdP subject, OAuth
 client id), and the credential it rode in on plays no part. The attestor is
@@ -1007,8 +1012,9 @@ own bearer to the hub.
 **The HMAC plane rides the attestor too.** The hub cannot tell the two identity
 planes apart and doesn't need to: both arrive as the same `X-Scrim-Actor-*`
 headers, and the HMAC plane already carries a subject and an email (scrim mcp
-refuses to forward it otherwise). What it lacks — the OAuth client id and `iat` —
-is already read fail-closed by the agent-connection registry. So a
+refuses to forward it otherwise). What it lacks — the OAuth client id — makes
+its connection the principal's empty-client row in the agent-connection
+registry. So a
 gateway-fronted scrim mcp swaps to the attestor exactly as an OAuth one does,
 and nothing about the HMAC verification changes.
 

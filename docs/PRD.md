@@ -378,7 +378,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration` (both admin push token only, Accounts hubs) |
 | tokens | `GET`/`POST /api/tokens` (`POST` is admin-only), `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †), `POST /tokens/mint` (form → OIDC step-up; OIDC only) |
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
-| agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}` (session-only) |
+| agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}`, `POST /api/agent-connections/{id}/restore` (session-only) |
 | principals | `GET /api/principals?q=` (autocomplete; display-only, never an authorization source) |
 | ops | `GET /healthz` (gate-exempt), `GET /readyz` (gate-exempt; hub only), `GET /api/openapi.yaml` (gate-exempt) |
 | auth | `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` (RP-initiated: clears local cookies, then redirects to the IdP's discovered `end_session_endpoint`), `GET /logged-out` (HTML †) — present only under OIDC. `/logged-out` is gate-exempt by exact match and renders no identity, and it is currently the **only** page an anonymous visitor can reach at all, which is exactly §13.9's problem statement. |
@@ -485,11 +485,11 @@ CIDR gate replacing the local capability token.
   OAuth-validated JWT actor is authoritative and takes precedence over the HMAC plane.
 - **Agent connections.** The forwarded plane is also *listed and revocable*, so all three ways
   something reaches a canvas appear on one page. On the OAuth path `scrim mcp` forwards the
-  token's client id and `iat` alongside the actor; the hub keeps one record per (subject, client)
+  token's client id alongside the actor; the hub keeps one record per (subject, client)
   in `internal/agentconn` and refuses a revoked one at the gate. Revocation is scrim-side only —
-  it blocks the client here immediately and does **not** delete the IdP grant, so re-authorizing
-  (a token issued after the revocation) restores access by design. The page states that bound
-  rather than implying more. `scrim mcp` stays stateless: the hub owns the state and the
+  it blocks the client here immediately and does **not** delete the IdP grant. It stays until
+  the owner restores it on the devices page; a refreshed or re-authorized token does not lift
+  it. The page states that bound rather than implying more. `scrim mcp` stays stateless: the hub owns the state and the
   enforcement.
 - **Roles (not built).** Three roles — `admin`, `member`, `guest` — derived from an IdP claim on
   each request, never stored as a scrim-side user list (§6). `member` is today's behavior and the
@@ -1006,9 +1006,10 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 - **An OAuth agent connection is revocable at scrim, and only at scrim.** The MCP clients that
   reach a hub through `scrim mcp`'s OAuth plane are recorded per (principal, OAuth client) and
   listed on `/tokens` with a Revoke control, which blocks that client on its very next request.
-  What it deliberately does not do is touch the IdP: the client keeps its refresh token, and a
-  token issued after the revocation is admitted — that is how re-authorizing restores access. The
-  page says so in as many words rather than implying an IdP-side kill. The same fail-closed rules
+  What it deliberately does not do is touch the IdP: the client keeps its refresh token, which
+  scrim keeps refusing, as it refuses a token from authorizing again, until the owner restores
+  the connection there. The page says so in as many words rather than implying an IdP-side
+  kill. The same fail-closed rules
   as the session registry apply (corrupt registry refuses the plane, missing registry is empty),
   and the bare admin push token — which carries no forwarded actor — is untouched by every
   revocation, keeping it the recovery path here too.
