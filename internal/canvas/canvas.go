@@ -421,7 +421,8 @@ var ErrTooManyLinks = fmt.Errorf("canvas already has %d share links; delete one 
 // AddGrant appends g to canvas id's grants, preserving every other metadata
 // field. It does no de-duplication -- the caller (a grant endpoint, #52) is
 // responsible for rejecting a duplicate before calling. A link grant past
-// MaxLinkGrants is ErrTooManyLinks. The write is atomic. Unreadable metadata
+// MaxLinkGrants is ErrTooManyLinks; link grants without an id open nothing
+// and cannot be deleted by id, so they do not count. The write is atomic. Unreadable metadata
 // is an error and is left as it is (see SetOwner): a grant written over it
 // would erase the canvas's recorded owner.
 func AddGrant(metaDir, id string, g Grant) error {
@@ -436,7 +437,7 @@ func AddGrant(metaDir, id string, g Grant) error {
 	if g.Kind == GrantLink {
 		links := 0
 		for _, existing := range m.Grants {
-			if existing.Kind == GrantLink {
+			if existing.Kind == GrantLink && existing.LinkID != "" {
 				links++
 			}
 		}

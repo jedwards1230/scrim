@@ -64,20 +64,20 @@ const (
 	// the same viewer and canvas, so the store grows with distinct
 	// (viewer, canvas) pairs, not with page loads. Every field of that pair
 	// comes from an authenticated credential or one of the canvas's own link
-	// grants -- never from a caller-chosen value such as an unmatched `?k=`
-	// -- so an anonymous caller adds at most one entry per link grant (at
-	// most canvas.MaxLinkGrants per canvas) plus one per canvas. What still
-	// grows it is signed-in people: one entry per (session, user token or
-	// agent connection, canvas), so sessions and devices -- each needing a
-	// real sign-in -- bound it. Evicted tabs recover through the same shell
-	// reload a restart triggers.
+	// grants -- never from a caller-chosen value such as an unmatched `?k=`.
+	// A store at the cap evicts the least-recently-used entry of whichever
+	// principal (see frameGrant.principal) holds the most, so whoever fills
+	// it pays for it, not a lighter viewer. Evicted tabs recover through the
+	// same shell reload a restart triggers.
 	frameStoreCap = 4096
-	// frameCanvasCap is one canvas's share of the store. A canvas at it
-	// evicts its OWN least-recently-used entry to mint, and a store at
-	// frameStoreCap evicts from whichever canvas holds the most, so one
-	// heavily loaded canvas -- a busy one, or an owner loading every link of
-	// their own canvas -- churns its own entries, not other canvases'.
-	frameCanvasCap = 256
+	// framePrincipalCap is one principal's share of the store: a principal at
+	// it evicts its OWN least-recently-used entry to mint, however many
+	// canvases its entries are spread over. A signed-in person is one
+	// principal; anonymous viewers are one principal per canvas, and hold at
+	// most one entry per live link of that canvas (canvas.MaxLinkGrants) plus
+	// one without a link. Entries of a deleted link are not purged but age
+	// out at frameIdleTTL.
+	framePrincipalCap = 256
 	// frameTokenBytes is the token's entropy before encoding.
 	frameTokenBytes = 32
 )
@@ -113,6 +113,10 @@ type frameGrant struct {
 	// the agent from the devices page cuts its frame off too.
 	agent *agentActor
 
+	// principalKey is who the entry was minted for (see principal), fixed
+	// at mint: a reuse hit can only come from the same principal.
+	principalKey string
+
 	created  time.Time
 	lastUsed time.Time
 }
@@ -122,7 +126,7 @@ type frameStore struct {
 	mu     sync.Mutex
 	grants map[string]*frameGrant // token -> grant
 	byKey  map[string]string      // reuse key -> token
-	counts map[string]int         // canvas id -> live entries
+	counts map[string]int         // principal -> live entries
 	now    func() time.Time
 }
 
@@ -167,6 +171,28 @@ func (g frameGrant) reuseKey() string {
 	return strings.Join(parts, ",")
 }
 
+// principal names who g is minted for, for the store's budgets: the signed-in
+// subject when there is one (all of a person's sessions, tokens and agent
+// connections together), else the session, user token, agent connection or
+// admin credential, and else -- an anonymous viewer -- the canvas. Every
+// field comes from an authenticated credential or from the canvas id.
+func (g frameGrant) principal() string {
+	switch {
+	case g.claims.Subject != "":
+		return "sub:" + strconv.Quote(g.claims.Subject)
+	case g.sessionID != "":
+		return "session:" + strconv.Quote(g.sessionID)
+	case g.userTokenID != "":
+		return "token:" + strconv.Quote(g.userTokenID)
+	case g.agent != nil:
+		return "agent:" + strconv.Quote(g.agent.subject) + "," + strconv.Quote(g.agent.clientID)
+	case g.claims.Admin:
+		return "admin"
+	default:
+		return "anon:" + strconv.Quote(g.canvasID)
+	}
+}
+
 // expired reports whether g has passed its idle window or its lifetime cap.
 func (g *frameGrant) expired(now time.Time) bool {
 	return now.Sub(g.lastUsed) > frameIdleTTL || now.Sub(g.created) > frameMaxLifetime
@@ -193,11 +219,12 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	}
 
 	fs.pruneLocked(now)
+	g.principalKey = g.principal()
 	switch {
-	case fs.counts[g.canvasID] >= frameCanvasCap:
-		fs.evictLRULocked(g.canvasID)
+	case fs.counts[g.principalKey] >= framePrincipalCap:
+		fs.evictLRULocked(g.principalKey)
 	case len(fs.grants) >= frameStoreCap:
-		fs.evictLRULocked(fs.heaviestCanvasLocked())
+		fs.evictLRULocked(fs.heaviestPrincipalLocked())
 	}
 
 	buf := make([]byte, frameTokenBytes)
@@ -208,7 +235,7 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	g.created, g.lastUsed = now, now
 	fs.grants[tok] = &g
 	fs.byKey[key] = tok
-	fs.counts[g.canvasID]++
+	fs.counts[g.principalKey]++
 	return tok, nil
 }
 
@@ -243,8 +270,8 @@ func (fs *frameStore) removeLocked(tok string) {
 			delete(fs.byKey, g.reuseKey())
 		}
 		delete(fs.grants, tok)
-		if fs.counts[g.canvasID]--; fs.counts[g.canvasID] <= 0 {
-			delete(fs.counts, g.canvasID)
+		if fs.counts[g.principalKey]--; fs.counts[g.principalKey] <= 0 {
+			delete(fs.counts, g.principalKey)
 		}
 	}
 }
@@ -257,8 +284,8 @@ func (fs *frameStore) pruneLocked(now time.Time) {
 	}
 }
 
-// heaviestCanvasLocked returns the canvas holding the most entries.
-func (fs *frameStore) heaviestCanvasLocked() string {
+// heaviestPrincipalLocked returns the principal holding the most entries.
+func (fs *frameStore) heaviestPrincipalLocked() string {
 	var heaviest string
 	for id, n := range fs.counts {
 		if heaviest == "" || n > fs.counts[heaviest] {
@@ -268,12 +295,12 @@ func (fs *frameStore) heaviestCanvasLocked() string {
 	return heaviest
 }
 
-// evictLRULocked removes canvasID's least-recently-used entry.
-func (fs *frameStore) evictLRULocked(canvasID string) {
+// evictLRULocked removes principal's least-recently-used entry.
+func (fs *frameStore) evictLRULocked(principal string) {
 	var oldest string
 	var oldestAt time.Time
 	for tok, g := range fs.grants {
-		if g.canvasID != canvasID {
+		if g.principalKey != principal {
 			continue
 		}
 		if oldest == "" || g.lastUsed.Before(oldestAt) {

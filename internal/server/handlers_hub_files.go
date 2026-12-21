@@ -2,6 +2,7 @@ package server
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -450,6 +451,9 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 		edited, replacements, err = fileedit.ApplyBatch(r.Context(), data, edits, maxFileBytes)
 	} else {
 		edited, replacements, err = fileedit.Apply(data, body.OldString, body.NewString, body.ReplaceAll, maxFileBytes)
+	}
+	if errors.Is(err, context.Canceled) {
+		return // the client is gone; there is nobody to answer
 	}
 	if err != nil {
 		// fileedit messages are path-free by construction (a BatchError adds
