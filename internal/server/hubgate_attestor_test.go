@@ -599,3 +599,30 @@ func TestAttestorRefusedOnFramePaths(t *testing.T) {
 		t.Errorf("admin + partial actor on a frame path = %d, want 403", partialAdmin.Code)
 	}
 }
+
+// TestAttestorIsNotADeviceOnTheBearerSelfRoutes: /api/whoami and /api/logout
+// describe or revoke the presenting DEVICE. The attestor is no device: it is
+// never described as admin there, and logout can revoke nothing with it -- not
+// the named person's devices, not anyone's.
+func TestAttestorIsNotADeviceOnTheBearerSelfRoutes(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	withAttestor(t, s)
+	hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
+	_, dev, err := s.devices.Mint("laptop", "alice@example.com", "sub-alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	alice := actorOf("sub-alice", "alice@example.com")
+	for _, actor := range []map[string]string{alice, nil} {
+		who := attestorRequest(t, s, http.MethodGet, "/api/whoami", actor, "")
+		if who.Code < 400 || strings.Contains(who.Body.String(), `"admin"`) {
+			t.Errorf("attestor (actor %v) whoami = %d (%s), want refused and never admin", actor, who.Code, who.Body.String())
+		}
+		if out := attestorRequest(t, s, http.MethodPost, "/api/logout", actor, ""); out.Code < 400 {
+			t.Errorf("attestor (actor %v) logout = %d, want refused", actor, out.Code)
+		}
+	}
+	if d, ok, err := s.devices.Get(dev.ID); err != nil || !ok || d.Revoked {
+		t.Errorf("alice's device after attestor logout attempts = %+v ok=%v err=%v, want live", d, ok, err)
+	}
+}

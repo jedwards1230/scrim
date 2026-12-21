@@ -766,7 +766,7 @@ headers":
 |---|---|
 | Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see |
 | Attestor alone, or with a partial actor (or the email `admin`, a legacy canvas's owner string) | `403`. Never admin, never anonymous |
-| Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`) or the session plane | Refused, as it would be for the person's own token |
+| Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`), the session plane, or the device-self routes (`/api/whoami`, `/api/logout`: the attestor is no device, so it is never described as admin and can revoke nothing) | Refused |
 | Attestor + actor of a disabled account (by `sub` or by email) | `403`, exactly as on the admin-bearer plane |
 | Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards. A holder of the attestor itself can assert a later `iat` or a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
 
