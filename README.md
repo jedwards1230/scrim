@@ -41,8 +41,10 @@ canvas script can't read the shell or call scrim's API as you. The shell holds
 the one live-reload connection and tells the frame to reload, so a sub-page you
 navigated to inside the frame stays put across edits. The frame loads from
 `/c/<id>/__raw/<frame token>/`, with the same skeleton wrapping and markdown
-rendering as ever; any deeper path (`/c/<id>/report.pdf`, `/c/<id>/page2.html`)
-still serves the file directly, with no chrome and no sandbox.
+rendering as ever; on the local daemon any deeper path (`/c/<id>/report.pdf`,
+`/c/<id>/page2.html`) still serves the file directly, with no chrome and no
+sandbox. (A [hub](docs/hub.md#canvas-pages-on-a-hub) frames or sandboxes deep
+paths too.)
 
 **What the sandbox changes for a canvas.** Load your own files by **relative**
 URL (`fetch('data.json')`, `<img src="chart.png">`), which inherit the frame

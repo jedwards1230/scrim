@@ -625,11 +625,12 @@ carries no session and fails (relative URLs work); a CORS-preflighted fetch of i
 refused; and a window it opens stays sandboxed, so an external site opened from a canvas link runs
 without its own cookies or storage.
 
-The gap left open: only the canvas **root** is framed. A deeper path opened directly
-(`/c/<id>/page2.html`, a link someone was sent) still runs on the hub's origin, unsandboxed. The
-sandbox stops a framed canvas from *reaching* such a page (no top navigation, no popup escape) but
-not a viewer from following a link to one. Closing it means framing every HTML document
-navigation, or a separate content origin.
+Deep paths are closed on a hub too. A browser's page navigation to a deeper HTML path
+(`/c/<id>/page2.html`, a link someone was sent) is redirected into the shell as
+`/c/<id>/?page=page2.html`, which frames that page; every other deep-path response carries the
+same CSP sandbox plus `nosniff`, and the shell sends `frame-src 'self'` so the frame only ever holds
+the hub's own pages. What remains is the shared origin itself: a separate content origin
+(`jedwards1230/scrim#184`) would make the isolation structural rather than per-route.
 
 Three constraints this must satisfy:
 
@@ -951,7 +952,7 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 | MCP spec currency | Adopt MCP `2026-07-28` | not started | `jedwards1230/scrim#71` |
 | **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | not started | `jedwards1230/scrim#124` |
 | Landing page | An identity-free page an unauthenticated visitor can read, instead of an immediate IdP bounce. Today `/logged-out` is the *only* page they can reach | not started | `jedwards1230/scrim#125` |
-| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; deeper paths opened directly are still unsandboxed). **Structural dependency** for comments, history, and a legible access level | not started | `jedwards1230/scrim#126` |
+| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | not started | `jedwards1230/scrim#126` |
 | Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP with **zero web UI**; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
 | Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — pushes create no snapshots today, so there is nothing to pin to | not started | `jedwards1230/scrim#134` |
 | Comments | Canvas-threaded, stamped with the version written against, rendered as text | not started | `jedwards1230/scrim#128` |
@@ -990,14 +991,14 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
   registry is also what makes that sliding window possible: it owns the `created_at` the cap is
   measured from. The admin push token deliberately never consults the
   registry, so it remains the recovery path when the registry itself is broken.
-- **Canvas script on a deep path runs as the viewer.** The shell's iframe is sandboxed onto an
-  opaque origin (`jedwards1230/scrim#138`, §7.9), so the framed canvas holds no session. A deeper
-  canvas path opened directly is still served unsandboxed on the hub's origin, where its script
-  holds the viewer's session. Minting a persistent credential is therefore gated on an OIDC
-  step-up (`prompt=login`, checked against `auth_time`) and completed inside its callback, on a
-  page canvas script cannot read. Everything else the session plane allows (sharing, delete,
-  revocations) stays reachable from such a page until deep paths are framed too
-  (`jedwards1230/scrim#184`). See `docs/threat-model.md`.
+- **Canvases are sandboxed on the hub's own origin, not given one of their own.** The shell's
+  iframe is sandboxed onto an opaque origin (`jedwards1230/scrim#138`, §7.9), a browser's
+  navigation to a deeper canvas page is redirected into that shell, and every other deep-path
+  response carries the same CSP sandbox, so canvas script never holds the viewer's session. The
+  isolation is per-route: any new route serving canvas bytes must carry the sandbox too, and a
+  separate content origin (`jedwards1230/scrim#184`) would make it structural. Minting a
+  persistent credential stays gated on an OIDC step-up (`prompt=login`, checked against
+  `auth_time`) completed inside its callback, as a second line. See `docs/threat-model.md`.
 - **An OAuth agent connection is revocable at scrim, and only at scrim.** The MCP clients that
   reach a hub through `scrim mcp`'s OAuth plane are recorded per (principal, OAuth client) and
   listed on `/tokens` with a Revoke control, which blocks that client on its very next request.
@@ -1076,7 +1077,8 @@ narrower promise the product can actually keep.
 
 The sandbox also keeps a framed canvas's script from using the viewer's hub session (`#138`):
 on an opaque origin its requests to `/api/*` carry no cookie. That holds only inside the shell.
-A deeper path opened directly still runs on the hub's origin, which is the gap the table records.
+On a hub that now covers deeper paths too: a page navigation to one is framed by the shell, and
+every other deep-path response is CSP-sandboxed.
 
 ### 12.2 Scale envelope
 
