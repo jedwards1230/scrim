@@ -205,6 +205,14 @@ What revoking does, exactly:
   it did more than it did is precisely the bug
   [#146](https://github.com/jedwards1230/scrim/pull/146) had to fix. Cutting an
   agent off for good means removing scrim's authorization at the IdP too.
+- **It binds the honest scrim mcp, not the forwarding credential.** The client
+  id and `iat` reach the hub as actor headers that scrim mcp copies from a token
+  it verified. The hub never sees that token: it trusts the credential the
+  headers ride on (the attestor, or the admin push token). Whoever holds that
+  credential can assert a later `iat` or a fresh client id, so a revocation is no
+  barrier against a stolen attestor. Two things are: disabling the account
+  (see [Account records](#account-records); both its `sub` and its email are
+  refused whatever the headers claim), and rotating the attestor.
 
 The same three properties the session registry has hold here, for the same
 reasons:
@@ -330,8 +338,12 @@ it presents, with a `403`:
   page gives one pinned to their own `sub`. A mint whose account is disabled
   while its holder is at the IdP is refused too;
 - an **agent connection** (forwarded actor, on the attestor or the admin push
-  token alike), matched by its `sub`, or by its email when that `sub` has no
-  account (the HMAC gateway plane's actor id need not be the IdP `sub`);
+  token alike), refused when its `sub` names a disabled account **or** its email
+  does (by the same rule as an email-only user token). Both are checked because
+  the hub doesn't verify the actor headers, it trusts the credential they ride
+  on: an enabled `sub` paired with a disabled person's email is refused, since
+  enforcement still matches on email. The HMAC gateway plane's actor id need not
+  be the IdP `sub`, so there the email is what matches;
 - the **canvas frame** the shell embeds. Its frame token re-checks the
   credential the shell was loaded with on every request, using the same rule,
   so a frame opened before the disable stops loading (as `404`, like a revoked
@@ -634,7 +646,8 @@ headers":
 | Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see |
 | Attestor alone, or with a partial actor | `403`. Never admin, never anonymous |
 | Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`) or the session plane | Refused, as it would be for the person's own token |
-| Attestor + actor of a disabled account, or of a revoked agent connection | `403`, exactly as on the admin-bearer plane |
+| Attestor + actor of a disabled account (by `sub` or by email) | `403`, exactly as on the admin-bearer plane |
+| Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards. A holder of the attestor itself can assert a later `iat` or a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
 
 Agent-connection keying is unchanged: a connection is still (IdP subject, OAuth
 client id), and the credential it rode in on plays no part. The attestor is

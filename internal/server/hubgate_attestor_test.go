@@ -274,6 +274,7 @@ func TestAttestorDisabledAccountIsRefused(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	withAttestor(t, s)
 	hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
+	hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
 
 	planes := []struct {
 		name  string
@@ -281,6 +282,10 @@ func TestAttestorDisabledAccountIsRefused(t *testing.T) {
 	}{
 		{"OAuth plane (sub matches)", actorOf("sub-bob", "bob@example.com")},
 		{"HMAC plane (unknown actor id)", map[string]string{actorHeaderID: "gw-bob", actorHeaderEmail: "bob@example.com"}},
+		// An attestor holder names an enabled person's subject with the
+		// disabled person's email: enforcement still matches on email until
+		// #192, so the email alone must be enough to refuse.
+		{"enabled subject, disabled email", actorOf("sub-alice", "bob@example.com")},
 	}
 	read := func(actor map[string]string) int {
 		return attestorRequest(t, s, http.MethodGet, "/api/canvases", actor, "").Code

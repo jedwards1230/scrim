@@ -28,7 +28,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("push", stderr)
 	dirFlag := fs.String("dir", config.FromEnv().Dir, "directory for the LOCAL canvas being pushed (env SCRIM_DIR)")
 	to := fs.String("to", "", "REQUIRED: the hub's base URL, e.g. http://127.0.0.1:7788")
-	token := fs.String("token", os.Getenv("SCRIM_PUSH_TOKEN"), "REQUIRED: hub bearer token (env SCRIM_PUSH_TOKEN). The token decides who OWNS the pushed canvas: "+
+	token := secretFlag(fs, "token", "SCRIM_PUSH_TOKEN", "REQUIRED: hub bearer token (env SCRIM_PUSH_TOKEN). The token decides who OWNS the pushed canvas: "+
 		"use a user token minted on the hub's Devices & access page (<hub>/tokens) so the canvas belongs to that person. "+
 		"The hub's admin push token makes the canvas owned by \"admin\", which on a hub with sign-in no signed-in person can see")
 	watch := fs.Bool("watch", false, "watch the local canvas directory and re-push on every change, until interrupted")

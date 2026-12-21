@@ -490,9 +490,10 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // credential:
 //
 //   - a browser session: its IdP subject, the account's key;
-//   - a forwarded actor (admin bearer + verified actor headers): its subject,
-//     and -- only when that subject has no account, as on the HMAC plane whose
-//     actor id need not be the IdP `sub` -- its email;
+//   - a forwarded actor (attestor or admin bearer + actor headers): its subject
+//     when it has an account, AND its email through account.Store.EmailDisabled,
+//     either one refusing -- the headers are asserted, not verified, so an
+//     enabled subject cannot carry a disabled person's email past the gate;
 //   - a user token: the minting account's subject (Token.OwnerSubject), or --
 //     for a token with none (admin-minted, or minted before the field existed)
 //     -- its owner email, through account.Store.EmailDisabled.
@@ -537,15 +538,22 @@ func (s *Server) accountDisabled(c identity.Claims, tok *usertoken.Token, sessio
 	case tok != nil:
 		return s.accounts.EmailDisabled(tok.OwnerEmail)
 	case forwarded:
+		// The actor headers are asserted by the forwarding credential's holder,
+		// not verified here, so the subject and the email are checked
+		// independently: either one naming a disabled account refuses.
+		// Checking only a known subject would let an enabled person's sub carry
+		// a disabled person's email, and enforcement still matches on email
+		// (until #192), so that email's grants would stay reachable.
 		_, known, err := s.accounts.Lookup(c.Subject)
-		switch {
-		case err != nil:
+		if err != nil {
 			return false, err
-		case known:
-			return s.accounts.SubjectDisabled(c.Subject)
-		default:
-			return s.accounts.EmailDisabled(c.Email)
 		}
+		if known {
+			if off, err := s.accounts.SubjectDisabled(c.Subject); err != nil || off {
+				return off, err
+			}
+		}
+		return s.accounts.EmailDisabled(c.Email)
 	}
 	return false, nil
 }

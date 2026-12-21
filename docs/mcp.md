@@ -107,8 +107,12 @@ person in these `X-Scrim-Actor-*` headers":
   bare attestor, or one with a partial actor, is `403`, never admin and never
   anonymous.
 - It is **never admin**: it cannot mint tokens, use the accounts API, stop the
-  hub, or touch a canvas the named person couldn't. A disabled account and a
-  revoked agent connection are refused on it exactly as on any other plane.
+  hub, or touch a canvas the named person couldn't. A disabled account is
+  refused on it exactly as on any other plane. A revoked agent connection is
+  refused for what scrim mcp forwards, but the client id and `iat` are headers,
+  so revocation does not stop someone holding the attestor itself; disabling
+  the account and rotating the attestor do (see
+  [identity.md](identity.md#the-attestor-credential)).
 - scrim mcp refuses, locally, to send a call that carries no verified actor, and
   refuses to **start** with an attestor where no user can be authenticated
   (stdio, or `--http` with neither `--oauth-issuer` nor

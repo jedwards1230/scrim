@@ -97,6 +97,21 @@ pushToken
 {{- if and (not .Values.mcp.oauth.issuer) (not .Values.mcp.envFrom) -}}
 {{- fail "mcp.hubCredential=attestor acts only for an authenticated user, but nothing authenticates one: set mcp.oauth.issuer, or supply SCRIM_MCP_IDENTITY_HMAC_SECRET through mcp.envFrom, or use mcp.hubCredential=pushToken" -}}
 {{- end -}}
+{{- /* The point of the attestor is that the admin token is not in this pod.
+     envFrom naming the tokens Secret would import every key in it, push token
+     included, and extraEnv could set it by name: refuse both rather than let
+     an escape hatch quietly undo the switch. */ -}}
+{{- $tokens := include "scrim.hubTokensSecret" . -}}
+{{- range .Values.mcp.envFrom -}}
+{{- if and .secretRef (eq (.secretRef.name | default "") $tokens) -}}
+{{- fail (printf "mcp.hubCredential=attestor, but mcp.envFrom imports the admin push token: it names Secret %s, which holds %s. Put what the mcp needs in a separate Secret" $tokens $.Values.secrets.keys.pushToken) -}}
+{{- end -}}
+{{- end -}}
+{{- range $k := list $.Values.secrets.keys.pushToken "SCRIM_PUSH_TOKEN" -}}
+{{- if hasKey ($.Values.mcp.extraEnv | default dict) $k -}}
+{{- fail (printf "mcp.hubCredential=attestor, but mcp.extraEnv imports the admin push token (%s). Remove it: the attestor replaces it" $k) -}}
+{{- end -}}
+{{- end -}}
 attestor
 {{- else if eq $c "pushToken" -}}
 pushToken

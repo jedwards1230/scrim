@@ -69,6 +69,9 @@ func TestResolveMcpAttestor(t *testing.T) {
 		{name: "explicit token file conflicts", hub: "https://hub.example", envAttestor: "att-env", tokenFile: "/x", wantErr: true},
 		{name: "attestor file without hub warns", attestorFile: file, wantWarn: "--hub-attestor-file"},
 		{name: "env attestor without hub is silent", envAttestor: "att-env"},
+		// A blank attestor must not fall through to SCRIM_PUSH_TOKEN: the
+		// operator meant the narrow credential, not the admin one.
+		{name: "whitespace-only env attestor is an error", hub: "https://hub.example", envAttestor: " \n", envPush: "admin", wantErr: true},
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
@@ -146,5 +149,37 @@ func TestHubAttestorFlags(t *testing.T) {
 				t.Errorf("stderr = %q, want it to mention %q", errb.String(), c.want)
 			}
 		})
+	}
+}
+
+// TestSecretFlagsNeverPrintTheirValue: a credential flag fed from the
+// environment must not show that value as its "(default ...)" in usage output,
+// which -h or any parse error writes to stderr (and so to pod logs). The env
+// value must still take effect when the flag is not given.
+func TestSecretFlagsNeverPrintTheirValue(t *testing.T) {
+	const sentinel = "s3cr3t-sentinel-value"
+	for _, env := range []string{
+		"SCRIM_PUSH_TOKEN", attestorTokenEnv, "SCRIM_READ_TOKEN",
+		"SCRIM_OIDC_CLIENT_SECRET", "SCRIM_OIDC_SESSION_SECRET", "SCRIM_AUTHENTIK_TOKEN",
+	} {
+		t.Setenv(env, sentinel+"-"+env)
+	}
+	for _, cmd := range []string{"hub", "push"} {
+		t.Run(cmd, func(t *testing.T) {
+			var out, errb bytes.Buffer
+			Run([]string{cmd, "-h"}, &out, &errb)
+			if strings.Contains(out.String()+errb.String(), sentinel) {
+				t.Errorf("scrim %s -h printed a credential from the environment:\n%s%s", cmd, out.String(), errb.String())
+			}
+		})
+	}
+
+	// The env values still apply: an attestor from the environment equal to the
+	// push token from the environment is refused at startup.
+	t.Setenv("SCRIM_PUSH_TOKEN", "same")
+	t.Setenv(attestorTokenEnv, "same")
+	var out, errb bytes.Buffer
+	if code := Run([]string{"hub", "--data", t.TempDir(), "--port", "0"}, &out, &errb); code != 1 || !strings.Contains(errb.String(), "attestor") {
+		t.Errorf("hub with env push token == env attestor: exit %d, stderr %q; want 1 mentioning attestor", code, errb.String())
 	}
 }

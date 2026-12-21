@@ -44,7 +44,11 @@ for the person a call authenticated as: the hub honors it only with a complete
 forwarded actor, never as admin, so a compromised `mcp` pod is not an admin
 compromise. With `attestor` the hub pod reads the same key, and the chart
 refuses to render if nothing could authenticate a caller (no `mcp.oauth.issuer`
-and no `mcp.envFrom`).
+and no `mcp.envFrom`). It also refuses an attestor install that would put the
+admin token back in the pod some other way: an `mcp.envFrom` entry naming the
+tokens Secret (every key in it becomes an env var), or an `mcp.extraEnv` entry
+for the push token. Keep what the `mcp` needs from a Secret, such as the HMAC
+secret, in a Secret of its own.
 
 **Upgrading an OAuth install.** With `mcp.oauth.issuer` set and
 `mcp.hubCredential` unset, the render fails with a message naming the Secret

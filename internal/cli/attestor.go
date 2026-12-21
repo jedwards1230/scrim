@@ -2,10 +2,29 @@ package cli
 
 import (
 	"errors"
+	"flag"
 	"fmt"
 	"os"
 	"strings"
 )
+
+// secretString is a flag.Value for a credential. Its String is always empty,
+// so the flag package never renders the value: not as a "(default ...)" in
+// usage output, which -h and every parse error write to stderr (and so to pod
+// logs).
+type secretString struct{ p *string }
+
+func (s secretString) String() string     { return "" }
+func (s secretString) Set(v string) error { *s.p = v; return nil }
+
+// secretFlag registers a credential flag that falls back to the environment
+// variable env. It replaces fs.String(name, os.Getenv(env), usage), whose
+// default -- the secret itself -- usage output would print.
+func secretFlag(fs *flag.FlagSet, name, env, usage string) *string {
+	v := os.Getenv(env)
+	fs.Var(secretString{&v}, name, usage)
+	return &v
+}
 
 // attestorTokenEnv names the attestor credential (#190) in the environment, on
 // both sides of it: `scrim hub` accepts it, `scrim mcp --hub` presents it. It is
@@ -43,6 +62,8 @@ func secretFromFileOr(file, value, flagName string) (string, error) {
 // any warnings worth a stderr line, and an error for a conflicting setup.
 //
 //   - The attestor comes from --hub-attestor-file, else SCRIM_ATTESTOR_TOKEN.
+//     A blank one (an empty file, or a whitespace-only env value) is an error,
+//     never a fall-through to the push token.
 //   - It is the hub credential whenever it is set: an ambient SCRIM_PUSH_TOKEN
 //     is then ignored, with a warning that the admin token should leave this
 //     workload. An explicit --hub-token-file alongside it is a conflict -- the
@@ -57,8 +78,17 @@ func resolveMcpAttestor(hubURL, attestorFile, envAttestor, tokenFile, envPushTok
 		return "", nil, nil
 	}
 	attestor, err := secretFromFileOr(attestorFile, envAttestor, "--hub-attestor-file")
-	if err != nil || attestor == "" {
+	if err != nil {
 		return "", nil, err
+	}
+	if attestor == "" {
+		if envAttestor != "" {
+			// Set, but only whitespace: the operator meant the attestor, so
+			// falling through to SCRIM_PUSH_TOKEN would quietly hand this
+			// workload the admin credential instead.
+			return "", nil, errors.New(attestorTokenEnv + " is set but blank: refusing to fall back to another hub credential")
+		}
+		return "", nil, nil
 	}
 	if tokenFile != "" {
 		return "", nil, errors.New("--hub-token-file and the attestor (--hub-attestor-file or " + attestorTokenEnv +
