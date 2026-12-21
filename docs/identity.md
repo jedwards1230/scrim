@@ -214,7 +214,8 @@ is shown raw rather than labeled with a guess.
 Three properties are load-bearing:
 
 - **Session-only plane.** `/api/sessions*` accepts a browser session and
-  nothing else: a user token is `403`, and the admin push token — which has no
+  nothing else: a user token or the machine plane is `403`, on `GET` as on
+  `DELETE`, and the admin push token — which has no
   sign-ins of its own — gets an empty list and `404`. Another principal's
   session id is `404`, never `403`, exactly like `DELETE /api/tokens/{id}`.
 - **Fail closed, but only on a real failure.** A registry that exists and
@@ -232,7 +233,8 @@ Three properties are load-bearing:
 A third thing can reach a principal's canvases, and until recently it appeared on
 no list at all: an **MCP client authenticated by OAuth**. When an agent connects
 to `scrim mcp --http` with `--oauth-issuer` set, its calls arrive at the hub as
-the admin push token plus verified `X-Scrim-Actor-*` headers (see [the
+scrim mcp's hub credential (the [attestor](#the-attestor-credential), or legacy
+the admin push token) plus verified `X-Scrim-Actor-*` headers (see [the
 forwarded-identity plane](#the-forwarded-identity-plane) below) — neither a
 browser session nor a user token, so an agent holding a live refresh token had
 ongoing access that nothing on the devices page mentioned.
@@ -272,12 +274,21 @@ What revoking does, exactly:
   it did more than it did is precisely the bug
   [#146](https://github.com/jedwards1230/scrim/pull/146) had to fix. Cutting an
   agent off for good means removing scrim's authorization at the IdP too.
+- **It binds the honest scrim mcp, not the forwarding credential.** The client
+  id and `iat` reach the hub as actor headers that scrim mcp copies from a token
+  it verified. The hub never sees that token: it trusts the credential the
+  headers ride on (the attestor, or the admin push token). Whoever holds that
+  credential can assert a later `iat` or a fresh client id, so a revocation is no
+  barrier against a stolen attestor. Two things are: disabling the account
+  (see [Account records](#account-records); both its `sub` and its email are
+  refused whatever the headers claim), and rotating the attestor.
 
 The same three properties the session registry has hold here, for the same
 reasons:
 
-- **Session-only plane.** A user token and the machine plane (including the
-  agent itself) get `403`; the admin push token, which has no agent connections
+- **Session-only plane**, for listing as well as revoking. A user token and the
+  machine plane (including the agent itself) get `403`, on `GET` as on
+  `DELETE`; the admin push token, which has no agent connections
   of its own, gets an empty list and `404`. Another principal's connection id
   is `404`, never `403`.
 - **Fail closed, but only on a real failure.** An unreadable or corrupt registry
@@ -396,9 +407,13 @@ it presents, with a `403`:
   tokens they minted themselves. Minting a fresh token on the Devices & access
   page gives one pinned to their own `sub`. A mint whose account is disabled
   while its holder is at the IdP is refused too;
-- an **agent connection** (forwarded actor), matched by its `sub`, or by its
-  email when that `sub` has no account (the HMAC gateway plane's actor id need
-  not be the IdP `sub`);
+- an **agent connection** (forwarded actor, on the attestor or the admin push
+  token alike), refused when its `sub` names a disabled account **or** its email
+  does (by the same rule as an email-only user token). Both are checked because
+  the hub doesn't verify the actor headers, it trusts the credential they ride
+  on: an enabled `sub` paired with a disabled person's email is refused, since
+  enforcement still matches on email. The HMAC gateway plane's actor id need not
+  be the IdP `sub`, so there the email is what matches;
 - the **canvas frame** the shell embeds. Its frame token re-checks the
   credential the shell was loaded with on every request, using the same rule,
   so a frame opened before the disable stops loading (as `404`, like a revoked
@@ -523,7 +538,7 @@ and push again, or use a new id.
   copying over one (`.../copy` with `overwrite`) is a write to it, refused
   unless you may write it, and never changes its owner.
 - **Devices** (the "Devices & access" page at `/tokens`; `GET /api/tokens`,
-  `DELETE /api/tokens/{id}`) — a person mints a named device token that acts AS
+  `DELETE /api/tokens/{id}`, both browser-session only) — a person mints a named device token that acts AS
   them on the Direct plane: canvases it creates or writes (via
   `scrim push --token` or `scrim mcp --hub`) are owned by that principal, not
   the shared admin credential. Minting **asks the person to sign in again** at
@@ -790,15 +805,54 @@ connections](#agent-connections). The HMAC plane has no JWT, so it sets neither
 header, and the hub reads that absence fail-closed rather than as consent.
 
 The hub trusts the re-emitted `X-Scrim-Actor-*` headers ONLY when they ride a
-valid admin push token; a spoofed header on any other request is ignored by
-construction. A forwarded actor must carry an email and a subject: an
-admin-bearer request with any `X-Scrim-Actor-*` header but an empty
+forwarding credential — the [attestor](#the-attestor-credential), or (legacy)
+the admin push token; a spoofed header on any other request is ignored by
+construction. A forwarded actor must carry an email and a subject: a request on
+either credential with any `X-Scrim-Actor-*` header but an empty
 `X-Scrim-Actor-Email` or `X-Scrim-Actor-Id` is refused with `403`, never treated
 as the bare admin push token. scrim mcp likewise refuses to forward a verified
 identity missing either, whether it came from an OAuth token or a signed
 gateway header. A network policy pinning the hub's ingress to scrim-mcp is the
 second half of the defense — see the
 [threat model](threat-model.md#cidr-checked-on-remoteaddr).
+
+### The attestor credential
+
+Riding the admin push token made scrim-mcp a root-credential holder: a bug or
+compromise there was a full admin compromise. The **attestor** is the narrow
+replacement (#190). The hub accepts it (`--attestor-token-file`, see
+[hub.md](hub.md#hub-flags)) and scrim mcp presents it (`--hub-attestor-file` /
+`SCRIM_ATTESTOR_TOKEN`, see [mcp.md](mcp.md#the-attestor-shared-servers)).
+Its whole power is "this request is on behalf of the person in these actor
+headers":
+
+| Request | Result |
+|---|---|
+| Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see |
+| Attestor alone, or with a partial actor (or the email `admin`, a legacy canvas's owner string) | `403`. Never admin, never anonymous |
+| Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`), the session plane, or the device-self routes (`/api/whoami`, `/api/logout`: the attestor is no device, so it is never described as admin and can revoke nothing) | Refused |
+| Attestor + actor of a disabled account (by `sub` or by email) | `403`, exactly as on the admin-bearer plane |
+| Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards. A holder of the attestor itself can assert a later `iat` or a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
+
+Agent-connection keying is unchanged: a connection is still (IdP subject, OAuth
+client id), and the credential it rode in on plays no part. The attestor is
+configured, never minted, so it is not a device and cannot be created from the
+Devices & access page; the hub refuses to start when it equals the push or read
+token. Token passthrough stays forbidden: scrim mcp never forwards the client's
+own bearer to the hub.
+
+**The HMAC plane rides the attestor too.** The hub cannot tell the two identity
+planes apart and doesn't need to: both arrive as the same `X-Scrim-Actor-*`
+headers, and the HMAC plane already carries a subject and an email (scrim mcp
+refuses to forward it otherwise). What it lacks — the OAuth client id and `iat` —
+is already read fail-closed by the agent-connection registry. So a
+gateway-fronted scrim mcp swaps to the attestor exactly as an OAuth one does,
+and nothing about the HMAC verification changes.
+
+The admin push token still accepts actor headers, so a deployment can switch the
+mcp workload to the attestor without a flag day; dropping that compatibility path
+is part of the cutover in #192. A bare admin push token is unchanged: it remains
+the machine and recovery credential.
 
 ## Authentik directory (optional, and dead in practice)
 

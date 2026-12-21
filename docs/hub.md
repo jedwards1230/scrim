@@ -69,7 +69,7 @@ the hub runs Open.
 | Who reads          | Anyone inside `--allow`, plus `--read-token` if set | Signed-in people, each seeing their own canvases and those shared with them |
 | Who writes         | The admin push token, and any user tokens minted with it | User tokens and browser sessions, plus the admin push token |
 | Canvas ownership   | Recorded, but not enforced on reads          | Enforced: private to the owner until shared  |
-| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token | Admin push token, OIDC browser sessions, user tokens |
+| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token, optional attestor | Admin push token, OIDC browser sessions, user tokens, optional attestor |
 
 `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and only pins the mode
 you expect. The hub refuses to start when it contradicts the config: `open` with
@@ -99,6 +99,12 @@ The admin token's role on Accounts hubs is tracked in [#184](https://github.com/
   write-accepting server with no write gate.
 - `--read-token TOKEN` (env `SCRIM_READ_TOKEN`) is optional, and additionally
   gates reads once the CIDR check below passes.
+- `--attestor-token-file PATH` (env `SCRIM_ATTESTOR_TOKEN_FILE`), or
+  `--attestor-token TOKEN` (env `SCRIM_ATTESTOR_TOKEN`; the file wins), is
+  optional and turns on the [attestor credential](identity.md#the-attestor-credential)
+  that `scrim mcp` presents instead of the admin push token. It must differ from
+  the push and read tokens (the hub refuses to start otherwise), and an
+  unreadable or empty file refuses to start too.
 - `--allow CIDR[,CIDR...]` (env `SCRIM_HUB_ALLOW`) is the read allowlist,
   checked against the client's `RemoteAddr` (never `X-Forwarded-For` — that's
   trivially spoofable; a trusted-proxy layer is a later phase). Defaults to

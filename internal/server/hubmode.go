@@ -34,6 +34,14 @@ type HubOptions struct {
 	// bearer token or browser session covers (see serveWrite in
 	// hubgate.go). Required -- NewHub fails closed if it's empty.
 	PushToken string
+	// AttestorToken, if non-empty, is the attestor credential: the bearer
+	// scrim-mcp presents to say "this request is on behalf of the person in
+	// these X-Scrim-Actor-* headers". It is honored ONLY together with a
+	// complete actor (subject and email), acts exactly as that person, and is
+	// never admin -- a bare attestor, or one with a partial actor, is refused
+	// (see withHubGate). It must differ from PushToken and ReadToken; NewHub
+	// refuses otherwise. Empty leaves the attestor plane off.
+	AttestorToken string
 	// ReadToken, if non-empty, is additionally required (after the CIDR
 	// check passes) on every read request.
 	ReadToken string
@@ -96,6 +104,7 @@ type hubConfig struct {
 	// Accounts hubs key off this value, never off oidcAuth directly.
 	mode          HubMode
 	pushToken     string
+	attestorToken string
 	readToken     string
 	secureCookies bool
 	allowedNets   []*net.IPNet
@@ -161,6 +170,10 @@ func defaultInt(v, def int) int {
 // with no push gate.
 var errMissingPushToken = errors.New("hub: push token is required (--push-token or SCRIM_PUSH_TOKEN)")
 
+// errAttestorNotDistinct is returned by NewHub when the attestor credential
+// equals the push token or the read token.
+var errAttestorNotDistinct = errors.New("hub: the attestor token must differ from the push token and the read token")
+
 // NewHub returns a Server in hub mode: the same serving engine as New, plus
 // the push route and the CIDR/token gate in place of the default daemon's
 // capability-token middleware (see routes.go, hubgate.go). It fails closed
@@ -169,6 +182,13 @@ var errMissingPushToken = errors.New("hub: push token is required (--push-token 
 func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	if opts.PushToken == "" {
 		return nil, errMissingPushToken
+	}
+	// The attestor is a credential of its own. Equal to the push token it
+	// would be indistinguishable from the admin bearer (and so admin when
+	// bare); equal to the read token, every browser holding the read cookie
+	// could speak for anyone.
+	if opts.AttestorToken != "" && (opts.AttestorToken == opts.PushToken || opts.AttestorToken == opts.ReadToken) {
+		return nil, errAttestorNotDistinct
 	}
 	// Resolve the mode before anything else touches the network (OIDC
 	// discovery), so a contradictory config is refused on its own terms.
@@ -185,6 +205,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	s.hubCfg = &hubConfig{
 		mode:          mode,
 		pushToken:     opts.PushToken,
+		attestorToken: opts.AttestorToken,
 		readToken:     opts.ReadToken,
 		secureCookies: opts.SecureCookies,
 		allowedNets:   nets,
