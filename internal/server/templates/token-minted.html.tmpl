@@ -1,0 +1,73 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrim &mdash; token created</title>
+<style>
+{{template "theme-css" .}}
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, sans-serif;
+    margin: 0;
+    padding: 2rem;
+    background: var(--bg);
+    color: var(--fg);
+  }
+  main { max-width: 40rem; margin: 0 auto; }
+  h1 { font-size: 1.25rem; margin: 0 0 1rem; }
+  .card {
+    border: 1px solid var(--border); border-radius: 0.75rem;
+    padding: 1rem; background: var(--card-bg); margin-bottom: 1rem;
+  }
+  dl { display: grid; grid-template-columns: max-content 1fr; gap: 0.3rem 1rem; margin: 0 0 1rem; font-size: 0.88rem; }
+  dt { color: var(--muted); }
+  dd { margin: 0; overflow-wrap: anywhere; }
+  .secret { width: 100%; font-family: ui-monospace, monospace; font-size: 0.85rem; padding: 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); margin: 0.4rem 0; }
+  .btn {
+    border: 1px solid var(--border); background: var(--card-bg); color: var(--fg);
+    border-radius: 0.5rem; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.85rem;
+    text-decoration: none; display: inline-block;
+  }
+  .muted { color: var(--muted); font-size: 0.82rem; line-height: 1.45; }
+  footer { margin-top: 2rem; color: var(--muted); font-size: 0.85rem; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Token created</h1>
+  <div class="card">
+    <dl>
+      <dt>Name</dt><dd>{{if .Meta.Name}}{{.Meta.Name}}{{else}}(unnamed){{end}}</dd>
+      <dt>Acts as</dt><dd>{{.Meta.OwnerEmail}}</dd>
+      <dt>May share to</dt><dd>{{$a := .Meta.AllowedGrantTargets}}{{if or $a.Everyone $a.Links $a.Emails $a.Groups}}{{if $a.Everyone}}everyone; {{end}}{{if $a.Links}}share links; {{end}}{{range $a.Emails}}{{.}}; {{end}}{{range $a.Groups}}group {{.}}; {{end}}{{else}}nobody{{end}}</dd>
+      <dt>Auto-shares to</dt><dd>{{if .Meta.AutoShare}}{{range .Meta.AutoShare}}{{.Kind}}{{if .Target}} {{.Target}}{{end}}; {{end}}{{else}}nobody{{end}}</dd>
+    </dl>
+    <label class="muted" for="secret-value">Copy this token now &mdash; it is shown only once and cannot be recovered:</label>
+    <input id="secret-value" class="secret" readonly value="{{.Secret}}">
+    <button id="secret-copy" class="btn" type="button">Copy token</button>
+  </div>
+  <p class="muted">
+    If you didn't mean to create this token, revoke it from
+    <a href="/tokens">Devices &amp; access</a> &mdash; it works until you do.
+  </p>
+  <a class="btn" href="/tokens">Done</a>
+</main>
+<footer>scrim {{.Version}}</footer>
+<script>
+(function () {
+  // The URL still carries the IdP's (now spent) code and state. Swap it for
+  // the Devices & access page so a reload, or Back from wherever the person
+  // goes next, lands there rather than re-running a callback that can only
+  // fail -- and so the secret is genuinely shown once.
+  if (window.history && window.history.replaceState) window.history.replaceState(null, "", "/tokens");
+  var input = document.getElementById("secret-value");
+  document.getElementById("secret-copy").addEventListener("click", function () {
+    input.select();
+    if (navigator.clipboard) navigator.clipboard.writeText(input.value).catch(function () {});
+    else document.execCommand("copy");
+  });
+})();
+</script>
+</body>
+</html>

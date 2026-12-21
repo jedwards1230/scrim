@@ -285,6 +285,13 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 			}
 		}
 
+		// Minting a user token from a browser completes inside a step-up
+		// callback (handlers_token_mint.go). Wired here, like the session hooks,
+		// so the server package owns what a completed step-up does.
+		if oc.OnStepUp == nil {
+			oc.OnStepUp = s.completeTokenMint
+		}
+
 		auth, err := oidc.New(context.Background(), oc)
 		if err != nil {
 			return nil, err

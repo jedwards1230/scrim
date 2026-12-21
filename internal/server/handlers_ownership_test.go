@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"reflect"
 	"testing"
 	"time"
@@ -46,9 +47,9 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 
 	oidcHub, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
-	aliceToken := mintTokenViaSession(t, oidcHub, alice, `{"name":"agent"}`)
-	sharingToken := mintTokenViaSession(t, oidcHub, alice,
-		`{"name":"sharing","auto_share":[{"kind":"user","target":"bob@example.com"}]}`)
+	aliceToken := mintTokenViaStepUp(t, oidcHub, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"agent"}})
+	sharingToken := mintTokenAsAdmin(t, oidcHub,
+		`{"name":"sharing","owner_email":"alice@example.com","auto_share":[{"kind":"user","target":"bob@example.com"}]}`)
 	plainHub, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 
 	tarBody := buildTar(t, []tarEntry{regFile("index.html", "<p>hi</p>")})

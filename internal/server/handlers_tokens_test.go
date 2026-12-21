@@ -5,40 +5,12 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"net/url"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
-
-// mintTokenViaSession mints a token for the given session principal through the
-// HTTP API (POST /api/tokens) and returns the raw secret.
-func mintTokenViaSession(t *testing.T, s *Server, cookie *http.Cookie, body string) string {
-	t.Helper()
-	req := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewReader([]byte(body)))
-	req.Header.Set("Content-Type", "application/json")
-	if cookie != nil {
-		req.AddCookie(cookie)
-	}
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusCreated {
-		t.Fatalf("POST /api/tokens = %d, want 201 (body: %q)", rec.Code, rec.Body.String())
-	}
-	var resp struct {
-		Token string `json:"token"`
-		Meta  struct {
-			OwnerEmail string `json:"owner_email"`
-		} `json:"meta"`
-	}
-	if err := json.Unmarshal(rec.Body.Bytes(), &resp); err != nil {
-		t.Fatal(err)
-	}
-	if resp.Token == "" {
-		t.Fatal("mint returned an empty raw token")
-	}
-	return resp.Token
-}
 
 // createCanvasWithToken creates a canvas via POST /api/canvases using a user
 // bearer token, returning the response status.
@@ -61,8 +33,8 @@ func TestUserTokenActsAsOwner(t *testing.T) {
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
 
-	aliceToken := mintTokenViaSession(t, s, alice, `{"name":"alice-laptop"}`)
-	bobToken := mintTokenViaSession(t, s, bob, `{"name":"bob-laptop"}`)
+	aliceToken := mintTokenViaStepUp(t, s, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"alice-laptop"}})
+	bobToken := mintTokenViaStepUp(t, s, idp, bob, "sub-bob", "bob@example.com", url.Values{"name": {"bob-laptop"}})
 
 	// Alice's token creates a canvas -> owned by alice.
 	if code := createCanvasWithToken(t, s, aliceToken, "acanvas"); code != http.StatusCreated {
@@ -116,10 +88,11 @@ func TestUserTokenActsAsOwner(t *testing.T) {
 // grantee immediately sees it.
 func TestUserTokenAutoShareAppliedOnCreate(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
-	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
-	// A token that auto-shares everything it creates with bob.
-	aliceToken := mintTokenViaSession(t, s, alice,
-		`{"name":"agent","auto_share":[{"kind":"user","target":"bob@example.com"}]}`)
+	// A token that auto-shares everything it creates with bob. Per-user
+	// auto_share is the admin's JSON surface (the browser form offers only
+	// "everyone"), so the admin mints it for alice.
+	aliceToken := mintTokenAsAdmin(t, s,
+		`{"name":"agent","owner_email":"alice@example.com","auto_share":[{"kind":"user","target":"bob@example.com"}]}`)
 
 	if code := createCanvasWithToken(t, s, aliceToken, "shared"); code != http.StatusCreated {
 		t.Fatalf("create = %d, want 201", code)
@@ -143,31 +116,42 @@ func TestUserTokenAutoShareAppliedOnCreate(t *testing.T) {
 	}
 }
 
-// TestTokenMintingRestrictedToSessions proves the token-management endpoints
-// reject a user-token principal (no privilege escalation) and an anonymous
-// caller, while a session succeeds.
+// TestTokenMintingRestrictedToSessions proves POST /api/tokens -- now the
+// admin's minting endpoint -- refuses every other caller: a user-token
+// principal (no privilege escalation), a browser session (which must step up
+// through /tokens/mint instead), and an anonymous caller.
 func TestTokenMintingRestrictedToSessions(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
-	aliceToken := mintTokenViaSession(t, s, alice, `{"name":"laptop"}`)
+	aliceToken := mintTokenViaStepUp(t, s, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"laptop"}})
 
-	// A user-token principal trying to mint another token -> 403 (no escalation).
-	req := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewReader([]byte(`{"name":"escalate"}`)))
-	req.Header.Set("Content-Type", "application/json")
-	req.Header.Set("Authorization", "Bearer "+aliceToken)
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, req)
-	if rec.Code != http.StatusForbidden {
-		t.Errorf("user-token mint = %d, want 403 (no escalation)", rec.Code)
+	tests := []struct {
+		name     string
+		cookie   *http.Cookie
+		bearer   string
+		wantCode int
+	}{
+		{"user token (no escalation)", nil, aliceToken, http.StatusForbidden},
+		{"browser session (must step up)", alice, "", http.StatusForbidden},
+		{"anonymous", nil, "", http.StatusUnauthorized},
+		{"admin push token", nil, "test-push-token", http.StatusCreated},
 	}
-
-	// Anonymous mint -> 401.
-	anonReq := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewReader([]byte(`{"name":"x"}`)))
-	anonReq.Header.Set("Content-Type", "application/json")
-	anonRec := httptest.NewRecorder()
-	s.routes().ServeHTTP(anonRec, anonReq)
-	if anonRec.Code != http.StatusUnauthorized {
-		t.Errorf("anonymous mint = %d, want 401", anonRec.Code)
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodPost, "/api/tokens", bytes.NewReader([]byte(`{"name":"x","owner_email":"alice@example.com"}`)))
+			req.Header.Set("Content-Type", "application/json")
+			if tt.cookie != nil {
+				req.AddCookie(tt.cookie)
+			}
+			if tt.bearer != "" {
+				req.Header.Set("Authorization", "Bearer "+tt.bearer)
+			}
+			rec := httptest.NewRecorder()
+			s.routes().ServeHTTP(rec, req)
+			if rec.Code != tt.wantCode {
+				t.Errorf("POST /api/tokens = %d, want %d (body %q)", rec.Code, tt.wantCode, rec.Body.String())
+			}
+		})
 	}
 }
 
@@ -176,7 +160,7 @@ func TestTokenMintingRestrictedToSessions(t *testing.T) {
 func TestTokenListAndRevoke(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
-	raw := mintTokenViaSession(t, s, alice, `{"name":"laptop"}`)
+	raw := mintTokenViaStepUp(t, s, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"laptop"}})
 
 	// List returns the token, with no hash/secret.
 	listReq := httptest.NewRequest(http.MethodGet, "/api/tokens", nil)

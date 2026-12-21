@@ -3,7 +3,7 @@
 scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
-surface, and it makes three deliberate trade-offs worth stating plainly. Each is
+surface, and it makes four deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight.
 
 ## Push token is admin (read+write)
@@ -43,6 +43,34 @@ connected* peer.
   that can't reach the hub over the allowed path can't present forged actor
   headers in the first place. Neither half suffices alone; together they bound
   attribution to "scrim-mcp, holding the admin token, on the allowed path."
+
+## Canvas script runs as the viewer
+
+A canvas is HTML an agent wrote, and the hub serves it from the hub's own
+origin, in an iframe that is not sandboxed. Its script therefore runs with the
+viewer's browser session and can call any endpoint the viewer's browser can.
+`SameSite=Lax` stops other *sites* from riding that session; it does nothing
+about a canvas, which is the same site. Neither would an `Origin` check, since
+canvas requests are same-origin. A prompt-injected agent that writes a canvas
+gets whatever a session gets.
+
+- **Mitigation (persistent credentials):** a session alone cannot mint a user
+  token. Minting runs an OIDC step-up: the person signs in again at the IdP
+  (`prompt=login`, `max_age=0`, verified from the ID token's `auth_time`), and
+  the token is minted in the response to that step-up's callback. That response
+  is refused to `fetch()` and frames, and is isolated from any window a canvas
+  opened (`Cross-Origin-Opener-Policy: same-origin`). Script alone cannot
+  complete the IdP sign-in, and it cannot read the page that shows the secret.
+  Details and the remaining gaps are in
+  [identity.md](identity.md#minting-needs-a-fresh-sign-in).
+- **Still exposed:** everything else the session plane allows. A canvas can
+  share, duplicate, or delete canvases the viewer may write, claim admin-owned
+  canvases the viewer can see, revoke the viewer's tokens, and sign out their
+  browsers or agent connections. A canvas can also make the IdP ask the person
+  to sign in again. The real fix is to take canvas script off the hub's origin
+  (a sandboxed iframe), tracked in jedwards1230/scrim#138. Until then, open a
+  canvas from an agent you don't trust the way you would open any untrusted
+  page while signed in.
 
 ## Revocable OIDC sessions, at the cost of a piece of state
 

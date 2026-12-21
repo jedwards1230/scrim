@@ -376,7 +376,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
 | ownership | `POST /api/canvases/{id}/claim` |
-| tokens | `GET`/`POST /api/tokens`, `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †) |
+| tokens | `GET`/`POST /api/tokens` (`POST` is admin-only), `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †), `POST /tokens/mint` (form → OIDC step-up; OIDC only) |
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
 | agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}` (session-only) |
 | principals | `GET /api/principals?q=` (autocomplete; display-only, never an authorization source) |
@@ -469,9 +469,11 @@ CIDR gate replacing the local capability token.
 - **Grants:** `user` (one email), `group`, `everyone` (any authenticated viewer), `link` (an
   unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). Grants widen
   *visibility* only.
-- **User tokens:** a session mints a named bearer token that acts *as* its owner on the machine
-  plane, so agent output attributes to a person rather than a shared credential. Tokens carry
-  `auto_share` grants and an `allowed_grant_targets` allowance bounding what they may later share.
+- **User tokens:** a person mints a named bearer token that acts *as* them on the machine
+  plane, so agent output attributes to a person rather than a shared credential. Minting from the
+  browser requires an OIDC step-up re-login, because a session alone is reachable by canvas
+  script (§12). Tokens carry `auto_share` grants and an `allowed_grant_targets` allowance
+  bounding what they may later share.
 - **Two identity planes.** *Direct* — a browser session or a user token — carries identity
   natively. *Forwarded* — agent → trusted gateway → `scrim mcp` — carries it as HMAC-signed
   `X-Forwarded-User-*` headers that `scrim mcp` verifies and re-emits as `X-Scrim-Actor-*`. The
@@ -964,6 +966,12 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
   registry is also what makes that sliding window possible: it owns the `created_at` the cap is
   measured from. The admin push token deliberately never consults the
   registry, so it remains the recovery path when the registry itself is broken.
+- **Canvas script runs as the viewer.** The canvas iframe is unsandboxed and same-origin with
+  the hub, so a canvas's script holds the viewer's session. Minting a persistent credential is
+  therefore gated on an OIDC step-up (`prompt=login`, checked against `auth_time`) and completed
+  inside its callback, on a page canvas script cannot read. Everything else the session plane
+  allows (sharing, delete, revocations) stays reachable from a canvas until the iframe is
+  sandboxed (`jedwards1230/scrim#138`). See `docs/threat-model.md`.
 - **An OAuth agent connection is revocable at scrim, and only at scrim.** The MCP clients that
   reach a hub through `scrim mcp`'s OAuth plane are recorded per (principal, OAuth client) and
   listed on `/tokens` with a Revoke control, which blocks that client on its very next request.
