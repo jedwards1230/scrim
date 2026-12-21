@@ -325,7 +325,10 @@ reads only when `--oidc-issuer` is set — without OIDC the hub's CIDR/read-toke
 gate is unchanged and every canvas stays visible to anyone who passes it.
 Ownership always governs *writes*: a user token (or a forwarded actor) may only
 create or mutate a canvas its owner can write; the admin push token is
-unrestricted either way.
+unrestricted either way. That decision is made twice: once by the request gate,
+and again by the handler while it holds the canvas's lock, so a canvas that
+changes hands mid-request is refused rather than written (see
+[threat-model.md](threat-model.md#writes-are-re-authorized-under-the-canvas-lock)).
 
 ### Minting needs a fresh sign-in
 

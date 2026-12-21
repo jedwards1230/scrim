@@ -671,9 +671,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 // on an id that already exists included -- targets a canvas the principal must
 // be able to CanWrite (a not-yet-existing target is allowed -- it's a create,
 // or the handler 404s: file writes/edits and snapshot create/revert all refuse
-// a missing canvas). Handlers that create a canvas (create, push, copy) re-check
-// under the canvas's push lock, since the id may be created between here and
-// there.
+// a missing canvas). Every mutating handler re-checks under the canvas's lock
+// (lockForWrite), since the id may be created, or change hands, between here
+// and there.
 func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	// Stopping the hub is an admin-only lifecycle operation.
 	if r.URL.Path == "/api/stop" {
@@ -713,20 +713,13 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Cl
 	}
 }
 
-// mayWriteIfExists reports whether c may write canvas id: true for an id that
-// doesn't exist yet (a first push or create makes it the principal's own; a
-// file write/edit will 404 at the handler -- either way nobody else's canvas is
-// touched), otherwise identity.CanWrite against its stored owner. An invalid id
-// is left to the handler, which rejects it with 400 before touching anything.
+// mayWriteIfExists is the gate's form of canWriteIfExists: an owner that cannot
+// be read refuses the write. Handlers re-run the same decision under the
+// canvas's lock (lockForWrite), since ownership can change between here and
+// there.
 func (s *Server) mayWriteIfExists(id string, c identity.Claims) bool {
-	if canvas.ValidateID(id) != nil || !canvas.Exists(s.canvasesDir, id) {
-		return true
-	}
-	owner, _, err := canvas.GetOwnerGrants(s.metaDir, id)
-	if err != nil {
-		return false
-	}
-	return identity.CanWrite(ownerOrAdmin(owner), c)
+	ok, err := s.canWriteIfExists(id, c)
+	return err == nil && ok
 }
 
 // maxCreateBodyBytes bounds how much of a POST /api/canvases body the gate
