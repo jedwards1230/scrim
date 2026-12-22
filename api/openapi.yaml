@@ -288,7 +288,10 @@ paths:
         caller who may not write it gets the same `403` as any other forbidden write, and a create
         never changes an existing canvas's owner. On an Accounts hub the admin push token cannot
         create a canvas: a create of a new id with it is `403` (`text/plain`, pointing at
-        `scrim login`); on an existing id it is the usual metadata update.
+        `scrim login`); on an existing id it is the usual metadata update. On a hub, a canvas whose
+        push, overwrite copy or revert could neither land nor put the old files back keeps them
+        moved aside; its owner's create puts them back and answers `409`, and a retry then acts on
+        the restored canvas.
       requestBody:
         required: true
         content:
@@ -308,6 +311,14 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           $ref: '#/components/responses/Forbidden'
+        '409':
+          description: >-
+            The canvas's files, kept moved aside after an interrupted change, were put back. Retry
+            the create.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
         '500':
           $ref: '#/components/responses/InternalError'
 
@@ -386,7 +397,10 @@ paths:
         Optional canvas metadata (title/description/icon) is supplied as query parameters, not in
         the body. On an Accounts hub the admin push token may push to an existing canvas (a fix)
         but not create one: a push of an id that does not exist is `403` (`text/plain`, pointing at
-        `scrim login`), refused before the body is read.
+        `scrim login`), refused before the body is read. If the new files cannot land and the
+        previous canvas cannot be put back either, the response is `500` saying so; the previous
+        files are kept moved aside, the canvas stays its owner's, and its owner's next push puts
+        them back and lands.
       parameters:
         - $ref: '#/components/parameters/CanvasId'
         - name: title
@@ -2262,7 +2276,10 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     CopyConflict:
-      description: The target canvas already exists and `overwrite` was not set.
+      description: >-
+        The target canvas already exists and `overwrite` was not set, or (on a hub) the target's
+        files, kept moved aside after an interrupted change, were just put back; retry with
+        `overwrite` to replace them.
       content:
         application/json:
           schema:

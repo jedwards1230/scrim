@@ -545,15 +545,18 @@ func Delete(canvasesDir, metaDir, id string) error {
 	return nil
 }
 
-// tombstonePrefix starts the name a deleted canvas's directory is moved to
-// beside the live ones (MoveAside). A canvas id cannot start with a dot, so a
-// tombstone is never listed, watched or served as a canvas.
+// tombstonePrefix starts the name a canvas's directory is moved to beside the
+// live ones (MoveAside): by a hub delete, and by a swap that replaces the
+// directory (a push, an overwrite copy, a revert) until the new one is in
+// place. A canvas id cannot start with a dot, so a tombstone is never listed,
+// watched or served as a canvas.
 const tombstonePrefix = ".deleted-"
 
 // MoveAside renames canvas id's directory to a fresh tombstone beside it and
 // returns the tombstone's path, so the canvas stops being live in one step
 // and nothing of it is removed yet. A missing directory is an error wrapping
-// fs.ErrNotExist.
+// fs.ErrNotExist. The name records when it was made, so the tombstones of an
+// id list oldest first (NewestTombstone).
 func MoveAside(canvasesDir, id string) (string, error) {
 	if err := ValidateID(id); err != nil {
 		return "", err
@@ -562,11 +565,22 @@ func MoveAside(canvasesDir, id string) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	tomb := filepath.Join(canvasesDir, tombstonePrefix+id+"."+suffix)
+	name := fmt.Sprintf("%s%s.%020d-%s", tombstonePrefix, id, time.Now().UnixNano(), suffix)
+	tomb := filepath.Join(canvasesDir, name)
 	if err := os.Rename(Dir(canvasesDir, id), tomb); err != nil {
 		return "", err
 	}
 	return tomb, nil
+}
+
+// NewestTombstone returns the path of the tombstone MoveAside made last for
+// canvas id, or "" when there is none.
+func NewestTombstone(canvasesDir, id string) (string, error) {
+	tombs, err := tombstones(canvasesDir, id)
+	if err != nil || len(tombs) == 0 {
+		return "", err
+	}
+	return tombs[len(tombs)-1], nil
 }
 
 // RemoveTombstones removes every tombstone MoveAside left for canvas id,
@@ -589,8 +603,9 @@ func HasTombstone(canvasesDir, id string) (bool, error) {
 	return len(tombs) > 0, err
 }
 
-// tombstones lists canvas id's tombstones. An id holds no dot, so the dot
-// after it ends the id.
+// tombstones lists canvas id's tombstones, oldest first (os.ReadDir sorts by
+// name, and MoveAside's names sort by when they were made). An id holds no
+// dot, so the dot after it ends the id.
 func tombstones(canvasesDir, id string) ([]string, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err

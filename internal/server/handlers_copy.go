@@ -303,26 +303,20 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		// Swap-then-delete, mirroring handlePush: move the target aside, rename
 		// the staged copy into place, then delete the aside copy. A failed
 		// rename rolls the aside copy back, so the target is never stranded.
-		aside, err := os.MkdirTemp(stagingRoot, to+"-copy-old-*")
-		if err == nil {
-			err = os.RemoveAll(aside)
-		}
+		aside, err := s.moveTargetAside(to, stagingRoot)
 		if err != nil {
-			dropSnapshot()
-			copyFailed(w, "preparing the canvas swap", err)
-			return errResponded
-		}
-		if err := os.Rename(targetDir, aside); err != nil {
 			dropSnapshot()
 			copyFailed(w, "moving the previous canvas aside", err)
 			return errResponded
 		}
 		if err := renameStagedSwap(staging, targetDir); err != nil {
-			if rbErr := os.Rename(aside, targetDir); rbErr != nil {
+			if rbErr := putCanvasBack(aside, targetDir); rbErr != nil {
 				// Neither the old canvas nor the copy is in place. Keep
 				// every surviving copy -- the old canvas set aside, its
-				// precopy snapshot and the staged copy -- for recovery by
-				// hand rather than delete one of them.
+				// precopy snapshot and the staged copy -- for recovery
+				// rather than delete one of them. On a hub the old canvas
+				// is a tombstone, which keeps the id its owner's and is put
+				// back by the owner's next push or create (putBackSetAside).
 				*stagingOwned = false
 				logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: moving the previous canvas back: %w", fsCause(rbErr)))
 			} else {
@@ -335,7 +329,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		if err := d.Purge(); err != nil {
 			// Put the old target back; the staged copy returns to staging,
 			// which the caller removes.
-			if os.Rename(targetDir, staging) != nil || os.Rename(aside, targetDir) != nil {
+			if os.Rename(targetDir, staging) != nil || putCanvasBack(aside, targetDir) != nil {
 				*stagingOwned = false // the copy may be all that is in place
 				d.FailClosed()
 				logging.Error(logging.CategoryConfig, errors.New("copy canvas: the target's stored data could not be removed and the overwrite could not be undone; its data is closed until the hub restarts"))
@@ -346,7 +340,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 			return err
 		}
 		*stagingOwned = false
-		_ = os.RemoveAll(aside)
+		s.dropAside(to, aside)
 		// On a hub, copying over someone else's canvas keeps the target's own
 		// grants: the source owner's links and shares are not carried onto a
 		// canvas they do not own (see CopyMetaKeepOwner).
@@ -367,6 +361,42 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed, so nothing was copied")
 	}
 	return false
+}
+
+// moveTargetAside moves canvas id's directory out of place for an overwrite
+// and returns where it went. On a hub that is a tombstone beside the live
+// canvases (canvas.MoveAside), which keeps the id its owner's while no
+// directory is in place (canWriteIfExists). The default daemon has no write
+// check to keep, and moves it under stagingRoot as it always has.
+func (s *Server) moveTargetAside(id, stagingRoot string) (string, error) {
+	if s.isHub() {
+		return canvas.MoveAside(s.canvasesDir, id)
+	}
+	aside, err := os.MkdirTemp(stagingRoot, id+"-copy-old-*")
+	if err == nil {
+		// os.Rename needs the destination not to exist; MkdirTemp made it
+		// only to reserve a unique name.
+		err = os.RemoveAll(aside)
+	}
+	if err == nil {
+		err = os.Rename(canvas.Dir(s.canvasesDir, id), aside)
+	}
+	return aside, err
+}
+
+// dropAside removes the old canvas an overwrite moved aside
+// (moveTargetAside) once the copy is in place. On a hub that is every
+// tombstone of the id, which are all older than the canvas now in place. Best
+// effort: what is left is never served, and the next swap or delete of the id
+// removes it.
+func (s *Server) dropAside(id, aside string) {
+	if !s.isHub() {
+		_ = os.RemoveAll(aside)
+		return
+	}
+	if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: removing the previous canvas: %w", fsCause(err)))
+	}
 }
 
 // copyFailed answers a copy whose file operation failed with a generic 500

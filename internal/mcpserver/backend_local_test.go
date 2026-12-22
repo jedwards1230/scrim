@@ -5,6 +5,7 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/config"
@@ -257,6 +258,36 @@ func TestLocalBackendCopyCanvas(t *testing.T) {
 	// With overwrite it succeeds.
 	if _, err := b.CopyCanvas(ctx, "src", "dst", true); err != nil {
 		t.Errorf("overwrite copy: %v", err)
+	}
+}
+
+// TestLocalBackendCopyKeepsBothOnAFailedRollback pins that an overwrite copy
+// whose swap and rollback both fail says so and keeps both the previous
+// canvas and the copy, rather than discarding the rollback's failure.
+func TestLocalBackendCopyKeepsBothOnAFailedRollback(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	b := newLocalBackend(cfg)
+	for _, id := range []string{"src", "dst"} {
+		dir := filepath.Join(cfg.CanvasesDir(), id)
+		if err := os.MkdirAll(dir, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(id), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	orig := copySwapRename
+	copySwapRename = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { copySwapRename = orig })
+
+	_, err := b.CopyCanvas(context.Background(), "src", "dst", true)
+	if err == nil || !strings.Contains(err.Error(), "putting the previous canvas back also failed") {
+		t.Fatalf("CopyCanvas err = %v, want it to report the failed rollback", err)
+	}
+	old, _ := filepath.Glob(filepath.Join(cfg.Dir, "scrim-copy-old-*", "index.html"))
+	staged, _ := filepath.Glob(filepath.Join(cfg.Dir, ".scrim-copy-*", "index.html"))
+	if len(old) != 1 || len(staged) != 1 {
+		t.Errorf("kept previous canvas %v and copy %v, want one of each", old, staged)
 	}
 }
 

@@ -12,6 +12,8 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
 // requireUnprivileged guards the test below that provokes a failure by making
@@ -189,6 +191,9 @@ func TestHandlePushStagedSwapFailsRollsBack(t *testing.T) {
 	}
 	if got != "v1" {
 		t.Errorf("canvas content after rollback = %q, want the original %q", got, "v1")
+	}
+	if has, _ := canvas.HasTombstone(s.canvasesDir, "report"); has {
+		t.Error("the rollback left a copy of the canvas moved aside")
 	}
 	assertNoStagingLeak(t, s)
 }

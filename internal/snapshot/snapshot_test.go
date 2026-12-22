@@ -9,6 +9,8 @@ import (
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
 // requireUnprivileged guards the tests below that provoke a failure by
@@ -465,8 +467,8 @@ func TestRevertLeavesCanvasUntouchedOnCopyFailure(t *testing.T) {
 	if _, err := os.Stat(canvasDir + ".revert-tmp"); !os.IsNotExist(err) {
 		t.Errorf("Revert() left a stale .revert-tmp directory behind: stat err = %v", err)
 	}
-	if _, err := os.Stat(canvasDir + ".revert-old"); !os.IsNotExist(err) {
-		t.Errorf("Revert() left a stale .revert-old directory behind: stat err = %v", err)
+	if has, err := canvas.HasTombstone(filepath.Dir(canvasDir), "canvas"); err != nil || has {
+		t.Errorf("Revert() left the canvas moved aside: %v, %v", has, err)
 	}
 }
 
@@ -487,8 +489,66 @@ func TestRevertSuccessLeavesNoTempDirsBehind(t *testing.T) {
 	if _, err := os.Stat(canvasDir + ".revert-tmp"); !os.IsNotExist(err) {
 		t.Errorf("successful Revert() left a stale .revert-tmp directory behind: stat err = %v", err)
 	}
-	if _, err := os.Stat(canvasDir + ".revert-old"); !os.IsNotExist(err) {
-		t.Errorf("successful Revert() left a stale .revert-old directory behind: stat err = %v", err)
+	if has, err := canvas.HasTombstone(filepath.Dir(canvasDir), "canvas"); err != nil || has {
+		t.Errorf("successful Revert() left the previous contents moved aside: %v, %v", has, err)
+	}
+}
+
+// TestRevertKeepsThePreviousContentsAsideWhenItCannotPutThemBack pins
+// Revert's rollback. When landing the snapshot's copy fails, the previous
+// contents are put back, once more if the first try fails. When both tries
+// fail, the error says so (ErrNotPutBack) and the contents stay in a canvas
+// tombstone, which a hub reads as the canvas's, rather than being lost.
+func TestRevertKeepsThePreviousContentsAsideWhenItCannotPutThemBack(t *testing.T) {
+	orig := renameDir
+	t.Cleanup(func() { renameDir = orig })
+	for _, tc := range []struct {
+		name     string
+		failures int
+		putBack  bool
+	}{
+		{"one failed put-back", 2, true},
+		{"two failed put-backs", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvasesDir := t.TempDir()
+			canvasDir := filepath.Join(canvasesDir, "report")
+			versionsDir := t.TempDir()
+			writeCanvasFile(t, canvasDir, "index.html", "v1")
+			if _, err := Create(canvasDir, versionsDir, "report", ""); err != nil {
+				t.Fatal(err)
+			}
+			writeCanvasFile(t, canvasDir, "index.html", "v2")
+			left := tc.failures
+			renameDir = func(from, to string) error {
+				if left > 0 {
+					left--
+					return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrPermission}
+				}
+				return orig(from, to)
+			}
+			_, err := Revert(canvasDir, versionsDir, "report", "")
+			renameDir = orig
+			if err == nil {
+				t.Fatal("Revert() with a failing swap: err = nil")
+			}
+			if got := errors.Is(err, ErrNotPutBack); got == tc.putBack {
+				t.Errorf("errors.Is(err, ErrNotPutBack) = %v, want %v (err %v)", got, !tc.putBack, err)
+			}
+			tomb, terr := canvas.NewestTombstone(canvasesDir, "report")
+			if terr != nil {
+				t.Fatal(terr)
+			}
+			if tc.putBack {
+				if got, _ := os.ReadFile(filepath.Join(canvasDir, "index.html")); string(got) != "v2" || tomb != "" {
+					t.Errorf("canvas = %q, tombstone %q; want v2 put back and nothing aside", got, tomb)
+				}
+				return
+			}
+			if got, _ := os.ReadFile(filepath.Join(tomb, "index.html")); string(got) != "v2" {
+				t.Errorf("tombstone holds %q, want the previous contents v2", got)
+			}
+		})
 	}
 }
 

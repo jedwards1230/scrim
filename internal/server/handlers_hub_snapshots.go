@@ -158,6 +158,15 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "no such snapshot")
 			return
 		}
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("revert canvas: %w", fsCause(err)))
+		if errors.Is(err, snapshot.ErrNotPutBack) {
+			// The previous contents are a tombstone, which keeps the id its
+			// owner's and is put back by the owner's next push or create
+			// (putBackSetAside).
+			logging.Error(logging.CategoryHTTP, snapshot.ErrNotPutBack)
+			writeJSONError(w, http.StatusInternalServerError, "revert failed, and the canvas's previous contents could not be put back; they are kept aside, and its owner's next push or create puts them back")
+			return
+		}
 		writeJSONError(w, http.StatusInternalServerError, "revert failed (invalid name?)")
 		return
 	}

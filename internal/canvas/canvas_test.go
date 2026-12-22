@@ -1063,3 +1063,31 @@ func TestCopiesNeverCarryTheDeletingMark(t *testing.T) {
 		})
 	}
 }
+
+// TestNewestTombstoneIsTheLastMovedAside pins that NewestTombstone picks the
+// directory MoveAside moved last, whatever the random part of the names, so
+// putting a canvas back restores its latest contents.
+func TestNewestTombstoneIsTheLastMovedAside(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := NewestTombstone(dir, "c"); err != nil || got != "" {
+		t.Fatalf("NewestTombstone with none = %q, %v; want none", got, err)
+	}
+	var last string
+	for i := range 20 {
+		if err := os.MkdirAll(Dir(dir, "c"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(Dir(dir, "c"), "n"), []byte{byte('a' + i)}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tomb, err := MoveAside(dir, "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = tomb
+	}
+	got, err := NewestTombstone(dir, "c")
+	if err != nil || got != last {
+		t.Errorf("NewestTombstone = %q, %v; want the last one moved aside, %q", got, err, last)
+	}
+}

@@ -347,12 +347,21 @@ is the admin's, as a canvas with that record would be: only the admin can
 create over it or delete it, and either wipes the snapshots, stored data and
 record left there. A failed delete of a canvas with no record (the admin's)
 keeps it the admin's the same way, with a record holding only the deleting
-mark, or with no record at all while its files sit moved aside. Only an id with no record at all is anyone's to create,
-and that create wipes whatever is left under it first. A delete first
+mark, or with no record at all while its files sit moved aside. Only an id
+with no record and no files moved aside is anyone's to create, and that create
+wipes whatever is left under it first; a delete of such an id writes no record,
+so whoever started it can retry it. A delete first
 moves the canvas's directory aside, so a canvas is never left live and half
 removed: if the shares then cannot be dropped, the directory is moved back
 and nothing has changed; any later failure leaves a deleted canvas whose
-owner's retry removes what is left, files included. A
+owner's retry removes what is left, files included. A push, an overwrite copy
+and a revert also move the old directory aside beside the live canvases before
+the new one lands, and remove it once it has. If the new one cannot land and
+the old one cannot be moved back either (or the hub stops between the two),
+the old directory stays there and the id stays its owner's, record or not:
+the `500` says so, and the owner's next push or create puts it back (a create
+then answers `409`; retry it), while the owner's `DELETE` deletes it. Only a
+record marked by a delete makes those files a delete's leftovers instead. A
 copy to a new id clears what is left under it only once the copy is ready to
 land, so a copy that fails leaves it as it was. A missing directory whose
 metadata cannot be read cannot be cleaned up through the API (every `DELETE`,

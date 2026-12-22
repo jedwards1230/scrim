@@ -49,6 +49,17 @@ var errInvalidName = errors.New("snapshot: invalid snapshot name")
 // client's 404 from a server-side 500.
 var ErrNotFound = errors.New("snapshot: not found")
 
+// ErrNotPutBack is wrapped by a Revert that could neither land the snapshot's
+// copy nor put the canvas's previous contents back: they are left in a
+// tombstone beside the live canvases (canvas.MoveAside).
+var ErrNotPutBack = errors.New("snapshot: the canvas's previous contents could not be put back")
+
+// renameDir is os.Rename, landing a revert's copy in place and putting the
+// previous contents back when that fails, as a variable solely so a test can
+// make them fail: both are renames within the same directory, so no
+// permission setup fails one without the other.
+var renameDir = os.Rename
+
 // ErrInvalidLabel is the sentinel wrapped when Create rejects a label that
 // fails labelPattern -- pure client input, distinct from a server fault.
 var ErrInvalidLabel = errors.New("snapshot: invalid label")
@@ -361,14 +372,10 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 	}
 
 	tmpDir := canvasDir + ".revert-tmp"
-	oldDir := canvasDir + ".revert-old"
-	// Clear any stale temp/old directories left behind by a previous
-	// interrupted revert before reusing those names.
+	// Clear any stale temp directory left behind by a previous interrupted
+	// revert before reusing its name.
 	if err := os.RemoveAll(tmpDir); err != nil {
 		return Entry{}, fmt.Errorf("clearing stale revert temp dir for canvas %s: %w", id, err)
-	}
-	if err := os.RemoveAll(oldDir); err != nil {
-		return Entry{}, fmt.Errorf("clearing stale revert backup dir for canvas %s: %w", id, err)
 	}
 
 	if err := copyTree(entry.Dir, tmpDir); err != nil {
@@ -381,16 +388,30 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 	// removing canvasDir and then copying into it. canvasDir is never
 	// observably missing for longer than the gap between these two rename
 	// calls, and if the second one fails, the first is undone so the
-	// original contents are restored rather than lost.
-	if err := os.Rename(canvasDir, oldDir); err != nil && !os.IsNotExist(err) {
+	// original contents are restored rather than lost. The live directory
+	// goes to a tombstone beside it (canvas.MoveAside), which a hub reads as
+	// the canvas's until it is put back, so even a revert stopped between
+	// the renames leaves the id its owner's.
+	tomb, err := canvas.MoveAside(filepath.Dir(canvasDir), filepath.Base(canvasDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		_ = os.RemoveAll(tmpDir)
 		return Entry{}, fmt.Errorf("clearing canvas %s before revert: %w", id, err)
 	}
-	if err := os.Rename(tmpDir, canvasDir); err != nil {
-		_ = os.Rename(oldDir, canvasDir) // best-effort restore of the pre-revert contents
+	if err := renameDir(tmpDir, canvasDir); err != nil {
+		if tomb != "" {
+			rbErr := renameDir(tomb, canvasDir)
+			if rbErr != nil {
+				rbErr = renameDir(tomb, canvasDir) // once more
+			}
+			if rbErr != nil {
+				return Entry{}, fmt.Errorf("finalizing revert for canvas %s: %w; %w: %w", id, err, ErrNotPutBack, rbErr)
+			}
+		}
 		return Entry{}, fmt.Errorf("finalizing revert for canvas %s: %w", id, err)
 	}
-	_ = os.RemoveAll(oldDir)
+	if tomb != "" {
+		_ = os.RemoveAll(tomb)
+	}
 	return entry, nil
 }
 

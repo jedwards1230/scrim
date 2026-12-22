@@ -216,14 +216,28 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
-	if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
+	// The mark guards what the delete leaves until it is finished, so it is
+	// written whenever the id has something of a canvas to guard: a record,
+	// or the canvas's files -- the directory just moved aside, or a tombstone
+	// an earlier attempt left. A canvas with no record is the admin's, and
+	// the mark, written as a record holding only itself, keeps what is left
+	// the admin's. An id with neither holds only snapshots or stored data,
+	// which anyone who may write the id may clear (canWriteIfExists lets
+	// anyone write an id with no record and no files); a mark there would
+	// write a record handing the id to the admin and refuse the very caller
+	// whose retry this is.
+	mark := tomb != ""
+	if !mark {
+		if mark, err = s.hasCanvasLeft(id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+			return
+		}
+	}
+	if err := markIf(mark, s.metaDir, id); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
 		if tomb != "" {
-			err := moveCanvasBack(tomb, canvas.Dir(s.canvasesDir, id))
-			if err != nil {
-				err = moveCanvasBack(tomb, canvas.Dir(s.canvasesDir, id)) // once more
-			}
-			if err != nil {
+			if err := putCanvasBack(tomb, canvas.Dir(s.canvasesDir, id)); err != nil {
 				// The record still names its owner and keeps its shares,
 				// unmarked, so the canvas reads as stranded: its owner's
 				// retry (deleteLeftovers) marks it and removes the
@@ -270,11 +284,42 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 // was marked, so the shares are already gone.
 const errDeleteSharesRemoved = "deleting the canvas failed; its shares were removed; retry the delete"
 
-// moveCanvasBack is os.Rename, moving a canvas a hub delete moved aside back
-// into place when its record cannot be marked, as a variable solely so a test
-// can make it fail: the move aside and the move back are renames within the
-// same directory, so no permission setup fails one without the other.
+// hasCanvasLeft reports whether canvas id, whose directory is gone, still has
+// a metadata record or files a delete or swap moved aside (canvas.MoveAside).
+func (s *Server) hasCanvasLeft(id string) (bool, error) {
+	rec, err := canvas.HasRecord(s.metaDir, id)
+	if err != nil || rec {
+		return rec, err
+	}
+	return canvas.HasTombstone(s.canvasesDir, id)
+}
+
+// markIf is canvas.MarkDeleting when mark is set, and a no-op otherwise.
+func markIf(mark bool, metaDir, id string) error {
+	if !mark {
+		return nil
+	}
+	return canvas.MarkDeleting(metaDir, id)
+}
+
+// moveCanvasBack is os.Rename, moving a canvas directory a hub delete or swap
+// moved aside (canvas.MoveAside) back into place (putCanvasBack), as a
+// variable solely so a test can make it fail: the move aside and the move
+// back are renames within the same directory, so no permission setup fails
+// one without the other.
 var moveCanvasBack = os.Rename
+
+// putCanvasBack moves the canvas directory tomb back to dir, trying once more
+// when the first rename fails. A failure leaves tomb in place, where it keeps
+// the id its owner's (canWriteIfExists) until the owner's next push or create
+// puts it back (putBackSetAside).
+func putCanvasBack(tomb, dir string) error {
+	err := moveCanvasBack(tomb, dir)
+	if err != nil {
+		err = moveCanvasBack(tomb, dir)
+	}
+	return err
+}
 
 // removeRecord is canvas.Delete, the hub delete's last step, as a variable
 // solely so a test can make it fail after the record has been marked: marking

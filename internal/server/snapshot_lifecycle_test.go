@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -1114,6 +1115,9 @@ func TestOverwriteCopyKeepsEveryCopyOnADoubleFault(t *testing.T) {
 	if copies != 1 {
 		t.Errorf("staged copies left = %d (%v), want the copy kept", copies, staged)
 	}
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); !has {
+		t.Error("the old canvas was not kept moved aside")
+	}
 }
 
 // TestHubDeleteMoveBackFailure covers a delete that cannot mark the record
@@ -1231,5 +1235,224 @@ func TestStoredDataFailuresLogNoPath(t *testing.T) {
 		if strings.Contains(logged, leak) {
 			t.Errorf("log carries %q: %q", leak, logged)
 		}
+	}
+}
+
+// failRenames makes the staged swap and every move back of a canvas set aside
+// fail until the returned function is called.
+func failRenames(t *testing.T) (restore func()) {
+	t.Helper()
+	origSwap, origBack := renameStagedSwap, moveCanvasBack
+	fail := func(from, to string) error {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrPermission}
+	}
+	renameStagedSwap, moveCanvasBack = fail, fail
+	restore = func() { renameStagedSwap, moveCanvasBack = origSwap, origBack }
+	t.Cleanup(restore)
+	return restore
+}
+
+// recordlessCanvas makes canvas id with no metadata record (an admin's
+// legacy canvas) holding index.html = content, a snapshot and stored data.
+func recordlessCanvas(t *testing.T, f storageFixture, id, content string) {
+	t.Helper()
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, id, "", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(canvas.Dir(f.s.canvasesDir, id), "index.html"), []byte(content), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if rec, _ := canvas.HasRecord(f.s.metaDir, id); rec {
+		t.Fatal("the test needs a canvas with no record")
+	}
+	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, id), f.s.cfg.VersionsDir(), id, ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+		t.Fatal(err)
+	}
+}
+
+// TestHubFailedSwapKeepsARecordlessCanvasTheAdmins pins that a push or an
+// overwrite copy that can neither land nor move the old canvas back leaves it
+// moved aside beside the live canvases, where it keeps a canvas with no
+// record the admin's: nobody else may create over the id (and wipe its
+// history and data). The admin's next push puts it back and lands, and no
+// moved-aside copy is left once it has.
+func TestHubFailedSwapKeepsARecordlessCanvasTheAdmins(t *testing.T) {
+	tarBody := func(content string) string {
+		return string(buildTar(t, []tarEntry{regFile("index.html", content)}))
+	}
+	swaps := map[string]func(f storageFixture) *httptest.ResponseRecorder{
+		"push": func(f storageFixture) *httptest.ResponseRecorder {
+			return f.admin.do(t, f.s, http.MethodPost, "/api/push/adm", tarBody("new"))
+		},
+		"overwrite copy": func(f storageFixture) *httptest.ResponseRecorder {
+			return f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"adm","overwrite":true}`)
+		},
+	}
+	for name, swap := range swaps {
+		t.Run(name, func(t *testing.T) {
+			f := newStorageFixture(t)
+			versions := f.s.cfg.VersionsDir()
+			recordlessCanvas(t, f, "adm", "v1")
+			restore := failRenames(t)
+			rec := swap(f)
+			restore()
+			mustStatus(t, name+" whose swap and rollback fail", rec, 500)
+			if body := rec.Body.String(); strings.Contains(body, f.s.cfg.Dir) || (name == "push" && !strings.Contains(body, "kept aside")) {
+				t.Errorf("500 body = %q, want no server path, and a push to say the old canvas is kept aside", body)
+			}
+			if canvas.Exists(f.s.canvasesDir, "adm") {
+				t.Fatal("the canvas is in place; the test needs it left moved aside")
+			}
+			if has, _ := canvas.HasTombstone(f.s.canvasesDir, "adm"); !has {
+				t.Fatal("the old canvas was not kept beside the live canvases")
+			}
+			mustStatus(t, "bob's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"adm"}`), 403)
+			mustStatus(t, "bob's push", f.granteeToken.do(t, f.s, http.MethodPost, "/api/push/adm", tarBody("bob's")), 403)
+			if len(snapshotsOf(t, versions, "adm")) == 0 || !f.s.canvasData.Holds("adm") {
+				t.Fatal("a refused write cleared the admin's history or stored data")
+			}
+			mustStatus(t, "the admin's next push", f.admin.do(t, f.s, http.MethodPost, "/api/push/adm", tarBody("v2")), 200)
+			if got, ok := canvasFileContent(t, f.s, "adm"); !ok || got != "v2" {
+				t.Errorf("canvas = %q, %v; want the admin's push in place", got, ok)
+			}
+			if has, _ := canvas.HasTombstone(f.s.canvasesDir, "adm"); has {
+				t.Error("the push left a moved-aside copy")
+			}
+			if len(snapshotsOf(t, versions, "adm")) == 0 {
+				t.Error("putting the canvas back lost its history")
+			}
+		})
+	}
+}
+
+// TestHubSwapRemovesItsMovedAsideCopy pins that a push that lands removes the
+// copy of the old canvas it moved aside.
+func TestHubSwapRemovesItsMovedAsideCopy(t *testing.T) {
+	s, ts := newHubTestServer(t, []string{"127.0.0.0/8", "::1/128"}, "")
+	for _, v := range []string{"v1", "v2", "v3"} {
+		if code, body := pushTar(t, ts, "report", v, ""); code != http.StatusOK {
+			t.Fatalf("push %s = %d: %s", v, code, body)
+		}
+	}
+	if has, _ := canvas.HasTombstone(s.canvasesDir, "report"); has {
+		t.Error("a push that landed left the old canvas moved aside")
+	}
+}
+
+// TestHubCreatePutsBackAnInterruptedChange pins how a create treats a canvas
+// a swap moved aside and never put back (here, as a hub stopped between the
+// renames leaves it): the record is not marked as deleting, so no delete took
+// effect, and the owner's create puts the canvas back and answers 409 rather
+// than creating an empty canvas over it. Nobody else gets that far, and a put
+// back that fails leaves the copy where it was.
+func TestHubCreatePutsBackAnInterruptedChange(t *testing.T) {
+	f := newStorageFixture(t)
+	if err := os.WriteFile(filepath.Join(canvas.Dir(f.s.canvasesDir, "other"), "index.html"), []byte("alice's"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canvas.MoveAside(f.s.canvasesDir, "other"); err != nil {
+		t.Fatal(err)
+	}
+	create := `{"id":"other"}`
+	mustStatus(t, "bob's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", create), 403)
+
+	orig := moveCanvasBack
+	moveCanvasBack = func(from, to string) error {
+		return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrPermission}
+	}
+	rec := f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", create)
+	moveCanvasBack = orig
+	mustStatus(t, "the owner's create when the canvas cannot be put back", rec, 500)
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); !has || canvas.Exists(f.s.canvasesDir, "other") {
+		t.Fatal("a failed put back did not leave the canvas moved aside")
+	}
+
+	mustStatus(t, "the owner's create", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", create), 409)
+	if got, ok := canvasFileContent(t, f.s, "other"); !ok || got != "alice's" {
+		t.Errorf("canvas = %q, %v; want alice's put back", got, ok)
+	}
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); has {
+		t.Error("the put back left a copy moved aside")
+	}
+	if owner, grants, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); owner.Address != "alice@example.com" || len(grants) != 0 {
+		t.Errorf("record = %+v, %+v; want alice's, unchanged", owner, grants)
+	}
+	mustStatus(t, "the owner's retry", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", create), 201)
+	if got, _ := canvasFileContent(t, f.s, "other"); got != "alice's" {
+		t.Errorf("after the retry the canvas = %q, want alice's kept", got)
+	}
+}
+
+// TestHubLeftoversRetryIsNotTheAdmins pins that a delete of an id with
+// neither a canvas nor a record -- only a history left behind -- writes no
+// record when it fails partway: the id stays anyone's, so the caller's own
+// retry finishes it rather than being refused as if it were the admin's.
+func TestHubLeftoversRetryIsNotTheAdmins(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	leaveSnapshot(t, versions, "fresh")
+	history := snapshot.Dir(versions, "fresh")
+	if err := os.Chmod(history, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	unlock := func() {
+		tombs, _ := filepath.Glob(filepath.Join(versions, ".deleted-*"))
+		for _, d := range append(tombs, history) {
+			_ = os.Chmod(d, 0o700)
+		}
+	}
+	t.Cleanup(unlock)
+	mustStatus(t, "bob's delete of the leftovers", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/fresh", ""), 500)
+	if rec, _ := canvas.HasRecord(f.s.metaDir, "fresh"); rec {
+		t.Fatal("the failed delete wrote a record for an id that had none")
+	}
+	unlock()
+	mustStatus(t, "bob's retry", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/fresh", ""), 204)
+	if has, _ := snapshot.HasTombstone(versions, "fresh"); has {
+		t.Error("the retry left the deleted history")
+	}
+}
+
+// TestHubDeleteRetryMarksTheRecord pins that a delete whose directory is
+// already gone still marks the record it finds, dropping its shares, when it
+// then fails partway: the canvas's files sit moved aside by an earlier
+// attempt that could neither mark the record nor move them back.
+func TestHubDeleteRetryMarksTheRecord(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, "other"), versions, "other", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := canvas.MoveAside(f.s.canvasesDir, "other"); err != nil {
+		t.Fatal(err)
+	}
+	history := snapshot.Dir(versions, "other")
+	if err := os.Chmod(history, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		tombs, _ := filepath.Glob(filepath.Join(versions, ".deleted-*"))
+		for _, d := range append(tombs, history) {
+			_ = os.Chmod(d, 0o700)
+		}
+	})
+	mustStatus(t, "the owner's retry with an unremovable history", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
+	if deleting, err := canvas.Deleting(f.s.metaDir, "other"); err != nil || !deleting {
+		t.Errorf("Deleting = %v, %v; want the record marked", deleting, err)
+	}
+	if _, grants, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); len(grants) != 0 {
+		t.Errorf("grants = %+v, want them dropped", grants)
 	}
 }
