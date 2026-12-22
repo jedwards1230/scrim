@@ -87,7 +87,7 @@ func TestHubDeleteSnapshotFailure(t *testing.T) {
 
 	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
 	mustStatus(t, "delete with unremovable snapshots", rec, 500)
-	if !strings.Contains(rec.Body.String(), "canvas deleted, but its snapshots could not be removed") {
+	if !strings.Contains(rec.Body.String(), "canvas deleted and its shares removed, but its snapshots could not be removed") {
 		t.Errorf("500 body = %q, want it to say the canvas was deleted", rec.Body.String())
 	}
 	if canvas.Exists(f.s.canvasesDir, "other") {
@@ -138,6 +138,9 @@ func TestHubDeleteMetadataFailure(t *testing.T) {
 	if strings.Contains(rec.Body.String(), "other") || strings.Contains(rec.Body.String(), f.s.metaDir) {
 		t.Errorf("500 body = %q, want no canvas id or path in it", rec.Body.String())
 	}
+	if !strings.Contains(rec.Body.String(), "its shares were removed") {
+		t.Errorf("500 body = %q, want it to say the shares were removed", rec.Body.String())
+	}
 	removeRecord = orig
 	if canvas.Exists(f.s.canvasesDir, "other") {
 		t.Fatal("the canvas directory outlived its delete")
@@ -186,8 +189,8 @@ func TestHubDeleteMarkFailureRemovesNothing(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o700) })
 	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
 	mustStatus(t, "delete with an unwritable record", rec, 500)
-	if strings.Contains(rec.Body.String(), "other") || strings.Contains(rec.Body.String(), f.s.metaDir) {
-		t.Errorf("500 body = %q, want no canvas id or path in it", rec.Body.String())
+	if strings.Contains(rec.Body.String(), "other") || strings.Contains(rec.Body.String(), f.s.metaDir) || strings.Contains(rec.Body.String(), "shares") {
+		t.Errorf("500 body = %q, want no canvas id or path in it, and no claim that the shares were removed", rec.Body.String())
 	}
 	if err := os.Chmod(f.s.metaDir, 0o700); err != nil {
 		t.Fatal(err)

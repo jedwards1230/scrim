@@ -208,9 +208,12 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
+	// Marking first fails closed: if the removal below fails partway, the
+	// canvas may still be live with its shares already dropped, and the
+	// owner's retry finishes the delete.
 	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, id)); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
-		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		writeJSONError(w, http.StatusInternalServerError, errDeleteSharesRemoved)
 		return
 	}
 	var left []string
@@ -228,16 +231,20 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 	}
 	if len(left) > 0 {
 		// The marked record stays for the owner's retry.
-		writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its "+strings.Join(left, " and ")+" could not be removed; retry the delete")
+		writeJSONError(w, http.StatusInternalServerError, "canvas deleted and its shares removed, but its "+strings.Join(left, " and ")+" could not be removed; retry the delete")
 		return
 	}
 	if err := removeRecord(s.canvasesDir, s.metaDir, id); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
-		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		writeJSONError(w, http.StatusInternalServerError, errDeleteSharesRemoved)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// errDeleteSharesRemoved answers a hub delete that failed after its record
+// was marked, so the shares are already gone.
+const errDeleteSharesRemoved = "deleting the canvas failed; its shares were removed; retry the delete"
 
 // removeRecord is canvas.Delete, the hub delete's last step, as a variable
 // solely so a test can make it fail after the record has been marked: marking
