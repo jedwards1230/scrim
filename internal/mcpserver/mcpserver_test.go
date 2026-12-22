@@ -869,11 +869,17 @@ func TestCallToolWriteReadGzipBase64RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read CallTool: %v", err)
 	}
-	sc := rres.StructuredContent.(map[string]any)
-	if sc["encoding"] != "gzip+base64" {
-		t.Errorf("read encoding = %v, want gzip+base64", sc["encoding"])
+	if rres.StructuredContent != nil {
+		t.Errorf("read_file returned structured content %v; the file travels once, as text", rres.StructuredContent)
 	}
-	compressed, err := base64.StdEncoding.DecodeString(sc["content"].(string))
+	if len(rres.Content) != 2 {
+		t.Fatalf("gzip+base64 read returned %d content blocks, want a summary and the encoded file", len(rres.Content))
+	}
+	encBlock, isText := rres.Content[1].(*mcp.TextContent)
+	if !isText {
+		t.Fatalf("second block = %T, want text", rres.Content[1])
+	}
+	compressed, err := base64.StdEncoding.DecodeString(encBlock.Text)
 	if err != nil {
 		t.Fatalf("base64 decode: %v", err)
 	}
@@ -943,9 +949,10 @@ func TestCallToolCopyCanvasEndToEnd(t *testing.T) {
 	}
 }
 
-// TestReadFilePlainTextReturnsTheFileOnce proves a plain-text read_file
-// carries the file in its text content only: the structured result keeps the
-// id and path and no second copy, which doubled every response.
+// TestReadFilePlainTextReturnsTheFileOnce pins read_file's result shape: the
+// file is the one text block, there is no structuredContent (some clients show
+// the model only that when it is present), and the tool declares no output
+// schema, which would make the go-sdk send one.
 func TestReadFilePlainTextReturnsTheFileOnce(t *testing.T) {
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
 	srv := NewServer(cfg, "test", nil)
@@ -955,6 +962,16 @@ func TestReadFilePlainTextReturnsTheFileOnce(t *testing.T) {
 	const body = "<h1>hello</h1>"
 	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(body), 0o600); err != nil {
 		t.Fatal(err)
+	}
+
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "read_file" && tool.OutputSchema != nil {
+			t.Errorf("read_file declares an output schema %v; it must return the file as text only", tool.OutputSchema)
+		}
 	}
 
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
@@ -970,14 +987,7 @@ func TestReadFilePlainTextReturnsTheFileOnce(t *testing.T) {
 	if txt, ok := res.Content[0].(*mcp.TextContent); !ok || txt.Text != body {
 		t.Fatalf("text content = %#v, want the file", res.Content[0])
 	}
-	sc, ok := res.StructuredContent.(map[string]any)
-	if !ok {
-		t.Fatalf("StructuredContent type = %T, want map", res.StructuredContent)
-	}
-	if sc["id"] != "c1" || sc["path"] != "index.html" {
-		t.Errorf("structured = %v, want id and path", sc)
-	}
-	if _, dup := sc["content"]; dup {
-		t.Errorf("structured result carries the file a second time: %v", sc)
+	if res.StructuredContent != nil {
+		t.Fatalf("structured content = %v, want none", res.StructuredContent)
 	}
 }

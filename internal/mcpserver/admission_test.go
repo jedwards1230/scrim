@@ -697,3 +697,158 @@ func TestCallsHeavyTool(t *testing.T) {
 		}
 	}
 }
+
+const heavyBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"read_file"}}`
+
+// TestHeavyWriteDeadline proves a client that never reads its response
+// cannot pin a heavy slot, and that the deadline does not outlive its
+// response on a kept-alive connection.
+func TestHeavyWriteDeadline(t *testing.T) {
+	l := limits(4, 1, 3*time.Second)
+	l.heavyWrite = 300 * time.Millisecond
+	big := bytes.Repeat([]byte("x"), 64<<10)
+	h := newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Big") == "" {
+			w.WriteHeader(http.StatusOK)
+			return
+		}
+		// A large response: far more than the socket buffers hold.
+		for range 1024 {
+			if _, err := w.Write(big); err != nil {
+				return
+			}
+		}
+	}))
+	srv := httptest.NewServer(h)
+	t.Cleanup(srv.Close)
+
+	t.Run("a stalled reader releases its slot", func(t *testing.T) {
+		// A stalled reader takes the one heavy slot.
+		rawRequest(t, srv, fmt.Sprintf("POST /mcp HTTP/1.1\r\nHost: x\r\nX-Big: 1\r\nContent-Length: %d", len(heavyBody)), heavyBody)
+		time.Sleep(100 * time.Millisecond)
+
+		start := time.Now()
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader(heavyBody))
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("heavy call behind a stalled reader = %d, want 200 once its slot is released", resp.StatusCode)
+		}
+		if d := time.Since(start); d > 2*time.Second {
+			t.Fatalf("waited %v for the stalled reader's slot; the write deadline is 300ms", d)
+		}
+	})
+
+	t.Run("the deadline ends with its response", func(t *testing.T) {
+		client := srv.Client()
+		do := func() int {
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader(heavyBody))
+			resp, err := client.Do(req)
+			if err != nil {
+				t.Fatalf("request on a reused connection failed: %v", err)
+			}
+			_, _ = io.Copy(io.Discard, resp.Body)
+			_ = resp.Body.Close()
+			return resp.StatusCode
+		}
+		if code := do(); code != http.StatusOK {
+			t.Fatalf("first = %d", code)
+		}
+		// Past the first response's deadline, on the same kept-alive
+		// connection, a light request still gets its response: net/http
+		// clears the write deadline between requests, and wrap relies on it.
+		time.Sleep(500 * time.Millisecond)
+		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader("{}"))
+		resp, err := client.Do(req)
+		if err != nil {
+			t.Fatalf("request after the deadline on a reused connection failed: %v", err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("after the deadline = %d, want 200", resp.StatusCode)
+		}
+	})
+}
+
+// TestHeavyPerSubject proves one account holds at most one file-tool slot.
+func TestHeavyPerSubject(t *testing.T) {
+	hold := newHoldingHandler()
+	h := newAdmission(limits(8, 2, 50*time.Millisecond), nil)
+	h.heavy = make(chan struct{}, 2)
+	wrapped := h.wrap(hold)
+	as := func(sub string) *http.Request {
+		r := httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader(heavyBody))
+		return r.WithContext(ctxWithOAuthActor(r.Context(), actor{ID: sub, Email: sub + "@example.com"}))
+	}
+	serve := func(r *http.Request) <-chan *httptest.ResponseRecorder {
+		ch := make(chan *httptest.ResponseRecorder, 1)
+		go func() {
+			rec := httptest.NewRecorder()
+			wrapped.ServeHTTP(rec, r)
+			ch <- rec
+		}()
+		return ch
+	}
+	first := serve(as("alice"))
+	<-hold.entered
+
+	select {
+	case rec := <-serve(as("alice")):
+		if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "2" {
+			t.Fatalf("alice's second file call = %d (Retry-After %q), want 429", rec.Code, rec.Header().Get("Retry-After"))
+		}
+	case <-hold.entered:
+		t.Fatal("alice ran two file calls at once")
+	case <-time.After(3 * time.Second):
+		t.Fatal("alice's second file call neither refused nor admitted")
+	}
+	bob := serve(as("bob"))
+	select {
+	case <-hold.entered:
+	case rec := <-bob:
+		t.Fatalf("bob refused (%d) because of alice's file call", rec.Code)
+	}
+	close(hold.release)
+	<-first
+	<-bob
+	// Released with the hold: alice can run one again.
+	rec := httptest.NewRecorder()
+	wrapped.ServeHTTP(rec, as("alice"))
+	if rec.Code != http.StatusOK {
+		t.Fatalf("alice after release = %d, want 200", rec.Code)
+	}
+}
+
+// TestHeavyBatchPerSubject: a batch's second file call for the same account
+// is refused at once, with a message saying why.
+func TestHeavyBatchPerSubject(t *testing.T) {
+	a := newAdmission(limits(4, 1, 2*time.Second), nil)
+	a.heavy = make(chan struct{}, 2)
+	ok := func(context.Context, string, mcp.Request) (mcp.Result, error) { return &mcp.CallToolResult{}, nil }
+	mw := a.heavyToolMiddleware(ok)
+	hold := &heavyHold{sem: a.heavy}
+	ctx := ctxWithOAuthActor(context.WithValue(context.Background(), heavyHoldKey{}, hold), actor{ID: "alice", Email: "a@example.com"})
+
+	if res, _ := mw(ctx, "tools/call", heavyCall("read_file")); res.(*mcp.CallToolResult).IsError {
+		t.Fatal("first file call refused")
+	}
+	start := time.Now()
+	res, _ := mw(ctx, "tools/call", heavyCall("write_file"))
+	r := res.(*mcp.CallToolResult)
+	if !r.IsError {
+		t.Fatal("a second file call in one batch ran for the same account")
+	}
+	if txt := r.Content[0].(*mcp.TextContent).Text; !strings.Contains(txt, "batch") {
+		t.Errorf("refusal %q does not say a batch carries only one", txt)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("refusal took %v; it should not wait on its own request", d)
+	}
+	hold.release()
+	if len(a.heavy) != 0 {
+		t.Fatalf("%d heavy slots still held after release", len(a.heavy))
+	}
+}

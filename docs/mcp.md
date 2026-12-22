@@ -18,10 +18,10 @@ daemon has no canvas storage).
   (all-or-nothing) call.
 - `write_file`/`read_file` accept an optional `encoding: "gzip+base64"` to move
   large or binary content compressed (the size cap applies to the decoded
-  bytes). A plain-text `read_file` returns the file once, as the result's text
-  content, and its structured result carries only `id` and `path`. With
-  `gzip+base64` the encoded file is in the structured result's `content` and
-  the text is a size summary.
+  bytes). `read_file` returns the file once, as text content, and no structured
+  result: a client that shows the model only a structured result when one is
+  present would otherwise never show it the file. With `gzip+base64` the
+  result is two text blocks, a size summary and then the encoded file.
 - `copy_canvas` duplicates a canvas server-side.
 - `share_canvas`/`list_grants` manage a canvas's view-only sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
@@ -188,14 +188,24 @@ hundreds of MiB:
   4 MiB. Send large files with `encoding: "gzip+base64"`.
 - The body is read with a deadline once the request holds a slot: 10 seconds
   for a body up to 256 KiB, 30 seconds for a larger one. A body that stops
-  arriving is refused `408` and frees its slot.
+  arriving is refused `408` and frees its slot. That sets a minimum upload
+  rate: a 2 MiB `write_file` must arrive at about 70 KB/s, and a chunked body
+  (no `Content-Length`) is first read as a small one, so its first 256 KiB
+  must arrive within 10 seconds before it gets the 30-second allowance.
 - At most 16 requests are served at once, and at most 2 of them with a body
   over 256 KiB. A body of unknown length (chunked) is classed by what arrives.
 - At most 2 calls to `read_file`, `write_file`, `edit_file` or `push` run at
   once. A call to one takes that slot before its general slot, so a call
   waiting for one does not block lighter calls, and holds it until the
-  response has been written. A second such call inside one JSON-RPC batch
-  that finds no slot within 5 seconds gets a tool error asking it to retry.
+  response has been written. Writing that response has a 60-second deadline,
+  so a client that stops reading loses the connection and frees the slot.
+- With OAuth on, one subject may run one of those calls at a time. A second
+  is refused `429` with `Retry-After: 2`.
+- A JSON-RPC batch holds its file-tool slots until the whole batch response
+  is written, so a batch with more than two file calls, or with OAuth on more
+  than one, cannot fully succeed: a call past the limit gets a tool error
+  saying why (after waiting up to 5 seconds for a slot, or at once for the
+  per-subject limit). Send file calls one per request.
 - With OAuth on, one subject may have at most 4 requests in flight, checked
   after the bearer is validated and before any slot is taken or body read. More
   is refused `429` with `Retry-After: 2`.

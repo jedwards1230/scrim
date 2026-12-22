@@ -46,7 +46,11 @@ import (
 //     HTTP response has been written, because the response is the copy that
 //     lives longest.
 //   - With OAuth on, one subject may have at most maxPerSubject requests in
-//     flight (subjectLimiter), so one account cannot take every slot.
+//     flight (subjectLimiter), and at most maxHeavyPerSubject file-tool calls,
+//     so one account cannot take every slot.
+//   - A request holding a heavy slot must have written its response within
+//     heavyWriteTimeout of taking it, so a client that stops reading cannot
+//     pin the slot.
 //
 // A request that cannot get a slot within admissionWait is refused 503 with a
 // Retry-After, rather than queued without limit. Refusals are logged, at most
@@ -77,6 +81,16 @@ const (
 
 	// maxPerSubject bounds one OAuth subject's concurrent /mcp requests.
 	maxPerSubject = 4
+
+	// maxHeavyPerSubject bounds one OAuth subject's concurrent file-tool
+	// calls, so one account cannot hold every heavy slot.
+	maxHeavyPerSubject = 1
+
+	// heavyWriteTimeout bounds a request that holds a heavy slot, from the
+	// moment it takes the slot until its response is written. The server
+	// has no WriteTimeout (streams are unbounded), so without this a client
+	// that never reads its response would pin the slot.
+	heavyWriteTimeout = 60 * time.Second
 
 	// admissionWait is how long a request waits for a slot before it is
 	// refused, so a short burst (an agent issuing parallel tool calls) queues
@@ -111,6 +125,7 @@ const (
 	refusedLarge    = "all large-body slots busy"
 	refusedHeavy    = "all file-tool slots busy"
 	refusedSubject  = "per-subject limit reached"
+	refusedHeavyPer = "per-subject file-tool limit reached"
 	refusedOversize = "body over the size cap"
 	refusedSlowBody = "body not received in time"
 )
@@ -125,10 +140,14 @@ type admission struct {
 	// are waiting for a large slot, each holding up to largeBodyBytes.
 	promoting chan struct{}
 
-	wait      time.Duration
-	smallRead time.Duration
-	largeRead time.Duration
-	log       *refusalLog
+	// heavySubjects caps each OAuth subject's file-tool calls.
+	heavySubjects *subjectLimiter
+
+	wait       time.Duration
+	smallRead  time.Duration
+	largeRead  time.Duration
+	heavyWrite time.Duration
+	log        *refusalLog
 }
 
 // admissionLimits sizes an admission controller.
@@ -136,6 +155,8 @@ type admissionLimits struct {
 	inFlight, largeInFlight, heavyInFlight int
 	wait                                   time.Duration
 	smallRead, largeRead                   time.Duration
+	// heavyWrite is heavyWriteTimeout; zero means heavyWriteTimeout.
+	heavyWrite time.Duration
 }
 
 // defaultAdmissionLimits are the limits /mcp is served with.
@@ -146,18 +167,25 @@ var defaultAdmissionLimits = admissionLimits{
 	wait:          admissionWait,
 	smallRead:     bodyReadTimeout,
 	largeRead:     largeBodyReadTimeout,
+	heavyWrite:    heavyWriteTimeout,
 }
 
 func newAdmission(l admissionLimits, logTo io.Writer) *admission {
+	if l.heavyWrite == 0 {
+		l.heavyWrite = heavyWriteTimeout
+	}
+	log := newRefusalLog(logTo, refusalLogInterval)
 	return &admission{
-		all:       make(chan struct{}, l.inFlight),
-		large:     make(chan struct{}, l.largeInFlight),
-		heavy:     make(chan struct{}, l.heavyInFlight),
-		promoting: make(chan struct{}, l.inFlight),
-		wait:      l.wait,
-		smallRead: l.smallRead,
-		largeRead: l.largeRead,
-		log:       newRefusalLog(logTo, refusalLogInterval),
+		all:           make(chan struct{}, l.inFlight),
+		large:         make(chan struct{}, l.largeInFlight),
+		heavy:         make(chan struct{}, l.heavyInFlight),
+		promoting:     make(chan struct{}, l.inFlight),
+		heavySubjects: newSubjectLimiter(maxHeavyPerSubject, l.wait, log),
+		wait:          l.wait,
+		smallRead:     l.smallRead,
+		largeRead:     l.largeRead,
+		heavyWrite:    l.heavyWrite,
+		log:           log,
 	}
 }
 
@@ -233,15 +261,29 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 
 		// The heavy-tool middleware (heavyToolMiddleware) adds its slots to
 		// this hold, and they are released only once the response is written.
-		hold := &heavyHold{sem: a.heavy}
+		hold := &heavyHold{sem: a.heavy, arm: func() {
+			_ = rc.SetWriteDeadline(time.Now().Add(a.heavyWrite))
+		}}
+		// A heavy slot arms a write deadline (heavyHold.arm). It also covers
+		// the final flush after this handler returns; net/http clears it
+		// once the response is finished, before the next request on the
+		// connection.
 		defer hold.release()
 		if callsHeavyTool(body) {
 			// Take the heavy slot here, before the general one, as a large
 			// request does, so a call waiting for a heavy slot holds no
 			// general slot and cannot crowd out light calls. The
 			// middleware claims it when the SDK dispatches the call.
-			hctx, hcancel := context.WithTimeout(r.Context(), a.wait)
 			held.drop(a.all)
+			if sub, ok := oauthSubject(r.Context()); ok {
+				release, ok := a.heavySubjects.acquire(r.Context(), sub)
+				if !ok {
+					a.refuse(w, http.StatusTooManyRequests, refusedHeavyPer)
+					return
+				}
+				hold.setSubject(release)
+			}
+			hctx, hcancel := context.WithTimeout(r.Context(), a.wait)
 			okHeavy := acquire(hctx, a.heavy)
 			if okHeavy {
 				hold.prepaid()
@@ -299,6 +341,9 @@ func (a *admission) refuse(w http.ResponseWriter, status int, reason string) {
 	case http.StatusServiceUnavailable:
 		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
 		msg = "server busy, retry later"
+	case http.StatusTooManyRequests:
+		w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
+		msg = "this account already has a file operation in progress, retry later"
 	case http.StatusRequestTimeout:
 		msg = "request body not received in time"
 	}
@@ -306,11 +351,12 @@ func (a *admission) refuse(w http.ResponseWriter, status int, reason string) {
 }
 
 // heavyToolMiddleware is go-sdk receiving middleware that makes a call to a
-// tool in heavyTools take a heavy slot first. Over HTTP the slot joins the
-// request's heavyHold, so it is released after the response is written. With
-// no hold in the context (stdio), it is released when the call returns. A
-// call that finds no slot within the wait is answered with a tool error the
-// agent can read and retry.
+// tool in heavyTools hold a heavy slot. Over HTTP admission has usually taken
+// it already, and the call claims it; otherwise (a second heavy call in a
+// batch, or stdio) the call takes one here. A slot joins the request's
+// heavyHold, so it is released after the response is written; with no hold
+// (stdio) it is released when the call returns. A call that cannot have a
+// slot is answered with a tool error saying why, so the agent can retry.
 func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if method != "tools/call" {
@@ -325,16 +371,30 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 			// Admission took this call's slot before dispatch.
 			return next(ctx, method, req)
 		}
+		if sub, ok := oauthSubject(ctx); ok {
+			if hasHold && h.hasSubject() {
+				// This request already holds the account's one file-tool
+				// slot: a batch can carry only one such call.
+				a.log.note(refusedHeavyPer)
+				return toolBusy("this account may run one file operation (read_file, write_file, edit_file, push) at a time, so a batch can carry only one; send the others separately"), nil
+			}
+			release, ok := a.heavySubjects.acquire(ctx, sub)
+			if !ok {
+				a.log.note(refusedHeavyPer)
+				return toolBusy("this account already has a file operation in progress; retry when it finishes"), nil
+			}
+			if !hasHold || !h.setSubject(release) {
+				defer release()
+			}
+		}
 		wctx, cancel := context.WithTimeout(ctx, a.wait)
 		got := acquire(wctx, a.heavy)
 		cancel()
 		if !got {
 			a.log.note(refusedHeavy)
-			return &mcp.CallToolResult{
-				IsError: true,
-				Content: []mcp.Content{&mcp.TextContent{Text: fmt.Sprintf(
-					"server busy: too many file operations in progress; retry in %d seconds", retryAfterSeconds)}},
-			}, nil
+			return toolBusy(fmt.Sprintf(
+				"server busy: %d file operations (read_file, write_file, edit_file, push) are already running, the most at once; retry in %d seconds",
+				cap(a.heavy), retryAfterSeconds)), nil
 		}
 		if !hasHold || !h.add() {
 			// No hold (stdio), or one already released: this call releases
@@ -343,6 +403,20 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 		}
 		return next(ctx, method, req)
 	}
+}
+
+// toolBusy is the tool error a file-tool call gets when it cannot run now.
+func toolBusy(msg string) *mcp.CallToolResult {
+	return &mcp.CallToolResult{IsError: true, Content: []mcp.Content{&mcp.TextContent{Text: msg}}}
+}
+
+// oauthSubject is the OAuth subject of a request, if it has one.
+func oauthSubject(ctx context.Context) (string, bool) {
+	a, ok := oauthActorFromContext(ctx)
+	if !ok || a.ID == "" {
+		return "", false
+	}
+	return a.ID, true
 }
 
 // heavyHoldKey carries a request's *heavyHold in its context.
@@ -358,6 +432,21 @@ type heavyHold struct {
 	n        int
 	spare    int
 	released bool
+	// subject releases the account's file-tool slot (subjectLimiter), if
+	// this request holds it.
+	subject func()
+	// arm sets the response's write deadline; it runs when the first slot
+	// is taken, and is nil where there is no response to bound.
+	arm   func()
+	armed bool
+}
+
+// armLocked runs arm once. h.mu is held.
+func (h *heavyHold) armLocked() {
+	if !h.armed && h.arm != nil {
+		h.armed = true
+		h.arm()
+	}
 }
 
 // prepaid records a slot admission took for this request.
@@ -365,7 +454,26 @@ func (h *heavyHold) prepaid() {
 	h.mu.Lock()
 	h.n++
 	h.spare++
+	h.armLocked()
 	h.mu.Unlock()
+}
+
+// setSubject records the account's file-tool slot for release with the hold.
+// It refuses once the hold has been released.
+func (h *heavyHold) setSubject(release func()) bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if h.released || h.subject != nil {
+		return false
+	}
+	h.subject = release
+	return true
+}
+
+func (h *heavyHold) hasSubject() bool {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.subject != nil
 }
 
 // claim hands a prepaid slot to a call, if one is left.
@@ -388,6 +496,7 @@ func (h *heavyHold) add() bool {
 		return false
 	}
 	h.n++
+	h.armLocked()
 	return true
 }
 
@@ -397,9 +506,14 @@ func (h *heavyHold) release() {
 	h.n = 0
 	h.spare = 0
 	h.released = true
+	subject := h.subject
+	h.subject = nil
 	h.mu.Unlock()
 	for range n {
 		<-h.sem
+	}
+	if subject != nil {
+		subject()
 	}
 }
 
