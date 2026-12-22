@@ -7,7 +7,7 @@ import (
 
 func TestAddGrantCapsLinks(t *testing.T) {
 	canvasesDir, metaDir := t.TempDir(), t.TempDir()
-	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", "alice@example.com"); err != nil {
+	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", Ref{Address: "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	for i := range MaxLinkGrants {
@@ -31,7 +31,7 @@ func TestAddGrantCapsLinks(t *testing.T) {
 // which open nothing and cannot be deleted by id -- do not use up the cap.
 func TestAddGrantCapIgnoresIDlessLinks(t *testing.T) {
 	canvasesDir, metaDir := t.TempDir(), t.TempDir()
-	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", "alice@example.com"); err != nil {
+	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", Ref{Address: "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	for range 4 {
@@ -53,7 +53,7 @@ func TestAddGrantCapIgnoresIDlessLinks(t *testing.T) {
 // more links than it allows: every link is kept, and no link can be added.
 func TestAddGrantLegacyLinksOverCap(t *testing.T) {
 	canvasesDir, metaDir := t.TempDir(), t.TempDir()
-	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", "alice@example.com"); err != nil {
+	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", Ref{Address: "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	m, err := readMetaStrict(metaDir, "c")
