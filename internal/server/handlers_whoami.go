@@ -43,10 +43,15 @@ func (s *Server) handleWhoami(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if d := deviceFrom(r.Context()); d != nil {
 		meta := s.toTokenResponse(*d)
+		// The account the device acts as (#208), when it acts as one.
+		subject := claimsFrom(r.Context()).Account
+		if subject == "" {
+			subject = d.OwnerSubject
+		}
 		writeJSON(w, http.StatusOK, whoamiResponse{
 			Kind:    "device",
 			HubMode: s.HubMode(),
-			Account: &whoamiAccount{Email: d.OwnerEmail, Subject: d.OwnerSubject},
+			Account: &whoamiAccount{Email: d.OwnerEmail, Subject: subject},
 			Device:  &meta,
 		})
 		return

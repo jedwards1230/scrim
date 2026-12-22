@@ -69,6 +69,7 @@ func TestDeleteBearerPathsUnchanged(t *testing.T) {
 		t.Fatalf("admin DELETE = %d, want 204 (body %q)", rec.Code, rec.Body.String())
 	}
 
+	bindAccount(t, s, "sub-alice", "alice@example.com", true)
 	raw, _, err := s.devices.Mint("alice-cli", "alice@example.com", "")
 	if err != nil {
 		t.Fatalf("Mint: %v", err)

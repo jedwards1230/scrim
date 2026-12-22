@@ -301,22 +301,35 @@ func (s *Store) Get(id string) (Device, bool, error) {
 // Hash; callers serializing to an API response must strip it. An empty
 // ownerEmail matches nothing.
 func (s *Store) List(ownerEmail string) ([]Device, error) {
+	if ownerEmail == "" {
+		return nil, s.loadedErr()
+	}
+	return s.ListFunc(func(d Device) bool { return d.OwnerEmail == ownerEmail })
+}
+
+// ListFunc is List for the devices match selects -- on an Accounts hub, the
+// ones that act as one account (#208).
+func (s *Store) ListFunc(match func(Device) bool) ([]Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoaded(); err != nil {
 		return nil, err
 	}
-	if ownerEmail == "" {
-		return nil, nil
-	}
 	var out []Device
 	for _, d := range s.devices {
-		if d.OwnerEmail == ownerEmail {
+		if match(d) {
 			out = append(out, d)
 		}
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].CreatedAt.After(out[j].CreatedAt) })
 	return out, nil
+}
+
+// loadedErr reports the store's fail-closed state, loading it if needed.
+func (s *Store) loadedErr() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.ensureLoaded()
 }
 
 // All returns every device, revoked and expired ones included, newest first.
@@ -342,13 +355,20 @@ func (s *Store) All() ([]Device, error) {
 // that writes nothing. Revocation takes effect on the
 // device's next request: Authenticate reads the same in-memory record.
 func (s *Store) Revoke(id, ownerEmail string) (bool, error) {
+	return s.RevokeIf(id, func(d Device) bool { return d.OwnerEmail == ownerEmail })
+}
+
+// RevokeIf is Revoke for a device owns accepts -- on an Accounts hub, one
+// that acts as the caller's account (#208). owns is called under the store's
+// lock with the device as stored.
+func (s *Store) RevokeIf(id string, owns func(Device) bool) (bool, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if err := s.ensureLoaded(); err != nil {
 		return false, err
 	}
 	d, ok := s.devices[id]
-	if !ok || d.OwnerEmail != ownerEmail {
+	if !ok || !owns(d) {
 		return false, nil
 	}
 	if d.Revoked {

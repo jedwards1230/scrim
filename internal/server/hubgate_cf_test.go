@@ -79,15 +79,19 @@ func TestCFActorCannotWriteOthersCanvas(t *testing.T) {
 // actor's.
 func TestCFActorReadVisibility(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
-	// On an Accounts hub the admin bearer creates nothing, even for an actor
-	// (#192), so alice's canvas is seeded.
+	withAttestor(t, s)
+	// On an Accounts hub an actor arrives through the attestor and acts as an
+	// account that has signed in (#208); alice's canvas is seeded.
 	ownedCanvas(t, s, "alices", "alice@example.com")
+	bindAccount(t, s, "sub-alice@example.com", "alice@example.com", true)
+	bindAccount(t, s, "sub-bob@example.com", "bob@example.com", true)
 
 	listAs := func(actorEmail string) []string {
 		req := httptest.NewRequest(http.MethodGet, "/api/canvases", nil)
-		req.Header.Set("Authorization", "Bearer test-push-token")
-		req.Header.Set("X-Scrim-Actor-Email", actorEmail)
-		req.Header.Set("X-Scrim-Actor-Id", "sub-"+actorEmail)
+		req.Header.Set("Authorization", "Bearer "+testAttestorToken)
+		for k, v := range attestedActor(s, "sub-"+actorEmail, actorEmail) {
+			req.Header.Set(k, v)
+		}
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

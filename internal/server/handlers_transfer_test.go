@@ -98,9 +98,11 @@ func TestTransferIsAdminOnly(t *testing.T) {
 }
 
 // TestTransferTargetMustBeAUsableAccount: a canvas only ever goes to an
-// enabled account its address is bound to (a verified sign-in claimed it), and
-// to the address that account signs in with now -- never to a typo, an
-// unverified claimant, or a disabled account.
+// enabled account its address is bound to (a verified sign-in claimed it) --
+// never to a typo, an unverified claimant, or a disabled account. Any address
+// bound to the account will do (#208): the canvas records the account's
+// subject, which is all that is matched, so the address it signs in with now
+// does not matter.
 func TestTransferTargetMustBeAUsableAccount(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "c", "admin")
@@ -110,7 +112,7 @@ func TestTransferTargetMustBeAUsableAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	// moved@ was bound by sub-mover, who now signs in as new@: the binding is
-	// sticky, but the canvas must name the address the sessions carry.
+	// sticky, so moved@ still names sub-mover.
 	bindAccount(t, s, "sub-mover", "moved@example.com", true)
 	bindAccount(t, s, "sub-mover", "new@example.com", true)
 
@@ -118,7 +120,6 @@ func TestTransferTargetMustBeAUsableAccount(t *testing.T) {
 		{"no account", `{"to":"nobody@example.com"}`, "no account owns"},
 		{"unverified address", `{"to":"unverified@example.com"}`, "no account owns"},
 		{"disabled account", `{"to":"disabled@example.com"}`, "is disabled"},
-		{"address its account moved off", `{"to":"moved@example.com"}`, "now signs in as new@example.com"},
 		{"empty address", `{"to":""}`, "required"},
 	} {
 		t.Run(c.name, func(t *testing.T) {
@@ -144,6 +145,18 @@ func TestTransferTargetMustBeAUsableAccount(t *testing.T) {
 			}
 		})
 	}
+
+	// An address the account no longer signs in with still names it.
+	if rec := transferReq(t, s, "c", adminCreds, `{"to":"Moved@Example.com"}`); rec.Code != http.StatusOK {
+		t.Fatalf("transfer to the account's older address = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
+	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, "c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner != (canvas.Ref{Subject: "sub-mover", Address: "moved@example.com"}) {
+		t.Errorf("owner = %+v, want sub-mover labelled moved@example.com", owner)
+	}
 }
 
 // TestTransferOnOpenHubIsRefused: an Open hub has no accounts to move a
@@ -164,8 +177,8 @@ func TestTransferOnOpenHubIsRefused(t *testing.T) {
 // TestTransferRecordsPreviousOwnerAndKeepsGrants: a transfer records who owned
 // the canvas, keeps its user/group/everyone sharing but drops its share links
 // (a bearer credential the previous owner holds), lists the surviving grants,
-// uses the account's own spelling of the address (ownership still matches on
-// it exactly), is a no-op when repeated, and with "from" refuses a canvas that
+// uses the account's own spelling of the address as the label, is a no-op when
+// repeated, and with "from" refuses a canvas that
 // has changed hands.
 func TestTransferRecordsPreviousOwnerAndKeepsGrants(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
@@ -539,14 +552,14 @@ func TestOperatorMigrationListsAdminDevices(t *testing.T) {
 	}
 }
 
-// TestForeignEmailClaimantIsNotTheOwner is the stopgap for #208: an account
-// that asserts an address bound to another account (an IdP that let it sign in
-// with email_verified=false) is not matched by that address -- not by its
+// TestForeignEmailClaimantIsNotTheOwner: an account that asserts an address
+// bound to another account (an IdP that let it sign in with
+// email_verified=false) is not matched by that address (#208) -- not by its
 // session, not by a device pinned to it, not as a forwarded actor naming its
-// subject, nor as a forwarded actor whose id is no account here at all (an
-// IdP user who has never signed in to the hub, or an HMAC gateway's user id).
-// The operator's migrated canvas, and a grant to the operator's address, stay
-// the operator's.
+// subject -- and a forwarded actor whose id is no account here at all (an IdP
+// user who has never signed in to the hub, or an HMAC gateway's user id) is
+// refused outright. The operator's migrated canvas, and a grant to the
+// operator's address, stay the operator's.
 func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	withAttestor(t, s)
@@ -571,7 +584,7 @@ func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
 	}
 	attestor := func(sub string) func(method, path, body string) *httptest.ResponseRecorder {
 		return func(method, path, body string) *httptest.ResponseRecorder {
-			return attestorRequest(t, s, method, path, actorOf(sub, "op@example.com"), body)
+			return attestorRequest(t, s, method, path, attestedActor(s, sub, "op@example.com"), body)
 		}
 	}
 
@@ -649,6 +662,7 @@ func TestRecoveryRefusalsHappenAtTheGate(t *testing.T) {
 		})
 	}
 
+	bindAccount(t, s, "sub-alice", "alice@example.com", true)
 	aliceDevice, _, err := s.devices.Mint("laptop", "alice@example.com", "sub-alice")
 	if err != nil {
 		t.Fatal(err)

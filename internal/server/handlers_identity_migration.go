@@ -33,6 +33,9 @@ const (
 const (
 	ambiguousClaimed  = "claimed_by_another_account"
 	ambiguousDisabled = "account_disabled"
+	// ambiguousPinnedElsewhere: an earlier run pinned the record to another
+	// account (pinLedger), and an older scrim has since dropped the pin.
+	ambiguousPinnedElsewhere = "pinned_to_another_account_before"
 )
 
 // subjectCounts counts subject fields by the kind of record they qualify.
@@ -104,7 +107,7 @@ type unresolvedRecords struct {
 // identityMigrationFailure is one record the migration could not read or
 // write.
 type identityMigrationFailure struct {
-	Kind  string `json:"kind"` // "canvas" | "device"
+	Kind  string `json:"kind"` // "canvas" | "device" | "ledger" (the pin ledger could not be saved; no ID)
 	ID    string `json:"id"`
 	Error string `json:"error"`
 }
@@ -133,8 +136,9 @@ type identityMigrationResponse struct {
 
 // handleIdentityMigration serves POST /api/identity-migration (hub mode,
 // Accounts hubs, bare admin push token only): it records the account subject
-// behind every address already on disk (#208), so that enforcement can move
-// onto the account without a flag day. ?mode= is required:
+// behind every address already on disk (#208), the account that decides access
+// on an Accounts hub, so a later change of binding cannot move them. ?mode= is
+// required:
 //
 //   - apply records, under each canvas's write lock, the subject of the
 //     account an address is bound to (account.Store.ResolveEmailContested) on the
@@ -145,8 +149,10 @@ type identityMigrationResponse struct {
 //   - It is additive and idempotent: it only fills a subject that is empty,
 //     never changes one, so a second run records nothing new.
 //   - An address bound to nobody is listed under unresolved, and one that is
-//     bound but that another account has asserted, or whose account is
-//     disabled, under ambiguous; both are left as they are. (A previous owner
+//     bound but that another account has asserted, whose account is disabled,
+//     or that an earlier apply pinned to a different account (the pin ledger,
+//     identity_pins.go: an older scrim dropped that pin since) under
+//     ambiguous; all are left as they are. (A previous owner
 //     is provenance only, so an unbound one is just left.)
 //   - dry_run reports exactly what apply would do, every change listed, and
 //     writes nothing.
@@ -167,7 +173,9 @@ type identityMigrationResponse struct {
 //
 // A query that does not parse, any other parameter, or a missing, repeated or
 // unknown mode is a 400, so a mistyped preview never applies. One run at a time: a second concurrent call
-// is a 409. No access decision changes: nothing decides on the subjects yet.
+// is a 409. An apply only records what access is already decided by: an
+// address with no subject is decided through its binding, which is what it
+// records. A ledger that cannot be read is a 503 before anything runs.
 // There is no startup sweep: the operator runs it. One record failing does not
 // stop the rest; the response lists it and answers 500, and re-running
 // finishes the job (except for the unknown-field case above).
@@ -195,6 +203,13 @@ func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusServiceUnavailable, "device store unavailable")
 		return
 	}
+	// Fail closed again: a run that cannot see what earlier runs pinned must
+	// not pin anything.
+	ledger, err := loadPinLedger(s.metaDir)
+	if err != nil {
+		writeJSONError(w, http.StatusServiceUnavailable, "the identity migration's pin ledger cannot be read")
+		return
+	}
 	infos, err := canvas.List(s.canvasesDir, s.metaDir)
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("identity migration: listing canvases failed"))
@@ -206,6 +221,7 @@ func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request)
 		s:      s,
 		dryRun: mode == migrationDryRun,
 		revert: mode == migrationRevert,
+		ledger: ledger,
 	}
 	m.resp = identityMigrationResponse{
 		Mode:    mode,
@@ -228,6 +244,12 @@ func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request)
 		}
 	}
 	m.devices()
+	if !m.dryRun {
+		if err := m.ledger.save(); err != nil {
+			logging.Error(logging.CategoryHTTP, err)
+			m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "ledger", Error: "the pin ledger could not be written; re-run the migration"})
+		}
+	}
 
 	status := http.StatusOK
 	if len(m.resp.Failed) > 0 {
@@ -264,6 +286,7 @@ func identityMigrationMode(r *http.Request) (string, string) {
 type identityMigration struct {
 	s              *Server
 	dryRun, revert bool
+	ledger         *pinLedger
 	resp           identityMigrationResponse
 }
 
@@ -367,6 +390,8 @@ func (m *identityMigration) canvas(id string) error {
 				}
 			case why != "":
 				ambiguous = append(ambiguous, ambiguousRecord{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Reason: why})
+			case m.pinnedElsewhere("canvas", id, f.field, f.ref.Address, want):
+				ambiguous = append(ambiguous, ambiguousRecord{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Reason: ambiguousPinnedElsewhere})
 			default:
 				changes = append(changes, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
 				counts.add(f.field)
@@ -388,6 +413,7 @@ func (m *identityMigration) canvas(id string) error {
 		return resolveErr
 	}
 	m.record(counts, kept, changes)
+	m.note(changes)
 	m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguous...)
 	m.resp.Unresolved.Owners = append(m.resp.Unresolved.Owners, owners...)
 	m.resp.Unresolved.GrantTargets = append(m.resp.Unresolved.GrantTargets, targets...)
@@ -409,6 +435,30 @@ func (m *identityMigration) record(counts, kept subjectCounts, changes []subject
 	m.resp.Kept.GrantTargets += kept.GrantTargets
 	m.resp.Kept.Devices += kept.Devices
 	m.resp.Changes = append(m.resp.Changes, changes...)
+}
+
+// pinnedElsewhere reports whether an earlier run pinned the record to an
+// account other than want (pinLedger): an older scrim has dropped that pin
+// since, and the address now resolves elsewhere. It is left for the operator
+// (a transfer settles it), never re-pinned to the new account.
+func (m *identityMigration) pinnedElsewhere(kind, id, field, address, want string) bool {
+	prev, ok := m.ledger.earlier(kind, id, field, address)
+	return ok && prev != want
+}
+
+// note keeps the ledger in step with changes a run made: an apply records each
+// pin, a revert forgets each one it removed. A dry run changes nothing.
+func (m *identityMigration) note(changes []subjectChange) {
+	if m.dryRun {
+		return
+	}
+	for _, c := range changes {
+		if m.revert {
+			m.ledger.forget(c.Kind, c.ID, c.Field, c.Address)
+		} else {
+			m.ledger.record(c.Kind, c.ID, c.Field, c.Address, c.Subject)
+		}
+	}
 }
 
 // devices migrates the device store. Apply pins every live device with no
@@ -444,7 +494,9 @@ func (m *identityMigration) devices() {
 				if changed, err := m.s.devices.Unpin(d.ID, d.PinnedSubject); err != nil {
 					fail(d.ID)
 				} else if changed {
-					m.record(one, subjectCounts{}, []subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: d.PinnedSubject}})
+					change := []subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: d.PinnedSubject}}
+					m.record(one, subjectCounts{}, change)
+					m.note(change)
 				}
 			}
 			continue
@@ -461,6 +513,8 @@ func (m *identityMigration) devices() {
 			m.resp.Unresolved.Devices = append(m.resp.Unresolved.Devices, unresolvedDevice{ID: d.ID, Name: d.Name, Address: d.OwnerEmail})
 		case why != "":
 			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: why})
+		case m.pinnedElsewhere("device", d.ID, fieldDevice, d.OwnerEmail, want):
+			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: ambiguousPinnedElsewhere})
 		case m.dryRun:
 			m.record(one, subjectCounts{}, change)
 		default:
@@ -468,6 +522,7 @@ func (m *identityMigration) devices() {
 				fail(d.ID)
 			} else if changed {
 				m.record(one, subjectCounts{}, change)
+				m.note(change)
 			}
 		}
 	}

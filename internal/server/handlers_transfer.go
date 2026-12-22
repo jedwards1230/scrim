@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"net/http"
+	"slices"
 	"strings"
 
 	"github.com/jedwards1230/scrim/internal/account"
@@ -24,15 +25,10 @@ import (
 //
 // "The admin push token" means the bearer, whatever it carries: an actor in
 // X-Scrim-Actor-* headers on it is asserted by whoever holds the token, so it
-// creates nothing either (the attestor is the plane that speaks for a person).
-// Three more credentials act as nobody who could own a canvas and are held to
-// the same rule: a device whose owner is "admin" (the admin token's default
-// mint before #192), an identity whose email was withheld -- because the
-// address belongs to another account (see claimsWithoutForeignEmail) or
-// because it is literally "admin" (see withoutAdminEmail) -- and a device the
-// admin token minted for an address no account is bound to (see
-// unboundDevice). The first two would record the canvas as admin-owned, the
-// last as owned by an address nobody has proved they hold.
+// creates nothing either (an Accounts hub refuses that actor outright, see
+// admitAccountless; the attestor is the plane that speaks for a person). Any
+// other credential creates a canvas as the account it acts as; the one that
+// has no owner label to record (see ownerLabel) is held to the same rule.
 
 // The 403s an Accounts hub gives a recovery-only credential for a create or a
 // device mint. writeNeedsLogin appends the `scrim login` / Devices & access
@@ -43,17 +39,16 @@ const (
 	adminMintRefusal = "forbidden: on an Accounts hub the admin push token does not mint devices; " +
 		"a device is added by the person it acts as"
 	ownerlessCreateRefusal = "forbidden: on an Accounts hub this credential cannot create a canvas: " +
-		"it does not act as a signed-in person who could own it"
+		"its account holds no verified address to record as the owner, and the address it asserts belongs to another account"
 	ownerlessMintRefusal = "forbidden: on an Accounts hub this credential does not mint devices: " +
 		"a device is added by the person it acts as"
 )
 
 // recoveryOnly reports whether r's credential is held to the recovery-only
 // rule on this hub: an Accounts hub, and either the admin push token (bare or
-// carrying an actor), a credential whose canvases would be recorded as
-// admin-owned, or an unbound device (see unboundDevice). c is r's resolved
-// claims and dev the device it presented, if any. Anonymous callers are not
-// covered: the write rules answer them 401.
+// carrying an actor) or a credential with no owner label to record
+// (ownerLabel). c is r's resolved claims and dev the device it presented, if
+// any. Anonymous callers are not covered: the write rules answer them 401.
 func (s *Server) recoveryOnly(r *http.Request, c identity.Claims, dev *device.Device) bool {
 	if s.HubMode() != HubModeAccounts {
 		return false
@@ -64,25 +59,8 @@ func (s *Server) recoveryOnly(r *http.Request, c identity.Claims, dev *device.De
 	if c.Admin || (!c.Authenticated() && dev == nil) {
 		return false
 	}
-	return isAdminOwner(ownerFromClaims(c)) || (dev != nil && s.unboundDevice(*dev))
-}
-
-// unboundDevice reports whether d is a device the admin push token minted for
-// an address (it has no subject) whose address no account on this hub is bound
-// to. Nobody has proved they hold that address, so a canvas it created would
-// belong to whoever first signs in with it; on an Accounts hub it creates
-// nothing. A device minted from a session is pinned to its account and is never
-// unbound. An account store that cannot be read counts as unbound: it fails
-// closed, as does a hub with no account store.
-func (s *Server) unboundDevice(d device.Device) bool {
-	if d.OwnerSubject != "" {
-		return false
-	}
-	if s.accounts == nil {
-		return true
-	}
-	_, bound, err := s.accounts.ResolveEmail(d.OwnerEmail)
-	return err != nil || !bound
+	_, ok := s.ownerLabel(c)
+	return !ok
 }
 
 // recoveryRefusals returns the create and mint refusals for r's credential.
@@ -187,41 +165,31 @@ type errAccountUnusable struct{ msg string }
 func (e errAccountUnusable) Error() string { return e.msg }
 
 // accountOwner resolves the address a canvas is being moved to into the
-// account that will own it. The owner recorded is the account's email exactly
-// as its sign-ins carry it, since ownership is still matched on email, with the
-// account's `sub` as its subject (enforcement moves onto it in #208). The address
-// must be BOUND to the account (a verified sign-in claimed it, see
-// internal/account), the account must be enabled, and the address must still
-// be the one it signs in with -- otherwise the canvas would go to a typo or to
-// an address its owner's sessions no longer carry.
-//
-// Binding picks the account the canvas is meant for; it is not, on its own,
-// what stops someone else matching the recorded email. That is
-// claimsWithoutForeignEmail's stopgap: a session, subject-pinned device or
-// forwarded actor whose subject is not the bound account's is not matched by
-// the address. A device minted for the address with no subject on record still
-// is, until #208 moves enforcement onto the account. A refusal is an
-// errAccountUnusable; any other error is the account store's fail-closed
-// state.
-func (s *Server) accountOwner(email string) (account.Record, error) {
+// account that will own it, and the owner to record: that account's subject,
+// labelled with the address in the form it is bound (normalized). Any address
+// bound to the account will do (#208): the account decides access, not the
+// address it signs in with today. The address must be BOUND to the account (a
+// verified sign-in claimed it, see internal/account) and the account must be
+// enabled -- otherwise the canvas would go to a typo or to an address nobody
+// has proved they hold. A refusal is an errAccountUnusable; any other error is
+// the account store's fail-closed state.
+func (s *Server) accountOwner(email string) (account.Record, canvas.Ref, error) {
 	email = strings.TrimSpace(email)
 	if email == "" {
-		return account.Record{}, errAccountUnusable{"an account email address is required"}
+		return account.Record{}, canvas.Ref{}, errAccountUnusable{"an account email address is required"}
 	}
 	rec, ok, err := s.accounts.ResolveEmail(email)
 	if err != nil {
-		return account.Record{}, err
+		return account.Record{}, canvas.Ref{}, err
 	}
 	switch {
 	case !ok:
-		return account.Record{}, errAccountUnusable{"no account owns the address " + email +
+		return account.Record{}, canvas.Ref{}, errAccountUnusable{"no account owns the address " + email +
 			": its holder has to sign in to this hub once, with the identity provider reporting the address verified"}
 	case rec.Disabled:
-		return account.Record{}, errAccountUnusable{"the account that owns " + email + " is disabled"}
-	case !strings.EqualFold(strings.TrimSpace(rec.Email), email):
-		return account.Record{}, errAccountUnusable{"the account that owns " + email + " now signs in as " + rec.Email + "; name that address"}
+		return account.Record{}, canvas.Ref{}, errAccountUnusable{"the account that owns " + email + " is disabled"}
 	}
-	return rec, nil
+	return rec, canvas.Ref{Subject: rec.Subject, Address: account.NormalizeEmail(email)}, nil
 }
 
 // stampLegacyOwner records "admin" as canvas id's owner when it has none on
@@ -255,8 +223,12 @@ type transferResponse struct {
 	// change of owner, as recorded on the canvas.
 	PreviousOwner string `json:"previous_owner,omitempty"`
 	// Transferred is false when the canvas already belonged to the account:
-	// nothing changed and nothing was purged.
+	// nothing was purged and no link dropped.
 	Transferred bool `json:"transferred"`
+	// SubjectRecorded is true when the canvas already belonged to the account
+	// through an address bound to it, with no account recorded, and the call
+	// recorded it (#208). Like an untransferred canvas, it purged nothing.
+	SubjectRecorded bool `json:"subject_recorded,omitempty"`
 	// Grants are the canvas's grants after the call. A transfer drops the
 	// canvas's share links; user, group and everyone grants survive it, and
 	// are listed here so the operator can see who can still read the canvas.
@@ -317,7 +289,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	// Checked before taking any lock, for a prompt answer; decided again under
 	// the locks below.
-	if _, err := s.accountOwner(body.To); err != nil {
+	if _, _, err := s.accountOwner(body.To); err != nil {
 		writeAccountOwnerError(w, err)
 		return
 	}
@@ -336,6 +308,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		current     string
 		mismatch    bool
 		transferred bool
+		recorded    bool
 		grants      []canvas.Grant
 		ownerErr    error
 	)
@@ -351,14 +324,29 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 			mismatch = true
 			return nil
 		}
-		rec, err := s.accountOwner(body.To)
+		rec, newOwner, err := s.accountOwner(body.To)
 		if err != nil {
 			ownerErr = err
 			return nil
 		}
-		newOwner := canvas.Ref{Subject: rec.Subject, Address: rec.Email}
-		if current == newOwner.Address {
+		// Compared by account, not by address (#208).
+		switch {
+		case cur.Subject == rec.Subject:
+			// Already the account's.
 			return nil
+		case cur.Subject == "" && !isAdminOwner(cur.Address) &&
+			slices.Contains(rec.BoundEmails, account.NormalizeEmail(cur.Address)):
+			// Already the account's through an address bound to it, with no
+			// subject recorded: record the account's, which is a repair, not a
+			// change of author -- nothing is purged and no link is dropped.
+			recorded, err = canvas.UpdateSubjects(s.metaDir, id, func(sub *canvas.Subjects) bool {
+				if sub.Owner != cur {
+					return false
+				}
+				sub.Owner.Subject = rec.Subject
+				return true
+			})
+			return err
 		}
 		if err := s.stampLegacyOwner(id, cur); err != nil {
 			return err
@@ -369,7 +357,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		// Both locks are held, so nothing can have moved the owner since it was
 		// read; the compare-and-set keeps that true by construction.
 		grants, transferred, err = canvas.TransferOwnerIf(s.metaDir, id, newOwner, func(c canvas.Ref) bool {
-			return ownerOrAdmin(c).Address == current
+			return c.Subject == cur.Subject && ownerOrAdmin(c).Address == current
 		})
 		return err
 	})
@@ -393,15 +381,16 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas")
 		return
 	}
-	pub := publicGrants(grants)
+	pub := s.publicGrants(grants)
 	if pub == nil {
 		pub = []apiclient.CanvasGrant{}
 	}
 	writeJSON(w, http.StatusOK, transferResponse{
-		ID:            id,
-		Owner:         ownerOrAdmin(info.Owner).Address,
-		PreviousOwner: info.PreviousOwner.Address,
-		Transferred:   transferred,
-		Grants:        pub,
+		ID:              id,
+		Owner:           ownerOrAdmin(info.Owner).Address,
+		PreviousOwner:   info.PreviousOwner.Address,
+		Transferred:     transferred,
+		SubjectRecorded: recorded,
+		Grants:          pub,
 	})
 }

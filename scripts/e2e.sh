@@ -1972,8 +1972,10 @@ else
 fi
 BODY=$(curl -s -w ' %{http_code}' "${ADMIN_H[@]}" -H 'X-Scrim-Actor-Id: sub-victim' -H 'X-Scrim-Actor-Email: victim@e2e.example' \
   -H 'Content-Type: application/json' -d '{"id":"actor-new"}' "$LHUB/api/canvases")
-if [[ "$BODY" == *" 403" ]] && grep -q 'scrim login' <<<"$BODY" && [ ! -d "$LHUB_DATA/canvases/actor-new" ]; then
-  ok "recovery scenario: the admin token carrying a forwarded actor creates nothing either (403)"
+# Since #208 the admin token speaks for no person: with actor headers it is
+# refused outright, pointing at the attestor, rather than refused only a create.
+if [[ "$BODY" == *" 403" ]] && grep -q 'attestor' <<<"$BODY" && [ ! -d "$LHUB_DATA/canvases/actor-new" ]; then
+  ok "recovery scenario: the admin token carrying a forwarded actor is refused (403, names the attestor)"
 else
   bad "recovery scenario: admin token + actor create refused (got: $BODY)"
 fi

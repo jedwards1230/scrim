@@ -31,14 +31,11 @@
 // grant to it. A disabled account binds nothing either: it is not refreshed at
 // all while disabled.
 //
-// Today's request-time enforcement (internal/identity's CanView/CanWrite) still
-// matches owners and user grants on the request's email string; moving it onto
-// `sub` and onto these bindings is #208. Until then the hub gate applies one
-// stopgap on an Accounts hub: a credential whose subject is not the account an
-// address is bound to is not matched by that address (see the server
-// package's claimsWithoutForeignEmail). An unverified claimant of an address
-// bound to nobody still matches grants to it. This package records the
-// decision; it does not re-key enforcement.
+// On an Accounts hub, request-time enforcement (internal/identity's
+// CanView/CanWrite) decides by these records (#208): a credential acts as an
+// account, and an owner or user grant recorded only under an address matches
+// the account that address is bound to, and nobody while it is bound to none.
+// This package records the bindings; it does not decide access.
 //
 // # Storage
 //
@@ -91,8 +88,8 @@ var (
 // adminAddress is the label the hub records for what the admin push token
 // made (and for a legacy canvas with no owner). It names no person, so no
 // sign-in may bind it, whatever the identity provider asserts: a binding is
-// what will let an address stand for an account (#208), and this one would
-// hand that account every admin-owned canvas.
+// what lets an address stand for an account (#208), and this one would hand
+// that account every admin-owned canvas.
 const adminAddress = "admin"
 
 // ErrNoSubject is returned by Upsert for a profile with no subject: there is

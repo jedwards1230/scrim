@@ -44,12 +44,16 @@ func hubCallbackStatus(t *testing.T, s *Server, idp *oidctest.IdP, sub, email st
 
 // apiRequest performs method path with the given credentials and body and
 // returns the recorder. bearer may be empty; cookie may be nil; actorSub and
-// actorEmail, when set, ride the admin bearer as a forwarded actor.
+// actorEmail, when set, ride the bearer as a forwarded actor, with
+// actorClientID and actorIssuer (the OAuth plane's client id and token
+// issuer) when those are set too.
 type apiCreds struct {
-	bearer     string
-	cookie     *http.Cookie
-	actorSub   string
-	actorEmail string
+	bearer        string
+	cookie        *http.Cookie
+	actorSub      string
+	actorEmail    string
+	actorClientID string
+	actorIssuer   string
 }
 
 func apiRequest(t *testing.T, s *Server, method, path string, creds apiCreds, body string) *httptest.ResponseRecorder {
@@ -72,12 +76,34 @@ func apiRequest(t *testing.T, s *Server, method, path string, creds apiCreds, bo
 		req.Header.Set("X-Scrim-Actor-Id", creds.actorSub)
 		req.Header.Set("X-Scrim-Actor-Email", creds.actorEmail)
 	}
+	if creds.actorClientID != "" {
+		req.Header.Set(actorHeaderClientID, creds.actorClientID)
+	}
+	if creds.actorIssuer != "" {
+		req.Header.Set(actorHeaderIssuer, creds.actorIssuer)
+	}
 	if body != "" {
 		req.Header.Set("Content-Type", "application/json")
 	}
 	rec := httptest.NewRecorder()
 	s.routes().ServeHTTP(rec, req)
 	return rec
+}
+
+// attestedCreds configures the attestor on s and returns the credentials of
+// sub's agent arriving through it on the OAuth plane: the client id and the
+// hub's own token issuer, the only forwarded actor an Accounts hub takes for
+// an account (#208).
+func attestedCreds(t *testing.T, s *Server, sub, email string) apiCreds {
+	t.Helper()
+	withAttestor(t, s)
+	return apiCreds{
+		bearer:        testAttestorToken,
+		actorSub:      sub,
+		actorEmail:    email,
+		actorClientID: "claude-desktop",
+		actorIssuer:   s.hubCfg.oidcIssuer,
+	}
 }
 
 func setDisabled(t *testing.T, s *Server, sub string, disabled bool) {
@@ -215,8 +241,7 @@ func TestDisabledAccountIsRefusedEverywhere(t *testing.T) {
 	}{
 		{"browser session", apiCreds{cookie: bobSession}},
 		{"user token", apiCreds{bearer: bobToken}},
-		{"agent connection (OAuth plane, sub matches)", apiCreds{bearer: "test-push-token", actorSub: "sub-bob", actorEmail: "bob@example.com"}},
-		{"agent connection (HMAC plane, unknown actor id)", apiCreds{bearer: "test-push-token", actorSub: "gw-bob", actorEmail: "bob@example.com"}},
+		{"agent connection (OAuth plane)", attestedCreds(t, s, "sub-bob", "bob@example.com")},
 	}
 	read := func(c apiCreds) int { return apiRequest(t, s, http.MethodGet, "/api/canvases", c, "").Code }
 	aliceRead := func() int { return read(apiCreds{cookie: aliceSession}) }
@@ -286,7 +311,7 @@ func TestCorruptAccountStoreFailsClosed(t *testing.T) {
 	}{
 		{"browser session", apiCreds{cookie: session}},
 		{"user token", apiCreds{bearer: tokenRaw}},
-		{"agent connection", apiCreds{bearer: "test-push-token", actorSub: "sub-bob", actorEmail: "bob@example.com"}},
+		{"agent connection", attestedCreds(t, s, "sub-bob", "bob@example.com")},
 	}
 	for _, c := range refused {
 		if code := apiRequest(t, s, http.MethodGet, "/api/canvases", c.creds, "").Code; code != http.StatusServiceUnavailable {
@@ -325,7 +350,7 @@ func TestAccountEndpointsAreAdminOnly(t *testing.T) {
 		{"anonymous", apiCreds{}},
 		{"browser session", apiCreds{cookie: bobSession}},
 		{"user token", apiCreds{bearer: bobToken}},
-		{"agent connection", apiCreds{bearer: "test-push-token", actorSub: "sub-bob", actorEmail: "bob@example.com"}},
+		{"agent connection", attestedCreds(t, s, "sub-bob", "bob@example.com")},
 	}
 	for _, c := range nonAdmins {
 		t.Run(c.name, func(t *testing.T) {
@@ -382,12 +407,14 @@ func TestAccountEndpointsAreAdminOnly(t *testing.T) {
 	})
 }
 
-// TestDisabledAccountTokenAfterEmailChange: a user token names its owner's
-// email as it was at mint time. Disabling the account must still reach it
-// after the account has signed in under a different, unverified address.
+// TestDisabledAccountTokenAfterEmailChange: a subject-less user token names
+// its owner's email as it was at mint time, and acts as the account that
+// address is bound to (#208 decision 3). Bindings are sticky, so it stays that
+// account's -- and disabling the account still reaches it -- after the
+// account has signed in under a different, unverified address.
 func TestDisabledAccountTokenAfterEmailChange(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
-	hubLogin(t, s, idp, "sub-alice", "alice@example.com", false, nil)
+	hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
 	token, _, err := s.devices.Mint("laptop", "alice@example.com", "")
 	if err != nil {
 		t.Fatal(err)
@@ -436,11 +463,10 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 	claimant := hubLogin(t, s, idp, "sub-mallory", "alice@example.com", false, nil)
 
 	holderToken, holderMeta := mintViaSession(t, s, idp, holder, "sub-alice", "alice@example.com")
-	// The claimant's session is not matched by alice's bound address
-	// (claimsWithoutForeignEmail), so it cannot start a mint for it. Her
-	// token is the shape one minted before that stopgap has: pinned to her.
-	if begin := beginMint(t, s, claimant, url.Values{"name": {"laptop"}}, nil); begin.Code != http.StatusForbidden {
-		t.Errorf("claimant of a bound address starting a mint = %d, want 403", begin.Code)
+	// The claimant is an account of her own (#208): she may mint a device, and
+	// it is pinned to her, never to the holder of the address she asserts.
+	if begin := beginMint(t, s, claimant, url.Values{"name": {"laptop"}}, nil); begin.Code != http.StatusSeeOther {
+		t.Errorf("claimant starting a mint = %d, want 303", begin.Code)
 	}
 	claimantToken, claimantMeta, mintErr := s.devices.Mint("laptop", "alice@example.com", "sub-mallory")
 	if mintErr != nil {
@@ -470,7 +496,7 @@ func TestSessionMintedTokenIsPinnedToItsAccount(t *testing.T) {
 		t.Errorf("email-only token for the holder's bound address while the claimant is disabled = %d, want 200", code)
 	}
 	agent := func() int {
-		return attestorRequest(t, s, http.MethodGet, "/api/canvases", actorOf("sub-alice", "alice@example.com"), "").Code
+		return attestorRequest(t, s, http.MethodGet, "/api/canvases", attestedActor(s, "sub-alice", "alice@example.com"), "").Code
 	}
 	if code := agent(); code != http.StatusOK {
 		t.Errorf("bound holder's forwarded agent while the claimant is disabled = %d, want 200", code)
@@ -526,12 +552,13 @@ func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
 // account store refuses it (fail closed).
 func TestDisabledAccountLosesItsFrame(t *testing.T) {
 	agentShellRec := func(s *Server, sub string) *httptest.ResponseRecorder {
+		withAttestor(t, s)
 		req := httptest.NewRequest(http.MethodGet, "/c/framed/", nil)
 		req.Header.Set("Accept", "text/html")
-		req.Header.Set("Authorization", "Bearer test-push-token")
-		req.Header.Set("X-Scrim-Actor-Id", sub)
-		req.Header.Set("X-Scrim-Actor-Email", "bob@example.com")
-		req.Header.Set("X-Scrim-Actor-Client-Id", "claude-desktop")
+		req.Header.Set("Authorization", "Bearer "+testAttestorToken)
+		for k, v := range attestedActor(s, sub, "bob@example.com") {
+			req.Header.Set(k, v)
+		}
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		return rec
@@ -582,16 +609,15 @@ func TestDisabledAccountLosesItsFrame(t *testing.T) {
 			return agentShell(t, s, "sub-bob")
 		}},
 	}
-	// A forwarded actor whose id is not the account bob's address is bound to
-	// -- an HMAC gateway's user id, or an IdP subject that has never signed in
-	// -- is not matched by that address, so it gets no shell (and no frame) for
-	// bob's canvas to begin with.
-	t.Run("agent connection whose id is not bob's account gets no shell", func(t *testing.T) {
+	// A forwarded actor whose id is no account here -- an IdP subject that has
+	// never signed in to the hub -- is refused outright (#208), so it gets no
+	// shell (and no frame) for bob's canvas to begin with.
+	t.Run("agent connection whose id is no account gets no shell", func(t *testing.T) {
 		s, _, idp := newOIDCHub(t)
 		ownedCanvas(t, s, "framed", "bob@example.com")
 		hubLogin(t, s, idp, "sub-bob", "bob@example.com", true, nil)
-		if rec := agentShellRec(s, "gw-bob"); rec.Code != http.StatusNotFound {
-			t.Errorf("shell as a forwarded agent with an unknown id = %d, want 404", rec.Code)
+		if rec := agentShellRec(s, "gw-bob"); rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), accountlessActorRefusal) {
+			t.Errorf("shell as a forwarded agent with an unknown id = %d (%s), want 403 %q", rec.Code, rec.Body.String(), accountlessActorRefusal)
 		}
 	})
 	for _, tc := range cases {

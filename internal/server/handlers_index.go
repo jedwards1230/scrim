@@ -90,7 +90,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			SSEClients:  s.hub.canvasClientCount(info.ID),
 		}
 		if oidcActive {
-			decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner).Address, info.Grants, c)
+			decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner), info.Grants, c)
 		}
 		data.Canvases = append(data.Canvases, ic)
 	}
@@ -110,8 +110,11 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // Private/Shared qualifier is computed only for a canvas the viewer may share
 // (its owner, or admin) -- the same principals the share dialog already shows
 // the full grant list to -- and it never names another grantee.
-func decorateCanvasIdentity(ic *indexCanvas, owner string, grants []canvas.Grant, c identity.Claims) {
-	owned := c.Email != "" && c.Email == owner
+func decorateCanvasIdentity(ic *indexCanvas, ownerRef canvas.Ref, grants []canvas.Grant, c identity.Claims) {
+	// Owned is a person's own canvas, decided as CanWrite decides it; the
+	// admin push token is labelled with each canvas's owner instead.
+	owned := !c.Admin && c.Is(ownerRef)
+	owner := ownerRef.Address
 	ic.Owned = owned
 	ic.CanShare = owned || c.Admin
 

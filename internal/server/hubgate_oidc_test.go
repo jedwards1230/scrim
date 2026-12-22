@@ -8,6 +8,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
@@ -52,6 +53,28 @@ func newOIDCHub(t *testing.T) (*Server, *oidc.Authenticator, *oidctest.IdP) {
 		})
 	}
 	oidcCfg.EndSession = func(id string) { _ = s.sessions.End(id) }
+	// And it signs people in as the hub's does: since #208 a session whose
+	// subject has no account record is anonymous, so each login creates or
+	// refreshes the account, binding the address when the IdP reports it
+	// verified -- which the fake IdP does by default here, so a test session
+	// is the holder of its address unless the test says otherwise.
+	oidcCfg.UpsertAccount = func(p oidc.Profile) error {
+		rec, _, err := s.accounts.Upsert(account.Profile{
+			Subject:       p.Subject,
+			Email:         p.Email,
+			EmailVerified: p.EmailVerified,
+			Name:          p.Name,
+			Groups:        p.Groups,
+		})
+		if err != nil {
+			return err
+		}
+		if rec.Disabled {
+			return oidc.ErrAccountDisabled
+		}
+		return nil
+	}
+	idp.EmailVerified = true
 
 	auth, err := oidc.New(context.Background(), oidcCfg)
 	if err != nil {

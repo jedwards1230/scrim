@@ -45,13 +45,25 @@ info:
     privilege there.
 
     **Hub modes.** On an **Accounts** hub (OIDC configured) the admin push token is a recovery
-    credential: it reads, fixes, transfers and migrates, but it creates nothing -- bare, or carrying
-    `X-Scrim-Actor-*` headers. A create, a push of an id that does not exist, a copy to an id that
-    does not exist, and `POST /api/tokens` are refused `403` with a `text/plain` body that says to
-    run `scrim login` (or use a device token from the Devices & access page). The same refusal
-    applies to a device whose owner is `admin`, and to a credential whose email is bound to another
-    account (it is not matched by that address). A canvas belongs to the person who creates it, so
-    it is created with that person's device token or browser session, or through the attestor. Moving ownership is the admin
+    credential: it reads, fixes, transfers and migrates, but it creates nothing. A create, a push of
+    an id that does not exist, a copy to an id that does not exist, and `POST /api/tokens` are
+    refused `403` with a `text/plain` body that says to run `scrim login` (or use a device token
+    from the Devices & access page). A canvas belongs to the person who creates it, so it is created
+    with that person's device token or browser session, or through the attestor.
+
+    **Accounts, not addresses.** On an Accounts hub every credential acts as one account (the IdP
+    `sub`) or as none, and owners, `user` grants, devices and the account disable switch are decided
+    by that account, never by the email a credential asserts. An owner or grant recorded only under
+    an address matches the account the address is bound to (its first verified sign-in), and
+    nobody while it is bound to none. A credential that acts as no account is refused `403`
+    (`text/plain`), reads included, each with a message that says why: a device owned by `admin`
+    or minted for an address no account is bound to (the body says to run `scrim login`; the
+    device can still call `GET /api/whoami` and `POST /api/logout`), and a forwarded actor riding
+    the admin push token, on the HMAC gateway plane (no `X-Scrim-Actor-Client-Id`), carrying an
+    `X-Scrim-Actor-Issuer` other than the hub's own OIDC issuer, or whose subject has never signed
+    in to the hub. A browser session whose subject has no account record is anonymous. An account
+    holding no verified address that asserts an address bound to another account has no owner
+    label to record, so its create is refused `403`. Moving ownership is the admin
     token's alone: `POST /api/canvases/{id}/transfer` and `POST /api/operator-migration`, as is
     `POST /api/identity-migration`, which records the account behind each address on disk. On an
     **Open** hub (no OIDC) none of that applies and the admin push token is the root write
@@ -865,11 +877,13 @@ paths:
         `to`. Only the bare admin push token may call it; a device token, a browser session, the
         attestor and a forwarded actor are refused (`403`, or `401` with no credential), the
         canvas's owner included. `to` must be an email address BOUND to an enabled account -- its
-        holder has signed in to the hub once with the identity provider reporting it verified -- and
-        still the address that account signs in with; otherwise `409` says why and nothing changes.
-        The recorded owner is that account's email as its sign-ins carry it. `from`, when given, is a
-        compare-and-set: a canvas no longer owned by `from` is `409` and nothing changes. A canvas
-        already owned by the account is a `200` no-op with `transferred: false`. Otherwise the
+        holder has signed in to the hub once with the identity provider reporting it verified --
+        any of that account's bound addresses; otherwise `409` says why and nothing changes. The
+        canvas is recorded as owned by that account's `sub`, with the bound address as its label.
+        `from`, when given, is a compare-and-set: a canvas no longer owned by `from` is `409` and
+        nothing changes. A canvas already owned by the account is a `200` with `transferred: false`
+        that purges nothing and drops no grant; for one recorded only under an address bound to the
+        account, the call records the account's `sub` and answers `subject_recorded: true`. Otherwise the
         canvas's stored data (`shared` and every viewer scope) is purged first, under the canvas's
         data lock, and then the owner changes: a new owner is a new author, whose script must not
         read what viewers stored for the old one. The account is checked again under the canvas's
@@ -919,6 +933,12 @@ paths:
                   transferred:
                     type: boolean
                     description: False when the canvas already belonged to the account.
+                  subject_recorded:
+                    type: boolean
+                    description: >-
+                      True when the canvas already belonged to the account through an address
+                      bound to it, with no account recorded, and the call recorded the account.
+                      Nothing was purged and no grant dropped. Omitted otherwise.
                   grants:
                     type: array
                     description: >-
@@ -1047,7 +1067,12 @@ paths:
         cannot be read or written is listed under `failed`, the rest still migrate, and the
         response is `500`, so re-running finishes the job. A canvas whose metadata has a field
         this version does not know is also listed under `failed`, in every mode, and is never
-        rewritten, so no run drops that field.
+        rewritten, so no run drops that field. An apply records the pins it made in
+        `identity-migration.pins.json` under the meta dir; a later run lists a record it pinned
+        to a different account than the address resolves to now (an older scrim dropped the pin)
+        as ambiguous (`pinned_to_another_account_before`) and leaves it. A revert forgets the pins
+        it removes. A pin file that cannot be read is `503` before anything runs; one that
+        cannot be saved after an apply is listed under `failed` with `kind: ledger`.
       security:
         - pushToken: []
       parameters:
@@ -2130,7 +2155,10 @@ components:
         A machine bearer presented as `Authorization: Bearer <token>`. Three credentials share this
         scheme. The hub's ATTESTOR (optional, `--attestor-token-file`) is scrim mcp's: it is honored
         ONLY together with complete `X-Scrim-Actor-*` headers (subject and email), acts exactly as
-        that person, and is never admin; without a complete actor it is `403`. The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
+        that person, and is never admin; without a complete actor it is `403`. On an Accounts hub the
+        actor must also carry `X-Scrim-Actor-Client-Id` and the hub's own OIDC issuer in
+        `X-Scrim-Actor-Issuer`, and name a subject that has signed in to the hub (`403`
+        otherwise); there the admin push token with actor headers is `403`. The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
         writes and reads alike, and it is the only credential `POST /api/stop` accepts. A USER
         TOKEN, minted by a logged-in principal, authorizes the same machine API bounded to canvases
         its owner may write (`403` otherwise) and, under OIDC, may read only what its owner may
@@ -2526,10 +2554,13 @@ components:
                 type: string
               reason:
                 type: string
-                enum: [claimed_by_another_account, account_disabled]
+                enum: [claimed_by_another_account, account_disabled, pinned_to_another_account_before]
                 description: >-
                   `claimed_by_another_account`: another account has signed in with the address,
                   verified or not. `account_disabled`: the account it is bound to is disabled.
+                  `pinned_to_another_account_before`: an earlier apply pinned the record to a
+                  different account, and that pin has since been dropped (a rollback); settle it
+                  with a transfer.
             required: [kind, id, field, address, reason]
         failed:
           type: array
@@ -2539,7 +2570,8 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device]
+                enum: [canvas, device, ledger]
+                description: '`ledger`: the pin ledger could not be saved after an apply (no `id`).'
               id:
                 type: string
               error:
@@ -2747,6 +2779,11 @@ components:
         link_id:
           type: string
           description: A share-link grant's public id (link kind only).
+        pending:
+          type: boolean
+          description: >-
+            On an Accounts hub, true for a `user` grant whose address no account is bound to yet:
+            it matches nobody until a verified sign-in binds the address. Omitted otherwise.
       required: [kind]
 
     GrantList:
@@ -2755,7 +2792,9 @@ components:
       properties:
         owner:
           type: string
-          description: The owning principal id (email; "admin" for legacy/bootstrap canvases).
+          description: >-
+            The owner's label (an email; "admin" for legacy/bootstrap canvases). On an Accounts hub
+            the owner is the account recorded behind it.
         grants:
           type: array
           items:

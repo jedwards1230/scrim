@@ -101,6 +101,10 @@ type CanvasGrant struct {
 	Kind   string `json:"kind"`             // "user" | "group" | "everyone" | "link"
 	Target string `json:"target,omitempty"` // email (user) or group name (group)
 	LinkID string `json:"link_id,omitempty"`
+	// Pending marks, on an Accounts hub, a user grant to an address no account
+	// is bound to yet: it matches nobody until a verified sign-in binds the
+	// address, and then only that account.
+	Pending bool `json:"pending,omitempty"`
 }
 
 // ErrStatus is returned when the daemon responds with a non-2xx status.

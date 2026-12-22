@@ -396,7 +396,7 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 		ModifiedAt:  info.ModTime,
 		SSEClients:  s.hub.canvasClientCount(info.ID),
 		Owner:       info.Owner.Address,
-		Grants:      publicGrants(info.Grants),
+		Grants:      s.publicGrants(info.Grants),
 	}
 	// Visibility is a hub concept: the default daemon's response stays
 	// byte-for-byte what it was (hub_test.go invariant).
@@ -419,7 +419,7 @@ func (s *Server) visibilityEnforced() bool {
 // and grants, for the create/push/copy responses. Descriptive only: no
 // authorization decision reads it.
 func (s *Server) canvasVisibility(owner canvas.Ref, grants []canvas.Grant) apiclient.Visibility {
-	return apiclient.NewVisibility(s.visibilityEnforced(), ownerOrAdmin(owner).Address, publicGrants(grants))
+	return apiclient.NewVisibility(s.visibilityEnforced(), ownerOrAdmin(owner).Address, s.publicGrants(grants))
 }
 
 // ownershipResponse is the owner + visibility pair the push and copy
@@ -450,17 +450,30 @@ func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, b
 }
 
 // publicGrants projects a canvas's stored grants into the secret-free shape
-// exposed on the API (kind/target/link id only) -- a link grant's secret hash
-// is never serialized. Returns nil for no grants so the field omits cleanly.
-func publicGrants(grants []canvas.Grant) []apiclient.CanvasGrant {
+// exposed on the API (kind/target/link id, and whether a user grant is still
+// pending) -- a link grant's secret hash is never serialized. Returns nil for
+// no grants so the field omits cleanly.
+func (s *Server) publicGrants(grants []canvas.Grant) []apiclient.CanvasGrant {
 	if len(grants) == 0 {
 		return nil
 	}
 	out := make([]apiclient.CanvasGrant, 0, len(grants))
 	for _, g := range grants {
-		out = append(out, apiclient.CanvasGrant{Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
+		out = append(out, apiclient.CanvasGrant{Kind: g.Kind, Target: g.Target, LinkID: g.LinkID, Pending: s.grantPending(g)})
 	}
 	return out
+}
+
+// grantPending reports whether g is a pending grant (#208): on an Accounts
+// hub, a user grant that records no account and whose address is bound to
+// none, so it matches nobody yet. An account store that cannot be read
+// reports nothing pending; the flag is descriptive, never a decision.
+func (s *Server) grantPending(g canvas.Grant) bool {
+	if g.Kind != canvas.GrantUser || g.TargetSubject != "" || s.HubMode() != HubModeAccounts || s.accounts == nil {
+		return false
+	}
+	_, bound, err := s.accounts.ResolveEmail(g.Target)
+	return err == nil && !bound
 }
 
 func writeJSON(w http.ResponseWriter, status int, v any) {

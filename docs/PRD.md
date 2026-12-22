@@ -463,12 +463,14 @@ CIDR gate replacing the local capability token.
   staging dir *outside* the servable tree, then atomically swaps it in (move-aside → rename-in →
   delete-aside, with rollback) — one filesystem event, one SSE reload, never a partial serve.
   `--watch` re-pushes on change with a 200ms debounce.
-- **Ownership:** every canvas has an owner (a principal's email, or `admin` for bootstrap/legacy
-  canvases). Private by default. Writes are owner-or-admin. On an Accounts hub the admin push token
+- **Ownership:** every canvas has an owner (on an Accounts hub the account that created it, keyed
+  on the IdP `sub` with an address as its label; on an Open hub an email; `admin` for
+  bootstrap/legacy canvases). Private by default. Writes are owner-or-admin. On an Accounts hub the admin push token
   is recovery-only: it reads, fixes, transfers and migrates, and creates no canvas or device.
   Ownership moves only by the operator's transfer or the one-time operator migration of
   admin-owned canvases; there is no self-service claim.
-- **Grants:** `user` (one email), `group`, `everyone` (any authenticated viewer), `link` (an
+- **Grants:** `user` (one email; on an Accounts hub it matches the account the address is bound
+  to by a verified sign-in, and nobody while it is bound to none), `group`, `everyone` (any authenticated viewer), `link` (an
   unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). Grants widen
   *visibility* only.
 - **Devices (user tokens):** a person mints a named device token that acts fully *as* them on the
@@ -480,9 +482,11 @@ CIDR gate replacing the local capability token.
   natively. *Forwarded* — agent → trusted gateway → `scrim mcp` — carries it as HMAC-signed
   `X-Forwarded-User-*` headers that `scrim mcp` verifies and re-emits as `X-Scrim-Actor-*`. The
   hub trusts those re-emitted headers only when they ride a forwarding credential: the narrow
-  **attestor** (honored only with a complete actor, never admin — `#190`) or, legacy, the admin
-  push token. An
-  OAuth-validated JWT actor is authoritative and takes precedence over the HMAC plane.
+  **attestor** (honored only with a complete actor, never admin — `#190`) or, legacy and on an
+  Open hub only, the admin push token. An
+  OAuth-validated JWT actor is authoritative and takes precedence over the HMAC plane. An
+  Accounts hub accepts only the OAuth plane on the attestor, from its own issuer, for a person
+  who has signed in to it (`#208`).
 - **Agent connections.** The forwarded plane is also *listed and revocable*, so all three ways
   something reaches a canvas appear on one page. On the OAuth path `scrim mcp` forwards the
   token's client id alongside the actor; the hub keeps one record per (subject, client)

@@ -175,19 +175,25 @@ func newFrameStore() *frameStore {
 // Every field the gate re-checks is part of it, so two requests only ever share
 // a token when they would be authorized identically.
 //
-// The claims' groups are part of the key too, and a reuse hit still replaces
-// the stored claims with the minting request's (see mint): CanView reads the
-// groups, so a viewer dropped from a group at the IdP must not keep a token
-// that remembers the old membership.
+// The claims' groups, account and bound addresses are part of the key too,
+// and a reuse hit still replaces the stored claims with the minting request's
+// (see mint): CanView reads them (#208), so a viewer dropped from a group at the
+// IdP, or whose account gained a binding, must not keep a token that remembers
+// the old identity.
 func (g frameGrant) reuseKey() string {
 	groups := slices.Clone(g.claims.Groups)
 	slices.Sort(groups)
+	addresses := slices.Clone(g.claims.Addresses)
+	slices.Sort(addresses)
 	parts := []string{
 		g.canvasID, g.sessionID, g.userTokenID, g.linkID,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
+		g.claims.Account, fmt.Sprint(g.claims.EmailMatch),
 		fmt.Sprint(len(groups)),
 	}
 	parts = append(parts, groups...)
+	parts = append(parts, fmt.Sprint(len(addresses)))
+	parts = append(parts, addresses...)
 	if g.agent != nil {
 		parts = append(parts, "agent", g.agent.subject, g.agent.clientID)
 	}

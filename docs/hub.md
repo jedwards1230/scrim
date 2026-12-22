@@ -302,8 +302,8 @@ own account, once. Run it when upgrading such a hub:
    agent that still creates with the admin token gets a `403` that says this.
 6. **Revoke the devices** the migration listed under `admin_devices` and
    `unbound_devices`, once whatever used each one has moved to `scrim login`.
-   On an Accounts hub they create nothing already; revoking them ends their
-   write access too:
+   On an Accounts hub they act as no account and are refused already;
+   revoking them removes them from the list:
 
    ```bash
    curl -X DELETE -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
@@ -370,21 +370,23 @@ the admin token's included, answers `500`): the operator removes
 
 ### Identity migration
 
-An Accounts hub records ownership and sharing by email address. A later release
-decides them by account instead (the IdP `sub`), so that an address changing
-hands cannot carry a canvas with it. To get there without a flag day, the hub
-now records the account next to each address, and the identity migration fills
-that in for everything written before this release.
+An Accounts hub decides ownership, user grants and devices by account (the
+IdP `sub`), so that an address changing hands cannot carry a canvas with it
+([#208](https://github.com/jedwards1230/scrim/issues/208)). The hub records the
+account next to each address, and the identity migration fills that in for
+everything written before accounts were recorded.
 
-**Access is still decided by address in this release.** The recorded accounts
-change no access decision, and the API does not return them. Running the
-migration now only prepares the hub for the release that switches over.
+**Run it before upgrading to the release that enforces accounts**, or right
+after. A record with no account is still decided through the address's current
+binding, so nothing is lost by running it late, but until it runs such a record
+follows whichever account holds the address, and a device with no account is
+refused while its address is bound to nobody. The recorded accounts are not
+returned by the API.
 
 New writes record the account themselves: a canvas created, pushed or copied by
 a credential that acts as an account, a transfer, the operator migration, and a
-user grant to an address bound to an account. An agent forwarded by `scrim mcp`
-counts as an account only when its OAuth token was issued by the hub's own OIDC
-issuer. The identity migration covers the rest. It takes a required `mode`
+user grant to an address bound to an account. The identity migration covers the
+rest. It takes a required `mode`
 (`dry_run`, `apply` or `revert`); any other query parameter, or a missing or
 unknown mode, is a `400`, so a mistyped preview never applies. One run goes at
 a time; a second concurrent call gets `409`. It is safe to run more than once:
@@ -423,9 +425,9 @@ a time; a second concurrent call gets `409`. It is safe to run more than once:
      canvas to someone with an account.
    - Ambiguous: the migration does not guess. Revoke each ambiguous device and
      have its person mint a new one from a sign-in (`scrim login`, or the
-     Devices & access page), which records their account. Ambiguous canvas
-     records stay as they are until the release that moves access onto
-     accounts gives the operator a way to assign them.
+     Devices & access page), which records their account. Settle an ambiguous
+     canvas owner with a transfer to the right account. An ambiguous grant is
+     decided by the address's binding until you remove it and grant again.
 
 To undo it, run `mode=revert`. A revert removes an account from a canvas only
 where the address still resolves to that same account and is not ambiguous,
@@ -449,9 +451,19 @@ left untouched, so no run drops that field. The response is then `500`. A scrim
 that knows the field has to migrate that canvas.
 
 A device pin is recorded apart from the account a device is minted with
-(`pinned_subject`, not `owner_subject`). Nothing decides on it yet: a pinned
-device is refused by its owner address when an account is disabled, answers
-`whoami`, and is held to the recovery-only rule exactly as before.
+(`pinned_subject`, not `owner_subject`). A pinned device acts as the pinned
+account: for access, for the Devices & access page, and for the disable switch.
+
+**A re-run after a rollback never re-pins elsewhere.** An apply records the pins
+it made in `identity-migration.pins.json` under the meta dir. If an older
+binary has since dropped a pin and the address is now bound to a different
+account, a later apply reports the record under `ambiguous` with the reason
+`pinned_to_another_account_before` and leaves it as it is: settle it with a
+transfer. A revert forgets the pins it removes and deletes the file once it is
+empty. The file covers only the migration's own pins, not accounts recorded by
+a create, a grant or a transfer. A file that cannot be read stops every run
+(`503`), and one that cannot be saved after an apply is reported under `failed`
+(`kind: ledger`).
 
 **Rolling back to an older binary** is safe. An older hub ignores the new
 fields, and drops them from a file the next time it rewrites it: a device's
@@ -462,7 +474,9 @@ canvas's metadata. One thing a rollback does not undo: a canvas created by a
 pinned device records the pinned account as its owner, and that canvas keeps
 it after the device's pin is gone, until the older hub rewrites that canvas's
 metadata. After upgrading again, run the migration again: it records
-what was dropped, resolving each address through the bindings as they are then.
+what was dropped, resolving each address through the bindings as they are then,
+except where it would pin a record to a different account than before (see
+above).
 
 The hub never runs this on its own at startup. An Open hub has no accounts and
 refuses it with `409`.

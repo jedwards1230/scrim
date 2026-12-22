@@ -18,13 +18,14 @@ to any person (a transfer, or the operator migration), and with a transfer it
 drops that canvas's stored data.
 
 - **Narrowed on Accounts hubs:** there it is recovery-only. It creates no canvas
-  and mints no device (`403`) -- also when it carries `X-Scrim-Actor-*`
-  headers, which its holder can fill with any name -- so a leaked push token
-  cannot plant canvases or credentials in anyone's name; it can still read,
-  rewrite, delete and move what exists. A device owned by `admin` (the admin
-  token's mint before this), and one it minted for an address no account is
-  bound to, are held to the same rule; the operator migration lists those
-  devices for revoking, and drops the share links on the canvases it moves. An Open hub has no people, so there it
+  and mints no device (`403`), and with `X-Scrim-Actor-*` headers, which its
+  holder can fill with any name, it is refused altogether -- so a leaked push
+  token cannot plant canvases or credentials in anyone's name or act as
+  anyone; it can still read, rewrite, delete and move what exists. A device
+  owned by `admin` (the admin token's mint before accounts existed), and one it
+  minted for an address no account is bound to, act as no account and are
+  refused; the operator migration lists those devices for revoking, and drops
+  the share links on the canvases it moves. An Open hub has no people, so there it
   stays the root write credential.
 
 - **Mitigation:** don't distribute it to the MCP workload at all: give
@@ -63,27 +64,30 @@ connected* peer.
   its forwarding credential, on the allowed path."
 - **What a stolen attestor buys:** the ability to act as any person, by naming
   them in the actor headers — but only as that person: never admin, no minting,
-  no account switch, no `/api/stop`, and every disabled account still refused
-  (by its `sub` and by its email, so neither can be paired with an enabled
-  other half). **Agent-connection revocation does not hold against it:** the
+  no account switch, no `/api/stop`, and every disabled account still refused.
+  On an Accounts hub the actor is the account of the `sub` it names (the email
+  decides nothing), and only a person who has signed in to the hub can be
+  named; on an Open hub a disabled account is refused by its `sub` and by its
+  email, so neither can be paired with an enabled other half. **Agent-connection revocation does not hold against it:** the
   client id that revocation keys on is a header the holder writes, so it can
   assert a fresh one. Revocation is a control on
   what the honest scrim mcp forwards; against a stolen attestor the controls
   are disabling the account and rotating the attestor. It is a narrower
   credential than the admin token, not a harmless one; protect and rotate it the
   same way, and keep the network policy that limits who can present it.
-- **Forwarded addresses, until #208:** owners and user grants still match on
-  the email string. `scrim mcp` refuses an OAuth token whose `email_verified`
-  is not true, and on an Accounts hub a forwarded actor is never matched by an
-  address bound to a different account, whether or not its id is an account
-  there. What remains is an address bound to nobody yet (its holder has never
-  signed in to the hub): an IdP that marks it verified for someone else lets
-  that person be matched by it through MCP. See [identity.md](identity.md#account-records) and
-  [#208](https://github.com/jedwards1230/scrim/issues/208).
-- **The HMAC gateway plane on an Accounts hub** matches only group and
-  `everyone` grants for an address bound to an account: its actor id is the
-  gateway's own user id, never that account's subject. The plane is slated for
-  removal in [#221](https://github.com/jedwards1230/scrim/issues/221).
+- **Addresses on an Accounts hub:** owners, user grants, devices and the
+  disable switch go by account ([#208](https://github.com/jedwards1230/scrim/issues/208)).
+  An address stands for the account that first signed in with it verified, and
+  for no one while nobody has; an unverified claimant of it matches nothing.
+  What remains is the IdP's word: an IdP that marks an address verified for
+  the wrong person lets that person bind it, if they sign in before its
+  holder. Pinning with the [identity migration](hub.md#identity-migration)
+  takes canvases already recorded under an address out of reach of a later
+  binding. See [identity.md](identity.md#account-records).
+- **The HMAC gateway plane** is refused on an Accounts hub (`403`): its actor id
+  is the gateway's own user id, never an account's subject. An Open hub still
+  accepts it. The plane is slated for removal in
+  [#221](https://github.com/jedwards1230/scrim/issues/221).
 
 ## Canvas script never runs on the hub's origin
 

@@ -21,6 +21,7 @@ import (
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
@@ -37,6 +38,7 @@ type storageHub struct {
 	url      string
 	push     string
 	attestor string
+	issuer   string // the hub's OIDC issuer; empty on an Open hub
 	cfg      config.Config
 	hits     atomic.Int32
 }
@@ -59,17 +61,47 @@ func (h *storageHub) seed(t *testing.T, id, owner string) {
 // the attestor plane is deployed in -- else as an Open hub.
 func startStorageHub(t *testing.T, withOIDC bool) *storageHub {
 	t.Helper()
+	if !withOIDC {
+		return startHub(t, "", "", "", nil)
+	}
+	idp := oidctest.New(t)
+	return startHub(t, idp.Issuer(), idp.ClientID(), idp.ClientSecret(), nil)
+}
+
+// startAccountsHub runs an Accounts hub whose OIDC issuer is issuer -- so an
+// actor whose token that issuer minted is taken for an account (#208) -- with
+// each sub in accounts (sub -> verified email) already signed in once, as an
+// Accounts hub requires of an actor.
+func startAccountsHub(t *testing.T, issuer string, accounts map[string]string) *storageHub {
+	t.Helper()
+	return startHub(t, issuer, "scrim-hub", "scrim-hub-secret", accounts)
+}
+
+func startHub(t *testing.T, issuer, clientID, clientSecret string, accounts map[string]string) *storageHub {
+	t.Helper()
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0, IdleTimeout: time.Hour, NoAuth: true}
-	h := &storageHub{push: "storage-push-token", attestor: "storage-attestor-token", cfg: cfg}
+	h := &storageHub{push: "storage-push-token", attestor: "storage-attestor-token", issuer: issuer, cfg: cfg}
 	opts := scrimserver.HubOptions{PushToken: h.push, AttestorToken: h.attestor}
-	if withOIDC {
-		idp := oidctest.New(t)
+	if issuer != "" {
 		opts.OIDC = &oidc.Config{
-			IssuerURL:     idp.Issuer(),
-			ClientID:      idp.ClientID(),
-			ClientSecret:  idp.ClientSecret(),
+			IssuerURL:     issuer,
+			ClientID:      clientID,
+			ClientSecret:  clientSecret,
 			RedirectURL:   "https://hub.test/auth/callback",
 			SessionSecret: []byte("mcp-storage-test-session-secret-x"),
+		}
+	}
+	if len(accounts) > 0 {
+		// The hub loads its account store from the meta dir at start, as it
+		// would after these people signed in before a restart.
+		if err := os.MkdirAll(cfg.MetaDir(), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		store := account.New(cfg.MetaDir())
+		for sub, email := range accounts {
+			if _, _, err := store.Upsert(account.Profile{Subject: sub, Email: email, EmailVerified: true}); err != nil {
+				t.Fatalf("Upsert(%s): %v", sub, err)
+			}
 		}
 	}
 	s, err := scrimserver.NewHub(cfg, opts)
@@ -410,12 +442,15 @@ func TestCanvasDataCaps(t *testing.T) {
 // writes the shared scope, another person may not write it -- and a call with
 // no actor is refused before any request is sent.
 func TestCanvasDataAttestor(t *testing.T) {
-	h := startStorageHub(t, true)
+	idp := oidctest.New(t)
+	h := startAccountsHub(t, idp.Issuer(), map[string]string{"sub-alice": "alice@example.com", "sub-bob": "bob@example.com"})
 	b := newHubBackend(h.url, "", h.attestor)
 	b.attestor = true
 	s := &server{backend: b, data: b}
-	alice := ctxWithActor(context.Background(), actor{ID: "sub-alice", Email: "alice@example.com"})
-	bob := ctxWithActor(context.Background(), actor{ID: "sub-bob", Email: "bob@example.com"})
+	// OAuth-plane actors from the hub's own issuer: the only forwarded actor
+	// an Accounts hub takes for an account (#208).
+	alice := ctxWithActor(context.Background(), actor{ID: "sub-alice", Email: "alice@example.com", ClientID: "test-client", Issuer: h.issuer})
+	bob := ctxWithActor(context.Background(), actor{ID: "sub-bob", Email: "bob@example.com", ClientID: "test-client", Issuer: h.issuer})
 
 	if res, _, _ := s.handleAdd(alice, nil, addInput{ID: "alices"}); res.IsError {
 		t.Fatalf("add as alice: %s", mustText(t, res))
@@ -504,38 +539,41 @@ func TestCanvasDataScopeGate(t *testing.T) {
 
 // TestCanvasDataActsForTheOAuthCaller is the end-to-end proof that every
 // storage tool acts for the verified caller, not for the hub credential this
-// server holds: over the real streamable-HTTP stack with OAuth, a push-token
-// HubTarget (the legacy forwarding bearer, which alone would be the admin) and
-// an Accounts hub, alice's canvas is closed to bob -- holding scrim:write -- on
-// every tool. A handler that stopped calling actorContext would send bob's
-// calls as the bare admin token, and they would succeed.
+// server holds: over the real streamable-HTTP stack with OAuth and an Accounts
+// hub whose issuer is the OAuth server's (so each caller is an account, #208),
+// alice's canvas is closed to bob -- holding scrim:write -- on every tool.
+//
+// Against a push-token HubTarget (the legacy forwarding bearer, which alone
+// would be the admin) every one of bob's calls must still be refused: the hub
+// refuses that plane with an actor, so a handler that stopped calling
+// actorContext would send bob's calls as the bare admin token, and they would
+// succeed. Against the attestor, alice's own calls succeed.
 func TestCanvasDataActsForTheOAuthCaller(t *testing.T) {
-	h := startStorageHub(t, true)
 	as := newFakeAS(t)
+	h := startAccountsHub(t, as.server.URL, map[string]string{"alice": "alice@example.com", "bob": "bob@example.com"})
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
-	handler := newHTTPHandler(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: h.url, Token: h.push}, v)
-	ts := httptest.NewServer(handler)
-	t.Cleanup(ts.Close)
-
-	connect := func(sub string) *mcp.ClientSession {
-		tok := as.mint(t, mintOpts{aud: testAudience, sub: sub, scope: scopeRead + " " + scopeWrite,
-			extra: map[string]any{"email": sub + "@example.com", "azp": "test-client"}})
-		transport := &mcp.StreamableClientTransport{
-			Endpoint:             ts.URL + mcpPath,
-			HTTPClient:           &http.Client{Transport: bearerRoundTripper{base: http.DefaultTransport, bearer: tok}},
-			DisableStandaloneSSE: true,
+	connectVia := func(target *HubTarget) func(sub string) *mcp.ClientSession {
+		ts := httptest.NewServer(newHTTPHandler(config.Config{Dir: t.TempDir()}, "test", target, v))
+		t.Cleanup(ts.Close)
+		return func(sub string) *mcp.ClientSession {
+			tok := as.mint(t, mintOpts{aud: testAudience, sub: sub, scope: scopeRead + " " + scopeWrite,
+				extra: map[string]any{"email": sub + "@example.com", "azp": "test-client"}})
+			transport := &mcp.StreamableClientTransport{
+				Endpoint:             ts.URL + mcpPath,
+				HTTPClient:           &http.Client{Transport: bearerRoundTripper{base: http.DefaultTransport, bearer: tok}},
+				DisableStandaloneSSE: true,
+			}
+			session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(context.Background(), transport, nil)
+			if err != nil {
+				t.Fatalf("connect as %s: %v", sub, err)
+			}
+			t.Cleanup(func() { _ = session.Close() })
+			return session
 		}
-		session, err := mcp.NewClient(&mcp.Implementation{Name: "test", Version: "v0"}, nil).Connect(context.Background(), transport, nil)
-		if err != nil {
-			t.Fatalf("connect as %s: %v", sub, err)
-		}
-		t.Cleanup(func() { _ = session.Close() })
-		return session
 	}
+	connect := connectVia(&HubTarget{BaseURL: h.url, Token: h.attestor, Attestor: true})
 	alice, bob := connect("alice"), connect("bob")
 
-	// The push token creates nothing on an Accounts hub, even for an actor
-	// (#192), so alice's canvas is seeded.
 	h.seed(t, "alices", "alice@example.com")
 	callTool(t, alice, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `42`})
 	if text, _ := callTool(t, alice, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}); text != "42" {
@@ -546,6 +584,12 @@ func TestCanvasDataActsForTheOAuthCaller(t *testing.T) {
 	wantToolError(t, callToolRaw(t, bob, "delete_canvas_data", map[string]any{"id": "alices", "key": "score"}), "403")
 	wantToolError(t, callToolRaw(t, bob, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}), "404")
 	wantToolError(t, callToolRaw(t, bob, "list_canvas_data", map[string]any{"id": "alices"}), "404")
+
+	legacyBob := connectVia(&HubTarget{BaseURL: h.url, Token: h.push})("bob")
+	wantToolError(t, callToolRaw(t, legacyBob, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `0`}), "403")
+	wantToolError(t, callToolRaw(t, legacyBob, "delete_canvas_data", map[string]any{"id": "alices", "key": "score"}), "403")
+	wantToolError(t, callToolRaw(t, legacyBob, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}), "403")
+	wantToolError(t, callToolRaw(t, legacyBob, "list_canvas_data", map[string]any{"id": "alices"}), "403")
 
 	// Bob's refused writes changed nothing.
 	if text, _ := callTool(t, alice, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}); text != "42" {

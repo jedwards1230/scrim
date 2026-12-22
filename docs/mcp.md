@@ -267,9 +267,10 @@ is `401`, and so is a valid token with no `sub` claim, or no `email` claim or
 one padded with whitespace: the hub attributes calls by those exact values, so
 such a token is refused rather than forwarded. A token whose `email_verified`
 claim is not true (a JSON `true`, or the string `"true"`) is `403`, with no
-challenge and a body that says why: the hub still matches owners and grants on
-the email string, so an address the IdP has not verified is never acted as, and
-authorizing again cannot fix it until the IdP verifies the address. The IdP
+challenge and a body that says why; authorizing again cannot fix it until the
+IdP verifies the address. (An Accounts hub decides by account, not by the
+forwarded email; scrim mcp keeps the check for Open hubs, which still match on
+the email string.) The IdP
 must put `email_verified` in the **access token** (in Keycloak, the `email`
 client scope's "email verified" mapper with "Add to access token" on). An
 insufficient scope is `403`; the `401`s and that `403` carry a `WWW-Authenticate`
@@ -359,10 +360,17 @@ not lift it, while a client that registers again under a new id is a new
 connection. The HMAC
 forwarded-identity plane has no JWT, so it forwards no client id, and its
 connection is the principal's empty-client row. The OAuth path also sends the
-validated token's issuer (`iss`) as `X-Scrim-Actor-Issuer`. The hub takes the
-actor for its account only when that issuer is the hub's own OIDC issuer;
-otherwise it records no account for what the actor writes. No access decision
-reads it yet ([#208](https://github.com/jedwards1230/scrim/issues/208)).
+validated token's issuer (`iss`) as `X-Scrim-Actor-Issuer`.
+
+**On an Accounts hub an agent acts as the person's account**
+([#208](https://github.com/jedwards1230/scrim/issues/208)), and only through
+the OAuth plane on the attestor: the actor must carry a client id and the
+hub's own OIDC issuer, and the person must have signed in to the hub in a
+browser at least once (that sign-in creates the account). Anything else is
+`403` with a body that says which: the HMAC gateway plane, a token from another
+issuer, a person who has never signed in, or actor headers on the admin push
+token (`mcp.hubCredential: pushToken`). The forwarded email is display only
+there. An Open hub accepts all of these as before.
 
 The connection is registered **at connect, not at first use**. The hub records a
 connection inside its own request gate, so before this it only appeared once a

@@ -718,6 +718,7 @@ func TestOIDCFrameFollowsTheShellCredential(t *testing.T) {
 	t.Run("user token revoked", func(t *testing.T) {
 		s, _, _ := newOIDCHub(t)
 		ownedCanvas(t, s, "tokened", "alice@example.com")
+		bindAccount(t, s, "sub-alice", "alice@example.com", true)
 		raw, tok, err := s.devices.Mint("laptop", "alice@example.com", "")
 		if err != nil {
 			t.Fatal(err)
@@ -741,18 +742,20 @@ func TestOIDCFrameFollowsTheShellCredential(t *testing.T) {
 		}
 	})
 
-	// An agent reaching the shell as a forwarded actor (admin bearer plus the
+	// An agent reaching the shell as a forwarded actor (the attestor plus the
 	// verified X-Scrim-Actor-* headers) is an agent connection; revoking it on
 	// the devices page must cut its frame off as well as its /api calls.
 	t.Run("agent connection revoked", func(t *testing.T) {
 		s, _, _ := newOIDCHub(t)
+		withAttestor(t, s)
 		ownedCanvas(t, s, "agented", "alice@example.com")
+		bindAccount(t, s, "sub-alice", "alice@example.com", true)
 		req := httptest.NewRequest(http.MethodGet, "/c/agented/", nil)
 		req.Header.Set("Accept", "text/html")
-		req.Header.Set("Authorization", "Bearer test-push-token")
-		req.Header.Set("X-Scrim-Actor-Id", "sub-alice")
-		req.Header.Set("X-Scrim-Actor-Email", "alice@example.com")
-		req.Header.Set("X-Scrim-Actor-Client-Id", "claude-desktop")
+		req.Header.Set("Authorization", "Bearer "+testAttestorToken)
+		for k, v := range attestedActor(s, "sub-alice", "alice@example.com") {
+			req.Header.Set(k, v)
+		}
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
 		if rec.Code != http.StatusOK {

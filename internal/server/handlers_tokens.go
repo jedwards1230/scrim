@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/device"
+	"github.com/jedwards1230/scrim/internal/identity"
 )
 
 // tokenResponse is the secret-free view of a device returned by the
@@ -134,13 +135,19 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleListTokens serves GET /api/tokens (hub mode only): the caller's own
-// devices (scoped by principal email), revoked and expired ones included as
-// history, never hashes or raw secrets.
+// devices, revoked and expired ones included as history, never hashes or raw
+// secrets. On an Accounts hub they are the devices that act as the caller's
+// account (ownsDevice), whatever address each was minted under; on an Open hub,
+// the ones minted for the caller's email.
 func (s *Server) handleListTokens(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
-	// A principal lists its own devices by email. Admin has no email of its
-	// own (it mints on behalf of named owners), so it lists nothing here.
-	devices, err := s.devices.List(c.Email)
+	// Admin is no person (it mints on behalf of named owners), so it lists
+	// nothing here.
+	if s.personKey(c) == "" {
+		writeJSON(w, http.StatusOK, []tokenResponse{})
+		return
+	}
+	devices, err := s.devices.ListFunc(func(d device.Device) bool { return s.ownsDevice(c, d) })
 	if err != nil {
 		writeDeviceStoreError(w, s.devices, "listing devices failed")
 		return
@@ -179,7 +186,11 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	revoked, err := s.devices.Revoke(id, c.Email)
+	revoked := false
+	var err error
+	if s.personKey(c) != "" {
+		revoked, err = s.devices.RevokeIf(id, func(d device.Device) bool { return s.ownsDevice(c, d) })
+	}
 	if err != nil {
 		writeDeviceStoreError(w, s.devices, "revoking device failed")
 		return
@@ -189,6 +200,17 @@ func (s *Server) handleRevokeToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// ownsDevice reports whether d is one of c's devices: on an Accounts hub, one
+// that acts as c's account (deviceAccount -- minted from it, pinned to it, or
+// minted with no subject for an address bound to it); on an Open hub, one
+// minted for c's email.
+func (s *Server) ownsDevice(c identity.Claims, d device.Device) bool {
+	if s.HubMode() == HubModeAccounts {
+		return c.Account != "" && s.deviceAccount(d) == c.Account
+	}
+	return c.Email != "" && d.OwnerEmail == c.Email
 }
 
 // writeDeviceStoreError answers a device-store failure: 503 when the store is
