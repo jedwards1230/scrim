@@ -324,6 +324,22 @@ func TestShellChargesAnonymousViewersToTheOwner(t *testing.T) {
 	}
 }
 
+// TestLocalDaemonChargesFramesPerCanvas pins that the local daemon keeps
+// charging its anonymous frame entries per canvas: owner budgets are hub-only.
+func TestLocalDaemonChargesFramesPerCanvas(t *testing.T) {
+	s := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour})
+	for _, id := range []string{"one", "two"} {
+		if _, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.frames.mu.Lock()
+	defer s.frames.mu.Unlock()
+	if len(s.frames.counts) != 2 {
+		t.Errorf("the local daemon charged two canvases' frames to %d principals, want one each", len(s.frames.counts))
+	}
+}
+
 // TestFramePrincipal pins who an entry is charged to.
 func TestFramePrincipal(t *testing.T) {
 	a := frameGrant{canvasID: "x", sessionID: "s1", claims: identity.Claims{Subject: "sub"}}
