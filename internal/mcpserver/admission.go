@@ -275,13 +275,20 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 		r.Body = &bufferedBody{Reader: bytes.NewReader(body), buf: body}
 
 		// Every admitted request holds a slot from here on, so its response
-		// gets the idle write deadline (idleWriter). The last one set also
-		// covers the final flush after this handler returns; net/http clears
-		// it once the response is finished, before the next request on the
-		// connection.
+		// gets the idle write deadline (idleWriter).
 		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: a.writeIdle}
 		iw.arm(a.writeCeiling)
 		w = iw
+		// When the handler returns, flush what is buffered under the
+		// deadline, then clear it so it cannot outlive this response on a
+		// kept-alive connection. net/http clears it after every response
+		// too (conn.serve, after finishRequest); this does not rely on that.
+		// Deferred before the heavy hold's release, it runs after it; the
+		// general slot, deferred first, is released last.
+		defer func() {
+			iw.Flush()
+			_ = rc.SetWriteDeadline(time.Time{})
+		}()
 		// The heavy-tool middleware (heavyToolMiddleware) adds its slots to
 		// this hold, and they are released only once the response is written.
 		hold := &heavyHold{sem: a.heavy}
@@ -298,7 +305,11 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 					a.refuse(w, http.StatusTooManyRequests, refusedHeavyPer)
 					return
 				}
-				hold.setSubject(release)
+				if !hold.setSubject(release) {
+					// The hold would not take it (it cannot refuse a fresh
+					// hold today), so release it here rather than leak it.
+					defer release()
+				}
 			}
 			hctx, hcancel := context.WithTimeout(r.Context(), a.wait)
 			okHeavy := acquire(hctx, a.heavy)

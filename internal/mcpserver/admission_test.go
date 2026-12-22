@@ -740,9 +740,18 @@ func TestHeavyWriteDeadline(t *testing.T) {
 	})
 
 	t.Run("the deadline ends with its response", func(t *testing.T) {
+		// A fresh server, so the test can fill the slots and get a refusal,
+		// the one response written without arming a deadline of its own.
+		l := limits(4, 1, 50*time.Millisecond)
+		l.writeIdle = 300 * time.Millisecond
+		a := newAdmission(l, nil)
+		srv := httptest.NewServer(a.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+			w.WriteHeader(http.StatusOK)
+		})))
+		t.Cleanup(srv.Close)
 		client := srv.Client()
-		do := func() int {
-			req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader(heavyBody))
+		do := func(body string) int {
+			req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader(body))
 			resp, err := client.Do(req)
 			if err != nil {
 				t.Fatalf("request on a reused connection failed: %v", err)
@@ -751,21 +760,22 @@ func TestHeavyWriteDeadline(t *testing.T) {
 			_ = resp.Body.Close()
 			return resp.StatusCode
 		}
-		if code := do(); code != http.StatusOK {
+		if code := do(heavyBody); code != http.StatusOK {
 			t.Fatalf("first = %d", code)
 		}
 		// Past the first response's deadline, on the same kept-alive
-		// connection, a light request still gets its response: net/http
-		// clears the write deadline between requests, and wrap relies on it.
+		// connection, later responses are still written: the deadline is
+		// cleared when the response ends (by wrap, and by net/http too).
 		time.Sleep(500 * time.Millisecond)
-		req, _ := http.NewRequest(http.MethodPost, srv.URL+mcpPath, strings.NewReader("{}"))
-		resp, err := client.Do(req)
-		if err != nil {
-			t.Fatalf("request after the deadline on a reused connection failed: %v", err)
+		if code := do("{}"); code != http.StatusOK {
+			t.Fatalf("light call after the deadline = %d, want 200", code)
 		}
-		_ = resp.Body.Close()
-		if resp.StatusCode != http.StatusOK {
-			t.Fatalf("after the deadline = %d, want 200", resp.StatusCode)
+		time.Sleep(500 * time.Millisecond)
+		for range cap(a.all) {
+			a.all <- struct{}{}
+		}
+		if code := do("{}"); code != http.StatusServiceUnavailable {
+			t.Fatalf("refusal after the deadline = %d, want 503", code)
 		}
 	})
 }

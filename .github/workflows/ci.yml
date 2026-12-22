@@ -397,12 +397,20 @@ jobs:
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
             --set mcp.resources=null --set hub.extraEnv.SCRIM_MEMORY_LIMIT_BYTES=100000000)
           check "$out" "" ""
+          # ...and the hub gets the operator's value through its ConfigMap
+          # (hub.extraEnv), so it still runs with a soft limit.
+          got=$(yq -N 'select(.kind == "ConfigMap" and .metadata.name == "scrim-hub-config") | .data.SCRIM_MEMORY_LIMIT_BYTES' <<<"$out") \
+            || { echo "FAIL: yq"; exit 1; }
+          [ "$got" = "100000000" ] || { echo "FAIL: hub ConfigMap SCRIM_MEMORY_LIMIT_BYTES is '$got', want the operator's 100000000"; exit 1; }
           # An operator-set mcp value suppresses the downward-API one there
           # (it renders as a plain value, which ref ignores) and leaves the
           # hub's in place.
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
             --set mcp.extraEnv.SCRIM_MEMORY_LIMIT_BYTES=100000000)
           check "$out" hub/limits.memory/1 ""
+          got=$(yq -N 'select(.kind == "Deployment" and .metadata.name == "scrim-mcp") | .spec.template.spec.containers[0].env[] | select(.name == "SCRIM_MEMORY_LIMIT_BYTES") | .value' <<<"$out") \
+            || { echo "FAIL: yq"; exit 1; }
+          [ "$got" = "100000000" ] || { echo "FAIL: mcp SCRIM_MEMORY_LIMIT_BYTES is '$got', want the operator's 100000000"; exit 1; }
           # A null limits block renders cleanly, without the variable.
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
             --set hub.resources.limits=null)
