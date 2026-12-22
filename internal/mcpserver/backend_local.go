@@ -285,6 +285,11 @@ func (b *localBackend) editFile(id, path string, apply func([]byte) ([]byte, int
 // viewers by its own capability token and never reads `?k=`, so a share link
 // could open for nobody; and since share_canvas withholds the secret in local
 // mode, recording one would leave a hash on disk that nothing can ever redeem.
+// copySwapRename is os.Rename, landing a local copy in place and putting the
+// target back when that fails, as a variable solely so a test can make both
+// fail.
+var copySwapRename = os.Rename
+
 var errLocalLinkGrant = errors.New("link grants are not available in local mode: the local scrim daemon never reads share links, so one would open for nobody else. " +
 	"Nothing was recorded. To share by link, push the canvas to a hub that has sign-in and share it there")
 
@@ -397,9 +402,14 @@ func (b *localBackend) CopyCanvas(_ context.Context, from, to string, overwrite 
 		}
 		aside = tmp
 	}
-	if err := os.Rename(staging, targetDir); err != nil {
+	if err := copySwapRename(staging, targetDir); err != nil {
 		if aside != "" {
-			_ = os.Rename(aside, targetDir) // best-effort restore
+			if rbErr := copySwapRename(aside, targetDir); rbErr != nil {
+				// Neither the old canvas nor the copy is in place: keep both,
+				// and say where the old one is.
+				stagingOwned = false
+				return CopyInfo{}, fmt.Errorf("swapping copied canvas into place: %w; putting the previous canvas back also failed, so it is kept at %s: %w", err, aside, rbErr)
+			}
 		}
 		return CopyInfo{}, fmt.Errorf("swapping copied canvas into place: %w", err)
 	}

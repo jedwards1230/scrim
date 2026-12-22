@@ -148,8 +148,8 @@ a (generous) default cap. Most likely answer: yes, and the benchmark is how you
 pick the number.
 
 **2. Push latency includes deleting the previous canvas.** The swap is
-aside-rename-delete, and `os.RemoveAll(aside)` runs inline in the request
-(`handlers_push.go:175`) *inside* `pushLocks.lock(id)` — so a push pays for
+aside-rename-delete, and removing the aside copy (`canvas.RemoveTombstones`)
+runs inline in the request (`handlers_push.go`) *inside* the id's write lock — so a push pays for
 deleting the old canvas, and the next push to the same id waits for it. Benchmark
 push of a full-size canvas (1000 entries / 50 MiB, the configured caps) over an
 existing canvas of the same size. If the delete is a meaningful share of the

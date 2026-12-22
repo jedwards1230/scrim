@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -84,20 +85,19 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A new target is a create, which the admin token may not make on an
-	// Accounts hub, and must not inherit stored data left under its id; an
-	// overwritten one has its data purged once the copy lands (below).
-	if !targetExists && (s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, to)) {
+	// Accounts hub.
+	if !targetExists && s.refuseRecoveryCreate(w, r) {
 		return
 	}
 
 	stagingRoot := filepath.Join(s.cfg.Dir, "push-staging")
 	if err := os.MkdirAll(stagingRoot, 0o755); err != nil { //nolint:gosec // staging dir lives under the hub's owner-only data dir
-		writeJSONError(w, http.StatusInternalServerError, "preparing staging area: "+err.Error())
+		copyFailed(w, "preparing the staging area", err)
 		return
 	}
 	staging, err := os.MkdirTemp(stagingRoot, to+"-copy-*")
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "creating staging directory: "+err.Error())
+		copyFailed(w, "creating the staging directory", err)
 		return
 	}
 	stagingOwned := true
@@ -121,7 +121,7 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := os.MkdirAll(s.canvasesDir, 0o755); err != nil { //nolint:gosec // canvases dir is a user-owned working directory
-		writeJSONError(w, http.StatusInternalServerError, "preparing canvases directory: "+err.Error())
+		copyFailed(w, "preparing the canvases directory", err)
 		return
 	}
 
@@ -137,25 +137,8 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		if !s.overwriteCopy(w, from, to, staging, stagingRoot, &stagingOwned, &metaErr) {
 			return
 		}
-	} else {
-		// Belt and braces: the target was absent when authorized above, and
-		// every creator of a canvas dir (create, push, copy, revert) holds this
-		// same lock, but a rename onto an empty directory succeeds on Linux --
-		// so never let a copy that was authorized as a NEW target land on one
-		// that exists.
-		if _, err := os.Stat(targetDir); err == nil {
-			writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
-			return
-		}
-		if err := os.Rename(staging, targetDir); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
-			return
-		}
-		stagingOwned = false
-		metaErr = canvas.CopyMeta(s.metaDir, from, to)
-		if metaErr == nil {
-			metaErr = s.recordCopyOwnerSubject(to, claimsFrom(r.Context()))
-		}
+	} else if !s.copyToNew(w, r, from, to, staging, &stagingOwned, &metaErr) {
+		return
 	}
 	if metaErr != nil {
 		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
@@ -171,6 +154,88 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		resp.Visibility = &o.Visibility
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// copyToNew lands the staged copy of canvas from as canvas to, which has no
+// directory, and reports whether it did; on failure it has written the
+// response. It runs once the copy is staged, so a copy that fails before
+// this point leaves whatever is under the id as it was.
+//
+// A new target must not inherit stored data or snapshots a deleted canvas
+// left under its id (clearForCreate). One whose metadata still names an owner
+// is that owner's stranded canvas (see clearForCreate): the copy lands on it
+// the way an overwrite does, keeping the recorded owner, and -- as an
+// overwrite from another owner's canvas does (overwriteCopy) -- dropping the
+// stored data its viewers gave the old content, under its data lock and before
+// the new content lands.
+func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, staging string, stagingOwned *bool, metaErr *error) bool {
+	if !s.clearForCreate(w, to) {
+		return false
+	}
+	var strandedOwner, sourceOwner canvas.Ref
+	if s.isHub() {
+		var err error
+		if strandedOwner, _, err = canvas.LoadOwnerGrants(s.metaDir, to); err == nil {
+			sourceOwner, _, err = canvas.LoadOwnerGrants(s.metaDir, from)
+		}
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+			return false
+		}
+	}
+	otherOwner := func(src canvas.Ref) bool { return ownerOrAdmin(src).Address != strandedOwner.Address }
+	land := func(d heldData) error {
+		// Belt and braces: the target was absent when authorized, and every
+		// creator of a canvas dir (create, push, copy, revert) holds this
+		// same lock, but a rename onto an empty directory succeeds on Linux --
+		// so never let a copy that was authorized as a NEW target land on one
+		// that exists.
+		targetDir := canvas.Dir(s.canvasesDir, to)
+		if _, err := os.Stat(targetDir); err == nil {
+			writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
+			return errResponded
+		}
+		// The copy lands first and the data goes after it, as in
+		// overwriteCopy, so a failed rename leaves the data as it was, and a
+		// failed purge moves the copy back out.
+		if err := renameStagedSwap(staging, targetDir); err != nil {
+			copyFailed(w, "swapping the copied canvas into place", err)
+			return errResponded
+		}
+		if err := d.Purge(); err != nil {
+			if os.Rename(targetDir, staging) != nil {
+				d.FailClosed()
+				logging.Error(logging.CategoryConfig, errors.New("copy canvas: the target's stored data could not be removed and the copy could not be undone; its data is closed until the hub restarts"))
+				writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed and the copy could not be undone")
+				return errResponded
+			}
+			return err
+		}
+		*stagingOwned = false
+		if strandedOwner.Address != "" {
+			*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, strandedOwner, otherOwner)
+		} else {
+			*metaErr = canvas.CopyMeta(s.metaDir, from, to)
+			if *metaErr == nil {
+				*metaErr = s.recordCopyOwnerSubject(to, claimsFrom(r.Context()))
+			}
+		}
+		return nil
+	}
+	var err error
+	if strandedOwner.Address != "" && otherOwner(sourceOwner) {
+		err = s.withStorageHeld(to, land)
+	} else {
+		err = land(noData{})
+	}
+	switch {
+	case err == nil:
+		return true
+	case errors.Is(err, errResponded):
+	default:
+		writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed, so nothing was copied")
+	}
+	return false
 }
 
 // recordCopyOwnerSubject gives a new copy an owner subject when CopyMeta
@@ -238,31 +303,34 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		// Swap-then-delete, mirroring handlePush: move the target aside, rename
 		// the staged copy into place, then delete the aside copy. A failed
 		// rename rolls the aside copy back, so the target is never stranded.
-		aside, err := os.MkdirTemp(stagingRoot, to+"-copy-old-*")
-		if err == nil {
-			err = os.RemoveAll(aside)
-		}
+		aside, err := s.moveTargetAside(to, stagingRoot)
 		if err != nil {
 			dropSnapshot()
-			writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
+			copyFailed(w, "moving the previous canvas aside", err)
 			return errResponded
 		}
-		if err := os.Rename(targetDir, aside); err != nil {
-			dropSnapshot()
-			writeJSONError(w, http.StatusInternalServerError, "moving previous canvas aside: "+err.Error())
-			return errResponded
-		}
-		if err := os.Rename(staging, targetDir); err != nil {
-			_ = os.Rename(aside, targetDir) // best-effort restore
-			dropSnapshot()
-			writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
+		if err := renameStagedSwap(staging, targetDir); err != nil {
+			if rbErr := putCanvasBack(aside, targetDir); rbErr != nil {
+				// Neither the old canvas nor the copy is in place. Keep
+				// every surviving copy -- the old canvas set aside, its
+				// precopy snapshot and the staged copy -- for recovery
+				// rather than delete one of them. On a hub the old canvas
+				// is a tombstone, which keeps the id its owner's and is put
+				// back by the owner's next push or create (putBackSetAside).
+				*stagingOwned = false
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: moving the previous canvas back: %w", fsCause(rbErr)))
+			} else {
+				dropSnapshot()
+			}
+			copyFailed(w, "swapping the copied canvas into place", err)
 			return errResponded
 		}
 
 		if err := d.Purge(); err != nil {
 			// Put the old target back; the staged copy returns to staging,
 			// which the caller removes.
-			if os.Rename(targetDir, staging) != nil || os.Rename(aside, targetDir) != nil {
+			if os.Rename(targetDir, staging) != nil || putCanvasBack(aside, targetDir) != nil {
+				*stagingOwned = false // the copy may be all that is in place
 				d.FailClosed()
 				logging.Error(logging.CategoryConfig, errors.New("copy canvas: the target's stored data could not be removed and the overwrite could not be undone; its data is closed until the hub restarts"))
 				writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed and the overwrite could not be undone")
@@ -272,7 +340,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 			return err
 		}
 		*stagingOwned = false
-		_ = os.RemoveAll(aside)
+		s.dropAside(to, aside)
 		// On a hub, copying over someone else's canvas keeps the target's own
 		// grants: the source owner's links and shares are not carried onto a
 		// canvas they do not own (see CopyMetaKeepOwner).
@@ -293,6 +361,50 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed, so nothing was copied")
 	}
 	return false
+}
+
+// moveTargetAside moves canvas id's directory out of place for an overwrite
+// and returns where it went. On a hub that is a tombstone beside the live
+// canvases (canvas.MoveAside), which keeps the id its owner's while no
+// directory is in place (canWriteIfExists). The default daemon has no write
+// check to keep, and moves it under stagingRoot as it always has.
+func (s *Server) moveTargetAside(id, stagingRoot string) (string, error) {
+	if s.isHub() {
+		return canvas.MoveAside(s.canvasesDir, id)
+	}
+	aside, err := os.MkdirTemp(stagingRoot, id+"-copy-old-*")
+	if err == nil {
+		// os.Rename needs the destination not to exist; MkdirTemp made it
+		// only to reserve a unique name.
+		err = os.RemoveAll(aside)
+	}
+	if err == nil {
+		err = os.Rename(canvas.Dir(s.canvasesDir, id), aside)
+	}
+	return aside, err
+}
+
+// dropAside removes the old canvas an overwrite moved aside
+// (moveTargetAside) once the copy is in place. On a hub that is every
+// tombstone of the id, which are all older than the canvas now in place. Best
+// effort: what is left is never served, and the next swap or delete of the id
+// removes it.
+func (s *Server) dropAside(id, aside string) {
+	if !s.isHub() {
+		_ = os.RemoveAll(aside)
+		return
+	}
+	if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: removing the previous canvas: %w", fsCause(err)))
+	}
+}
+
+// copyFailed answers a copy whose file operation failed with a generic 500
+// naming the step, logging only the error's cause: neither the response nor
+// the log carries a server path.
+func copyFailed(w http.ResponseWriter, step string, err error) {
+	logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: %s: %w", step, fsCause(err)))
+	writeJSONError(w, http.StatusInternalServerError, step+" failed")
 }
 
 // copyResponse is POST /api/canvases/{id}/copy's body. Owner and Visibility

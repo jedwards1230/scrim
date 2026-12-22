@@ -20,6 +20,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -345,6 +346,53 @@ func SetOwner(metaDir, id string, owner Ref) error {
 	return writeMeta(metaDir, id, m)
 }
 
+// MarkDeleting records that canvas id is being deleted: its files are gone
+// but a hub delete could not yet remove everything else. It drops the
+// canvas's grants, so no share outlives the delete, and keeps the owner, whose
+// claim on the id holds until the delete is finished. A canvas with no
+// metadata file -- the admin's -- gets one holding only the mark, so the id
+// stays the admin's (no owner recorded) until the delete removes the record.
+func MarkDeleting(metaDir, id string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	defer metaLocks.lock(id)()
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	m.DeletingAt, m.Grants = &now, nil
+	return writeMeta(metaDir, id, m)
+}
+
+// HasRecord reports whether canvas id has a metadata file. Any error other
+// than its absence is returned.
+func HasRecord(metaDir, id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(metaPath(metaDir, id)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
+// Deleting reports whether canvas id's metadata is marked by MarkDeleting.
+func Deleting(metaDir, id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return false, err
+	}
+	return m.DeletingAt != nil, nil
+}
+
 // SetOwnerIf is a compare-and-set on canvas id's owner: under id's metadata
 // lock it reads the recorded owner, and writes newOwner only when allow
 // reports true for it. It returns the owner recorded BEFORE the call and
@@ -497,6 +545,87 @@ func Delete(canvasesDir, metaDir, id string) error {
 	return nil
 }
 
+// tombstonePrefix starts the name a canvas's directory is moved to beside the
+// live ones (MoveAside): by a hub delete, and by a swap that replaces the
+// directory (a push, an overwrite copy, a revert) until the new one is in
+// place. A canvas id cannot start with a dot, so a tombstone is never listed,
+// watched or served as a canvas.
+const tombstonePrefix = ".deleted-"
+
+// MoveAside renames canvas id's directory to a fresh tombstone beside it and
+// returns the tombstone's path, so the canvas stops being live in one step
+// and nothing of it is removed yet. A missing directory is an error wrapping
+// fs.ErrNotExist. The name records when it was made, so the tombstones of an
+// id list oldest first (NewestTombstone).
+func MoveAside(canvasesDir, id string) (string, error) {
+	if err := ValidateID(id); err != nil {
+		return "", err
+	}
+	suffix, err := randB64(8)
+	if err != nil {
+		return "", err
+	}
+	name := fmt.Sprintf("%s%s.%020d-%s", tombstonePrefix, id, time.Now().UnixNano(), suffix)
+	tomb := filepath.Join(canvasesDir, name)
+	if err := os.Rename(Dir(canvasesDir, id), tomb); err != nil {
+		return "", err
+	}
+	return tomb, nil
+}
+
+// NewestTombstone returns the path of the tombstone MoveAside made last for
+// canvas id, or "" when there is none.
+func NewestTombstone(canvasesDir, id string) (string, error) {
+	tombs, err := tombstones(canvasesDir, id)
+	if err != nil || len(tombs) == 0 {
+		return "", err
+	}
+	return tombs[len(tombs)-1], nil
+}
+
+// RemoveTombstones removes every tombstone MoveAside left for canvas id,
+// returning the first failure; whatever fails is still there for a retry.
+func RemoveTombstones(canvasesDir, id string) error {
+	tombs, err := tombstones(canvasesDir, id)
+	var first error
+	for _, t := range tombs {
+		if rmErr := os.RemoveAll(t); rmErr != nil && first == nil {
+			first = rmErr
+		}
+	}
+	return errors.Join(err, first)
+}
+
+// HasTombstone reports whether a tombstone MoveAside left for canvas id is
+// still there.
+func HasTombstone(canvasesDir, id string) (bool, error) {
+	tombs, err := tombstones(canvasesDir, id)
+	return len(tombs) > 0, err
+}
+
+// tombstones lists canvas id's tombstones, oldest first (os.ReadDir sorts by
+// name, and MoveAside's names sort by when they were made). An id holds no
+// dot, so the dot after it ends the id.
+func tombstones(canvasesDir, id string) ([]string, error) {
+	if err := ValidateID(id); err != nil {
+		return nil, err
+	}
+	entries, err := os.ReadDir(canvasesDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil, nil
+		}
+		return nil, err
+	}
+	var tombs []string
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tombstonePrefix+id+".") {
+			tombs = append(tombs, filepath.Join(canvasesDir, e.Name()))
+		}
+	}
+	return tombs, nil
+}
+
 // Exists reports whether a canvas directory exists for id.
 func Exists(canvasesDir, id string) bool {
 	if err := ValidateID(id); err != nil {
@@ -504,6 +633,24 @@ func Exists(canvasesDir, id string) bool {
 	}
 	fi, err := os.Stat(Dir(canvasesDir, id))
 	return err == nil && fi.IsDir()
+}
+
+// Gone reports whether canvas id's directory is known to be absent: true only
+// when stat says nothing exists there. Any other stat error is returned, so a
+// caller never takes a canvas it cannot inspect for a deleted one.
+func Gone(canvasesDir, id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	_, err := os.Stat(Dir(canvasesDir, id))
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil
+	default:
+		return false, err
+	}
 }
 
 // Get returns Info for a single canvas.
@@ -634,11 +781,12 @@ func CopyMeta(metaDir, from, to string) error {
 		}
 		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
 	}
-	// Only a source that records a previous owner is rewritten; every other
-	// source (an unparseable one included) is still copied byte for byte.
+	// Only a source that records a previous owner or a deleting mark (the
+	// source's own state, never carried) is rewritten; every other source (an
+	// unparseable one included) is still copied byte for byte.
 	var m meta
-	if json.Unmarshal(data, &m) == nil && (m.PreviousOwner != "" || m.PreviousOwnerSubject != "") {
-		m.PreviousOwner, m.PreviousOwnerSubject = "", ""
+	if json.Unmarshal(data, &m) == nil && (m.PreviousOwner != "" || m.PreviousOwnerSubject != "" || m.DeletingAt != nil) {
+		m.PreviousOwner, m.PreviousOwnerSubject, m.DeletingAt = "", "", nil
 		if data, err = json.Marshal(m); err != nil {
 			return fmt.Errorf("encoding canvas metadata %s: %w", to, err)
 		}
@@ -701,6 +849,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 	}
 	m.setOwner(owner)
 	m.PreviousOwner, m.PreviousOwnerSubject = cur.PreviousOwner, cur.PreviousOwnerSubject
+	m.DeletingAt = nil
 	return writeMeta(metaDir, to, m)
 }
 
@@ -783,6 +932,9 @@ type meta struct {
 	PreviousOwnerSubject string `json:"previous_owner_subject,omitempty"`
 	// Grants is the canvas's sharing list; empty means owner-only.
 	Grants []Grant `json:"grants,omitempty"`
+	// DeletingAt marks a canvas whose hub delete removed its files but not
+	// yet everything else (MarkDeleting); absent on every other record.
+	DeletingAt *time.Time `json:"deleting_at,omitempty"`
 }
 
 // owner returns m's owner as a Ref.

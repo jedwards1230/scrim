@@ -3,11 +3,14 @@ package snapshot
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
 	"testing"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
 // requireUnprivileged guards the tests below that provoke a failure by
@@ -464,8 +467,8 @@ func TestRevertLeavesCanvasUntouchedOnCopyFailure(t *testing.T) {
 	if _, err := os.Stat(canvasDir + ".revert-tmp"); !os.IsNotExist(err) {
 		t.Errorf("Revert() left a stale .revert-tmp directory behind: stat err = %v", err)
 	}
-	if _, err := os.Stat(canvasDir + ".revert-old"); !os.IsNotExist(err) {
-		t.Errorf("Revert() left a stale .revert-old directory behind: stat err = %v", err)
+	if has, err := canvas.HasTombstone(filepath.Dir(canvasDir), "canvas"); err != nil || has {
+		t.Errorf("Revert() left the canvas moved aside: %v, %v", has, err)
 	}
 }
 
@@ -486,8 +489,66 @@ func TestRevertSuccessLeavesNoTempDirsBehind(t *testing.T) {
 	if _, err := os.Stat(canvasDir + ".revert-tmp"); !os.IsNotExist(err) {
 		t.Errorf("successful Revert() left a stale .revert-tmp directory behind: stat err = %v", err)
 	}
-	if _, err := os.Stat(canvasDir + ".revert-old"); !os.IsNotExist(err) {
-		t.Errorf("successful Revert() left a stale .revert-old directory behind: stat err = %v", err)
+	if has, err := canvas.HasTombstone(filepath.Dir(canvasDir), "canvas"); err != nil || has {
+		t.Errorf("successful Revert() left the previous contents moved aside: %v, %v", has, err)
+	}
+}
+
+// TestRevertKeepsThePreviousContentsAsideWhenItCannotPutThemBack pins
+// Revert's rollback. When landing the snapshot's copy fails, the previous
+// contents are put back, once more if the first try fails. When both tries
+// fail, the error says so (ErrNotPutBack) and the contents stay in a canvas
+// tombstone, which a hub reads as the canvas's, rather than being lost.
+func TestRevertKeepsThePreviousContentsAsideWhenItCannotPutThemBack(t *testing.T) {
+	orig := renameDir
+	t.Cleanup(func() { renameDir = orig })
+	for _, tc := range []struct {
+		name     string
+		failures int
+		putBack  bool
+	}{
+		{"one failed put-back", 2, true},
+		{"two failed put-backs", 3, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvasesDir := t.TempDir()
+			canvasDir := filepath.Join(canvasesDir, "report")
+			versionsDir := t.TempDir()
+			writeCanvasFile(t, canvasDir, "index.html", "v1")
+			if _, err := Create(canvasDir, versionsDir, "report", ""); err != nil {
+				t.Fatal(err)
+			}
+			writeCanvasFile(t, canvasDir, "index.html", "v2")
+			left := tc.failures
+			renameDir = func(from, to string) error {
+				if left > 0 {
+					left--
+					return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrPermission}
+				}
+				return orig(from, to)
+			}
+			_, err := Revert(canvasDir, versionsDir, "report", "")
+			renameDir = orig
+			if err == nil {
+				t.Fatal("Revert() with a failing swap: err = nil")
+			}
+			if got := errors.Is(err, ErrNotPutBack); got == tc.putBack {
+				t.Errorf("errors.Is(err, ErrNotPutBack) = %v, want %v (err %v)", got, !tc.putBack, err)
+			}
+			tomb, terr := canvas.NewestTombstone(canvasesDir, "report")
+			if terr != nil {
+				t.Fatal(terr)
+			}
+			if tc.putBack {
+				if got, _ := os.ReadFile(filepath.Join(canvasDir, "index.html")); string(got) != "v2" || tomb != "" {
+					t.Errorf("canvas = %q, tombstone %q; want v2 put back and nothing aside", got, tomb)
+				}
+				return
+			}
+			if got, _ := os.ReadFile(filepath.Join(tomb, "index.html")); string(got) != "v2" {
+				t.Errorf("tombstone holds %q, want the previous contents v2", got)
+			}
+		})
 	}
 }
 
@@ -651,5 +712,113 @@ func TestRevertWithSafetyUnknownNameLeavesNoPrerevert(t *testing.T) {
 	}
 	if entries[0].Label == "prerevert" {
 		t.Error("failed revert left a prerevert snapshot behind")
+	}
+}
+
+func TestDeleteAll(t *testing.T) {
+	versions := t.TempDir()
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"gone", "kept"} {
+		if _, err := Create(src, versions, id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := DeleteAll(versions, "gone", nil); err != nil {
+		t.Fatalf("DeleteAll: %v", err)
+	}
+	if entries, _ := List(versions, "gone"); len(entries) != 0 {
+		t.Errorf("snapshots left after DeleteAll: %+v", entries)
+	}
+	if entries, _ := List(versions, "kept"); len(entries) != 1 {
+		t.Errorf("DeleteAll touched another canvas's snapshots: %+v", entries)
+	}
+	if err := DeleteAll(versions, "never-existed", nil); err != nil {
+		t.Errorf("DeleteAll on a canvas with no snapshots = %v, want nil", err)
+	}
+	if err := DeleteAll(versions, "../kept", nil); err == nil {
+		t.Error("DeleteAll accepted an invalid id")
+	}
+}
+
+// TestDeleteAllIsAllOrNothing pins that DeleteAll either takes a canvas's
+// whole history out of reach or touches none of it: a failure never leaves
+// some snapshots removed and an error returned.
+func TestDeleteAllIsAllOrNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	versions := t.TempDir()
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := Create(src, versions, "c1", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// versions/ itself read-only: the history cannot be moved, so nothing
+	// may be removed from inside it either.
+	if err := os.Chmod(versions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := DeleteAll(versions, "c1", nil)
+	if chmodErr := os.Chmod(versions, 0o700); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if err == nil {
+		t.Fatal("DeleteAll under a read-only versions dir = nil, want an error")
+	}
+	if entries, _ := List(versions, "c1"); len(entries) != 2 {
+		t.Fatalf("a failed DeleteAll removed snapshots: %d left, want 2", len(entries))
+	}
+
+	// The history itself unremovable: it is moved out of the id's reach all
+	// the same, but the call fails until the tombstone is gone, so a caller
+	// knows to retry; another id's DeleteAll only reports it.
+	dir := Dir(versions, "c1")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	var reported []error
+	report := func(err error) { reported = append(reported, err) }
+	if err := DeleteAll(versions, "c1", report); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("DeleteAll = %v, want the tombstone's removal failure", err)
+	}
+	if entries, _ := List(versions, "c1"); len(entries) != 0 {
+		t.Fatalf("snapshots still listed after DeleteAll: %+v", entries)
+	}
+	tombs, _ := filepath.Glob(filepath.Join(versions, tombstonePrefix+"*"))
+	if len(tombs) != 1 {
+		t.Fatalf("tombstones = %v, want the one left behind", tombs)
+	}
+	if has, err := HasTombstone(versions, "c1"); err != nil || !has {
+		t.Fatalf("HasTombstone = %v, %v; want true", has, err)
+	}
+	if err := DeleteAll(versions, "c1", report); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("retried DeleteAll = %v, want the leftover tombstone's removal failure", err)
+	}
+	if err := DeleteAll(versions, "unrelated", report); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 1 || !errors.Is(reported[0], fs.ErrPermission) {
+		t.Fatalf("reported = %v, want only the other id's sweep failure", reported)
+	}
+	if err := os.Chmod(tombs[0], 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reported = nil
+	if err := DeleteAll(versions, "c1", report); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 0 {
+		t.Errorf("reported = %v after a clean sweep, want nothing", reported)
+	}
+	if has, _ := HasTombstone(versions, "c1"); has {
+		t.Error("tombstone left after the retried DeleteAll")
 	}
 }

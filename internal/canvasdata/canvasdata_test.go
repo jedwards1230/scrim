@@ -3,6 +3,7 @@ package canvasdata
 import (
 	"encoding/json"
 	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -644,8 +645,15 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if err := s.Purge("demo"); err == nil {
+	err := s.Purge("demo")
+	if err == nil {
 		t.Fatal("Purge reported success for a file it could not remove")
+	}
+	if !IsPurgeFailed(err) || !errors.Is(err, fs.ErrPermission) {
+		t.Errorf("Purge error = %v, want a purge failure carrying its cause", err)
+	}
+	if strings.Contains(err.Error(), meta) || strings.Contains(err.Error(), "demo") {
+		t.Errorf("Purge error = %q, want its cause only, with no path or canvas id", err)
 	}
 	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
 		t.Fatalf("Get after a failed purge = %v, want unavailable", err)

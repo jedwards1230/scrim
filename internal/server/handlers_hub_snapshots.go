@@ -3,11 +3,13 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -21,11 +23,22 @@ type snapshotResponse struct {
 // handleListSnapshots serves GET /api/canvases/{id}/snapshots (hub mode only):
 // every snapshot for the canvas, newest-first (matching `scrim snaps` and the
 // snaps MCP tool). Bearer-gated via withHubGate. A canvas with no snapshots
-// returns an empty list, not an error.
+// returns an empty list, not an error. An id with no canvas is a 404, as for
+// revert: snapshots a delete could not remove are nobody's to list.
 func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := canvas.Gone(s.canvasesDir, id); err != nil {
+		// A canvas that cannot be inspected is not known to be gone.
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("list snapshots: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "listing snapshots failed")
+		return
+	}
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
 	entries, err := snapshot.List(s.cfg.VersionsDir(), id)
@@ -143,6 +156,15 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 		// paths in the body.
 		if errors.Is(err, snapshot.ErrNotFound) {
 			writeJSONError(w, http.StatusNotFound, "no such snapshot")
+			return
+		}
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("revert canvas: %w", fsCause(err)))
+		if errors.Is(err, snapshot.ErrNotPutBack) {
+			// The previous contents are a tombstone, which keeps the id its
+			// owner's and is put back by the owner's next push or create
+			// (putBackSetAside).
+			logging.Error(logging.CategoryHTTP, snapshot.ErrNotPutBack)
+			writeJSONError(w, http.StatusInternalServerError, "revert failed, and the canvas's previous contents could not be put back; they are kept aside, and its owner's next push or create puts them back")
 			return
 		}
 		writeJSONError(w, http.StatusInternalServerError, "revert failed (invalid name?)")

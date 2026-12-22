@@ -471,7 +471,7 @@ func (s *Store) Purge(id string) error {
 	defer e.mu.Unlock()
 	if err := s.discard(id); err != nil {
 		e.doc, e.err, e.loaded = document{}, errPurgeFailed, true
-		return errPurgeFailed
+		return err
 	}
 	e.doc, e.err, e.loaded = document{}, nil, true
 	return nil
@@ -540,7 +540,16 @@ func (s *Store) discard(id string) error {
 	if s.moveAside(id) == nil {
 		return nil
 	}
-	return s.truncate(id)
+	if s.truncate(id) == nil {
+		return nil
+	}
+	// errPurgeFailed, carrying the removal's own cause for the caller's log:
+	// the cause only, never the PathError's path, which names the canvas.
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
+	return fmt.Errorf("%w: %w", errPurgeFailed, err)
 }
 
 // truncate empties canvas id's data file in place -- the last resort when the
@@ -584,6 +593,20 @@ func (s *Store) ClearForCreate(id string) error {
 	}
 	e.doc, e.err, e.loaded = document{}, nil, true
 	return nil
+}
+
+// Holds reports whether anything is stored on disk for canvas id: a data
+// file other than the empty tombstone a truncating purge leaves. A file that
+// cannot be inspected counts as holding data.
+func (s *Store) Holds(id string) bool {
+	if canvas.ValidateID(id) != nil {
+		return false
+	}
+	fi, err := os.Lstat(s.path(id))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false
+	}
+	return err != nil || !fi.Mode().IsRegular() || fi.Size() > 0
 }
 
 // isTombstone reports whether canvas id's data file is the empty file a

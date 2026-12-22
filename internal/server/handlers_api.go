@@ -4,14 +4,17 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/snapshot"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -91,8 +94,8 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 	if !canvas.Exists(s.canvasesDir, body.ID) {
 		// The admin token creates nothing on an Accounts hub, decided here
 		// under the lock as well as at the gate; and a new canvas must not
-		// inherit stored data left under its id.
-		if s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, body.ID) {
+		// inherit stored data or snapshots a deleted canvas left under its id.
+		if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, body.ID) {
 			return
 		}
 	}
@@ -139,7 +142,7 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !canvas.Exists(s.canvasesDir, id) {
+	if !s.isHub() && !canvas.Exists(s.canvasesDir, id) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
@@ -151,31 +154,223 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer unlock()
+		gone, err := canvas.Gone(s.canvasesDir, id)
+		if err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+			return
+		}
+		if gone {
+			s.deleteLeftovers(w, r, id)
+			return
+		}
 		if !canvas.Exists(s.canvasesDir, id) {
+			// Something that is not a directory sits under the id: not a
+			// canvas, so nothing here deletes it.
 			writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 			return
 		}
 	}
-	delErr := canvas.Delete(s.canvasesDir, s.metaDir, id)
-	// The canvas's stored data goes with it (#200). AFTER the files, so a
-	// storage write racing this delete either lands before the purge (and is
-	// purged) or re-checks after the canvas is gone (and is refused) -- see
-	// handlers_storage.go. Purged whenever the directory is gone, even when
-	// Delete then failed on the metadata. Should the purge fail, the data stays
-	// unreadable and a canvas later created under this id moves it aside
-	// before it can inherit it (ClearForCreate). Hub-only: the default daemon
-	// has no store.
-	if s.canvasData != nil && !canvas.Exists(s.canvasesDir, id) {
-		if err := s.canvasData.Purge(id); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its stored data could not be removed")
+	s.finishDelete(w, id)
+}
+
+// finishDelete deletes canvas id and answers the DELETE: 204, or a 500 naming
+// what could not be removed.
+//
+// On a hub the canvas's history and stored data go with it, in this order:
+// the record is first marked as deleting, which drops its shares; then the
+// files, so a failure never leaves a live canvas stripped of its
+// history or data; then the snapshots and stored data; and the metadata
+// record last, only once both are gone. Until then the record keeps the
+// owner's claim on the id (canWriteIfExists), so only the owner's retry
+// (deleteLeftovers) finishes the job, and no one else's create can take the
+// id and its leftovers. The stored data (#200) going after the files means a
+// storage write racing this delete either lands before the purge (and is
+// purged) or re-checks after the canvas is gone (and is refused) -- see
+// handlers_storage.go.
+//
+// The default daemon is single-user and keeps its snapshots, so `scrim rm`
+// then `scrim revert` still recovers a canvas there, and it has no store.
+func (s *Server) finishDelete(w http.ResponseWriter, id string) {
+	if !s.isHub() {
+		if err := canvas.Delete(s.canvasesDir, s.metaDir, id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+			return
+		}
+		w.WriteHeader(http.StatusNoContent)
+		return
+	}
+	// All or nothing for the live canvas, as snapshot.DeleteAll is for its
+	// history: the directory is first moved aside to a tombstone, so the
+	// canvas stops being live in one step with nothing removed yet. Only then
+	// is the record marked, which drops its shares; if that fails, the
+	// directory is moved back and nothing has changed. Past the mark the
+	// canvas is no longer live, so any later failure -- the tombstone, the
+	// snapshots, the stored data or the record -- leaves a deleted canvas
+	// with no shares, which the owner's retry (deleteLeftovers) or next
+	// create (clearForCreate) finishes. A retry finds no directory to move.
+	tomb, err := canvas.MoveAside(s.canvasesDir, id)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: moving the canvas aside: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	// The mark guards what the delete leaves until it is finished, so it is
+	// written whenever the id has something of a canvas to guard: a record,
+	// or the canvas's files -- the directory just moved aside, or a tombstone
+	// an earlier attempt left. A canvas with no record is the admin's, and
+	// the mark, written as a record holding only itself, keeps what is left
+	// the admin's. An id with neither holds only snapshots or stored data,
+	// which anyone who may write the id may clear (canWriteIfExists lets
+	// anyone write an id with no record and no files); a mark there would
+	// write a record handing the id to the admin and refuse the very caller
+	// whose retry this is.
+	mark := tomb != ""
+	if !mark {
+		if mark, err = s.hasCanvasLeft(id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 			return
 		}
 	}
-	if delErr != nil {
-		writeJSONError(w, http.StatusInternalServerError, delErr.Error())
+	if err := markIf(mark, s.metaDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
+		if tomb != "" {
+			if err := putCanvasBack(tomb, canvas.Dir(s.canvasesDir, id)); err != nil {
+				// The record still names its owner and keeps its shares,
+				// unmarked, so the canvas reads as stranded: its owner's
+				// retry (deleteLeftovers) marks it and removes the
+				// tombstone with the rest.
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: moving the canvas back: %w", fsCause(err)))
+				writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed; its files were moved aside and could not be put back; retry the delete to finish it")
+				return
+			}
+		}
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	var left []string
+	if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing the files: %w", fsCause(err)))
+		left = append(left, "files")
+	}
+	// Left behind, the snapshots would be listed and revertable by whoever
+	// next creates a canvas under this id.
+	if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing snapshots: %w", fsCause(err)))
+		left = append(left, "snapshots")
+	}
+	if s.canvasData != nil {
+		if err := s.canvasData.Purge(id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing stored data: %w", fsCause(err)))
+			left = append(left, "stored data")
+		}
+	}
+	if len(left) > 0 {
+		// The marked record stays for the owner's retry.
+		writeJSONError(w, http.StatusInternalServerError, "canvas deleted and its shares removed, but its "+strings.Join(left, " and ")+" could not be removed; retry the delete")
+		return
+	}
+	if err := removeRecord(s.canvasesDir, s.metaDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, errDeleteSharesRemoved)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// errDeleteSharesRemoved answers a hub delete that failed after its record
+// was marked, so the shares are already gone.
+const errDeleteSharesRemoved = "deleting the canvas failed; its shares were removed; retry the delete"
+
+// hasCanvasLeft reports whether canvas id, whose directory is gone, still has
+// a metadata record or files a delete or swap moved aside (canvas.MoveAside).
+func (s *Server) hasCanvasLeft(id string) (bool, error) {
+	rec, err := canvas.HasRecord(s.metaDir, id)
+	if err != nil || rec {
+		return rec, err
+	}
+	return canvas.HasTombstone(s.canvasesDir, id)
+}
+
+// markIf is canvas.MarkDeleting when mark is set, and a no-op otherwise.
+func markIf(mark bool, metaDir, id string) error {
+	if !mark {
+		return nil
+	}
+	return canvas.MarkDeleting(metaDir, id)
+}
+
+// moveCanvasBack is os.Rename, moving a canvas directory a hub delete or swap
+// moved aside (canvas.MoveAside) back into place (putCanvasBack), as a
+// variable solely so a test can make it fail: the move aside and the move
+// back are renames within the same directory, so no permission setup fails
+// one without the other.
+var moveCanvasBack = os.Rename
+
+// putCanvasBack moves the canvas directory tomb back to dir, trying once more
+// when the first rename fails. A failure leaves tomb in place, where it keeps
+// the id its owner's (canWriteIfExists) until the owner's next push or create
+// puts it back (putBackSetAside).
+func putCanvasBack(tomb, dir string) error {
+	err := moveCanvasBack(tomb, dir)
+	if err != nil {
+		err = moveCanvasBack(tomb, dir)
+	}
+	return err
+}
+
+// removeRecord is canvas.Delete, the hub delete's last step, as a variable
+// solely so a test can make it fail after the record has been marked: marking
+// and removing the record both need the same metadata directory to be
+// writable, so no permission setup fails one without the other.
+var removeRecord = canvas.Delete
+
+// deleteLeftovers answers a hub DELETE of an id with no canvas directory. A
+// delete that removed the directory but then failed on the metadata, the
+// snapshots or the stored data said so with a 500; retrying it lands here and
+// finishes the job, so the record is not left to hand its owner and grants to
+// the next canvas created under the id, nor the history to anyone listing it.
+// While a record is left, only someone who may write the canvas it records --
+// its owner, or the admin when it names none -- gets this far (the gate and
+// lockForWrite decide that, canWriteIfExists). Once no record is left, anyone
+// who may write gets here and may finish clearing the leftovers -- as any
+// create under the id would. When nothing is left at all the id is a plain
+// 404. The caller holds id's write lock.
+func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id string) {
+	rec, err := canvas.HasRecord(s.metaDir, id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+		return
+	}
+	snaps, err := snapshot.List(s.cfg.VersionsDir(), id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: listing snapshots: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	// A deleted history a failed delete could not finish removing is
+	// leftover work too.
+	tomb, err := snapshot.HasTombstone(s.cfg.VersionsDir(), id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: listing snapshots: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	// So are the files of a canvas moved aside but not yet removed.
+	files, err := canvas.HasTombstone(s.canvasesDir, id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: listing canvases: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	if !rec && len(snaps) == 0 && !tomb && !files && (s.canvasData == nil || !s.canvasData.Holds(id)) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return
+	}
+	s.finishDelete(w, id)
 }
 
 // handleStop serves POST /api/stop: it acknowledges the request, then

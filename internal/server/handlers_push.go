@@ -12,6 +12,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 const (
@@ -44,7 +45,8 @@ const (
 // permission or path-collision setup fails the swap without also failing the
 // aside move that must succeed first. The rollback restore itself deliberately
 // stays on os.Rename (not this seam), so the rollback exercises the real
-// filesystem.
+// filesystem. A copy to a new id renames its staged copy into place through
+// it too (copyToNew), so a test can fail that rename the same way.
 var renameStagedSwap = os.Rename
 
 // errPushTooLarge is returned by extractTar when an archive exceeds
@@ -84,12 +86,12 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 
 	stagingRoot := filepath.Join(s.cfg.Dir, "push-staging")
 	if err := os.MkdirAll(stagingRoot, 0o755); err != nil { //nolint:gosec // staging dir lives under the hub's owner-only data dir
-		writeJSONError(w, http.StatusInternalServerError, "preparing staging area: "+err.Error())
+		pushFailed(w, "preparing staging area", err)
 		return
 	}
 	staging, err := os.MkdirTemp(stagingRoot, id+"-*")
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "creating staging directory: "+err.Error())
+		pushFailed(w, "creating staging directory", err)
 		return
 	}
 	// Cleared once the staging dir has been successfully renamed into place
@@ -113,7 +115,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := os.MkdirAll(s.canvasesDir, 0o755); err != nil { //nolint:gosec // canvases dir is a user-owned working directory
-		writeJSONError(w, http.StatusInternalServerError, "preparing canvases directory: "+err.Error())
+		pushFailed(w, "preparing canvases directory", err)
 		return
 	}
 	canvasDir := canvas.Dir(s.canvasesDir, id)
@@ -145,54 +147,65 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// means the one failure-prone step (rename staging -> canvasDir) can be
 	// rolled back by restoring the aside copy, so a failed push can never
 	// leave the canvas stranded as a 404 the way delete-then-rename would if
-	// its second step failed. The aside copy lives under stagingRoot
-	// (outside canvasesDir), so moving it there doesn't itself register a
-	// servable canvas.
-	var aside string
-	if _, err := os.Stat(canvasDir); err == nil {
-		tmp, err := os.MkdirTemp(stagingRoot, id+"-old-*")
-		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
+	// its second step failed. The aside copy is a tombstone beside the live
+	// canvases (canvas.MoveAside), never listed or served, which keeps the id
+	// its owner's for as long as no directory is in place (canWriteIfExists):
+	// if the rollback fails too, or the hub stops between the renames, the
+	// owner's next push or create puts it back (putBackSetAside), and nobody
+	// else may create over it meanwhile.
+	var tomb string
+	_, statErr := os.Stat(canvasDir)
+	exists := statErr == nil
+	if errors.Is(statErr, os.ErrNotExist) {
+		restored, ok := s.putBackSetAside(w, id)
+		if !ok {
 			return
 		}
-		// os.Rename needs the destination not to exist; MkdirTemp created it
-		// only to reserve a unique name, so remove it before renaming into it.
-		if err := os.RemoveAll(tmp); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
+		// A canvas put back is pushed over like any other; otherwise this is
+		// a new canvas: the admin token may not create one on an Accounts
+		// hub, and it must not inherit stored data or snapshots left under
+		// its id.
+		exists = restored
+		if !exists && (s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, id)) {
 			return
 		}
-		if err := os.Rename(canvasDir, tmp); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "moving previous canvas aside: "+err.Error())
-			return
-		}
-		aside = tmp
-	} else if !errors.Is(err, os.ErrNotExist) {
-		writeJSONError(w, http.StatusInternalServerError, "checking existing canvas: "+err.Error())
+	} else if statErr != nil {
+		pushFailed(w, "checking existing canvas", statErr)
 		return
-	} else if s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, id) {
-		// A new canvas: the admin token may not create one on an Accounts hub,
-		// and it must not inherit stored data left under its id.
-		return
+	}
+	if exists {
+		if tomb, err = canvas.MoveAside(s.canvasesDir, id); err != nil {
+			pushFailed(w, "moving previous canvas aside", err)
+			return
+		}
 	}
 
 	if err := renameStagedSwap(staging, canvasDir); err != nil {
 		// Roll back: put the previous canvas back where it was so this failed
 		// push leaves the canvas exactly as it found it rather than missing.
-		if aside != "" {
-			_ = os.Rename(aside, canvasDir)
+		if tomb != "" {
+			if rbErr := putCanvasBack(tomb, canvasDir); rbErr != nil {
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: swapping staged canvas into place: %w", fsCause(err)))
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: moving the previous canvas back: %w", fsCause(rbErr)))
+				writeJSONError(w, http.StatusInternalServerError, "swapping staged canvas into place failed, and the previous canvas could not be put back; it is kept aside, and its owner's next push or create puts it back")
+				return
+			}
 		}
-		writeJSONError(w, http.StatusInternalServerError, "swapping staged canvas into place: "+err.Error())
+		pushFailed(w, "swapping staged canvas into place", err)
 		return
 	}
 	// The staging directory no longer exists at its original path -- its
 	// contents now live at canvasDir, so there is nothing left for the
 	// deferred cleanup above to remove.
 	stagingOwned = false
-	// The new canvas is in place; drop the previous copy. Best-effort: a
-	// failure here leaves an orphan under stagingRoot but doesn't affect the
-	// served canvas.
-	if aside != "" {
-		_ = os.RemoveAll(aside)
+	// The new canvas is in place; drop the previous copy, and any a stopped
+	// swap left (they are older than the canvas now in place). A failure
+	// here leaves a tombstone, but the served canvas is unaffected and the
+	// next swap or delete of this id removes it.
+	if tomb != "" {
+		if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: removing the previous canvas: %w", fsCause(err)))
+		}
 	}
 
 	title := r.URL.Query().Get("title")
@@ -209,7 +222,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		owner = existingOwner
 	}
 	if _, err := canvas.CreateStrict(s.canvasesDir, s.metaDir, id, title, description, icon, owner); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "writing canvas metadata: "+err.Error())
+		pushFailed(w, "writing canvas metadata", err)
 		return
 	}
 
@@ -222,6 +235,14 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		resp.Visibility = &o.Visibility
 	}
 	writeJSON(w, http.StatusOK, resp)
+}
+
+// pushFailed answers a push whose file operation failed with a generic 500
+// naming the step, logging only the error's cause: neither the response nor
+// the log carries a server path.
+func pushFailed(w http.ResponseWriter, step string, err error) {
+	logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: %s: %w", step, fsCause(err)))
+	writeJSONError(w, http.StatusInternalServerError, step+" failed")
 }
 
 // pushResponse is POST /api/push/{id}'s body. Owner and Visibility are

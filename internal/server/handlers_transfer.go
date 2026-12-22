@@ -106,6 +106,7 @@ func (s *Server) recoveryOnlyRefusal(r *http.Request) (string, bool) {
 	}
 	createMsg, mintMsg := s.recoveryRefusals(r)
 	var target string
+	push := false
 	switch {
 	case r.URL.Path == "/api/tokens":
 		return mintMsg, true
@@ -120,7 +121,7 @@ func (s *Server) recoveryOnlyRefusal(r *http.Request) (string, bool) {
 		if !ok {
 			return "", false
 		}
-		target = id
+		target, push = id, true
 	case isCopyPath(r.Method, r.URL.Path):
 		to, ok := peekBodyString(r, "to")
 		if !ok {
@@ -133,6 +134,14 @@ func (s *Server) recoveryOnlyRefusal(r *http.Request) (string, bool) {
 	// An invalid id is the handler's 400, not a create.
 	if canvas.ValidateID(target) != nil || canvas.Exists(s.canvasesDir, target) {
 		return "", false
+	}
+	// A push to a canvas an interrupted change moved aside puts it back and
+	// lands on it (putBackSetAside) rather than creating one; the handler
+	// decides again under the lock. An unreadable directory fails closed.
+	if push {
+		if aside, err := canvas.HasTombstone(s.canvasesDir, target); err == nil && aside {
+			return "", false
+		}
 	}
 	return createMsg, true
 }

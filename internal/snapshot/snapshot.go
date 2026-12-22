@@ -7,6 +7,8 @@
 package snapshot
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -46,6 +48,17 @@ var errInvalidName = errors.New("snapshot: invalid snapshot name")
 // HTTP statuses (the hub machine API) match it with errors.Is to tell a
 // client's 404 from a server-side 500.
 var ErrNotFound = errors.New("snapshot: not found")
+
+// ErrNotPutBack is wrapped by a Revert that could neither land the snapshot's
+// copy nor put the canvas's previous contents back: they are left in a
+// tombstone beside the live canvases (canvas.MoveAside).
+var ErrNotPutBack = errors.New("snapshot: the canvas's previous contents could not be put back")
+
+// renameDir is os.Rename, landing a revert's copy in place and putting the
+// previous contents back when that fails, as a variable solely so a test can
+// make them fail: both are renames within the same directory, so no
+// permission setup fails one without the other.
+var renameDir = os.Rename
 
 // ErrInvalidLabel is the sentinel wrapped when Create rejects a label that
 // fails labelPattern -- pure client input, distinct from a server fault.
@@ -134,6 +147,104 @@ type Entry struct {
 // versionsDir.
 func Dir(versionsDir, id string) string {
 	return filepath.Join(versionsDir, id)
+}
+
+// tombstonePrefix names a canvas's snapshot directory once DeleteAll has
+// moved it aside. Canvas ids never start with a dot, so a tombstone can never
+// be mistaken for, or collide with, a canvas's own directory.
+const tombstonePrefix = ".deleted-"
+
+// DeleteAll removes every snapshot of canvas id under versionsDir -- the whole
+// Dir(versionsDir, id) tree. A canvas's history goes with the canvas: left
+// behind, it would be listed and revertable by whoever next creates a canvas
+// under the same id. A missing directory is not an error.
+//
+// The directory is first renamed to a tombstone beside it, so the removal is
+// all or nothing as far as the id is concerned: when the rename fails nothing
+// has been touched and the error is returned; once it succeeds no snapshot is
+// listed under the id any more, even if removing the tombstone then fails.
+// Tombstones left behind that way are swept by the next DeleteAll. Failing to
+// remove one of id's own tombstones (this call's or a leftover) fails the
+// call, so the caller can say the history is not gone yet and a retry
+// finishes it; failing to remove another id's leftover is passed to report,
+// when report is not nil, so the caller can log it.
+func DeleteAll(versionsDir, id string, report func(error)) error {
+	if err := canvas.ValidateID(id); err != nil {
+		return err
+	}
+	if report == nil {
+		report = func(error) {}
+	}
+	if err := sweepTombstones(versionsDir, id, report); err != nil {
+		return err
+	}
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Errorf("removing snapshots: %w", err)
+	}
+	tomb := filepath.Join(versionsDir, tombstonePrefix+id+"."+hex.EncodeToString(suffix[:]))
+	if err := os.Rename(Dir(versionsDir, id), tomb); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("removing snapshots: %w", err)
+	}
+	if err := os.RemoveAll(tomb); err != nil {
+		return fmt.Errorf("removing deleted snapshots: %w", err) // swept next time
+	}
+	return nil
+}
+
+// sweepTombstones removes tombstones an earlier DeleteAll could not finish
+// removing; whatever fails is retried by the next call. The first failure to
+// read the directory or remove one of id's own tombstones is returned, and
+// failures on other ids' are passed to report.
+func sweepTombstones(versionsDir, id string, report func(error)) error {
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return fmt.Errorf("sweeping deleted snapshots: %w", err)
+	}
+	var own error
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tombstonePrefix) {
+			if err := os.RemoveAll(filepath.Join(versionsDir, e.Name())); err != nil {
+				err = fmt.Errorf("sweeping deleted snapshots: %w", err)
+				if isTombstoneOf(e.Name(), id) && own == nil {
+					own = err
+				} else {
+					report(err)
+				}
+			}
+		}
+	}
+	return own
+}
+
+// isTombstoneOf reports whether name is one of canvas id's tombstones. An id
+// holds no dot, so the dot after it ends the id.
+func isTombstoneOf(name, id string) bool {
+	return strings.HasPrefix(name, tombstonePrefix+id+".")
+}
+
+// HasTombstone reports whether a deleted history of canvas id is still on
+// disk under versionsDir, waiting for a DeleteAll to finish removing it.
+func HasTombstone(versionsDir, id string) (bool, error) {
+	if err := canvas.ValidateID(id); err != nil {
+		return false, err
+	}
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, e := range entries {
+		if isTombstoneOf(e.Name(), id) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Create copies canvasDir's current contents into a new timestamped
@@ -261,14 +372,10 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 	}
 
 	tmpDir := canvasDir + ".revert-tmp"
-	oldDir := canvasDir + ".revert-old"
-	// Clear any stale temp/old directories left behind by a previous
-	// interrupted revert before reusing those names.
+	// Clear any stale temp directory left behind by a previous interrupted
+	// revert before reusing its name.
 	if err := os.RemoveAll(tmpDir); err != nil {
 		return Entry{}, fmt.Errorf("clearing stale revert temp dir for canvas %s: %w", id, err)
-	}
-	if err := os.RemoveAll(oldDir); err != nil {
-		return Entry{}, fmt.Errorf("clearing stale revert backup dir for canvas %s: %w", id, err)
 	}
 
 	if err := copyTree(entry.Dir, tmpDir); err != nil {
@@ -281,16 +388,30 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 	// removing canvasDir and then copying into it. canvasDir is never
 	// observably missing for longer than the gap between these two rename
 	// calls, and if the second one fails, the first is undone so the
-	// original contents are restored rather than lost.
-	if err := os.Rename(canvasDir, oldDir); err != nil && !os.IsNotExist(err) {
+	// original contents are restored rather than lost. The live directory
+	// goes to a tombstone beside it (canvas.MoveAside), which a hub reads as
+	// the canvas's until it is put back, so even a revert stopped between
+	// the renames leaves the id its owner's.
+	tomb, err := canvas.MoveAside(filepath.Dir(canvasDir), filepath.Base(canvasDir))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
 		_ = os.RemoveAll(tmpDir)
 		return Entry{}, fmt.Errorf("clearing canvas %s before revert: %w", id, err)
 	}
-	if err := os.Rename(tmpDir, canvasDir); err != nil {
-		_ = os.Rename(oldDir, canvasDir) // best-effort restore of the pre-revert contents
+	if err := renameDir(tmpDir, canvasDir); err != nil {
+		if tomb != "" {
+			rbErr := renameDir(tomb, canvasDir)
+			if rbErr != nil {
+				rbErr = renameDir(tomb, canvasDir) // once more
+			}
+			if rbErr != nil {
+				return Entry{}, fmt.Errorf("finalizing revert for canvas %s: %w; %w: %w", id, err, ErrNotPutBack, rbErr)
+			}
+		}
 		return Entry{}, fmt.Errorf("finalizing revert for canvas %s: %w", id, err)
 	}
-	_ = os.RemoveAll(oldDir)
+	if tomb != "" {
+		_ = os.RemoveAll(tomb)
+	}
 	return entry, nil
 }
 

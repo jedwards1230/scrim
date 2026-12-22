@@ -1037,3 +1037,57 @@ func TestCopyMetaKeepOwnerKeepsTargetGrants(t *testing.T) {
 		t.Errorf("to grants when told not to keep its own = %+v, want the source's two", info.Grants)
 	}
 }
+
+// TestCopiesNeverCarryTheDeletingMark pins that neither copy carries a
+// source's deleting mark onto its target: the mark is the source's own state.
+func TestCopiesNeverCarryTheDeletingMark(t *testing.T) {
+	copies := map[string]func(metaDir string) error{
+		"CopyMeta": func(metaDir string) error { return CopyMeta(metaDir, "src", "dst") },
+		"CopyMetaKeepOwner": func(metaDir string) error {
+			return CopyMetaKeepOwner(metaDir, "src", "dst", Ref{Address: "alice@example.com"}, nil)
+		},
+	}
+	for name, copyMeta := range copies {
+		t.Run(name, func(t *testing.T) {
+			metaDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(metaDir, "src.json"),
+				[]byte(`{"owner":"alice@example.com","title":"T","deleting_at":"2026-01-02T03:04:05Z"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := copyMeta(metaDir); err != nil {
+				t.Fatal(err)
+			}
+			if deleting, err := Deleting(metaDir, "dst"); err != nil || deleting {
+				t.Errorf("Deleting(dst) = %v, %v; want the mark left behind", deleting, err)
+			}
+		})
+	}
+}
+
+// TestNewestTombstoneIsTheLastMovedAside pins that NewestTombstone picks the
+// directory MoveAside moved last, whatever the random part of the names, so
+// putting a canvas back restores its latest contents.
+func TestNewestTombstoneIsTheLastMovedAside(t *testing.T) {
+	dir := t.TempDir()
+	if got, err := NewestTombstone(dir, "c"); err != nil || got != "" {
+		t.Fatalf("NewestTombstone with none = %q, %v; want none", got, err)
+	}
+	var last string
+	for i := range 20 {
+		if err := os.MkdirAll(Dir(dir, "c"), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(Dir(dir, "c"), "n"), []byte{byte('a' + i)}, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		tomb, err := MoveAside(dir, "c")
+		if err != nil {
+			t.Fatal(err)
+		}
+		last = tomb
+	}
+	got, err := NewestTombstone(dir, "c")
+	if err != nil || got != last {
+		t.Errorf("NewestTombstone = %q, %v; want the last one moved aside, %q", got, err, last)
+	}
+}

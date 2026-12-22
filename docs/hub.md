@@ -324,6 +324,50 @@ response lists them); `from` makes it a compare-and-set. Both are described in
 [identity.md](identity.md#transfer-and-the-operator-migration). The gallery's
 Claim button, and `POST /api/canvases/{id}/claim`, are gone.
 
+A transfer does **not** drop the canvas's snapshots: the new owner gets its whole
+snapshot history and can list and revert to any version the previous owner
+took. Take that into account before transferring a canvas whose earlier
+versions the new owner should not see. Deleting a canvas on the hub deletes its
+snapshots with it (if they, the stored data or the metadata record cannot be
+removed, the canvas is still deleted, the response is a `500` saying so, the
+metadata record and so the owner's claim on the id stay, with its shares dropped,
+and the owner's retried delete removes what is left, as does the owner's next
+create under the id before it starts the canvas afresh; the shares are dropped
+before anything is removed, and if that fails the delete removes nothing and
+answers `500`), and creating a canvas under an id with snapshots
+left behind removes them first (the create fails with `500` if they cannot be
+removed), so a new canvas never inherits another canvas's history. A canvas
+whose directory went missing while its metadata still names an owner is not
+treated as deleted: only its owner can create, push or copy over it, which keeps
+that owner, its snapshots and its stored data, and its owner's delete removes
+all of them. Until then its snapshots cannot be listed or reverted to (both
+answer `404`, as for any id with no canvas); the owner gets its history back by
+creating the canvas again. A missing directory whose metadata records no owner
+is the admin's, as a canvas with that record would be: only the admin can
+create over it or delete it, and either wipes the snapshots, stored data and
+record left there. A failed delete of a canvas with no record (the admin's)
+keeps it the admin's the same way, with a record holding only the deleting
+mark, or with no record at all while its files sit moved aside. Only an id
+with no record and no files moved aside is anyone's to create, and that create
+wipes whatever is left under it first; a delete of such an id writes no record,
+so whoever started it can retry it. A delete first
+moves the canvas's directory aside, so a canvas is never left live and half
+removed: if the shares then cannot be dropped, the directory is moved back
+and nothing has changed; any later failure leaves a deleted canvas whose
+owner's retry removes what is left, files included. A push, an overwrite copy
+and a revert also move the old directory aside beside the live canvases before
+the new one lands, and remove it once it has. If the new one cannot land and
+the old one cannot be moved back either (or the hub stops between the two),
+the old directory stays there and the id stays its owner's, record or not:
+the `500` says so, and the owner's next push or create puts it back (a create
+then answers `409`; retry it), while the owner's `DELETE` deletes it. Only a
+record marked by a delete makes those files a delete's leftovers instead. A
+copy to a new id clears what is left under it only once the copy is ready to
+land, so a copy that fails leaves it as it was. A missing directory whose
+metadata cannot be read cannot be cleaned up through the API (every `DELETE`,
+the admin token's included, answers `500`): the operator removes
+`<dir>/meta/<id>.json` by hand, after which a `DELETE` clears the rest.
+
 ### Identity migration
 
 An Accounts hub records ownership and sharing by email address. A later release

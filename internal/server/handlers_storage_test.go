@@ -784,20 +784,14 @@ func TestStorageDisabledAccountIsRefused(t *testing.T) {
 // directory is gone its data goes too, even if removing the metadata then
 // fails, so a canvas recreated under the id cannot inherit it.
 func TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
 	f := newStorageFixture(t)
 	if rec := f.owner.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/k", `1`); rec.Code != http.StatusNoContent {
 		t.Fatalf("seed = %d", rec.Code)
 	}
-	// Removing <meta>/notes.json needs write on the meta dir; the data file
-	// lives one level down and is unaffected.
-	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
-		t.Fatal(err)
-	}
+	orig := removeRecord
+	removeRecord = func(string, string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { removeRecord = orig })
 	rec := f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/notes", "")
-	_ = os.Chmod(f.s.metaDir, 0o700)
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("delete with unremovable metadata = %d, want 500", rec.Code)
 	}
