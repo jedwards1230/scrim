@@ -169,9 +169,9 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	} else if !errors.Is(err, os.ErrNotExist) {
 		writeJSONError(w, http.StatusInternalServerError, "checking existing canvas: "+err.Error())
 		return
-	} else if s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, id) {
+	} else if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, id) {
 		// A new canvas: the admin token may not create one on an Accounts hub,
-		// and it must not inherit stored data left under its id.
+		// and it must not inherit stored data or snapshots left under its id.
 		return
 	}
 

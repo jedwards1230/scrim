@@ -6,12 +6,14 @@ import (
 	"fmt"
 	"net/http"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/snapshot"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -91,8 +93,8 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 	if !canvas.Exists(s.canvasesDir, body.ID) {
 		// The admin token creates nothing on an Accounts hub, decided here
 		// under the lock as well as at the gate; and a new canvas must not
-		// inherit stored data left under its id.
-		if s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, body.ID) {
+		// inherit stored data or snapshots a deleted canvas left under its id.
+		if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, body.ID) {
 			return
 		}
 	}
@@ -139,7 +141,7 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !canvas.Exists(s.canvasesDir, id) {
+	if !s.isHub() && !canvas.Exists(s.canvasesDir, id) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
@@ -152,30 +154,82 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 		}
 		defer unlock()
 		if !canvas.Exists(s.canvasesDir, id) {
-			writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+			s.deleteLeftovers(w, r, id)
 			return
 		}
 	}
-	delErr := canvas.Delete(s.canvasesDir, s.metaDir, id)
-	// The canvas's stored data goes with it (#200). AFTER the files, so a
-	// storage write racing this delete either lands before the purge (and is
-	// purged) or re-checks after the canvas is gone (and is refused) -- see
-	// handlers_storage.go. Purged whenever the directory is gone, even when
-	// Delete then failed on the metadata. Should the purge fail, the data stays
-	// unreadable and a canvas later created under this id moves it aside
-	// before it can inherit it (ClearForCreate). Hub-only: the default daemon
-	// has no store.
+	s.finishDelete(w, id, canvas.Delete(s.canvasesDir, s.metaDir, id))
+}
+
+// finishDelete removes what goes with a canvas once canvas.Delete has run,
+// then answers the DELETE: 204, or a 500 naming what could not be removed.
+func (s *Server) finishDelete(w http.ResponseWriter, id string, delErr error) {
+	// Whenever the directory is gone, even when Delete then failed on the
+	// metadata, the canvas's history and stored data go with it. Both are
+	// removed AFTER the files, so a failure here never leaves a live canvas
+	// stripped of them; whatever is left behind is cleared before a canvas is
+	// next created under this id (clearForCreate). Hub-only: the default
+	// daemon is single-user and keeps its snapshots, so `scrim rm` then
+	// `scrim revert` still recovers a canvas there, and it has no store.
+	var left []string
+	if s.isHub() && !canvas.Exists(s.canvasesDir, id) {
+		// Left behind, the snapshots would be listed and revertable by
+		// whoever next creates a canvas under this id.
+		if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing snapshots: %w", fsCause(err)))
+			left = append(left, "snapshots")
+		}
+	}
+	// The stored data (#200) is purged after the files too, so a storage
+	// write racing this delete either lands before the purge (and is purged)
+	// or re-checks after the canvas is gone (and is refused) -- see
+	// handlers_storage.go.
 	if s.canvasData != nil && !canvas.Exists(s.canvasesDir, id) {
 		if err := s.canvasData.Purge(id); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its stored data could not be removed")
-			return
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing stored data: %w", fsCause(err)))
+			left = append(left, "stored data")
 		}
 	}
 	if delErr != nil {
-		writeJSONError(w, http.StatusInternalServerError, delErr.Error())
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(delErr)))
+	}
+	if len(left) > 0 {
+		writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its "+strings.Join(left, " and ")+" could not be removed")
+		return
+	}
+	if delErr != nil {
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// deleteLeftovers answers a hub DELETE of an id with no canvas directory. A
+// delete that removed the directory but then failed on the metadata, the
+// snapshots or the stored data said so with a 500; retrying it lands here and
+// finishes the job, so the record is not left to hand its owner and grants to
+// the next canvas created under the id, nor the history to anyone listing it.
+// Only someone who may write the canvas the record names gets that far (the
+// gate and lockForWrite decide that, canWriteIfExists); when nothing is left
+// at all the id is a plain 404. The caller holds id's write lock.
+func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id string) {
+	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+		return
+	}
+	snaps, err := snapshot.List(s.cfg.VersionsDir(), id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: listing snapshots: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	if owner.Address == "" && len(snaps) == 0 && (s.canvasData == nil || !s.canvasData.Holds(id)) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return
+	}
+	s.finishDelete(w, id, canvas.Delete(s.canvasesDir, s.metaDir, id))
 }
 
 // handleStop serves POST /api/stop: it acknowledges the request, then

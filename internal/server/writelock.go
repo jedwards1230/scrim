@@ -94,7 +94,10 @@ func (s *Server) lockAuthorized(c identity.Claims, ids ...string) (unlock func()
 // and the under-lock re-check (lockForWrite): true for an id that does not exist
 // yet or is invalid (the handler creates it, 404s, or 400s -- either way nobody
 // else's canvas is touched), otherwise identity.CanWrite against its stored
-// owner. err is non-nil only when an existing canvas's owner cannot be read:
+// owner. An id whose directory is missing but whose metadata still names an
+// owner is that owner's canvas, stranded mid-swap: a create, push or copy over
+// it keeps the owner and the canvas's history and data, so only someone who may
+// write it gets that far. err is non-nil only when an existing canvas's owner cannot be read:
 // the owner is read strictly, so unreadable metadata never reads as "no owner"
 // and so as admin's -- which would hand the canvas to any credential that acts
 // as admin. The bare admin token may write anything and needs no owner.
@@ -103,7 +106,14 @@ func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
 		return true, nil
 	}
 	if !canvas.Exists(s.canvasesDir, id) {
-		return true, nil
+		if canvas.ValidateID(id) != nil {
+			return true, nil
+		}
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err != nil {
+			return false, err
+		}
+		return owner.Address == "" || identity.CanWrite(owner, c), nil
 	}
 	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {

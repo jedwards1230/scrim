@@ -586,6 +586,20 @@ func (s *Store) ClearForCreate(id string) error {
 	return nil
 }
 
+// Holds reports whether anything is stored on disk for canvas id: a data
+// file other than the empty tombstone a truncating purge leaves. A file that
+// cannot be inspected counts as holding data.
+func (s *Store) Holds(id string) bool {
+	if canvas.ValidateID(id) != nil {
+		return false
+	}
+	fi, err := os.Lstat(s.path(id))
+	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+		return false
+	}
+	return err != nil || !fi.Mode().IsRegular() || fi.Size() > 0
+}
+
 // isTombstone reports whether canvas id's data file is the empty file a
 // truncating purge leaves: nothing a new canvas could inherit.
 func (s *Store) isTombstone(id string) bool {

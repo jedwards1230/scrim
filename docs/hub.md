@@ -324,6 +324,22 @@ response lists them); `from` makes it a compare-and-set. Both are described in
 [identity.md](identity.md#transfer-and-the-operator-migration). The gallery's
 Claim button, and `POST /api/canvases/{id}/claim`, are gone.
 
+A transfer does **not** drop the canvas's snapshots: the new owner gets its whole
+snapshot history and can list and revert to any version the previous owner
+took. Take that into account before transferring a canvas whose earlier
+versions the new owner should not see. Deleting a canvas on the hub deletes its
+snapshots with it (if they, the stored data or the metadata record cannot be
+removed, the canvas is still deleted, the response is a `500` saying so, and
+retrying the delete removes what is left), and creating a canvas under an id with snapshots
+left behind removes them first (the create fails with `500` if they cannot be
+removed), so a new canvas never inherits another canvas's history. A canvas
+whose directory went missing while its metadata still names an owner is not
+treated as deleted: only its owner can create, push or copy over it, which keeps
+that owner, its snapshots and its stored data, and its owner's delete removes
+all of them. A missing directory whose metadata records no owner counts as
+deleted: anyone may create a canvas under the id, and that create wipes the
+snapshots and stored data left there first.
+
 ### Identity migration
 
 An Accounts hub records ownership and sharing by email address. A later release

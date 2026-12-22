@@ -1,0 +1,467 @@
+package server
+
+import (
+	"encoding/json"
+	"net/http"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
+	"github.com/jedwards1230/scrim/internal/snapshot"
+)
+
+// leaveSnapshot writes a snapshot for id straight into the versions directory,
+// as one left behind by a canvas that no longer exists would be.
+func leaveSnapshot(t *testing.T, versionsDir, id string) {
+	t.Helper()
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "index.html"), []byte("old"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Create(src, versionsDir, id, "old"); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func snapshotsOf(t *testing.T, versionsDir, id string) []snapshot.Entry {
+	t.Helper()
+	entries, err := snapshot.List(versionsDir, id)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return entries
+}
+
+// TestHubDeleteRemovesSnapshots proves a deleted canvas's snapshot history goes
+// with it, so a different person who later creates a canvas under the same id
+// can neither list nor revert to it.
+func TestHubDeleteRemovesSnapshots(t *testing.T) {
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	rec := f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", `{"label":"mine"}`)
+	mustStatus(t, "alice snapshots", rec, 201)
+	var taken struct{ Name string }
+	if err := json.Unmarshal(rec.Body.Bytes(), &taken); err != nil || taken.Name == "" {
+		t.Fatalf("snapshot response %s: %v", rec.Body, err)
+	}
+
+	mustStatus(t, "alice deletes", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+	if _, err := os.Stat(snapshot.Dir(versions, "other")); !os.IsNotExist(err) {
+		t.Errorf("snapshots outlived their canvas: stat err = %v", err)
+	}
+
+	mustStatus(t, "bob creates the id", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	rec = f.granteeToken.do(t, f.s, http.MethodGet, "/api/canvases/other/snapshots", "")
+	mustStatus(t, "bob lists", rec, 200)
+	var listed []snapshotResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &listed); err != nil {
+		t.Fatal(err)
+	}
+	if len(listed) != 0 {
+		t.Errorf("new canvas lists the deleted canvas's snapshots: %+v", listed)
+	}
+	mustStatus(t, "bob reverts to alice's snapshot by name",
+		f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots/"+taken.Name+"/revert", ""), 404)
+}
+
+// TestHubDeleteSnapshotFailure pins the order of a hub DELETE: the canvas
+// goes first, so a snapshot removal that fails never leaves a live canvas
+// stripped of its history. The 500 says the canvas was deleted; the snapshots
+// it left stay out of reach of the next canvas under the id, whose create
+// clears them first or is refused, and a retried DELETE removes them.
+func TestHubDeleteSnapshotFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	mustStatus(t, "alice snapshots", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", ""), 201)
+	if err := os.Chmod(versions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(versions, 0o700) })
+
+	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
+	mustStatus(t, "delete with unremovable snapshots", rec, 500)
+	if !strings.Contains(rec.Body.String(), "canvas deleted, but its snapshots could not be removed") {
+		t.Errorf("500 body = %q, want it to say the canvas was deleted", rec.Body.String())
+	}
+	if canvas.Exists(f.s.canvasesDir, "other") {
+		t.Fatal("the canvas outlived its delete")
+	}
+	if len(snapshotsOf(t, versions, "other")) != 1 {
+		t.Fatal("a failed removal touched the snapshots")
+	}
+	mustStatus(t, "create over the leftover while it cannot be cleared", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 500)
+
+	if err := os.Chmod(versions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "list the leftover", f.admin.do(t, f.s, http.MethodGet, "/api/canvases/other/snapshots", ""), 404)
+	mustStatus(t, "retried delete", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+	if got := snapshotsOf(t, versions, "other"); len(got) != 0 {
+		t.Errorf("a retried delete left the snapshots behind: %+v", got)
+	}
+	mustStatus(t, "delete with nothing left", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 404)
+
+	// The same leftover, cleared by a create instead.
+	mustStatus(t, "recreate", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	mustStatus(t, "snapshot it", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", ""), 201)
+	if err := os.Chmod(versions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "delete again", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
+	if err := os.Chmod(versions, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "create over the leftover", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	if got := snapshotsOf(t, versions, "other"); len(got) != 0 {
+		t.Errorf("the new canvas inherited the deleted one's snapshots: %+v", got)
+	}
+}
+
+// TestHubDeleteMetadataFailure covers a delete that removed the canvas
+// directory but not its metadata record. A retried DELETE by the owner removes
+// the record, so a canvas later created under the id is its creator's, with
+// none of the old owner's grants.
+func TestHubDeleteMetadataFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o700) })
+	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
+	mustStatus(t, "delete with unremovable metadata", rec, 500)
+	if strings.Contains(rec.Body.String(), "other") || strings.Contains(rec.Body.String(), f.s.metaDir) {
+		t.Errorf("500 body = %q, want no canvas id or path in it", rec.Body.String())
+	}
+	if err := os.Chmod(f.s.metaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if canvas.Exists(f.s.canvasesDir, "other") {
+		t.Fatal("the canvas directory outlived its delete")
+	}
+
+	mustStatus(t, "retry by someone else", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 403)
+	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); owner.Address != "alice@example.com" {
+		t.Fatalf("a refused retry touched the record: owner = %q", owner)
+	}
+	mustStatus(t, "retry by the owner", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+
+	mustStatus(t, "bob creates the id", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	owner, grants, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner.Address != "bob@example.com" || len(grants) != 0 {
+		t.Errorf("new canvas owner = %q, grants = %+v; want bob's, with none of the old grants", owner, grants)
+	}
+}
+
+// TestHubStrandedCanvasKeepsItsHistory covers a canvas whose directory went
+// missing while its metadata still names an owner (a crash mid-swap, not a
+// delete). It is still that owner's: anyone else's create, push or copy over
+// it is refused, while the owner's keeps the owner, its snapshots and its
+// stored data. The owner's DELETE removes all of it.
+func TestHubStrandedCanvasKeepsItsHistory(t *testing.T) {
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
+	mustStatus(t, "bob's own canvas", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"bobs"}`), 201)
+	strand := func(id string) {
+		t.Helper()
+		ownedCanvas(t, f.s, id, "alice@example.com")
+		if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, id), versions, id, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"alice's"`), nil); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, id)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	kept := func(t *testing.T, id string) {
+		t.Helper()
+		if got := snapshotsOf(t, versions, id); len(got) != 1 {
+			t.Errorf("stranded canvas lost its snapshots: %+v", got)
+		}
+		if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+			t.Error("stranded canvas lost its stored data")
+		}
+		if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, id); owner.Address != "alice@example.com" {
+			t.Errorf("stranded canvas owner = %q, want alice's", owner)
+		}
+	}
+	writers := map[string]func(c storageCaller, from, id string) int{
+		"create": func(c storageCaller, _, id string) int {
+			return c.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"`+id+`"}`).Code
+		},
+		"push": func(c storageCaller, _, id string) int {
+			return c.do(t, f.s, http.MethodPost, "/api/push/"+id, tarBody).Code
+		},
+		"copy": func(c storageCaller, from, id string) int {
+			return c.do(t, f.s, http.MethodPost, "/api/canvases/"+from+"/copy", `{"to":"`+id+`"}`).Code
+		},
+	}
+	for name, write := range writers {
+		t.Run(name, func(t *testing.T) {
+			id := "stranded-" + name
+			strand(id)
+			if code := write(f.granteeToken, "bobs", id); code != http.StatusForbidden {
+				t.Errorf("non-owner %s = %d, want 403", name, code)
+			}
+			if canvas.Exists(f.s.canvasesDir, id) {
+				t.Fatalf("non-owner %s wrote the stranded canvas", name)
+			}
+			kept(t, id)
+			if code := write(f.ownerToken, "notes", id); code >= 300 {
+				t.Fatalf("owner %s = %d", name, code)
+			}
+			kept(t, id)
+		})
+	}
+	t.Run("delete", func(t *testing.T) {
+		strand("stranded-delete")
+		mustStatus(t, "delete by a non-owner", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/stranded-delete", ""), 403)
+		kept(t, "stranded-delete")
+		mustStatus(t, "delete by its owner", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/stranded-delete", ""), 204)
+		if got := snapshotsOf(t, versions, "stranded-delete"); len(got) != 0 {
+			t.Errorf("the owner's delete left the snapshots: %+v", got)
+		}
+		if _, ok, _ := f.s.canvasData.Get("stranded-delete", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+			t.Error("the owner's delete left the stored data")
+		}
+		if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "stranded-delete"); owner.Address != "" {
+			t.Errorf("the owner's delete left the record: owner = %q", owner)
+		}
+	})
+}
+
+// TestHubAdminCopyKeepsStrandedOwner pins that a copy landing on a stranded
+// canvas keeps the owner its metadata records, the way an overwrite does,
+// rather than taking the source's: here the admin token copies bob's canvas
+// over alice's stranded one.
+func TestHubAdminCopyKeepsStrandedOwner(t *testing.T) {
+	s, ts := newHubTestServer(t, nil, "")
+	ownedCanvas(t, s, "bobs", "bob@example.com")
+	ownedCanvas(t, s, "stranded", "alice@example.com")
+	versions := s.cfg.VersionsDir()
+	if _, err := snapshot.Create(canvas.Dir(s.canvasesDir, "stranded"), versions, "stranded", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, "stranded")); err != nil {
+		t.Fatal(err)
+	}
+	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases/bobs/copy", hubToken, []byte(`{"to":"stranded"}`))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("admin copy over a stranded canvas = %d, want 200", resp.StatusCode)
+	}
+	if owner, _, _ := canvas.LoadOwnerGrants(s.metaDir, "stranded"); owner.Address != "alice@example.com" {
+		t.Errorf("owner after the copy = %q, want alice's", owner)
+	}
+	if got := snapshotsOf(t, versions, "stranded"); len(got) != 1 {
+		t.Errorf("the copy dropped the stranded canvas's snapshots: %+v", got)
+	}
+}
+
+// TestHubNewCanvasNeverInheritsSnapshots proves every way of creating a canvas
+// on a hub removes snapshots left under its id (a delete whose removal failed,
+// or history from before deletes removed it) before the new canvas exists, and
+// refuses the create when it cannot. Modelled on
+// TestStorageNewCanvasNeverInheritsData.
+func TestHubNewCanvasNeverInheritsSnapshots(t *testing.T) {
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
+	creators := map[string]func(id string) int{
+		"create": func(id string) int {
+			return f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"`+id+`"}`).Code
+		},
+		"push": func(id string) int {
+			return f.ownerToken.do(t, f.s, http.MethodPost, "/api/push/"+id, tarBody).Code
+		},
+		"copy": func(id string) int {
+			return f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"`+id+`"}`).Code
+		},
+	}
+	for name, create := range creators {
+		t.Run(name, func(t *testing.T) {
+			id := "fresh-" + name
+			leaveSnapshot(t, versions, id)
+			if code := create(id); code >= 300 {
+				t.Fatalf("%s = %d", name, code)
+			}
+			if got := snapshotsOf(t, versions, id); len(got) != 0 {
+				t.Errorf("new canvas inherited snapshots: %+v", got)
+			}
+		})
+	}
+
+	t.Run("refused when the snapshots cannot be removed", func(t *testing.T) {
+		if os.Geteuid() == 0 {
+			t.Skip("root ignores directory permissions")
+		}
+		for name, create := range creators {
+			leaveSnapshot(t, versions, "stuck")
+			before := len(snapshotsOf(t, versions, "stuck"))
+			if err := os.Chmod(versions, 0o500); err != nil {
+				t.Fatal(err)
+			}
+			code := create("stuck")
+			if err := os.Chmod(versions, 0o700); err != nil {
+				t.Fatal(err)
+			}
+			if code != http.StatusInternalServerError {
+				t.Errorf("%s over unremovable snapshots = %d, want 500", name, code)
+			}
+			if canvas.Exists(f.s.canvasesDir, "stuck") {
+				t.Fatalf("%s created the canvas over snapshots it could not clear", name)
+			}
+			if got := snapshotsOf(t, versions, "stuck"); len(got) != before {
+				t.Fatalf("%s's refused clear touched the snapshots: %+v", name, got)
+			}
+		}
+	})
+}
+
+// TestDaemonKeepsSnapshots pins that the default daemon is untouched: it is
+// single-user, and `scrim rm` then `scrim revert` recovers a canvas there, so
+// neither a delete nor a later create under the id removes its snapshots.
+func TestDaemonKeepsSnapshots(t *testing.T) {
+	s, ts := newTestServer(t)
+	versions := s.cfg.VersionsDir()
+	dir := canvas.Dir(s.canvasesDir, "report")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Create(dir, versions, "report", ""); err != nil {
+		t.Fatal(err)
+	}
+	call := func(method, body string, want int) {
+		t.Helper()
+		var rd *strings.Reader
+		path := "/api/canvases/report"
+		if method == http.MethodPost {
+			path, rd = "/api/canvases", strings.NewReader(body)
+		}
+		var req *http.Request
+		var err error
+		if rd != nil {
+			req, err = http.NewRequest(method, ts.URL+path, rd)
+		} else {
+			req, err = http.NewRequest(method, ts.URL+path, nil)
+		}
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp, err := ts.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = resp.Body.Close()
+		if resp.StatusCode != want {
+			t.Fatalf("%s %s = %d, want %d", method, path, resp.StatusCode, want)
+		}
+	}
+	call(http.MethodDelete, "", http.StatusNoContent)
+	if got := snapshotsOf(t, versions, "report"); len(got) != 1 {
+		t.Errorf("the daemon's delete removed snapshots: %+v", got)
+	}
+	call(http.MethodPost, `{"id":"report"}`, http.StatusCreated)
+	if got := snapshotsOf(t, versions, "report"); len(got) != 1 {
+		t.Errorf("the daemon's create removed snapshots: %+v", got)
+	}
+}
+
+// TestHubDeleteFinishesLeftovers covers a retried hub DELETE of an id whose
+// directory is gone. Stored data a failed purge left behind counts as
+// something left, so the retry purges it rather than answering 404, and
+// snapshots it cannot read make the retry fail rather than pass for nothing.
+func TestHubDeleteFinishesLeftovers(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	t.Run("stored data", func(t *testing.T) {
+		f := newStorageFixture(t)
+		mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
+		dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
+		dataFile := filepath.Join(dataDir, "other.json")
+		if err := os.Chmod(dataFile, 0o400); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(dataDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+		mustStatus(t, "delete with unremovable data", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
+		if err := os.Chmod(dataDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if !f.s.canvasData.Holds("other") {
+			t.Fatal("the failed purge removed the data after all")
+		}
+		mustStatus(t, "retried delete", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+		if f.s.canvasData.Holds("other") {
+			t.Error("a retried delete left the stored data behind")
+		}
+	})
+	t.Run("unreadable snapshots", func(t *testing.T) {
+		f := newStorageFixture(t)
+		versions := f.s.cfg.VersionsDir()
+		leaveSnapshot(t, versions, "gone")
+		dir := snapshot.Dir(versions, "gone")
+		if err := os.Chmod(dir, 0o000); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+		rec := f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/gone", "")
+		mustStatus(t, "delete over unreadable snapshots", rec, 500)
+		if strings.Contains(rec.Body.String(), "gone") {
+			t.Errorf("500 body = %q, want no canvas id in it", rec.Body.String())
+		}
+	})
+}
+
+// TestHubOwnerlessRemnantIsWiped pins that a missing directory whose metadata
+// records no owner counts as deleted, not stranded: a create under the id by
+// anyone wipes the snapshots and stored data left there.
+func TestHubOwnerlessRemnantIsWiped(t *testing.T) {
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "remnant", "Old title", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, "remnant"), versions, "remnant", ""); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.canvasData.Set("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"old"`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, "remnant")); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(f.s.metaDir, "remnant.json")); err != nil {
+		t.Fatalf("the remnant has no metadata record: %v", err)
+	}
+	mustStatus(t, "bob creates the id", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"remnant"}`), 201)
+	if got := snapshotsOf(t, versions, "remnant"); len(got) != 0 {
+		t.Errorf("the new canvas inherited the remnant's snapshots: %+v", got)
+	}
+	if _, ok, _ := f.s.canvasData.Get("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+		t.Error("the new canvas inherited the remnant's stored data")
+	}
+	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "remnant"); owner.Address != "bob@example.com" {
+		t.Errorf("owner = %q, want bob's", owner)
+	}
+}

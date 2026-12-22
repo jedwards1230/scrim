@@ -21,11 +21,16 @@ type snapshotResponse struct {
 // handleListSnapshots serves GET /api/canvases/{id}/snapshots (hub mode only):
 // every snapshot for the canvas, newest-first (matching `scrim snaps` and the
 // snaps MCP tool). Bearer-gated via withHubGate. A canvas with no snapshots
-// returns an empty list, not an error.
+// returns an empty list, not an error. An id with no canvas is a 404, as for
+// revert: snapshots a delete could not remove are nobody's to list.
 func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
 	entries, err := snapshot.List(s.cfg.VersionsDir(), id)

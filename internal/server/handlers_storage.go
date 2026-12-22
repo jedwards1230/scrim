@@ -6,10 +6,13 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
+	"io/fs"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
 	"strconv"
 	"strings"
 	"sync"
@@ -19,6 +22,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
 // Canvas storage (#200): the hub API behind the shell's scrim.storage bridge.
@@ -608,22 +612,83 @@ func (s *Server) reconcileViewerStorage(id string) error {
 	})
 }
 
-// clearStorageForCreate makes sure a canvas about to be created as id starts
-// with no stored data, answering 500 itself (and returning false) when stale
-// data could not be moved aside: the create must not go ahead, or the new
-// canvas -- quite possibly someone else's -- would inherit it. The caller
-// holds id's write lock and has seen no canvas directory for id. A no-op on
-// the default daemon, which has no store.
-func (s *Server) clearStorageForCreate(w http.ResponseWriter, id string) bool {
-	if s.canvasData == nil {
+// clearForCreate makes sure a canvas about to be created as id inherits
+// nothing a deleted canvas left under the id: its stored data is moved aside
+// and, on a hub, its snapshots are removed. It answers 500 itself (and returns
+// false) when either cannot be cleared: the create must not go ahead, or the
+// new canvas -- quite possibly someone else's -- would inherit them. The
+// caller holds id's write lock and has seen no canvas directory for id.
+//
+// A metadata record that still names an owner means the canvas is stranded,
+// not deleted: its directory went missing mid-swap (a crash inside a push,
+// overwrite copy or revert) while Delete, which removes the record, never
+// ran. Only someone who may write it gets here (canWriteIfExists), and the
+// create keeps that owner (CreateStrict; a copy, CopyMetaKeepOwner), so it
+// keeps the canvas's data and history too; clearing them would destroy the
+// owner's only copy.
+// A delete that removed the directory but failed on the record looks the
+// same; it answered 500, and its retry (deleteLeftovers) removes the record.
+// A no-op on the default daemon, which has no store and keeps snapshots.
+func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
+	if !s.isHub() {
 		return true
 	}
-	if err := s.canvasData.ClearForCreate(id); err != nil {
-		logging.Error(logging.CategoryConfig, err)
-		writeJSONError(w, http.StatusInternalServerError, "clearing stored data left under this canvas id failed")
+	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	if err != nil {
+		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+		return false
+	}
+	if owner.Address != "" {
+		// Stranded: keep the snapshots and the stored data. Only the recorded
+		// owner or the admin token can get here (canWriteIfExists), and the
+		// canvas keeps that owner, so its data stays with the same principal
+		// -- unlike an overwrite by someone else, which purges it.
+		return true
+	}
+	// No owner recorded -- no record at all, or an ownerless one -- means
+	// deleted, not stranded: the id is anyone's to create, so whatever is
+	// left under it is wiped rather than handed to the new creator.
+	if s.canvasData != nil {
+		if err := s.canvasData.ClearForCreate(id); err != nil {
+			logging.Error(logging.CategoryConfig, err)
+			writeJSONError(w, http.StatusInternalServerError, "clearing stored data left under this canvas id failed")
+			return false
+		}
+	}
+	if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
+		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: removing snapshots left under the id: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "clearing snapshots left under this canvas id failed")
 		return false
 	}
 	return true
+}
+
+// logTombstoneError logs a deleted canvas history that snapshot.DeleteAll
+// moved out of reach but could not remove: its cause only, like every other
+// file error here (fsCause).
+func logTombstoneError(err error) {
+	logging.Error(logging.CategoryConfig, fmt.Errorf("snapshots: removing a deleted history: %w", fsCause(err)))
+}
+
+// fsCause reduces an error from reading or removing a canvas's files to its
+// cause (permission denied, read-only file system, a JSON syntax error),
+// dropping the path and canvas id the wrapping messages carry: logging never
+// records either, so the line says what failed and why, not where.
+func fsCause(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
+	}
+	var se *json.SyntaxError
+	if errors.As(err, &se) {
+		return se
+	}
+	return errors.New("cause withheld")
 }
 
 // storageAnon is the one rate-limit identity every anonymous caller shares.

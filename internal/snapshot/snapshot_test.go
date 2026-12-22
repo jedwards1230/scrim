@@ -3,6 +3,7 @@ package snapshot
 import (
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"runtime"
@@ -651,5 +652,110 @@ func TestRevertWithSafetyUnknownNameLeavesNoPrerevert(t *testing.T) {
 	}
 	if entries[0].Label == "prerevert" {
 		t.Error("failed revert left a prerevert snapshot behind")
+	}
+}
+
+func TestDeleteAll(t *testing.T) {
+	versions := t.TempDir()
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"gone", "kept"} {
+		if _, err := Create(src, versions, id, ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := DeleteAll(versions, "gone", nil); err != nil {
+		t.Fatalf("DeleteAll: %v", err)
+	}
+	if entries, _ := List(versions, "gone"); len(entries) != 0 {
+		t.Errorf("snapshots left after DeleteAll: %+v", entries)
+	}
+	if entries, _ := List(versions, "kept"); len(entries) != 1 {
+		t.Errorf("DeleteAll touched another canvas's snapshots: %+v", entries)
+	}
+	if err := DeleteAll(versions, "never-existed", nil); err != nil {
+		t.Errorf("DeleteAll on a canvas with no snapshots = %v, want nil", err)
+	}
+	if err := DeleteAll(versions, "../kept", nil); err == nil {
+		t.Error("DeleteAll accepted an invalid id")
+	}
+}
+
+// TestDeleteAllIsAllOrNothing pins that DeleteAll either takes a canvas's
+// whole history out of reach or touches none of it: a failure never leaves
+// some snapshots removed and an error returned.
+func TestDeleteAllIsAllOrNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	versions := t.TempDir()
+	src := t.TempDir()
+	if err := os.WriteFile(filepath.Join(src, "index.html"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		if _, err := Create(src, versions, "c1", ""); err != nil {
+			t.Fatal(err)
+		}
+	}
+
+	// versions/ itself read-only: the history cannot be moved, so nothing
+	// may be removed from inside it either.
+	if err := os.Chmod(versions, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	err := DeleteAll(versions, "c1", nil)
+	if chmodErr := os.Chmod(versions, 0o700); chmodErr != nil {
+		t.Fatal(chmodErr)
+	}
+	if err == nil {
+		t.Fatal("DeleteAll under a read-only versions dir = nil, want an error")
+	}
+	if entries, _ := List(versions, "c1"); len(entries) != 2 {
+		t.Fatalf("a failed DeleteAll removed snapshots: %d left, want 2", len(entries))
+	}
+
+	// The history itself unremovable: it is moved out of the id's reach all
+	// the same, and the tombstone left behind is swept by the next call.
+	dir := Dir(versions, "c1")
+	if err := os.Chmod(dir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	var reported []error
+	report := func(err error) { reported = append(reported, err) }
+	if err := DeleteAll(versions, "c1", report); err != nil {
+		t.Fatalf("DeleteAll = %v, want nil once the history is out of reach", err)
+	}
+	if len(reported) != 1 || !errors.Is(reported[0], fs.ErrPermission) {
+		t.Fatalf("reported = %v, want the tombstone's removal failure", reported)
+	}
+	if entries, _ := List(versions, "c1"); len(entries) != 0 {
+		t.Fatalf("snapshots still listed after DeleteAll: %+v", entries)
+	}
+	tombs, _ := filepath.Glob(filepath.Join(versions, tombstonePrefix+"*"))
+	if len(tombs) != 1 {
+		t.Fatalf("tombstones = %v, want the one left behind", tombs)
+	}
+	reported = nil
+	if err := DeleteAll(versions, "unrelated", report); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 1 || !errors.Is(reported[0], fs.ErrPermission) {
+		t.Fatalf("reported = %v, want the sweep's failure", reported)
+	}
+	if err := os.Chmod(tombs[0], 0o700); err != nil {
+		t.Fatal(err)
+	}
+	reported = nil
+	if err := DeleteAll(versions, "unrelated", report); err != nil {
+		t.Fatal(err)
+	}
+	if len(reported) != 0 {
+		t.Errorf("reported = %v after a clean sweep, want nothing", reported)
+	}
+	if tombs, _ := filepath.Glob(filepath.Join(versions, tombstonePrefix+"*")); len(tombs) != 0 {
+		t.Errorf("tombstones left after the next DeleteAll: %v", tombs)
 	}
 }

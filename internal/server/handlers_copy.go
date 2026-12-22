@@ -84,10 +84,23 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A new target is a create, which the admin token may not make on an
-	// Accounts hub, and must not inherit stored data left under its id; an
-	// overwritten one has its data purged once the copy lands (below).
-	if !targetExists && (s.refuseRecoveryCreate(w, r) || !s.clearStorageForCreate(w, to)) {
+	// Accounts hub, and must not inherit stored data or snapshots left under
+	// its id; an overwritten one has its data purged once the copy lands
+	// (below).
+	if !targetExists && (s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, to)) {
 		return
+	}
+	// A new target whose metadata still names an owner is that owner's
+	// stranded canvas (see clearForCreate): the copy lands on it the way an
+	// overwrite does, keeping the recorded owner.
+	var strandedOwner canvas.Ref
+	if !targetExists && s.isHub() {
+		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, to)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+			return
+		}
+		strandedOwner = owner
 	}
 
 	stagingRoot := filepath.Join(s.cfg.Dir, "push-staging")
@@ -152,9 +165,15 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		stagingOwned = false
-		metaErr = canvas.CopyMeta(s.metaDir, from, to)
-		if metaErr == nil {
-			metaErr = s.recordCopyOwnerSubject(to, claimsFrom(r.Context()))
+		if strandedOwner.Address != "" {
+			metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, strandedOwner, func(sourceOwner canvas.Ref) bool {
+				return ownerOrAdmin(sourceOwner).Address != strandedOwner.Address
+			})
+		} else {
+			metaErr = canvas.CopyMeta(s.metaDir, from, to)
+			if metaErr == nil {
+				metaErr = s.recordCopyOwnerSubject(to, claimsFrom(r.Context()))
+			}
 		}
 	}
 	if metaErr != nil {

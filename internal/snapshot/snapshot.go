@@ -7,6 +7,8 @@
 package snapshot
 
 import (
+	"crypto/rand"
+	"encoding/hex"
 	"errors"
 	"fmt"
 	"io"
@@ -134,6 +136,65 @@ type Entry struct {
 // versionsDir.
 func Dir(versionsDir, id string) string {
 	return filepath.Join(versionsDir, id)
+}
+
+// tombstonePrefix names a canvas's snapshot directory once DeleteAll has
+// moved it aside. Canvas ids never start with a dot, so a tombstone can never
+// be mistaken for, or collide with, a canvas's own directory.
+const tombstonePrefix = ".deleted-"
+
+// DeleteAll removes every snapshot of canvas id under versionsDir -- the whole
+// Dir(versionsDir, id) tree. A canvas's history goes with the canvas: left
+// behind, it would be listed and revertable by whoever next creates a canvas
+// under the same id. A missing directory is not an error.
+//
+// The directory is first renamed to a tombstone beside it, so the removal is
+// all or nothing as far as the id is concerned: when the rename fails nothing
+// has been touched and the error is returned; once it succeeds no snapshot is
+// listed under the id any more, even if removing the tombstone then fails.
+// Tombstones left behind that way are swept by the next DeleteAll. A failure
+// to remove a tombstone (this call's or a leftover) does not fail the call;
+// it is passed to report, when report is not nil, so the caller can log it.
+func DeleteAll(versionsDir, id string, report func(error)) error {
+	if err := canvas.ValidateID(id); err != nil {
+		return err
+	}
+	if report == nil {
+		report = func(error) {}
+	}
+	sweepTombstones(versionsDir, report)
+	var suffix [8]byte
+	if _, err := rand.Read(suffix[:]); err != nil {
+		return fmt.Errorf("removing snapshots for %s: %w", id, err)
+	}
+	tomb := filepath.Join(versionsDir, tombstonePrefix+id+"."+hex.EncodeToString(suffix[:]))
+	if err := os.Rename(Dir(versionsDir, id), tomb); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return nil
+		}
+		return fmt.Errorf("removing snapshots for %s: %w", id, err)
+	}
+	if err := os.RemoveAll(tomb); err != nil {
+		report(fmt.Errorf("removing deleted snapshots: %w", err)) // swept next time
+	}
+	return nil
+}
+
+// sweepTombstones removes tombstones an earlier DeleteAll could not finish
+// removing, passing each failure to report; whatever fails is retried by the
+// next call.
+func sweepTombstones(versionsDir string, report func(error)) {
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		report(fmt.Errorf("sweeping deleted snapshots: %w", err))
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), tombstonePrefix) {
+			if err := os.RemoveAll(filepath.Join(versionsDir, e.Name())); err != nil {
+				report(fmt.Errorf("sweeping deleted snapshots: %w", err))
+			}
+		}
+	}
 }
 
 // Create copies canvasDir's current contents into a new timestamped
