@@ -136,3 +136,21 @@ pushToken
 {{- define "scrim.hubNeedsAttestor" -}}
 {{- if and .Values.hub.enabled .Values.mcp.enabled (eq (include "scrim.mcpHubCredential" .) "attestor") -}}true{{- end -}}
 {{- end -}}
+
+{{/*
+SCRIM_MEMORY_LIMIT_BYTES for a container, read from its own memory limit
+through the downward API (a plain byte count). At startup scrim sets the Go
+runtime's soft memory limit to 90% of it, unless GOMEMLIMIT is set (README:
+Memory limits). Rendered only when the container has a memory limit, and not
+when the operator set SCRIM_MEMORY_LIMIT_BYTES through extraEnv.
+Usage: include "scrim.memoryLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv)
+*/}}
+{{- define "scrim.memoryLimitEnv" -}}
+{{- if and (dig "limits" "memory" "" (.resources | default dict)) (not (hasKey (.extraEnv | default dict) "SCRIM_MEMORY_LIMIT_BYTES")) }}
+- name: SCRIM_MEMORY_LIMIT_BYTES
+  valueFrom:
+    resourceFieldRef:
+      containerName: {{ .container }}
+      resource: limits.memory
+{{- end }}
+{{- end }}

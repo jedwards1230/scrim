@@ -18,7 +18,10 @@ daemon has no canvas storage).
   (all-or-nothing) call.
 - `write_file`/`read_file` accept an optional `encoding: "gzip+base64"` to move
   large or binary content compressed (the size cap applies to the decoded
-  bytes).
+  bytes). `read_file` returns the file once, as text content, and no structured
+  result: a client that shows the model only a structured result when one is
+  present would otherwise never show it the file. With `gzip+base64` the
+  result is two text blocks, a size summary and then the encoded file.
 - `copy_canvas` duplicates a canvas server-side.
 - `share_canvas`/`list_grants` manage a canvas's view-only sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
@@ -172,6 +175,65 @@ carry the `io.modelcontextprotocol/protocolVersion` `_meta` key (a stateful
 go-sdk handler rejects those with `-32022`). Nothing is lost: scrim exposes
 tools only, with no resources, subscriptions, or server-to-client requests, and
 identity is resolved per request.
+
+`/mcp` sits behind admission control (`admission.go`). A request body is held
+in memory several times over while it is served, and a file tool holds a whole
+file plus its encoded result, so without bounds a few concurrent calls cost
+hundreds of MiB:
+
+- A body over 4 MiB is refused `413`: on its `Content-Length` before any of it
+  is read, and otherwise as soon as the read passes the cap. 4 MiB is the
+  go-sdk's own limit. A 2 MiB file does not always fit as plain text: JSON
+  encodes each `<`, `>` and `&` as a 6-byte escape, so 2 MiB of HTML can pass
+  4 MiB. Send large files with `encoding: "gzip+base64"`.
+- The body is read with a deadline once the request holds a slot: 10 seconds
+  for a body up to 256 KiB, 30 seconds for a larger one. A body that stops
+  arriving is refused `408` and frees its slot. That sets a minimum upload
+  rate: a 2 MiB `write_file` must arrive at about 70 KB/s, and a chunked body
+  (no `Content-Length`) is first read as a small one, so its first 256 KiB
+  must arrive within 10 seconds before it gets the 30-second allowance.
+- At most 16 requests are served at once, and at most 2 of them with a body
+  over 256 KiB. A body of unknown length (chunked) is classed by what arrives.
+- At most 2 calls to `read_file`, `write_file`, `edit_file` or `push` run at
+  once. A call to one takes that slot before its general slot, so a call
+  waiting for one does not block lighter calls, and holds it until the
+  response has been written. A waiting call still holds its body, so at most
+  16 may wait at once; one more is refused `503` with `Retry-After: 2`
+  without waiting.
+- Every response, light or file-tool, has to keep moving. It is written in
+  pieces of up to 128 KiB, each of which must reach the connection within
+  15 seconds of starting, and the whole call (slot waits and the hub request
+  included) must finish within 3 minutes of its body being read; otherwise
+  the connection is closed and its slots freed. Time before the response
+  starts does not count against the 15 seconds. So a client that stops
+  reading frees its slots within about 15 seconds, and a slow one finishes if
+  it keeps reading: JSON escaping can grow a 2 MiB file to about 12 MB on the
+  wire, which needs about 70 KB/s (more after a slow hub call) to finish
+  within 3 minutes.
+- With OAuth on, one subject may run one of those calls at a time. A second
+  request with one waits up to 5 seconds for the first to finish, then is
+  refused `429` with `Retry-After: 2`.
+- A JSON-RPC batch holds its file-tool slots until the whole batch response
+  is written, so a batch with more than two file calls, or with OAuth on more
+  than one, cannot fully succeed: a call past the limit gets a tool error at
+  once saying why, since waiting would hold the request's general slot. Send
+  file calls one per request.
+- With OAuth on, one subject may have at most 4 requests in flight, checked
+  after the bearer is validated and before any slot is taken or body read. More
+  is refused `429` with `Retry-After: 2`.
+- A request that finds no slot within 5 seconds is refused `503` with
+  `Retry-After: 2`.
+
+Refusals are logged to stderr at most once a minute, as a count per reason.
+They never include a token or request content.
+
+`/healthz` and the OAuth metadata document are outside it.
+
+Known limit: the per-subject caps stop one account from taking every slot,
+not two. Two authenticated accounts can each hold one of the two file-tool
+slots, and a client that stops reading keeps its slot for up to 15 seconds.
+While two accounts each hold one, other accounts' file calls wait or are
+refused. Light calls are unaffected.
 
 Two identity layers apply to `--http`. They compose, but for per-user
 attribution a validated OAuth token wins (see precedence below):

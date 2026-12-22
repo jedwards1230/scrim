@@ -198,6 +198,35 @@ The chart refuses to render rather than ship an open door:
 are legitimate configurations for a private network but neither should be a
 surprise.
 
+## Memory limits
+
+Both containers get their own `resources.limits.memory` in
+`SCRIM_MEMORY_LIMIT_BYTES`, through the downward API. At startup scrim sets the
+Go runtime's soft memory limit to 90% of it, leaving the rest for memory
+outside the Go heap. Nothing is rendered when a container has no memory limit.
+
+The soft limit makes the garbage collector run more often as the heap nears
+it. It does not prevent an OOM kill when live memory exceeds the container
+limit, and it does not cap total container memory.
+
+To choose the value yourself, set `GOMEMLIMIT` in `hub.extraEnv` or
+`mcp.extraEnv`; scrim then leaves the runtime's limit as you set it. That is
+the supported override. A `SCRIM_MEMORY_LIMIT_BYTES` supplied through
+`hub.envFrom` or `mcp.envFrom` is ignored while the container has a memory
+limit: an `env` entry wins over `envFrom`, so the chart's downward-API value is
+used.
+
+The `mcp` workload defaults to a 256Mi limit. `/mcp` admits up to 16 requests
+at once with bodies up to 4 MiB, at most two of them file-tool calls, whose
+responses can be larger than that: a 2 MiB file can reach about 12 MB once
+JSON-escaped. While they run, memory outside the Go heap grows too: socket
+buffers, goroutine stacks and the runtime's own overhead. The soft limit
+cannot see that memory. In a load run within those admission limits, a 128Mi
+container at the 90% soft limit was OOM-killed, and a 256Mi container at 90%
+ran it with a measured peak of 253 MiB. Don't set
+`mcp.resources.limits.memory` below 256Mi, and don't lower the 90% share
+instead.
+
 ## Optional integrations
 
 Everything that depends on another controller is off or empty by default:

@@ -51,12 +51,11 @@ const (
 	protectedResourceMetadataPath = "/.well-known/oauth-protected-resource"
 
 	// maxRPCPeekBytes bounds how much of a POST /mcp body the scope gate buffers
-	// to read the JSON-RPC method + tool name. The largest legitimate tools/call
-	// is a write_file whose content is capped at 2 MiB (maxFileBytes); even
-	// heavily JSON-escaped or gzip+base64 that stays well under this ceiling, so
-	// a body larger than this is never a valid call and is refused 413 rather
-	// than parsed -- a fail-closed request-size guard that also bounds the buffer.
-	maxRPCPeekBytes = 8 * 1024 * 1024
+	// to read the JSON-RPC method + tool name. It is the /mcp body cap itself
+	// (maxRPCBodyBytes, admission.go), which the go-sdk enforces too: a larger
+	// body is never a call the SDK would serve, so it is refused 413 rather than
+	// buffered and parsed.
+	maxRPCPeekBytes = maxRPCBodyBytes
 
 	// oauthDiscoveryTimeout bounds the one-shot OIDC discovery at startup so a
 	// hung AS cannot pin server bring-up open indefinitely (mirrors oidc.New).
@@ -234,7 +233,18 @@ func (o *oauthValidator) metadataURL(r *http.Request) string {
 // scrim:read token cannot smuggle a write tool inside a one-element array.
 // A present-but-unparseable body fails CLOSED (requires scopeWrite) rather than
 // slipping through the gate; see requiredScopeForBody.
+//
+// middleware is authenticate followed by scopePrecheck. The HTTP transport
+// composes the two itself, with the per-subject limit and admission between
+// them (http.go), so a request is authenticated before it takes a slot and
+// its body is read only once it holds one.
 func (o *oauthValidator) middleware(next http.Handler) http.Handler {
+	return o.authenticate(o.scopePrecheck(next))
+}
+
+// authenticate validates the bearer and puts the verified actor and the
+// token's scopes in the request context. It reads no body.
+func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		metaURL := o.metadataURL(r)
 
@@ -309,6 +319,18 @@ func (o *oauthValidator) middleware(next http.Handler) http.Handler {
 		// anything is dispatched.
 		scopes := tokenScopeClaim(idt)
 		r = r.WithContext(ctxWithGrantedScopes(r.Context(), scopes))
+		next.ServeHTTP(w, r)
+	})
+}
+
+// scopePrecheck answers an under-scoped call with a real HTTP 403 step-up
+// challenge before anything is dispatched. It runs after authenticate, which
+// put the token's scopes in the context; with none there, any call that needs
+// a scope is refused.
+func (o *oauthValidator) scopePrecheck(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		metaURL := o.metadataURL(r)
+		scopes, _ := grantedScopesFromContext(r.Context())
 
 		// Scope pre-check: derive the single scope this request requires -- the
 		// most-privileged across every message in the (possibly batched)

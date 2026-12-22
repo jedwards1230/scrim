@@ -236,7 +236,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleListFiles)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_file",
-		Description: "Read one file from a canvas and return its text content inline. The file must be UTF-8 text and at most ~2 MiB. Pass encoding=\"gzip+base64\" to receive larger or binary files gzip-compressed then base64-encoded instead.",
+		Description: "Read one file from a canvas and return its content inline as text. The file must be UTF-8 text and at most ~2 MiB. Pass encoding=\"gzip+base64\" to receive larger or binary files gzip-compressed then base64-encoded instead: the result is then a size summary followed by a second text block holding the encoded content.",
 		Annotations: toolAnnotations("read_file", "Read canvas file", false, true),
 	}, s.handleReadFile)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -669,47 +669,47 @@ type readFileInput struct {
 	Encoding string `json:"encoding,omitempty" jsonschema:"omit for inline UTF-8 text, or set to gzip+base64 to receive content gzip-compressed then base64-encoded (for large or binary files)"`
 }
 
-type readFileOutput struct {
-	ID      string `json:"id"`
-	Path    string `json:"path"`
-	Content string `json:"content"`
-	// Encoding reports how Content is encoded: "" (empty) for plain UTF-8
-	// text, or "gzip+base64" when the caller requested compressed content.
-	Encoding string `json:"encoding,omitempty"`
-}
+// read_file declares no output schema and returns no structured content: the
+// file travels exactly once, as text content, which every MCP client shows
+// the model. A typed output would make the go-sdk send structuredContent,
+// which the spec then requires to carry the result and which some clients
+// (Claude Code) show the model instead of the text; carrying the file there
+// as well doubled every response. Its handler's Out is therefore `any`, and
+// it always returns nil for it.
 
-func (s *server) handleReadFile(ctx context.Context, req *mcp.CallToolRequest, in readFileInput) (*mcp.CallToolResult, readFileOutput, error) {
+func (s *server) handleReadFile(ctx context.Context, req *mcp.CallToolRequest, in readFileInput) (*mcp.CallToolResult, any, error) {
 	ctx = s.actorContext(ctx, req)
 	if err := canvas.ValidateID(in.ID); err != nil {
-		return errorResult(err.Error()), readFileOutput{}, nil
+		return errorResult(err.Error()), nil, nil
 	}
 	if in.Path == "" {
-		return errorResult("path is required"), readFileOutput{}, nil
+		return errorResult("path is required"), nil, nil
 	}
 	if in.Encoding != "" && in.Encoding != encodingGzipBase64 {
-		return errorResult(unsupportedEncodingMsg(in.Encoding)), readFileOutput{}, nil
+		return errorResult(unsupportedEncodingMsg(in.Encoding)), nil, nil
 	}
 	data, err := s.backend.ReadFile(ctx, in.ID, in.Path)
 	if err != nil {
-		return errorResult(err.Error()), readFileOutput{}, nil
+		return errorResult(err.Error()), nil, nil
 	}
 	// gzip+base64: return the compressed representation, which is binary-safe
-	// (no UTF-8 requirement) and small for large files. The summary reports
-	// the decoded size; the structured content carries the encoded bytes.
+	// (no UTF-8 requirement) and small for large files: a size summary, then
+	// the encoded bytes as a second text block.
 	if in.Encoding == encodingGzipBase64 {
 		encoded := base64.StdEncoding.EncodeToString(gzipx.Deflate(data))
-		out := readFileOutput{ID: in.ID, Path: in.Path, Content: encoded, Encoding: encodingGzipBase64}
-		return textResult(fmt.Sprintf("%d bytes (gzip+base64 encoded)", len(data))), out, nil
+		return &mcp.CallToolResult{Content: []mcp.Content{
+			&mcp.TextContent{Text: fmt.Sprintf("%d bytes (gzip+base64 encoded); the next block is the encoded content", len(data))},
+			&mcp.TextContent{Text: encoded},
+		}}, nil, nil
 	}
 	// Plain-text path: content rides inline as text; a non-UTF-8 file can't be
 	// represented without corruption, so refuse it (the caller can re-request
 	// with encoding=gzip+base64) rather than mangle binary bytes.
 	if !utf8.Valid(data) {
 		return errorResult(fmt.Sprintf("file %q in canvas %q is not UTF-8 text (read_file returns text only; request encoding=gzip+base64 for binary)", in.Path, in.ID)),
-			readFileOutput{}, nil
+			nil, nil
 	}
-	out := readFileOutput{ID: in.ID, Path: in.Path, Content: string(data)}
-	return textResult(string(data)), out, nil
+	return textResult(string(data)), nil, nil
 }
 
 // ── content encoding (write_file / read_file) ───────────────────────────────

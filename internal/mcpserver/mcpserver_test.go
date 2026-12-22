@@ -869,11 +869,17 @@ func TestCallToolWriteReadGzipBase64RoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("read CallTool: %v", err)
 	}
-	sc := rres.StructuredContent.(map[string]any)
-	if sc["encoding"] != "gzip+base64" {
-		t.Errorf("read encoding = %v, want gzip+base64", sc["encoding"])
+	if rres.StructuredContent != nil {
+		t.Errorf("read_file returned structured content %v; the file travels once, as text", rres.StructuredContent)
 	}
-	compressed, err := base64.StdEncoding.DecodeString(sc["content"].(string))
+	if len(rres.Content) != 2 {
+		t.Fatalf("gzip+base64 read returned %d content blocks, want a summary and the encoded file", len(rres.Content))
+	}
+	encBlock, isText := rres.Content[1].(*mcp.TextContent)
+	if !isText {
+		t.Fatalf("second block = %T, want text", rres.Content[1])
+	}
+	compressed, err := base64.StdEncoding.DecodeString(encBlock.Text)
 	if err != nil {
 		t.Fatalf("base64 decode: %v", err)
 	}
@@ -940,5 +946,48 @@ func TestCallToolCopyCanvasEndToEnd(t *testing.T) {
 	}
 	if !conflict.IsError {
 		t.Error("copy onto existing target: want a tool error")
+	}
+}
+
+// TestReadFilePlainTextReturnsTheFileOnce pins read_file's result shape: the
+// file is the one text block, there is no structuredContent (some clients show
+// the model only that when it is present), and the tool declares no output
+// schema, which would make the go-sdk send one.
+func TestReadFilePlainTextReturnsTheFileOnce(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	srv := NewServer(cfg, "test", nil)
+	session := connectInMemory(t, srv)
+	dir := filepath.Join(cfg.CanvasesDir(), "c1")
+	_ = os.MkdirAll(dir, 0o755)
+	const body = "<h1>hello</h1>"
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(body), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	tools, err := session.ListTools(context.Background(), nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tool := range tools.Tools {
+		if tool.Name == "read_file" && tool.OutputSchema != nil {
+			t.Errorf("read_file declares an output schema %v; it must return the file as text only", tool.OutputSchema)
+		}
+	}
+
+	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+		Name:      "read_file",
+		Arguments: map[string]any{"id": "c1", "path": "index.html"},
+	})
+	if err != nil || res.IsError {
+		t.Fatalf("read_file: err=%v result=%v", err, res)
+	}
+	if len(res.Content) != 1 {
+		t.Fatalf("content blocks = %d, want 1", len(res.Content))
+	}
+	if txt, ok := res.Content[0].(*mcp.TextContent); !ok || txt.Text != body {
+		t.Fatalf("text content = %#v, want the file", res.Content[0])
+	}
+	if res.StructuredContent != nil {
+		t.Fatalf("structured content = %v, want none", res.StructuredContent)
 	}
 }
