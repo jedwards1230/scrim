@@ -332,7 +332,9 @@ snapshots with it (if they, the stored data or the metadata record cannot be
 removed, the canvas is still deleted, the response is a `500` saying so, the
 metadata record and so the owner's claim on the id stay, with its shares dropped,
 and the owner's retried delete removes what is left, as does the owner's next
-create under the id before it starts the canvas afresh), and creating a canvas under an id with snapshots
+create under the id before it starts the canvas afresh; the shares are dropped
+before anything is removed, and if that fails the delete removes nothing and
+answers `500`), and creating a canvas under an id with snapshots
 left behind removes them first (the create fails with `500` if they cannot be
 removed), so a new canvas never inherits another canvas's history. A canvas
 whose directory went missing while its metadata still names an owner is not

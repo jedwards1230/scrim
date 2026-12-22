@@ -177,7 +177,8 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 // what could not be removed.
 //
 // On a hub the canvas's history and stored data go with it, in this order:
-// the files first, so a failure never leaves a live canvas stripped of its
+// the record is first marked as deleting, which drops its shares; then the
+// files, so a failure never leaves a live canvas stripped of its
 // history or data; then the snapshots and stored data; and the metadata
 // record last, only once both are gone. Until then the record keeps the
 // owner's claim on the id (canWriteIfExists), so only the owner's retry
@@ -199,6 +200,14 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
+	// Marked first, so any later failure leaves a record with no shares that
+	// the owner's next create starts fresh from (clearForCreate). If it
+	// cannot be marked, nothing is removed.
+	if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
 	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, id)); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
@@ -218,21 +227,23 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		}
 	}
 	if len(left) > 0 {
-		// The record stays for the owner's retry, marked so its shares are
-		// gone and the owner's next create starts fresh (clearForCreate).
-		if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
-			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
-		}
+		// The marked record stays for the owner's retry.
 		writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its "+strings.Join(left, " and ")+" could not be removed; retry the delete")
 		return
 	}
-	if err := canvas.Delete(s.canvasesDir, s.metaDir, id); err != nil {
+	if err := removeRecord(s.canvasesDir, s.metaDir, id); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
+
+// removeRecord is canvas.Delete, the hub delete's last step, as a variable
+// solely so a test can make it fail after the record has been marked: marking
+// and removing the record both need the same metadata directory to be
+// writable, so no permission setup fails one without the other.
+var removeRecord = canvas.Delete
 
 // deleteLeftovers answers a hub DELETE of an id with no canvas directory. A
 // delete that removed the directory but then failed on the metadata, the

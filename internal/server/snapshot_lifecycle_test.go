@@ -119,46 +119,94 @@ func TestHubDeleteSnapshotFailure(t *testing.T) {
 }
 
 // TestHubDeleteMetadataFailure covers a delete that removed the canvas
-// directory but not its metadata record. A retried DELETE by the owner removes
-// the record, so a canvas later created under the id is its creator's, with
-// none of the old owner's grants.
+// directory but not its metadata record. The record was marked first, so it
+// keeps no shares: only the owner may retry or create under the id, and the
+// owner's create starts fresh, with none of the old grants. A retried DELETE
+// by the owner removes the record.
 func TestHubDeleteMetadataFailure(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
 	f := newStorageFixture(t)
 	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
 		t.Fatal(err)
 	}
+	orig := removeRecord
+	removeRecord = func(_, metaDir, _ string) error {
+		return &os.PathError{Op: "remove", Path: filepath.Join(metaDir, "other.json"), Err: os.ErrPermission}
+	}
+	t.Cleanup(func() { removeRecord = orig })
+	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
+	mustStatus(t, "delete with unremovable metadata", rec, 500)
+	if strings.Contains(rec.Body.String(), "other") || strings.Contains(rec.Body.String(), f.s.metaDir) {
+		t.Errorf("500 body = %q, want no canvas id or path in it", rec.Body.String())
+	}
+	removeRecord = orig
+	if canvas.Exists(f.s.canvasesDir, "other") {
+		t.Fatal("the canvas directory outlived its delete")
+	}
+	owner, grants, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner.Address != "alice@example.com" || len(grants) != 0 {
+		t.Fatalf("after the failed delete: owner %+v, grants %+v; want alice's, with no grants", owner, grants)
+	}
+
+	mustStatus(t, "retry by someone else", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 403)
+	mustStatus(t, "someone else's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 403)
+	mustStatus(t, "the owner's create", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	info, err := canvas.Get(f.s.canvasesDir, f.s.metaDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner.Address != "alice@example.com" || len(info.Grants) != 0 {
+		t.Errorf("new canvas owner %+v, grants %+v; want alice's, with none of the old grants", info.Owner, info.Grants)
+	}
+	mustStatus(t, "the owner deletes it", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); owner.Address != "" {
+		t.Errorf("the delete left the record: owner = %+v", owner)
+	}
+}
+
+// TestHubDeleteMarkFailureRemovesNothing covers a delete that cannot mark the
+// record: it answers 500 and removes nothing, so the canvas, its shares, its
+// snapshots and its stored data are all still there.
+func TestHubDeleteMarkFailureRemovesNothing(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "snapshot", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", ""), 201)
+	mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
 	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o700) })
 	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
-	mustStatus(t, "delete with unremovable metadata", rec, 500)
+	mustStatus(t, "delete with an unwritable record", rec, 500)
 	if strings.Contains(rec.Body.String(), "other") || strings.Contains(rec.Body.String(), f.s.metaDir) {
 		t.Errorf("500 body = %q, want no canvas id or path in it", rec.Body.String())
 	}
 	if err := os.Chmod(f.s.metaDir, 0o700); err != nil {
 		t.Fatal(err)
 	}
-	if canvas.Exists(f.s.canvasesDir, "other") {
-		t.Fatal("the canvas directory outlived its delete")
+	if !canvas.Exists(f.s.canvasesDir, "other") {
+		t.Error("a delete that could not mark the record removed the canvas")
 	}
-
-	mustStatus(t, "retry by someone else", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 403)
-	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); owner.Address != "alice@example.com" {
-		t.Fatalf("a refused retry touched the record: owner = %q", owner)
+	if got := snapshotsOf(t, versions, "other"); len(got) != 1 {
+		t.Errorf("a delete that could not mark the record removed snapshots: %+v", got)
 	}
-	mustStatus(t, "retry by the owner", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
-
-	mustStatus(t, "bob creates the id", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
-	owner, grants, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+	if !f.s.canvasData.Holds("other") {
+		t.Error("a delete that could not mark the record removed the stored data")
+	}
+	_, grants, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner.Address != "bob@example.com" || len(grants) != 0 {
-		t.Errorf("new canvas owner = %q, grants = %+v; want bob's, with none of the old grants", owner, grants)
+	if deleting, _ := canvas.Deleting(f.s.metaDir, "other"); deleting || len(grants) != 1 {
+		t.Errorf("record: deleting %v, grants %+v; want it untouched", deleting, grants)
 	}
 }
 

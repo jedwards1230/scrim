@@ -317,7 +317,8 @@ paths:
       operationId: deleteCanvas
       summary: Delete a canvas.
       description: >-
-        Deletes the canvas's files, then its snapshots and stored data. If the snapshots or stored
+        Drops the canvas's shares, then deletes its files, then its snapshots and stored data. If
+        the shares cannot be dropped, nothing is removed and the response is `500`. If the snapshots or stored
         data cannot be removed, or the metadata record, the response is `500`; retrying the delete
         removes what is left (a caller who may not write the canvas the record names gets `404`).
         A canvas created later under the same id starts with none of them.
