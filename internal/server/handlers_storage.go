@@ -662,11 +662,11 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 		// -- unlike an overwrite by someone else, which purges it.
 		return true
 	}
-	// No owner recorded -- no record at all, or an ownerless one -- or a
-	// record a failed delete marked (only its owner gets here) means
-	// deleted, not stranded: the id is anyone's to create, so whatever is
-	// left under it is wiped rather than handed to the new creator: stored
-	// data, snapshots, and the record itself (its grants and previous owner).
+	// No record at all (anyone gets here), an ownerless one (the admin's:
+	// only the admin gets here) or a record a failed delete marked (only its
+	// owner gets here) means deleted, not stranded: whatever is left under
+	// the id is wiped rather than handed to the new creator: stored data,
+	// snapshots, and the record itself (its grants and previous owner).
 	if s.canvasData != nil {
 		if err := s.canvasData.ClearForCreate(id); err != nil {
 			logging.Error(logging.CategoryConfig, err)

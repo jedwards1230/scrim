@@ -342,9 +342,14 @@ treated as deleted: only its owner can create, push or copy over it, which keeps
 that owner, its snapshots and its stored data, and its owner's delete removes
 all of them. Until then its snapshots cannot be listed or reverted to (both
 answer `404`, as for any id with no canvas); the owner gets its history back by
-creating the canvas again. A missing directory whose metadata records no owner counts as
-deleted: anyone may create a canvas under the id, and that create wipes the
-snapshots, stored data and record left there first. A missing directory whose
+creating the canvas again. A missing directory whose metadata records no owner
+is the admin's, as a canvas with that record would be: only the admin can
+create over it or delete it, and either wipes the snapshots, stored data and
+record left there. Only an id with no record at all is anyone's to create,
+and that create wipes whatever is left under it first. A canvas whose
+directory a delete could not remove stays live, with its shares dropped. A
+copy to a new id clears what is left under it only once the copy is ready to
+land, so a copy that fails leaves it as it was. A missing directory whose
 metadata cannot be read cannot be cleaned up through the API (every `DELETE`,
 the admin token's included, answers `500`): the operator removes
 `<dir>/meta/<id>.json` by hand, after which a `DELETE` clears the rest.
