@@ -652,6 +652,9 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 	if !IsPurgeFailed(err) || !errors.Is(err, fs.ErrPermission) {
 		t.Errorf("Purge error = %v, want a purge failure carrying its cause", err)
 	}
+	if strings.Contains(err.Error(), meta) || strings.Contains(err.Error(), "demo") {
+		t.Errorf("Purge error = %q, want its cause only, with no path or canvas id", err)
+	}
 	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
 		t.Fatalf("Get after a failed purge = %v, want unavailable", err)
 	}

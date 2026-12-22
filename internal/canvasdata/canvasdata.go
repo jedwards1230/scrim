@@ -543,7 +543,12 @@ func (s *Store) discard(id string) error {
 	if s.truncate(id) == nil {
 		return nil
 	}
-	// errPurgeFailed, carrying the removal's own error for the caller's log.
+	// errPurgeFailed, carrying the removal's own cause for the caller's log:
+	// the cause only, never the PathError's path, which names the canvas.
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		err = pe.Err
+	}
 	return fmt.Errorf("%w: %w", errPurgeFailed, err)
 }
 

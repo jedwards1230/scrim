@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"fmt"
 	"io"
@@ -13,6 +14,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -1017,5 +1019,123 @@ func TestOverwriteCopyKeepsEveryCopyOnADoubleFault(t *testing.T) {
 	}
 	if copies != 1 {
 		t.Errorf("staged copies left = %d (%v), want the copy kept", copies, staged)
+	}
+}
+
+// TestHubDeleteMoveBackFailure covers a delete that cannot mark the record
+// after moving the canvas aside. The move back is tried twice: one failure is
+// recovered from and changes nothing. When both fail, the 500 says the files
+// were moved aside, the record keeps its owner and shares unmarked, and the
+// owner's retry finishes the delete.
+func TestHubDeleteMoveBackFailure(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	orig := moveCanvasBack
+	t.Cleanup(func() { moveCanvasBack = orig })
+	failing := func(times int) func(string, string) error {
+		return func(from, to string) error {
+			if times > 0 {
+				times--
+				return &os.LinkError{Op: "rename", Old: from, New: to, Err: os.ErrPermission}
+			}
+			return orig(from, to)
+		}
+	}
+	setup := func(t *testing.T) storageFixture {
+		t.Helper()
+		f := newStorageFixture(t)
+		if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o700) })
+		return f
+	}
+
+	t.Run("one failure", func(t *testing.T) {
+		f := setup(t)
+		moveCanvasBack = failing(1)
+		mustStatus(t, "delete", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
+		if !canvas.Exists(f.s.canvasesDir, "other") {
+			t.Error("the second try did not move the canvas back")
+		}
+		if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); has {
+			t.Error("a tombstone is left after the canvas was moved back")
+		}
+	})
+
+	t.Run("two failures", func(t *testing.T) {
+		f := setup(t)
+		moveCanvasBack = failing(2)
+		rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
+		mustStatus(t, "delete", rec, 500)
+		body := rec.Body.String()
+		if !strings.Contains(body, "moved aside") || strings.Contains(body, "other") || strings.Contains(body, f.s.canvasesDir) {
+			t.Errorf("500 body = %q, want it to say the files were moved aside, with no id or path", body)
+		}
+		if err := os.Chmod(f.s.metaDir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		moveCanvasBack = orig
+		if canvas.Exists(f.s.canvasesDir, "other") {
+			t.Fatal("the canvas is in place; the test needs it moved aside")
+		}
+		if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); !has {
+			t.Fatal("no tombstone; the test needs the files moved aside")
+		}
+		owner, grants, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if deleting, _ := canvas.Deleting(f.s.metaDir, "other"); deleting || owner.Address != "alice@example.com" || len(grants) != 1 {
+			t.Fatalf("record: deleting %v, owner %+v, grants %+v; want alice's, unmarked, with its share", deleting, owner, grants)
+		}
+		mustStatus(t, "someone else's retry", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 403)
+		mustStatus(t, "the owner's retry", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+		if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); has {
+			t.Error("the retry left the moved-aside files")
+		}
+		if rec, _ := canvas.HasRecord(f.s.metaDir, "other"); rec {
+			t.Error("the retry left the record")
+		}
+	})
+}
+
+// TestStoredDataFailuresLogNoPath pins that a failed purge (an overwrite
+// copy) and a failed clear of data left under a new id (a create) are logged
+// by their cause only: no server path and no canvas id.
+func TestStoredDataFailuresLogNoPath(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
+	if err := f.s.canvasData.Set("fresh", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+		t.Fatal(err)
+	}
+	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
+	if err := os.Chmod(filepath.Join(dataDir, "other.json"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+	var out bytes.Buffer
+	logging.SetOutput(&out)
+	t.Cleanup(func() { logging.SetOutput(nil) })
+	mustStatus(t, "overwrite copy with unremovable data", f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"other","overwrite":true}`), 500)
+	mustStatus(t, "create over unclearable data", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"fresh"}`), 500)
+	logged := out.String()
+	if !strings.Contains(logged, "purging stored data") || !strings.Contains(logged, "clearing stored data") {
+		t.Fatalf("log = %q, want both failures logged", logged)
+	}
+	for _, leak := range []string{f.s.metaDir, "other.json", "fresh"} {
+		if strings.Contains(logged, leak) {
+			t.Errorf("log carries %q: %q", leak, logged)
+		}
 	}
 }

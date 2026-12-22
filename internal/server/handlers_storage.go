@@ -669,7 +669,7 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 	// snapshots, and the record itself (its grants and previous owner).
 	if s.canvasData != nil {
 		if err := s.canvasData.ClearForCreate(id); err != nil {
-			logging.Error(logging.CategoryConfig, err)
+			logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: clearing stored data left under the id: %w", fsCause(err)))
 			writeJSONError(w, http.StatusInternalServerError, "clearing stored data left under this canvas id failed")
 			return false
 		}
@@ -748,7 +748,7 @@ func (s *Server) withStorageHeld(id string, fn func(d heldData) error) error {
 	}
 	err := s.canvasData.Hold(id, func(h *canvasdata.Held) error { return fn(h) })
 	if canvasdata.IsPurgeFailed(err) {
-		logging.Error(logging.CategoryConfig, err)
+		logging.Error(logging.CategoryConfig, fmt.Errorf("purging stored data: %w", fsCause(err)))
 	}
 	return err
 }

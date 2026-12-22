@@ -169,14 +169,14 @@ func DeleteAll(versionsDir, id string, report func(error)) error {
 	}
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
-		return fmt.Errorf("removing snapshots for %s: %w", id, err)
+		return fmt.Errorf("removing snapshots: %w", err)
 	}
 	tomb := filepath.Join(versionsDir, tombstonePrefix+id+"."+hex.EncodeToString(suffix[:]))
 	if err := os.Rename(Dir(versionsDir, id), tomb); err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
 			return nil
 		}
-		return fmt.Errorf("removing snapshots for %s: %w", id, err)
+		return fmt.Errorf("removing snapshots: %w", err)
 	}
 	if err := os.RemoveAll(tomb); err != nil {
 		return fmt.Errorf("removing deleted snapshots: %w", err) // swept next time

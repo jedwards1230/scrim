@@ -219,11 +219,18 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 	if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
 		if tomb != "" {
-			if err := os.Rename(tomb, canvas.Dir(s.canvasesDir, id)); err != nil {
-				// The record still names its owner and keeps its shares, so
-				// the canvas reads as stranded: its owner's retry deletes
-				// it, and the tombstone with it.
+			err := moveCanvasBack(tomb, canvas.Dir(s.canvasesDir, id))
+			if err != nil {
+				err = moveCanvasBack(tomb, canvas.Dir(s.canvasesDir, id)) // once more
+			}
+			if err != nil {
+				// The record still names its owner and keeps its shares,
+				// unmarked, so the canvas reads as stranded: its owner's
+				// retry (deleteLeftovers) marks it and removes the
+				// tombstone with the rest.
 				logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: moving the canvas back: %w", fsCause(err)))
+				writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed; its files were moved aside and could not be put back; retry the delete to finish it")
+				return
 			}
 		}
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
@@ -262,6 +269,12 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 // errDeleteSharesRemoved answers a hub delete that failed after its record
 // was marked, so the shares are already gone.
 const errDeleteSharesRemoved = "deleting the canvas failed; its shares were removed; retry the delete"
+
+// moveCanvasBack is os.Rename, moving a canvas a hub delete moved aside back
+// into place when its record cannot be marked, as a variable solely so a test
+// can make it fail: the move aside and the move back are renames within the
+// same directory, so no permission setup fails one without the other.
+var moveCanvasBack = os.Rename
 
 // removeRecord is canvas.Delete, the hub delete's last step, as a variable
 // solely so a test can make it fail after the record has been marked: marking
