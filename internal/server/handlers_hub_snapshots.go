@@ -3,11 +3,13 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -27,6 +29,12 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	if _, err := canvas.Gone(s.canvasesDir, id); err != nil {
+		// A canvas that cannot be inspected is not known to be gone.
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("list snapshots: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "listing snapshots failed")
 		return
 	}
 	if !canvas.Exists(s.canvasesDir, id) {

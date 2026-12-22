@@ -68,10 +68,11 @@ func TestHubDeleteRemovesSnapshots(t *testing.T) {
 }
 
 // TestHubDeleteSnapshotFailure pins the order of a hub DELETE: the canvas
-// goes first, so a snapshot removal that fails never leaves a live canvas
-// stripped of its history. The 500 says the canvas was deleted; the snapshots
-// it left stay out of reach of the next canvas under the id, whose create
-// clears them first or is refused, and a retried DELETE removes them.
+// files go first, so a snapshot removal that fails never leaves a live canvas
+// stripped of its history, and the metadata record goes last, so until the
+// snapshots are gone the id stays its owner's. The 500 says the canvas was
+// deleted; nobody else can delete or create under the id meanwhile, the
+// snapshots cannot be listed, and the owner's retried DELETE removes them.
 func TestHubDeleteSnapshotFailure(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
@@ -95,32 +96,26 @@ func TestHubDeleteSnapshotFailure(t *testing.T) {
 	if len(snapshotsOf(t, versions, "other")) != 1 {
 		t.Fatal("a failed removal touched the snapshots")
 	}
-	mustStatus(t, "create over the leftover while it cannot be cleared", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 500)
-
+	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); owner.Address != "alice@example.com" {
+		t.Fatalf("the record went before the snapshots: owner = %+v", owner)
+	}
 	if err := os.Chmod(versions, 0o700); err != nil {
 		t.Fatal(err)
 	}
 	mustStatus(t, "list the leftover", f.admin.do(t, f.s, http.MethodGet, "/api/canvases/other/snapshots", ""), 404)
-	mustStatus(t, "retried delete", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+	mustStatus(t, "someone else's delete", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 403)
+	mustStatus(t, "someone else's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 403)
+	if len(snapshotsOf(t, versions, "other")) != 1 {
+		t.Fatal("someone else cleared the owner's leftovers")
+	}
+	mustStatus(t, "the owner's retried delete", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
 	if got := snapshotsOf(t, versions, "other"); len(got) != 0 {
 		t.Errorf("a retried delete left the snapshots behind: %+v", got)
 	}
+	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); owner.Address != "" {
+		t.Errorf("a retried delete left the record: owner = %+v", owner)
+	}
 	mustStatus(t, "delete with nothing left", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 404)
-
-	// The same leftover, cleared by a create instead.
-	mustStatus(t, "recreate", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
-	mustStatus(t, "snapshot it", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", ""), 201)
-	if err := os.Chmod(versions, 0o500); err != nil {
-		t.Fatal(err)
-	}
-	mustStatus(t, "delete again", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
-	if err := os.Chmod(versions, 0o700); err != nil {
-		t.Fatal(err)
-	}
-	mustStatus(t, "create over the leftover", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
-	if got := snapshotsOf(t, versions, "other"); len(got) != 0 {
-		t.Errorf("the new canvas inherited the deleted one's snapshots: %+v", got)
-	}
 }
 
 // TestHubDeleteMetadataFailure covers a delete that removed the canvas
@@ -411,9 +406,13 @@ func TestHubDeleteFinishesLeftovers(t *testing.T) {
 		if !f.s.canvasData.Holds("other") {
 			t.Fatal("the failed purge removed the data after all")
 		}
-		// The record is gone, so the retry needs no owner: anyone who may
-		// write may finish clearing what is left, as a create would.
-		mustStatus(t, "retried delete by someone else", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+		// The record stays until the data is gone, so only the owner may
+		// finish the job.
+		mustStatus(t, "retried delete by someone else", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 403)
+		if !f.s.canvasData.Holds("other") {
+			t.Fatal("someone else's retry removed the owner's leftover data")
+		}
+		mustStatus(t, "the owner's retried delete", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
 		if f.s.canvasData.Holds("other") {
 			t.Error("a retried delete left the stored data behind")
 		}
@@ -499,11 +498,13 @@ func TestHubUnreadableCanvasKeepsItsHistory(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(f.s.canvasesDir, 0o755) })
+	list := f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/snapshots", "")
 	del := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
 	create := f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"adm"}`)
 	if err := os.Chmod(f.s.canvasesDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
+	mustStatus(t, "snapshot list of an uninspectable canvas", list, 500)
 	mustStatus(t, "delete of an uninspectable canvas", del, 500)
 	mustStatus(t, "create over an uninspectable canvas", create, 500)
 	for _, id := range []string{"other", "adm"} {
@@ -516,5 +517,20 @@ func TestHubUnreadableCanvasKeepsItsHistory(t *testing.T) {
 		if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
 			t.Errorf("%s: the stored data is gone", id)
 		}
+	}
+}
+
+// TestHubDeleteLeavesNonCanvasEntries pins that a hub DELETE of an id under
+// which something other than a directory sits is a 404 that deletes nothing:
+// it is not a canvas.
+func TestHubDeleteLeavesNonCanvasEntries(t *testing.T) {
+	f := newStorageFixture(t)
+	p := canvas.Dir(f.s.canvasesDir, "stray")
+	if err := os.WriteFile(p, []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "delete a non-directory", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/stray", ""), 404)
+	if _, err := os.Stat(p); err != nil {
+		t.Errorf("the non-directory entry was removed: %v", err)
 	}
 }
