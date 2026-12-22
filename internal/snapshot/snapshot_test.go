@@ -718,18 +718,16 @@ func TestDeleteAllIsAllOrNothing(t *testing.T) {
 	}
 
 	// The history itself unremovable: it is moved out of the id's reach all
-	// the same, and the tombstone left behind is swept by the next call.
+	// the same, but the call fails until the tombstone is gone, so a caller
+	// knows to retry; another id's DeleteAll only reports it.
 	dir := Dir(versions, "c1")
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
 	}
 	var reported []error
 	report := func(err error) { reported = append(reported, err) }
-	if err := DeleteAll(versions, "c1", report); err != nil {
-		t.Fatalf("DeleteAll = %v, want nil once the history is out of reach", err)
-	}
-	if len(reported) != 1 || !errors.Is(reported[0], fs.ErrPermission) {
-		t.Fatalf("reported = %v, want the tombstone's removal failure", reported)
+	if err := DeleteAll(versions, "c1", report); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("DeleteAll = %v, want the tombstone's removal failure", err)
 	}
 	if entries, _ := List(versions, "c1"); len(entries) != 0 {
 		t.Fatalf("snapshots still listed after DeleteAll: %+v", entries)
@@ -738,24 +736,29 @@ func TestDeleteAllIsAllOrNothing(t *testing.T) {
 	if len(tombs) != 1 {
 		t.Fatalf("tombstones = %v, want the one left behind", tombs)
 	}
-	reported = nil
+	if has, err := HasTombstone(versions, "c1"); err != nil || !has {
+		t.Fatalf("HasTombstone = %v, %v; want true", has, err)
+	}
+	if err := DeleteAll(versions, "c1", report); !errors.Is(err, fs.ErrPermission) {
+		t.Fatalf("retried DeleteAll = %v, want the leftover tombstone's removal failure", err)
+	}
 	if err := DeleteAll(versions, "unrelated", report); err != nil {
 		t.Fatal(err)
 	}
 	if len(reported) != 1 || !errors.Is(reported[0], fs.ErrPermission) {
-		t.Fatalf("reported = %v, want the sweep's failure", reported)
+		t.Fatalf("reported = %v, want only the other id's sweep failure", reported)
 	}
 	if err := os.Chmod(tombs[0], 0o700); err != nil {
 		t.Fatal(err)
 	}
 	reported = nil
-	if err := DeleteAll(versions, "unrelated", report); err != nil {
+	if err := DeleteAll(versions, "c1", report); err != nil {
 		t.Fatal(err)
 	}
 	if len(reported) != 0 {
 		t.Errorf("reported = %v after a clean sweep, want nothing", reported)
 	}
-	if tombs, _ := filepath.Glob(filepath.Join(versions, tombstonePrefix+"*")); len(tombs) != 0 {
-		t.Errorf("tombstones left after the next DeleteAll: %v", tombs)
+	if has, _ := HasTombstone(versions, "c1"); has {
+		t.Error("tombstone left after the retried DeleteAll")
 	}
 }

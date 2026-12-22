@@ -367,6 +367,40 @@ func MarkDeleting(metaDir, id string) error {
 	return writeMeta(metaDir, id, m)
 }
 
+// UnmarkDeleting clears MarkDeleting's mark, for a delete that marked the
+// record but left the canvas live. The grants it dropped stay dropped. A
+// canvas with no metadata file is left without one.
+func UnmarkDeleting(metaDir, id string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	defer metaLocks.lock(id)()
+	if _, err := os.Stat(metaPath(metaDir, id)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return err
+	}
+	m.DeletingAt = nil
+	return writeMeta(metaDir, id, m)
+}
+
+// HasRecord reports whether canvas id has a metadata file. Any error other
+// than its absence is returned.
+func HasRecord(metaDir, id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	if _, err := os.Stat(metaPath(metaDir, id)); err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	return true, nil
+}
+
 // Deleting reports whether canvas id's metadata is marked by MarkDeleting.
 func Deleting(metaDir, id string) (bool, error) {
 	if err := ValidateID(id); err != nil {

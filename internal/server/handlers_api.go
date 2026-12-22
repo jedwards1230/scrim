@@ -213,6 +213,14 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 	// owner's retry finishes the delete.
 	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, id)); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+		// Still there, the canvas is live: unmarked, so no later create
+		// takes it for deleted and wipes its history and data. Its shares
+		// stay dropped.
+		if canvas.Exists(s.canvasesDir, id) {
+			if err := canvas.UnmarkDeleting(s.metaDir, id); err != nil {
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: unmarking the record: %w", fsCause(err)))
+			}
+		}
 		writeJSONError(w, http.StatusInternalServerError, errDeleteSharesRemoved)
 		return
 	}
@@ -257,13 +265,14 @@ var removeRecord = canvas.Delete
 // snapshots or the stored data said so with a 500; retrying it lands here and
 // finishes the job, so the record is not left to hand its owner and grants to
 // the next canvas created under the id, nor the history to anyone listing it.
-// While a record names an owner, only someone who may write that canvas gets
-// this far (the gate and lockForWrite decide that, canWriteIfExists). Once no
-// record names one, anyone who may write gets here and may finish clearing the
-// leftovers -- as any create under the id would. When nothing is left at all
-// the id is a plain 404. The caller holds id's write lock.
+// While a record is left, only someone who may write the canvas it records --
+// its owner, or the admin when it names none -- gets this far (the gate and
+// lockForWrite decide that, canWriteIfExists). Once no record is left, anyone
+// who may write gets here and may finish clearing the leftovers -- as any
+// create under the id would. When nothing is left at all the id is a plain
+// 404. The caller holds id's write lock.
 func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id string) {
-	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	rec, err := canvas.HasRecord(s.metaDir, id)
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
@@ -275,7 +284,15 @@ func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id stri
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
-	if owner.Address == "" && len(snaps) == 0 && (s.canvasData == nil || !s.canvasData.Holds(id)) {
+	// A deleted history a failed delete could not finish removing is
+	// leftover work too.
+	tomb, err := snapshot.HasTombstone(s.cfg.VersionsDir(), id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: listing snapshots: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	if !rec && len(snaps) == 0 && !tomb && (s.canvasData == nil || !s.canvasData.Holds(id)) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}

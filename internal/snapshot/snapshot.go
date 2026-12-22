@@ -152,9 +152,11 @@ const tombstonePrefix = ".deleted-"
 // all or nothing as far as the id is concerned: when the rename fails nothing
 // has been touched and the error is returned; once it succeeds no snapshot is
 // listed under the id any more, even if removing the tombstone then fails.
-// Tombstones left behind that way are swept by the next DeleteAll. A failure
-// to remove a tombstone (this call's or a leftover) does not fail the call;
-// it is passed to report, when report is not nil, so the caller can log it.
+// Tombstones left behind that way are swept by the next DeleteAll. Failing to
+// remove one of id's own tombstones (this call's or a leftover) fails the
+// call, so the caller can say the history is not gone yet and a retry
+// finishes it; failing to remove another id's leftover is passed to report,
+// when report is not nil, so the caller can log it.
 func DeleteAll(versionsDir, id string, report func(error)) error {
 	if err := canvas.ValidateID(id); err != nil {
 		return err
@@ -162,7 +164,9 @@ func DeleteAll(versionsDir, id string, report func(error)) error {
 	if report == nil {
 		report = func(error) {}
 	}
-	sweepTombstones(versionsDir, report)
+	if err := sweepTombstones(versionsDir, id, report); err != nil {
+		return err
+	}
 	var suffix [8]byte
 	if _, err := rand.Read(suffix[:]); err != nil {
 		return fmt.Errorf("removing snapshots for %s: %w", id, err)
@@ -175,26 +179,61 @@ func DeleteAll(versionsDir, id string, report func(error)) error {
 		return fmt.Errorf("removing snapshots for %s: %w", id, err)
 	}
 	if err := os.RemoveAll(tomb); err != nil {
-		report(fmt.Errorf("removing deleted snapshots: %w", err)) // swept next time
+		return fmt.Errorf("removing deleted snapshots: %w", err) // swept next time
 	}
 	return nil
 }
 
 // sweepTombstones removes tombstones an earlier DeleteAll could not finish
-// removing, passing each failure to report; whatever fails is retried by the
-// next call.
-func sweepTombstones(versionsDir string, report func(error)) {
+// removing; whatever fails is retried by the next call. The first failure to
+// read the directory or remove one of id's own tombstones is returned, and
+// failures on other ids' are passed to report.
+func sweepTombstones(versionsDir, id string, report func(error)) error {
 	entries, err := os.ReadDir(versionsDir)
 	if err != nil && !errors.Is(err, fs.ErrNotExist) {
-		report(fmt.Errorf("sweeping deleted snapshots: %w", err))
+		return fmt.Errorf("sweeping deleted snapshots: %w", err)
 	}
+	var own error
 	for _, e := range entries {
 		if strings.HasPrefix(e.Name(), tombstonePrefix) {
 			if err := os.RemoveAll(filepath.Join(versionsDir, e.Name())); err != nil {
-				report(fmt.Errorf("sweeping deleted snapshots: %w", err))
+				err = fmt.Errorf("sweeping deleted snapshots: %w", err)
+				if isTombstoneOf(e.Name(), id) && own == nil {
+					own = err
+				} else {
+					report(err)
+				}
 			}
 		}
 	}
+	return own
+}
+
+// isTombstoneOf reports whether name is one of canvas id's tombstones. An id
+// holds no dot, so the dot after it ends the id.
+func isTombstoneOf(name, id string) bool {
+	return strings.HasPrefix(name, tombstonePrefix+id+".")
+}
+
+// HasTombstone reports whether a deleted history of canvas id is still on
+// disk under versionsDir, waiting for a DeleteAll to finish removing it.
+func HasTombstone(versionsDir, id string) (bool, error) {
+	if err := canvas.ValidateID(id); err != nil {
+		return false, err
+	}
+	entries, err := os.ReadDir(versionsDir)
+	if err != nil {
+		if errors.Is(err, fs.ErrNotExist) {
+			return false, nil
+		}
+		return false, err
+	}
+	for _, e := range entries {
+		if isTombstoneOf(e.Name(), id) {
+			return true, nil
+		}
+	}
+	return false, nil
 }
 
 // Create copies canvasDir's current contents into a new timestamped
