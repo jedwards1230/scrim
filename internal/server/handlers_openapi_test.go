@@ -4,9 +4,11 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
+	"regexp"
 	"testing"
 
 	"github.com/jedwards1230/scrim/api"
+	"github.com/jedwards1230/scrim/internal/version"
 )
 
 // TestOpenAPISpecServedInHubMode confirms the hub serves the embedded spec at
@@ -58,5 +60,23 @@ func TestOpenAPISpecExemptionIsExactMatch(t *testing.T) {
 
 	if rec.Code != http.StatusForbidden {
 		t.Errorf("GET /api/openapi.yaml/extra from non-loopback status = %d, want 403 (exemption must be exact-match, not prefix)", rec.Code)
+	}
+}
+
+func TestOpenAPISpecUsesStampedReleaseVersion(t *testing.T) {
+	previous := version.Version
+	t.Cleanup(func() { version.Version = previous })
+	version.Version = "v9.9.9"
+
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	rec := httptest.NewRecorder()
+	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, openAPISpecPath, nil))
+
+	if rec.Code != http.StatusOK {
+		t.Fatalf("GET %s status = %d, want 200", openAPISpecPath, rec.Code)
+	}
+	want := regexp.MustCompile(`(?m)^  version: [0-9]+\.[0-9]+\.[0-9]+$`).ReplaceAllLiteral(api.OpenAPISpecYAML, []byte("  version: 9.9.9"))
+	if bytes.Equal(want, api.OpenAPISpecYAML) || !bytes.Equal(rec.Body.Bytes(), want) {
+		t.Fatal("expected only info.version in the served spec to change to the build version")
 	}
 }

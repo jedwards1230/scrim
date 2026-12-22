@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: scrim hub machine API
-  version: 0.6.0
+  version: 0.36.4
   summary: HTTP control surface a remote MCP client (scrim mcp --hub) uses to author canvas content on a scrim hub.
   description: |-
     The machine API exposed by `scrim hub` (see the repo `CLAUDE.md` "Hub" section). It is the

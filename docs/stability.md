@@ -79,3 +79,11 @@ transparently retires the old daemon, so you never silently keep talking to a
 process built from last week's code. The check is skipped for an unversioned
 "dev" build (no `-ldflags` version and no VCS revision), so a `go run`/`go test`
 build doesn't restart a real daemon on every invocation.
+
+
+### OpenAPI document version
+
+A released hub serves `GET /api/openapi.yaml` with `info.version` set to the
+numeric release version used to build the binary or container (without the
+tag’s leading `v`). An unstamped build serves the checked-in specification
+snapshot; its version does not identify that development build.
