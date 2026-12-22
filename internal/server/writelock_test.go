@@ -77,7 +77,7 @@ const aliceIndex = "<!doctype html><title>c</title>hi"
 // giveToCarol is the default race: "c" changes hands between gate and lock.
 func giveToCarol(t *testing.T, s *Server) {
 	t.Helper()
-	if err := canvas.SetOwner(s.metaDir, "c", "carol@example.com"); err != nil {
+	if err := canvas.SetOwner(s.metaDir, "c", canvas.Ref{Address: "carol@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -112,7 +112,7 @@ func writeRaces() []writeRace {
 				if got := readIndex(t, s, "fresh"); got != "<!doctype html><title>fresh</title>hi" {
 					t.Errorf("carol's canvas index = %q, want hers", got)
 				}
-				if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "fresh"); owner != "carol@example.com" {
+				if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "fresh"); owner.Address != "carol@example.com" {
 					t.Errorf("carol's canvas owner = %q", owner)
 				}
 			},

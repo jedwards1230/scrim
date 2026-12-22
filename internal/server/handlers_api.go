@@ -75,7 +75,7 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 	// default daemon has no gate, no OIDC, and its canvases are never
 	// visibility-filtered), so it alone stamps an owner -- keeping the default
 	// daemon's on-disk behavior byte-for-byte unchanged (hub_test.go invariant).
-	owner := ""
+	var owner canvas.Ref
 	if s.isHub() {
 		// Serialize with push, copy, and revert on the same id, and re-check
 		// under the lock: the gate authorized this create before the lock, so a
@@ -86,7 +86,7 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer unlock()
-		owner = ownerFromClaims(claimsFrom(r.Context()))
+		owner = s.ownerRef(claimsFrom(r.Context()))
 	}
 	if !canvas.Exists(s.canvasesDir, body.ID) {
 		// The admin token creates nothing on an Accounts hub, decided here
@@ -200,7 +200,7 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 		URL:         url,
 		ModifiedAt:  info.ModTime,
 		SSEClients:  s.hub.canvasClientCount(info.ID),
-		Owner:       info.Owner,
+		Owner:       info.Owner.Address,
 		Grants:      publicGrants(info.Grants),
 	}
 	// Visibility is a hub concept: the default daemon's response stays
@@ -223,8 +223,8 @@ func (s *Server) visibilityEnforced() bool {
 // canvasVisibility summarizes who can see a canvas with the given stored owner
 // and grants, for the create/push/copy responses. Descriptive only: no
 // authorization decision reads it.
-func (s *Server) canvasVisibility(owner string, grants []canvas.Grant) apiclient.Visibility {
-	return apiclient.NewVisibility(s.visibilityEnforced(), ownerOrAdmin(owner), publicGrants(grants))
+func (s *Server) canvasVisibility(owner canvas.Ref, grants []canvas.Grant) apiclient.Visibility {
+	return apiclient.NewVisibility(s.visibilityEnforced(), ownerOrAdmin(owner).Address, publicGrants(grants))
 }
 
 // ownershipResponse is the owner + visibility pair the push and copy
@@ -251,7 +251,7 @@ func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, b
 	if err != nil || !identity.CanWrite(ownerOrAdmin(owner), c) {
 		return ownershipResponse{}, false
 	}
-	return ownershipResponse{Owner: ownerOrAdmin(owner), Visibility: s.canvasVisibility(owner, grants)}, true
+	return ownershipResponse{Owner: ownerOrAdmin(owner).Address, Visibility: s.canvasVisibility(owner, grants)}, true
 }
 
 // publicGrants projects a canvas's stored grants into the secret-free shape

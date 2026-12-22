@@ -115,8 +115,15 @@ type hubConfig struct {
 	attestorToken string
 	readToken     string
 	operatorEmail string
+	// oidcIssuer is the hub's own OIDC issuer, empty on an Open hub: a
+	// forwarded actor is taken for an account only when its token came from
+	// it (attestedAccount).
+	oidcIssuer    string
 	secureCookies bool
-	allowedNets   []*net.IPNet
+	// identityMigrationMu lets one identity migration run at a time (any
+	// mode); a concurrent call is refused rather than interleaved.
+	identityMigrationMu sync.Mutex
+	allowedNets         []*net.IPNet
 	// pushLocks serializes every mutation of the same canvas id (see
 	// handlePush's swap sequence); different ids never contend. Handlers take
 	// it only through lockForWrite, which re-authorizes under it.
@@ -222,6 +229,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		attestorToken: opts.AttestorToken,
 		readToken:     opts.ReadToken,
 		operatorEmail: strings.TrimSpace(opts.OperatorEmail),
+		oidcIssuer:    oidcIssuer(opts.OIDC),
 		secureCookies: opts.SecureCookies,
 		allowedNets:   nets,
 		storeLogEvery: storeLogInterval,
@@ -448,10 +456,10 @@ func (s *Server) migrateLegacyOwners() {
 		return
 	}
 	for _, info := range infos {
-		if info.Owner != "" {
+		if info.Owner.Address != "" {
 			continue
 		}
-		if err := canvas.SetOwner(s.metaDir, info.ID, "admin"); err != nil {
+		if err := canvas.SetOwner(s.metaDir, info.ID, canvas.Ref{Address: adminLabel}); err != nil {
 			logging.Error(logging.CategoryConfig, errors.New("legacy owner sweep: recording owner failed"))
 		}
 	}
@@ -474,4 +482,12 @@ func parseCIDRs(cidrs []string) ([]*net.IPNet, error) {
 		nets = append(nets, ipNet)
 	}
 	return nets, nil
+}
+
+// oidcIssuer is the issuer cfg configures, or "" when there is none.
+func oidcIssuer(cfg *oidc.Config) string {
+	if cfg == nil {
+		return ""
+	}
+	return cfg.IssuerURL
 }

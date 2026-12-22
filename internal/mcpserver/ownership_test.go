@@ -42,7 +42,7 @@ func startRealHub(t *testing.T, withOIDC bool) (string, string) {
 		// nothing, so the canvases these tests write already exist there as
 		// legacy admin-owned canvases -- the case the warning is for.
 		for _, id := range []string{"made", "made-copy", "pushed"} {
-			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), id, "", "", "", "admin"); err != nil {
+			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), id, "", "", "", canvas.Ref{Address: "admin"}); err != nil {
 				t.Fatal(err)
 			}
 		}
@@ -88,7 +88,7 @@ func TestHubModeToolsReportOwnership(t *testing.T) {
 			hubURL, token := startRealHub(t, tt.oidc)
 			cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0}
 			// A local canvas on THIS process's disk, for the push tool.
-			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "pushed", "", "", "", ""); err != nil {
+			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "pushed", "", "", "", canvas.Ref{}); err != nil {
 				t.Fatal(err)
 			}
 			session := connectInMemory(t, NewServer(cfg, "test", &HubTarget{BaseURL: hubURL, Token: token}))
@@ -151,7 +151,7 @@ func TestLocalShareCanvasSaysNotEnforced(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0}
-			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "c1", "", "", "", ""); err != nil {
+			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "c1", "", "", "", canvas.Ref{}); err != nil {
 				t.Fatal(err)
 			}
 			session := connectInMemory(t, NewServer(cfg, "test", nil))
@@ -256,7 +256,7 @@ func TestPushWarningUsesPublicBase(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0}
-			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "pushed", "", "", "", ""); err != nil {
+			if _, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), "pushed", "", "", "", canvas.Ref{}); err != nil {
 				t.Fatal(err)
 			}
 			session := connectInMemory(t, NewServer(cfg, "test", tt.target))

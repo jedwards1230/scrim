@@ -212,3 +212,33 @@ func TestHubBackendRefusesActorWithoutEmail(t *testing.T) {
 		})
 	}
 }
+
+// TestHubBackendSendsActorIssuer: an OAuth-derived actor carries the
+// validated token's iss to the hub as X-Scrim-Actor-Issuer (#208), and an
+// actor with none -- the HMAC plane -- sends no such header at all.
+func TestHubBackendSendsActorIssuer(t *testing.T) {
+	var got []string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		got = r.Header.Values(hdrActorIssuer)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`[]`))
+	}))
+	defer ts.Close()
+	b := newHubBackend(ts.URL, "", "admin-token")
+
+	ctx := ctxWithActor(context.Background(), actor{ID: "u-1", Email: "alice@example.com", Issuer: "https://idp.example/realms/home"})
+	if _, err := b.List(ctx); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 1 || got[0] != "https://idp.example/realms/home" {
+		t.Errorf("%s = %q, want the actor's issuer", hdrActorIssuer, got)
+	}
+
+	ctx = ctxWithActor(context.Background(), actor{ID: "u-1", Email: "alice@example.com"})
+	if _, err := b.List(ctx); err != nil {
+		t.Fatalf("List: %v", err)
+	}
+	if len(got) != 0 {
+		t.Errorf("%s = %q for an actor with no issuer, want the header absent", hdrActorIssuer, got)
+	}
+}

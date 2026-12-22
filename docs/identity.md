@@ -749,6 +749,20 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   (`DELETE /api/tokens/{id}`) once nothing depends on it. It **does not drop
   stored data**: the operator held the admin token, so was already the author of
   every canvas it moves, and their viewers' data stays with it.
+- **Identity migration**, `POST /api/identity-migration`
+  (`?mode=dry_run|apply|revert`). It moves nothing: it records, next to each
+  owner, previous owner and user-grant target address on disk, the `sub` of the
+  account that address is bound to (`owner_subject`, `previous_owner_subject`,
+  `target_subject`), and pins each live device with no `sub` to its owner's
+  account (`pinned_subject`). An address another account has also signed in
+  with, or whose account is disabled, is reported as ambiguous and left
+  unpinned. A transfer and the operator migration record the target account's
+  `sub` themselves, as do a create, push or copy by a credential that acts as
+  an account, and a user grant to a bound address. A forwarded actor acts as
+  an account only on the OAuth plane, with a token from the hub's own OIDC
+  issuer (`X-Scrim-Actor-Issuer`). **Access is still decided by
+  address**: nothing reads these fields yet, and the move onto them is a later
+  release (#208). The runbook is in [hub.md](hub.md#identity-migration).
 
 On every hub startup, any canvas whose metadata predates ownership is stamped
 `owner: admin`. The gallery's Claim button and `POST /api/canvases/{id}/claim`
@@ -772,7 +786,10 @@ docs call a device token a *user token*; they are the same thing.)
   [account disable switch](#account-records) keys on. A
   device the admin push token minted for a named owner (on an Open hub, or on
   an Accounts hub before it became recovery-only) has no `sub` and is matched
-  by email.
+  by email. The [identity migration](hub.md#identity-migration) records the
+  account its address is bound to as `pinned_subject` (with `pinned_at`),
+  apart from `owner_subject`: nothing decides on it yet, so a pinned device is
+  still matched by email, and an older binary drops the pin whole.
 - **Expiry.** A device stops working **90 days after its last use** (or its
   creation, if never used), and in any case **a year after it was minted**,
   however busy it is. Neither is stored: both are derived from the created

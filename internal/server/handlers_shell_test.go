@@ -33,7 +33,7 @@ func writeCanvas(t *testing.T, s *Server, id, body string) {
 // canvas path.
 func TestCanvasShellRendersAtRoot(t *testing.T) {
 	s, ts := newTestServer(t)
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "shell1", "My Shell", "", "", ""); err != nil {
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "shell1", "My Shell", "", "", canvas.Ref{}); err != nil {
 		t.Fatal(err)
 	}
 	writeCanvas(t, s, "shell1", "<html><body>inner content</body></html>")
@@ -377,7 +377,7 @@ func TestCanvasShellRawPathIsPerCanvasGated(t *testing.T) {
 func TestCanvasShellEscapesTitle(t *testing.T) {
 	s, ts := newTestServer(t)
 	const evil = `" onload="alert(1)`
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "evil", evil, "", "", ""); err != nil {
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "evil", evil, "", "", canvas.Ref{}); err != nil {
 		t.Fatal(err)
 	}
 	writeCanvas(t, s, "evil", "<html><body>x</body></html>")

@@ -410,6 +410,9 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 	}
 	a.Groups = tokenGroupsClaim(idt)
 	a.ClientID = tokenClientIDClaim(idt)
+	// The verifier has checked `iss` against the configured issuer, so this is
+	// the issuer the subject belongs to.
+	a.Issuer = idt.Issuer
 	return a
 }
 

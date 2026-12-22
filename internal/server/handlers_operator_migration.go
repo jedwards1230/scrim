@@ -141,7 +141,7 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		if dryRun {
 			moved, links, err = s.adminOwned(info.ID)
 		} else {
-			moved, links, err = s.migrateToOperator(info.ID, rec.Email)
+			moved, links, err = s.migrateToOperator(info.ID, canvas.Ref{Subject: rec.Subject, Address: rec.Email})
 		}
 		switch {
 		case err != nil:
@@ -193,16 +193,17 @@ func (s *Server) adminOwned(id string) (bool, int, error) {
 	if err != nil {
 		return false, 0, err
 	}
-	return ownerOrAdmin(owner) == "admin", countLinks(grants), nil
+	return ownerOrAdmin(owner).Address == adminLabel, countLinks(grants), nil
 }
 
-// migrateToOperator moves canvas id to operator if it is still admin-owned,
+// migrateToOperator moves canvas id to operator (the operator account's email
+// and subject) if it is still admin-owned,
 // under the canvas's write lock, dropping its share links in the same write
 // (canvas.TransferOwnerIf), and reports whether it moved and how many links
 // it dropped. A canvas deleted since the listing moves nothing. Every grant
 // change takes the same write lock, so the links counted here are the ones
 // the write drops.
-func (s *Server) migrateToOperator(id, operator string) (bool, int, error) {
+func (s *Server) migrateToOperator(id string, operator canvas.Ref) (bool, int, error) {
 	unlock, err := s.lockAuthorized(identity.Claims{Admin: true}, id)
 	if err != nil {
 		return false, 0, err
@@ -215,14 +216,14 @@ func (s *Server) migrateToOperator(id, operator string) (bool, int, error) {
 	if err != nil {
 		return false, 0, err
 	}
-	if ownerOrAdmin(owner) != "admin" {
+	if ownerOrAdmin(owner).Address != adminLabel {
 		return false, 0, nil
 	}
 	if err := s.stampLegacyOwner(id, owner); err != nil {
 		return false, 0, err
 	}
-	kept, moved, err := canvas.TransferOwnerIf(s.metaDir, id, operator, func(cur string) bool {
-		return ownerOrAdmin(cur) == "admin"
+	kept, moved, err := canvas.TransferOwnerIf(s.metaDir, id, operator, func(cur canvas.Ref) bool {
+		return ownerOrAdmin(cur).Address == adminLabel
 	})
 	if err != nil || !moved {
 		return false, 0, err

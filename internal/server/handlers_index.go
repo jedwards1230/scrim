@@ -90,7 +90,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			SSEClients:  s.hub.canvasClientCount(info.ID),
 		}
 		if oidcActive {
-			decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner), info.Grants, c)
+			decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner).Address, info.Grants, c)
 		}
 		data.Canvases = append(data.Canvases, ic)
 	}

@@ -204,8 +204,8 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// owner "" to canvas.Create leaves any existing owner in place and preserves
 	// grants, so this also records metadata even when no title/description/icon
 	// is given.
-	owner := ownerFromClaims(claimsFrom(r.Context()))
-	if existingOwner != "" {
+	owner := s.ownerRef(claimsFrom(r.Context()))
+	if existingOwner.Address != "" {
 		owner = existingOwner
 	}
 	if _, err := canvas.CreateStrict(s.canvasesDir, s.metaDir, id, title, description, icon, owner); err != nil {

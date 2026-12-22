@@ -11,7 +11,7 @@ info:
     control, and canvas CRUD.
 
     **Mostly hub-only.** Every `push`/`files`/`copy`/`snapshots`/`grants`/`tokens`/`sessions`/
-    `agent-connections`/`accounts`/`transfer`/`operator-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
+    `agent-connections`/`accounts`/`transfer`/`operator-migration`/`identity-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
     daemon is started as a hub (`NewHub`). Five are NOT: `GET /api/status`, `GET`/`POST
     /api/canvases`, `DELETE /api/canvases/{id}`, and `POST /api/stop` are registered
     unconditionally, so the default local daemon (`scrim serve`) exposes them too — gated there by a
@@ -52,7 +52,8 @@ info:
     applies to a device whose owner is `admin`, and to a credential whose email is bound to another
     account (it is not matched by that address). A canvas belongs to the person who creates it, so
     it is created with that person's device token or browser session, or through the attestor. Moving ownership is the admin
-    token's alone: `POST /api/canvases/{id}/transfer` and `POST /api/operator-migration`. On an
+    token's alone: `POST /api/canvases/{id}/transfer` and `POST /api/operator-migration`, as is
+    `POST /api/identity-migration`, which records the account behind each address on disk. On an
     **Open** hub (no OIDC) none of that applies and the admin push token is the root write
     credential.
 
@@ -980,6 +981,79 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/OperatorMigration'
+        '503':
+          description: The account registry or the device store cannot be read (fail closed).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/identity-migration:
+    post:
+      tags: [canvases]
+      operationId: migrateIdentities
+      summary: Record the account behind every owner, grant target and device address (admin push token, Accounts hubs).
+      description: >-
+        Records, next to each address already on disk, the subject (`sub`) of the account that
+        address is bound to, so that ownership and sharing can later be decided by account rather
+        than by address. In this release access is still decided by address: the recorded subjects
+        change no decision, and no other response of this API exposes them. `mode` is required:
+        `apply` records, under each canvas's write lock, the owner's, the previous owner's and every
+        user-grant target's account when that field has none yet and its address is bound to an
+        account, and pins every live device with none whose owner address is bound (recorded apart
+        from the account a device is minted with). The `admin` label names no account and is
+        skipped. It only fills an empty field and never changes one, so a second run records nothing
+        new. An address bound to nobody is listed under `unresolved`; one that is bound but that
+        another account has also signed in with, or whose account is disabled, is listed under
+        `ambiguous`. Both are left as they are. `dry_run` lists exactly what `apply` would change
+        and writes nothing. `revert` removes the subjects again, but only where the address still
+        resolves, unambiguously, to the account the subject names (the rest are counted under
+        `kept`; a subject a later transfer or grant recorded is removed too), and unpins only the
+        devices this endpoint pinned, under the same rule, so applying and then reverting with no
+        write in between restores the files as they were. A query that does not parse, any other
+        query parameter, or a missing, repeated or unknown `mode`, is a `400`. Only
+        the bare admin push token may call it (`403`/`401` otherwise), and only on an Accounts hub
+        (`409` on an Open hub, which records no subjects). One run goes at a time (`409` while
+        another runs). There is no startup sweep; the operator runs it. A canvas or device that
+        cannot be read or written is listed under `failed`, the rest still migrate, and the
+        response is `500`, so re-running finishes the job. A canvas whose metadata has a field
+        this version does not know is also listed under `failed`, in every mode, and is never
+        rewritten, so no run drops that field.
+      security:
+        - pushToken: []
+      parameters:
+        - name: mode
+          in: query
+          required: true
+          schema:
+            type: string
+            enum: [dry_run, apply, revert]
+          description: List what an apply would change, apply it, or revert it.
+      responses:
+        '200':
+          description: The subjects recorded or removed, or on a dry run the ones that would be.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityMigration'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: An Open hub, or another identity migration is running.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          description: Some records could not be migrated; they are listed under `failed`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/IdentityMigration'
         '503':
           description: The account registry or the device store cannot be read (fail closed).
           content:
@@ -2300,6 +2374,141 @@ components:
                 type: string
             required: [id, name]
       required: [dry_run, operator, canvases, failed, admin_devices, unbound_devices]
+
+    SubjectCounts:
+      type: object
+      description: Subject fields by the kind of record they belong to.
+      properties:
+        owners:
+          type: integer
+        previous_owners:
+          type: integer
+        grant_targets:
+          type: integer
+        devices:
+          type: integer
+      required: [owners, previous_owners, grant_targets, devices]
+
+    IdentityMigration:
+      type: object
+      description: The result of `POST /api/identity-migration`.
+      properties:
+        mode:
+          type: string
+          enum: [dry_run, apply, revert]
+        pinned:
+          $ref: '#/components/schemas/SubjectCounts'
+          description: Subjects recorded (on a dry run, that would be). Zero on a revert.
+        unpinned:
+          $ref: '#/components/schemas/SubjectCounts'
+          description: Subjects a revert removed. Zero otherwise.
+        kept:
+          $ref: '#/components/schemas/SubjectCounts'
+          description: >-
+            Subjects a revert left in place because their address no longer resolves to the
+            account they name, or is ambiguous (another account has asserted it, or the account
+            is disabled). Zero otherwise.
+        changes:
+          type: array
+          description: >-
+            Every subject counted under `pinned` or `unpinned`: on a dry run or an apply the ones
+            recorded (or that would be), on a revert the ones removed.
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [canvas, device]
+              id:
+                type: string
+                description: The canvas id or device id.
+              field:
+                type: string
+                enum: [owner, previous_owner, grant_target, device]
+              address:
+                type: string
+              subject:
+                type: string
+            required: [kind, id, field, address, subject]
+        unresolved:
+          type: object
+          description: >-
+            Records with no subject whose address is bound to no account, left as they are. Empty
+            on a revert.
+          properties:
+            owners:
+              type: array
+              items:
+                type: object
+                properties:
+                  canvas:
+                    type: string
+                  address:
+                    type: string
+                required: [canvas, address]
+            grant_targets:
+              type: array
+              items:
+                type: object
+                properties:
+                  canvas:
+                    type: string
+                  address:
+                    type: string
+                required: [canvas, address]
+            devices:
+              type: array
+              items:
+                type: object
+                properties:
+                  id:
+                    type: string
+                  name:
+                    type: string
+                  address:
+                    type: string
+                required: [id, name, address]
+          required: [owners, grant_targets, devices]
+        ambiguous:
+          type: array
+          description: >-
+            Records with no subject whose address is bound to an account but not safe to pin to
+            it, left as they are. Empty on a revert.
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [canvas, device]
+              id:
+                type: string
+              field:
+                type: string
+                enum: [owner, previous_owner, grant_target, device]
+              address:
+                type: string
+              reason:
+                type: string
+                enum: [claimed_by_another_account, account_disabled]
+                description: >-
+                  `claimed_by_another_account`: another account has signed in with the address,
+                  verified or not. `account_disabled`: the account it is bound to is disabled.
+            required: [kind, id, field, address, reason]
+        failed:
+          type: array
+          description: Records that could not be read or written, with a path-free reason.
+          items:
+            type: object
+            properties:
+              kind:
+                type: string
+                enum: [canvas, device]
+              id:
+                type: string
+              error:
+                type: string
+            required: [kind, error]
+      required: [mode, pinned, unpinned, kept, changes, unresolved, ambiguous, failed]
 
     StorageError:
       type: object

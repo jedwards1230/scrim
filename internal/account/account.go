@@ -88,6 +88,13 @@ var (
 	errConflict   = errors.New("account store: registry file binds one email to more than one account")
 )
 
+// adminAddress is the label the hub records for what the admin push token
+// made (and for a legacy canvas with no owner). It names no person, so no
+// sign-in may bind it, whatever the identity provider asserts: a binding is
+// what will let an address stand for an account (#208), and this one would
+// hand that account every admin-owned canvas.
+const adminAddress = "admin"
+
 // ErrNoSubject is returned by Upsert for a profile with no subject: there is
 // nothing to key an account on.
 var ErrNoSubject = errors.New("account store: profile has no subject")
@@ -120,7 +127,7 @@ type Record struct {
 	Groups []string `json:"groups,omitempty"`
 	// BoundEmails are the addresses bound to this account: each one it has
 	// logged in with while verified, first-come. Stored normalized (see
-	// normalizeEmail). See the package doc.
+	// NormalizeEmail). See the package doc.
 	BoundEmails []string `json:"bound_emails,omitempty"`
 	// SeenEmails is every address any login of this account has asserted,
 	// verified or not, normalized. It grants nothing; it exists so the disable
@@ -199,7 +206,9 @@ func (s *Store) Err() error {
 // created. Email, EmailVerified, Name and Groups are REPLACED from the profile;
 // Disabled, CreatedAt and the existing BoundEmails are preserved, and the
 // email is added to SeenEmails. When the profile's email is verified, it is
-// bound to this account unless another account already holds it.
+// bound to this account unless another account already holds it, or it is the
+// admin label ("admin", in any case and with any surrounding space), which is
+// never bound.
 //
 // A DISABLED account is not refreshed at all: Upsert returns its record
 // unchanged and writes nothing, and the caller refuses the login on
@@ -237,12 +246,12 @@ func (s *Store) Upsert(p Profile) (Record, bool, error) {
 	rec.LastLoginAt = now
 	rec.UpdatedAt = now
 
-	key := normalizeEmail(p.Email)
+	key := NormalizeEmail(p.Email)
 	if key != "" && !slices.Contains(rec.SeenEmails, key) {
 		rec.SeenEmails = append(rec.SeenEmails, key)
 	}
 	var newBinding string
-	if key != "" && p.EmailVerified {
+	if key != "" && key != adminAddress && p.EmailVerified {
 		if _, taken := s.bound[key]; !taken {
 			rec.BoundEmails = append(rec.BoundEmails, key)
 			newBinding = key
@@ -378,7 +387,7 @@ func (s *Store) EmailDisabled(email string) (bool, error) {
 	if s.loadErr != nil {
 		return false, s.loadErr
 	}
-	key := normalizeEmail(email)
+	key := NormalizeEmail(email)
 	if key == "" {
 		return false, nil
 	}
@@ -386,7 +395,7 @@ func (s *Store) EmailDisabled(email string) (bool, error) {
 		return s.records[sub].Disabled, nil
 	}
 	for _, rec := range s.records {
-		if rec.Disabled && (slices.Contains(rec.SeenEmails, key) || normalizeEmail(rec.Email) == key) {
+		if rec.Disabled && (slices.Contains(rec.SeenEmails, key) || NormalizeEmail(rec.Email) == key) {
 			return true, nil
 		}
 	}
@@ -404,11 +413,35 @@ func (s *Store) ResolveEmail(email string) (Record, bool, error) {
 	if s.loadErr != nil {
 		return Record{}, false, s.loadErr
 	}
-	sub, ok := s.bound[normalizeEmail(email)]
+	sub, ok := s.bound[NormalizeEmail(email)]
 	if !ok {
 		return Record{}, false, nil
 	}
 	return s.records[sub].clone(), true, nil
+}
+
+// ResolveEmailContested is ResolveEmail plus, read under the same lock,
+// whether any OTHER account has asserted email: as its current Email or among
+// its SeenEmails, verified or not. The identity migration uses it to leave an
+// address another account has claimed unpinned.
+func (s *Store) ResolveEmailContested(email string) (rec Record, bound, contested bool, err error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.loadErr != nil {
+		return Record{}, false, false, s.loadErr
+	}
+	key := NormalizeEmail(email)
+	sub, ok := s.bound[key]
+	if !ok {
+		return Record{}, false, false, nil
+	}
+	for other, r := range s.records {
+		if other != sub && (NormalizeEmail(r.Email) == key || slices.Contains(r.SeenEmails, key)) {
+			contested = true
+			break
+		}
+	}
+	return s.records[sub].clone(), true, contested, nil
 }
 
 // load reads the registry into memory. A missing file is an EMPTY store; any
@@ -441,7 +474,7 @@ func (s *Store) load() {
 			return
 		}
 		for _, e := range rec.BoundEmails {
-			key := normalizeEmail(e)
+			key := NormalizeEmail(e)
 			if key == "" {
 				continue
 			}
@@ -502,10 +535,11 @@ func (s *Store) save() error {
 	return nil
 }
 
-// normalizeEmail is the form an address is bound and resolved in: trimmed and
+// NormalizeEmail is the form an address is bound and resolved in: trimmed and
 // lower-cased. Mailbox local parts are case-sensitive in theory and never in
 // practice, and a grant typed as "Bob@Example.com" must find bob@example.com.
-func normalizeEmail(email string) string {
+// Exported so the hub resolves and records addresses in exactly this form.
+func NormalizeEmail(email string) string {
 	return strings.ToLower(strings.TrimSpace(email))
 }
 

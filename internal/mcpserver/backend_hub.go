@@ -539,6 +539,9 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 		if a.ClientID != "" {
 			req.Header.Set(hdrActorClientID, a.ClientID)
 		}
+		if a.Issuer != "" {
+			req.Header.Set(hdrActorIssuer, a.Issuer)
+		}
 	}
 	return req, nil
 }

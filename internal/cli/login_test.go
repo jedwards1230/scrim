@@ -266,7 +266,7 @@ func TestPushUsesStoredLogin(t *testing.T) {
 
 	src := config.Config{Dir: t.TempDir()}
 	for _, id := range []string{"report", "bobs"} {
-		if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), id, "", "", "", ""); err != nil {
+		if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), id, "", "", "", canvas.Ref{}); err != nil {
 			t.Fatal(err)
 		}
 	}

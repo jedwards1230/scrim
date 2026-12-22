@@ -45,7 +45,7 @@ func TestUserTokenActsAsOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if owner != "alice@example.com" {
+	if owner.Address != "alice@example.com" {
 		t.Errorf("canvas owner = %q, want alice@example.com", owner)
 	}
 

@@ -169,7 +169,7 @@ func TestUpsertCreatesThenRefreshes(t *testing.T) {
 			if !rec.CreatedAt.Equal(first.CreatedAt) {
 				t.Errorf("CreatedAt moved from %v to %v on refresh", first.CreatedAt, rec.CreatedAt)
 			}
-			if key := normalizeEmail(step.p.Email); !slices.Contains(rec.SeenEmails, key) {
+			if key := NormalizeEmail(step.p.Email); !slices.Contains(rec.SeenEmails, key) {
 				t.Errorf("SeenEmails = %v, want it to include %q", rec.SeenEmails, key)
 			}
 			if !rec.LastLoginAt.Equal(clock()) {
@@ -571,5 +571,79 @@ func TestEmailDisabledRule(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// TestUpsertNeverBindsAdmin: "admin" is the label the hub records for what the
+// admin push token made. A verified sign-in asserting it, in any case or with
+// surrounding space, gets an account but binds nothing, so the address
+// resolves to nobody. The record still shows the asserted email.
+func TestUpsertNeverBindsAdmin(t *testing.T) {
+	for _, email := range []string{"admin", "Admin", " ADMIN "} {
+		t.Run(email, func(t *testing.T) {
+			s := newStore(t, t.TempDir())
+			rec := mustUpsert(t, s, Profile{Subject: "sub-x", Email: email, EmailVerified: true})
+			if len(rec.BoundEmails) != 0 {
+				t.Fatalf("BoundEmails = %v, want none", rec.BoundEmails)
+			}
+			if rec.Email != email {
+				t.Fatalf("Email = %q, want %q", rec.Email, email)
+			}
+			if _, ok, err := s.ResolveEmail("admin"); err != nil || ok {
+				t.Fatalf("ResolveEmail(admin) = ok %v, err %v; want unbound", ok, err)
+			}
+			// A later, ordinary verified address still binds.
+			rec = mustUpsert(t, s, Profile{Subject: "sub-x", Email: "x@example.com", EmailVerified: true})
+			if !slices.Equal(rec.BoundEmails, []string{"x@example.com"}) {
+				t.Fatalf("BoundEmails = %v, want [x@example.com]", rec.BoundEmails)
+			}
+		})
+	}
+}
+
+func TestNormalizeEmail(t *testing.T) {
+	for in, want := range map[string]string{
+		"Bob@Example.COM": "bob@example.com",
+		"  bob@x  ":       "bob@x",
+		"":                "",
+	} {
+		if got := NormalizeEmail(in); got != want {
+			t.Errorf("NormalizeEmail(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+// TestResolveEmailContested: the bound account, and whether any other account
+// has asserted the address, current or past, verified or not.
+func TestResolveEmailContested(t *testing.T) {
+	s := New(t.TempDir())
+	up := func(sub, email string, verified bool) {
+		t.Helper()
+		if _, _, err := s.Upsert(Profile{Subject: sub, Email: email, EmailVerified: verified}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	up("sub-a", "a@example.com", true)
+	up("sub-b", "b@example.com", true)
+	up("sub-x", "B@example.com", false)
+	up("sub-c", "c@example.com", true)
+	up("sub-y", "c@example.com", false)
+	up("sub-y", "y@example.com", true) // moved off c@, still asserted it once
+	for _, c := range []struct {
+		email            string
+		sub              string
+		bound, contested bool
+	}{
+		{"a@example.com", "sub-a", true, false},
+		{" A@Example.com ", "sub-a", true, false},
+		{"b@example.com", "sub-b", true, true},
+		{"c@example.com", "sub-c", true, true},
+		{"nobody@example.com", "", false, false},
+		{"", "", false, false},
+	} {
+		rec, bound, contested, err := s.ResolveEmailContested(c.email)
+		if err != nil || rec.Subject != c.sub || bound != c.bound || contested != c.contested {
+			t.Errorf("ResolveEmailContested(%q) = %q, %v, %v, %v; want %q, %v, %v", c.email, rec.Subject, bound, contested, err, c.sub, c.bound, c.contested)
+		}
 	}
 }

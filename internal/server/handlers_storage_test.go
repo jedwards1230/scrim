@@ -1761,7 +1761,7 @@ func TestStorageTransferRacingViewerWrite(t *testing.T) {
 		t.Error("a write that landed just before the transfer survived it")
 	}
 	mustStatus(t, "dave writes after the transfer", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"after"`), 204)
-	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o.Address != "bob@example.com" {
 		t.Errorf("owner = %q, want bob", o)
 	}
 }
@@ -1812,7 +1812,7 @@ func TestStorageLosingTransferPurgesNothing(t *testing.T) {
 	}
 	// The transfer holds the write lock and waits on the data lock; the owner
 	// changes to alice before it gets there.
-	if err := canvas.SetOwner(f.s.metaDir, "legacy", "alice@example.com"); err != nil {
+	if err := canvas.SetOwner(f.s.metaDir, "legacy", canvas.Ref{Address: "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	release()
@@ -1820,7 +1820,7 @@ func TestStorageLosingTransferPurgesNothing(t *testing.T) {
 	if v, ok, _ := f.s.canvasData.Get("legacy", shared, "k"); !ok || string(v) != `"alice's"` {
 		t.Errorf("the new owner's data after a losing transfer = %s, %v; want it kept", v, ok)
 	}
-	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "alice@example.com" {
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o.Address != "alice@example.com" {
 		t.Errorf("owner = %q, want alice", o)
 	}
 }
@@ -1841,12 +1841,12 @@ func TestStorageOverwriteCopyKeepsARacingOwnerChange(t *testing.T) {
 		t.Fatalf("copy finished (%d) while a write held the target's data lock", rec.Code)
 	case <-time.After(150 * time.Millisecond):
 	}
-	if err := canvas.SetOwner(f.s.metaDir, "legacy", "bob@example.com"); err != nil {
+	if err := canvas.SetOwner(f.s.metaDir, "legacy", canvas.Ref{Address: "bob@example.com"}); err != nil {
 		t.Fatal(err)
 	}
 	release()
 	mustStatus(t, "overwrite copy", <-copied, 200)
-	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o != "bob@example.com" {
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o.Address != "bob@example.com" {
 		t.Errorf("owner after the copy = %q, want the new owner bob", o)
 	}
 }
@@ -1915,7 +1915,7 @@ func TestStorageChangeOfAuthorAbortsWhenPurgeFails(t *testing.T) {
 	}
 
 	mustStatus(t, "transfer over unpurgeable data", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/legacy/transfer", transferTo("bob@example.com")), 500)
-	if o, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "legacy"); o != "admin" {
+	if o, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "legacy"); o.Address != "admin" {
 		t.Errorf("owner after an aborted transfer = %q, want admin", o)
 	}
 	mustStatus(t, "admin overwrite copy over unpurgeable data", f.admin.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"legacy","overwrite":true}`), 500)
@@ -2069,7 +2069,7 @@ func TestStorageTransferStampFailurePurgesNothing(t *testing.T) {
 	if _, ok, err := f.s.canvasData.Get("bare", shared, "k"); err != nil || !ok {
 		t.Errorf("shared data after a transfer that failed to stamp: ok=%v err=%v, want it kept", ok, err)
 	}
-	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "bare"); o != "" {
+	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "bare"); o.Address != "" {
 		t.Errorf("owner = %q, want none recorded", o)
 	}
 }

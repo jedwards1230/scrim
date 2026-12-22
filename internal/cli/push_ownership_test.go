@@ -51,7 +51,7 @@ func TestCmdPushReportsOwnership(t *testing.T) {
 				t.Fatalf("NewHub: %v", err)
 			}
 			if tt.oidc {
-				if _, err := canvas.Create(hubCfg.CanvasesDir(), hubCfg.MetaDir(), "report", "", "", "", "admin"); err != nil {
+				if _, err := canvas.Create(hubCfg.CanvasesDir(), hubCfg.MetaDir(), "report", "", "", "", canvas.Ref{Address: "admin"}); err != nil {
 					t.Fatal(err)
 				}
 			}
@@ -59,7 +59,7 @@ func TestCmdPushReportsOwnership(t *testing.T) {
 			t.Cleanup(ts.Close)
 
 			src := config.Config{Dir: t.TempDir()}
-			if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "report", "", "", "", ""); err != nil {
+			if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "report", "", "", "", canvas.Ref{}); err != nil {
 				t.Fatal(err)
 			}
 
@@ -149,7 +149,7 @@ func TestCmdPushAdminCreateRefusedOnAccountsHub(t *testing.T) {
 	t.Cleanup(ts.Close)
 
 	src := config.Config{Dir: t.TempDir()}
-	if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "fresh", "", "", "", ""); err != nil {
+	if _, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "fresh", "", "", "", canvas.Ref{}); err != nil {
 		t.Fatal(err)
 	}
 	var stdout, stderr bytes.Buffer

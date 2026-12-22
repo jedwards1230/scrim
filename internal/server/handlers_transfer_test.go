@@ -33,7 +33,7 @@ func ownerOf(t *testing.T, s *Server, id string) string {
 	if err != nil {
 		t.Fatalf("LoadOwnerGrants(%s): %v", id, err)
 	}
-	return ownerOrAdmin(owner)
+	return ownerOrAdmin(owner).Address
 }
 
 func transferReq(t *testing.T, s *Server, id string, creds apiCreds, body string) *httptest.ResponseRecorder {
@@ -199,7 +199,7 @@ func TestTransferRecordsPreviousOwnerAndKeepsGrants(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if info.Owner != "alice@example.com" || info.PreviousOwner != "admin" {
+	if info.Owner.Address != "alice@example.com" || info.PreviousOwner.Address != "admin" {
 		t.Errorf("stored owner/previous = %q/%q, want alice@example.com/admin", info.Owner, info.PreviousOwner)
 	}
 	if _, grants, _ := canvas.GetOwnerGrants(s.metaDir, "c"); len(grants) != 1 || grants[0].Target != "bob@example.com" {
@@ -216,7 +216,7 @@ func TestTransferRecordsPreviousOwnerAndKeepsGrants(t *testing.T) {
 	if rec := transferReq(t, s, "unstamped", adminCreds, `{"to":"alice@example.com"}`); rec.Code != http.StatusOK {
 		t.Fatalf("transfer of an unstamped canvas = %d (%q)", rec.Code, rec.Body.String())
 	}
-	if info, err := canvas.Get(s.canvasesDir, s.metaDir, "unstamped"); err != nil || info.PreviousOwner != "admin" {
+	if info, err := canvas.Get(s.canvasesDir, s.metaDir, "unstamped"); err != nil || info.PreviousOwner.Address != "admin" {
 		t.Errorf("unstamped canvas previous owner = %q (err %v), want admin", info.PreviousOwner, err)
 	}
 
@@ -350,7 +350,7 @@ func TestOperatorMigration(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		if info.Owner != "op@example.com" || info.PreviousOwner != "admin" {
+		if info.Owner.Address != "op@example.com" || info.PreviousOwner.Address != "admin" {
 			t.Errorf("%s owner/previous = %q/%q, want op@example.com/admin", id, info.Owner, info.PreviousOwner)
 		}
 	}

@@ -113,12 +113,21 @@ type Device struct {
 	// a browser session, pinning it to that account (internal/account) whatever
 	// its email later does: the hub's disable switch keys on it. Empty for a
 	// device the admin push token minted for a named owner, and for every one
-	// minted before the field existed; those fall back to matching OwnerEmail.
-	OwnerSubject string     `json:"owner_subject,omitempty"`
-	Hash         string     `json:"hash"`
-	CreatedAt    time.Time  `json:"created_at"`
-	LastUsed     *time.Time `json:"last_used,omitempty"`
-	Revoked      bool       `json:"revoked,omitempty"`
+	// minted before the field existed; those match OwnerEmail.
+	OwnerSubject string `json:"owner_subject,omitempty"`
+	// PinnedSubject is the account the identity migration resolved OwnerEmail
+	// to (Pin, #208), for a device with no OwnerSubject. It is kept apart from
+	// OwnerSubject on purpose: no access decision reads it yet, and a binary
+	// that predates it drops it (with PinnedAt) on its next write, returning
+	// the device to exactly its pre-migration state rather than leaving a pin
+	// that looks minted.
+	PinnedSubject string `json:"pinned_subject,omitempty"`
+	// PinnedAt is when Pin recorded PinnedSubject; nil when it is empty.
+	PinnedAt  *time.Time `json:"pinned_at,omitempty"`
+	Hash      string     `json:"hash"`
+	CreatedAt time.Time  `json:"created_at"`
+	LastUsed  *time.Time `json:"last_used,omitempty"`
+	Revoked   bool       `json:"revoked,omitempty"`
 }
 
 // Store is the hub's device store, backed by <metaDir>/tokens.json and held
@@ -350,6 +359,92 @@ func (s *Store) Revoke(id, ownerEmail string) (bool, error) {
 	if err := s.save(); err != nil {
 		d.Revoked = false
 		s.devices[id] = d
+		return false, err
+	}
+	return true, nil
+}
+
+// ErrPinConflict is Pin's refusal to pin a device already pinned to a
+// different account, or minted with an account of its own.
+var ErrPinConflict = errors.New("device store: device is pinned to a different account")
+
+// AccountSubject is the account d acts as: the one it was minted from, else
+// the one the identity migration pinned it to, else none.
+func (d Device) AccountSubject() string {
+	if d.OwnerSubject != "" {
+		return d.OwnerSubject
+	}
+	return d.PinnedSubject
+}
+
+// errNoDevice is Pin's and Unpin's answer for an unknown id.
+var errNoDevice = errors.New("device store: no such device")
+
+// Pin records subject as PinnedSubject on the device with the given id: the
+// identity migration's write for a device minted without an OwnerSubject
+// (#208). It never touches OwnerSubject. It is idempotent -- a device already
+// pinned to subject changes nothing and reports false -- and refuses
+// (ErrPinConflict) a device pinned to a different subject or minted with an
+// OwnerSubject of its own: a device is pinned once and never moved. It fails
+// closed: an empty subject or an unknown id is
+// an error, as is the store's fail-closed state, and a failed write leaves the
+// in-memory record unchanged. It reports whether it wrote.
+func (s *Store) Pin(id, subject string) (bool, error) {
+	if subject == "" {
+		return false, errors.New("device store: an account subject is required to pin a device")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLoaded(); err != nil {
+		return false, err
+	}
+	d, ok := s.devices[id]
+	switch {
+	case !ok:
+		return false, errNoDevice
+	case d.OwnerSubject != "":
+		return false, ErrPinConflict
+	case d.PinnedSubject == subject:
+		return false, nil
+	case d.PinnedSubject != "":
+		return false, ErrPinConflict
+	}
+	prev := d
+	now := s.now()
+	d.PinnedSubject = subject
+	d.PinnedAt = &now
+	s.devices[id] = d
+	if err := s.save(); err != nil {
+		s.devices[id] = prev
+		return false, err
+	}
+	return true, nil
+}
+
+// Unpin undoes Pin: it clears PinnedSubject and PinnedAt on the device with
+// the given id when it is pinned to subject. A device never pinned, or pinned
+// to another subject, is left as it is and reports false; OwnerSubject is
+// never touched. Like Pin it fails closed, and a failed
+// write leaves the in-memory record unchanged.
+func (s *Store) Unpin(id, subject string) (bool, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if err := s.ensureLoaded(); err != nil {
+		return false, err
+	}
+	d, ok := s.devices[id]
+	if !ok {
+		return false, errNoDevice
+	}
+	if subject == "" || d.PinnedSubject != subject {
+		return false, nil
+	}
+	prev := d
+	d.PinnedSubject = ""
+	d.PinnedAt = nil
+	s.devices[id] = d
+	if err := s.save(); err != nil {
+		s.devices[id] = prev
 		return false, err
 	}
 	return true, nil

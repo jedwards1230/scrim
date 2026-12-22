@@ -119,7 +119,7 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if owner == "" || isAdminOwner(owner) {
-		owner = ownerOrAdmin("")
+		owner = adminLabel
 	}
 
 	// An admin-minted device names its owner by email only and carries no

@@ -201,7 +201,7 @@ func TestOverwriteCopyAcrossOwnersKeepsTargetGrants(t *testing.T) {
 		t.Fatalf("admin overwrite copy across owners = %d (%q), want 200", rec.Code, rec.Body.String())
 	}
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, "bobs")
-	if err != nil || owner != "bob@example.com" || len(grants) != 1 || grants[0].Target != "dan@example.com" {
+	if err != nil || owner.Address != "bob@example.com" || len(grants) != 1 || grants[0].Target != "dan@example.com" {
 		t.Errorf("target after a copy across owners = %q %+v (err %v), want bob's with only bob's dan grant", owner, grants, err)
 	}
 

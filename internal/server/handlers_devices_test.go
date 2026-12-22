@@ -118,7 +118,7 @@ func TestLegacyUserTokensWorkAsDevices(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			if owner != "justin@example.com" {
+			if owner.Address != "justin@example.com" {
 				t.Errorf("owner = %q, want justin@example.com", owner)
 			}
 			if len(grants) != 0 {

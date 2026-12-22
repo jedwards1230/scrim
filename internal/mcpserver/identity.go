@@ -50,6 +50,10 @@ const (
 	// read it from; the hub then keys the connection on the principal alone
 	// (see internal/agentconn.Admit).
 	hdrActorClientID = "X-Scrim-Actor-Client-Id"
+	// hdrActorIssuer carries the validated token's `iss`, OAuth plane only:
+	// the hub takes an actor id for one of its accounts' `sub` only when this
+	// names its own OIDC issuer (#208).
+	hdrActorIssuer = "X-Scrim-Actor-Issuer"
 )
 
 // actor is the verified principal a single tool call acts as -- forwarded by a
@@ -67,6 +71,9 @@ type actor struct {
 	// connection nameable on the hub's devices page and revocable there: the
 	// pair (ID, ClientID) IS the connection.
 	ClientID string
+	// Issuer is the validated token's `iss`, OAuth path only (empty on the
+	// HMAC plane): which identity provider the ID belongs to.
+	Issuer string
 }
 
 // actorCtxKey is the private context key under which a handler stashes the

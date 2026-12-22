@@ -39,6 +39,21 @@ it changes who can see them, so the operator runs it deliberately, once, with a
 dry run first (`POST /api/operator-migration`, see
 [hub.md](hub.md#operator-migration)).
 
+Recording the account behind each address is not a startup migration either.
+A hub's metadata gained optional fields: `owner_subject` and
+`previous_owner_subject` in `meta/<id>.json`, `target_subject` on each user
+grant there, and `pinned_subject` and `pinned_at` on a device in
+`meta/tokens.json` (a device's `owner_subject` already existed and is not
+touched). New writes fill them in. For records written
+earlier, the operator runs `POST /api/identity-migration`, which has a dry run
+and a revert (see [hub.md](hub.md#identity-migration)). Every field is omitted
+when empty, so an older binary reads the files and ignores them (and drops
+them when it rewrites a file; re-run the migration after upgrading again), and
+a revert restores the files byte for byte when nothing else wrote in between. The migration
+never rewrites a canvas whose metadata has a field this version does not know; it lists it as
+failed instead. Access is
+still decided by address until a later release moves it onto these fields.
+
 Not everything that changed layout got a migration. The v0.1 `.scrim.json`
 sidecar was **replaced** by external `meta/<id>.json` files, not migrated: a
 v0.1 canvas upgraded in place keeps all of its content but silently loses its

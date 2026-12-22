@@ -96,7 +96,7 @@ func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 // identity chrome -- no chip, no logout, no tokens link, no share control -- while keeping the theme toggle it always had.
 func TestIndexNoIdentityChromeWithoutOIDC(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "c1", "", "", "", ""); err != nil {
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, "c1", "", "", "", canvas.Ref{}); err != nil {
 		t.Fatal(err)
 	}
 
