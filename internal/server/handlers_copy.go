@@ -194,12 +194,21 @@ func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, sta
 			writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
 			return errResponded
 		}
-		if err := d.Purge(); err != nil {
-			return err
-		}
-		if err := os.Rename(staging, targetDir); err != nil {
+		// The copy lands first and the data goes after it, as in
+		// overwriteCopy, so a failed rename leaves the data as it was, and a
+		// failed purge moves the copy back out.
+		if err := renameStagedSwap(staging, targetDir); err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
 			return errResponded
+		}
+		if err := d.Purge(); err != nil {
+			if os.Rename(targetDir, staging) != nil {
+				d.FailClosed()
+				logging.Error(logging.CategoryConfig, errors.New("copy canvas: the target's stored data could not be removed and the copy could not be undone; its data is closed until the hub restarts"))
+				writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed and the copy could not be undone")
+				return errResponded
+			}
+			return err
 		}
 		*stagingOwned = false
 		if strandedOwner.Address != "" {

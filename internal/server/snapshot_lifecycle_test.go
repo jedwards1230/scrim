@@ -2,6 +2,7 @@ package server
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"os"
@@ -859,5 +860,37 @@ func TestHubAdminRetryRemovesALoneRecord(t *testing.T) {
 	mustStatus(t, "the admin's retry", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 204)
 	if rec, _ := canvas.HasRecord(f.s.metaDir, "adm"); rec {
 		t.Error("the admin's retry left the record")
+	}
+}
+
+// TestHubFailedCopyOntoStrandedCanvasKeepsItsData pins that a copy onto a
+// stranded canvas whose rename into place fails leaves the canvas's stored
+// data as it was: the data goes only once the copy has landed.
+func TestHubFailedCopyOntoStrandedCanvasKeepsItsData(t *testing.T) {
+	s, ts := newHubTestServer(t, nil, "")
+	ownedCanvas(t, s, "bobs", "bob@example.com")
+	ownedCanvas(t, s, "stranded", "alice@example.com")
+	if err := s.canvasData.Set("stranded", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"alice's"`), nil); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, "stranded")); err != nil {
+		t.Fatal(err)
+	}
+	orig := renameStagedSwap
+	renameStagedSwap = func(_, _ string) error { return errors.New("injected rename failure") }
+	t.Cleanup(func() { renameStagedSwap = orig })
+	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases/bobs/copy", hubToken, []byte(`{"to":"stranded"}`))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusInternalServerError {
+		t.Fatalf("copy with a failing rename = %d, want 500", resp.StatusCode)
+	}
+	if !s.canvasData.Holds("stranded") {
+		t.Error("a copy that never landed removed the stranded canvas's stored data")
+	}
+	if canvas.Exists(s.canvasesDir, "stranded") {
+		t.Error("a copy that never landed left a canvas directory")
+	}
+	if owner, _, _ := canvas.LoadOwnerGrants(s.metaDir, "stranded"); owner.Address != "alice@example.com" {
+		t.Errorf("owner after the failed copy = %q, want alice's", owner)
 	}
 }

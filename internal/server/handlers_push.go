@@ -44,7 +44,8 @@ const (
 // permission or path-collision setup fails the swap without also failing the
 // aside move that must succeed first. The rollback restore itself deliberately
 // stays on os.Rename (not this seam), so the rollback exercises the real
-// filesystem.
+// filesystem. A copy to a new id renames its staged copy into place through
+// it too (copyToNew), so a test can fail that rename the same way.
 var renameStagedSwap = os.Rename
 
 // errPushTooLarge is returned by extractTar when an archive exceeds
