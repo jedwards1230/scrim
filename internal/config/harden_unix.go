@@ -27,7 +27,7 @@ func hardenDir(dir string) error {
 	if err := os.MkdirAll(dir, dirPerm); err != nil {
 		return fmt.Errorf("creating dir %s: %w", dir, err)
 	}
-	if err := os.Chmod(dir, dirPerm); err != nil {
+	if err := os.Chmod(dir, dirPerm); err != nil { //nolint:gosec // G302: directory needs owner exec; 0700 is owner-only
 		return fmt.Errorf("tightening permissions on %s: %w", dir, err)
 	}
 	return nil
