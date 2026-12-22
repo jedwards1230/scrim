@@ -411,7 +411,9 @@ func TestHubDeleteFinishesLeftovers(t *testing.T) {
 		if !f.s.canvasData.Holds("other") {
 			t.Fatal("the failed purge removed the data after all")
 		}
-		mustStatus(t, "retried delete", f.ownerToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+		// The record is gone, so the retry needs no owner: anyone who may
+		// write may finish clearing what is left, as a create would.
+		mustStatus(t, "retried delete by someone else", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
 		if f.s.canvasData.Holds("other") {
 			t.Error("a retried delete left the stored data behind")
 		}
@@ -451,8 +453,10 @@ func TestHubOwnerlessRemnantIsWiped(t *testing.T) {
 	if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, "remnant")); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(f.s.metaDir, "remnant.json")); err != nil {
-		t.Fatalf("the remnant has no metadata record: %v", err)
+	// An ownerless record that still carries an old share and provenance.
+	if err := os.WriteFile(filepath.Join(f.s.metaDir, "remnant.json"),
+		[]byte(`{"title":"Old title","previous_owner":"carol@example.com","grants":[{"kind":"everyone"}]}`), 0o600); err != nil {
+		t.Fatal(err)
 	}
 	mustStatus(t, "bob creates the id", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"remnant"}`), 201)
 	if got := snapshotsOf(t, versions, "remnant"); len(got) != 0 {
@@ -461,7 +465,56 @@ func TestHubOwnerlessRemnantIsWiped(t *testing.T) {
 	if _, ok, _ := f.s.canvasData.Get("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
 		t.Error("the new canvas inherited the remnant's stored data")
 	}
-	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "remnant"); owner.Address != "bob@example.com" {
-		t.Errorf("owner = %q, want bob's", owner)
+	info, err := canvas.Get(f.s.canvasesDir, f.s.metaDir, "remnant")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner.Address != "bob@example.com" || len(info.Grants) != 0 || !info.PreviousOwner.IsZero() || info.Title == "Old title" {
+		t.Errorf("new canvas = owner %+v, grants %+v, previous owner %+v, title %q; want bob's, with nothing of the remnant's record",
+			info.Owner, info.Grants, info.PreviousOwner, info.Title)
+	}
+}
+
+// TestHubUnreadableCanvasKeepsItsHistory pins that only a canvas directory
+// stat reports absent counts as gone: one that cannot be inspected may be a
+// live canvas, so neither a delete nor a create clears its history or data.
+func TestHubUnreadableCanvasKeepsItsHistory(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	for _, id := range []string{"other", "adm"} {
+		if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, id), versions, id, ""); err != nil {
+			t.Fatal(err)
+		}
+		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if err := os.Chmod(f.s.canvasesDir, 0o000); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.canvasesDir, 0o755) })
+	del := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
+	create := f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"adm"}`)
+	if err := os.Chmod(f.s.canvasesDir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "delete of an uninspectable canvas", del, 500)
+	mustStatus(t, "create over an uninspectable canvas", create, 500)
+	for _, id := range []string{"other", "adm"} {
+		if !canvas.Exists(f.s.canvasesDir, id) {
+			t.Errorf("%s: the canvas is gone", id)
+		}
+		if got := snapshotsOf(t, versions, id); len(got) != 1 {
+			t.Errorf("%s: snapshots = %+v, want the one it had", id, got)
+		}
+		if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+			t.Errorf("%s: the stored data is gone", id)
+		}
 	}
 }

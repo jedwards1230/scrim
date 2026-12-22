@@ -633,6 +633,16 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 	if !s.isHub() {
 		return true
 	}
+	// Only a directory stat says is absent counts: one that cannot be
+	// inspected may be a live canvas, whose history and data stay.
+	if gone, err := canvas.Gone(s.canvasesDir, id); err != nil || !gone {
+		if err != nil {
+			logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "failed to check the canvas directory")
+			return false
+		}
+		return true
+	}
 	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
@@ -648,7 +658,8 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 	}
 	// No owner recorded -- no record at all, or an ownerless one -- means
 	// deleted, not stranded: the id is anyone's to create, so whatever is
-	// left under it is wiped rather than handed to the new creator.
+	// left under it is wiped rather than handed to the new creator: stored
+	// data, snapshots, and the record itself (its grants and previous owner).
 	if s.canvasData != nil {
 		if err := s.canvasData.ClearForCreate(id); err != nil {
 			logging.Error(logging.CategoryConfig, err)
@@ -659,6 +670,11 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 	if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
 		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: removing snapshots left under the id: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "clearing snapshots left under this canvas id failed")
+		return false
+	}
+	if err := canvas.Delete(s.canvasesDir, s.metaDir, id); err != nil {
+		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: removing the record left under the id: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "clearing the record left under this canvas id failed")
 		return false
 	}
 	return true

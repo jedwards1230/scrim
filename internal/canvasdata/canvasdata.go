@@ -471,7 +471,7 @@ func (s *Store) Purge(id string) error {
 	defer e.mu.Unlock()
 	if err := s.discard(id); err != nil {
 		e.doc, e.err, e.loaded = document{}, errPurgeFailed, true
-		return errPurgeFailed
+		return err
 	}
 	e.doc, e.err, e.loaded = document{}, nil, true
 	return nil
@@ -540,7 +540,11 @@ func (s *Store) discard(id string) error {
 	if s.moveAside(id) == nil {
 		return nil
 	}
-	return s.truncate(id)
+	if s.truncate(id) == nil {
+		return nil
+	}
+	// errPurgeFailed, carrying the removal's own error for the caller's log.
+	return fmt.Errorf("%w: %w", errPurgeFailed, err)
 }
 
 // truncate empties canvas id's data file in place -- the last resort when the

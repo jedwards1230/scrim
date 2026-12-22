@@ -506,6 +506,24 @@ func Exists(canvasesDir, id string) bool {
 	return err == nil && fi.IsDir()
 }
 
+// Gone reports whether canvas id's directory is known to be absent: true only
+// when stat says nothing exists there. Any other stat error is returned, so a
+// caller never takes a canvas it cannot inspect for a deleted one.
+func Gone(canvasesDir, id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	_, err := os.Stat(Dir(canvasesDir, id))
+	switch {
+	case err == nil:
+		return false, nil
+	case errors.Is(err, fs.ErrNotExist):
+		return true, nil
+	default:
+		return false, err
+	}
+}
+
 // Get returns Info for a single canvas.
 func Get(canvasesDir, metaDir, id string) (Info, error) {
 	if err := ValidateID(id); err != nil {

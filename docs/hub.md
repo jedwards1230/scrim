@@ -338,7 +338,10 @@ treated as deleted: only its owner can create, push or copy over it, which keeps
 that owner, its snapshots and its stored data, and its owner's delete removes
 all of them. A missing directory whose metadata records no owner counts as
 deleted: anyone may create a canvas under the id, and that create wipes the
-snapshots and stored data left there first.
+snapshots, stored data and record left there first. A missing directory whose
+metadata cannot be read cannot be cleaned up through the API (every `DELETE`,
+the admin token's included, answers `500`): the operator removes
+`<dir>/meta/<id>.json` by hand, after which a `DELETE` clears the rest.
 
 ### Identity migration
 

@@ -153,7 +153,13 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		defer unlock()
-		if !canvas.Exists(s.canvasesDir, id) {
+		gone, err := canvas.Gone(s.canvasesDir, id)
+		if err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+			return
+		}
+		if gone {
 			s.deleteLeftovers(w, r, id)
 			return
 		}
@@ -171,8 +177,19 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string, delErr error) {
 	// next created under this id (clearForCreate). Hub-only: the default
 	// daemon is single-user and keeps its snapshots, so `scrim rm` then
 	// `scrim revert` still recovers a canvas there, and it has no store.
+	// "Gone" only when stat says so: a canvas that cannot be inspected keeps
+	// its history and data.
+	gone := false
+	if s.isHub() {
+		var err error
+		if gone, err = canvas.Gone(s.canvasesDir, id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+			return
+		}
+	}
 	var left []string
-	if s.isHub() && !canvas.Exists(s.canvasesDir, id) {
+	if gone {
 		// Left behind, the snapshots would be listed and revertable by
 		// whoever next creates a canvas under this id.
 		if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
@@ -184,7 +201,7 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string, delErr error) {
 	// write racing this delete either lands before the purge (and is purged)
 	// or re-checks after the canvas is gone (and is refused) -- see
 	// handlers_storage.go.
-	if s.canvasData != nil && !canvas.Exists(s.canvasesDir, id) {
+	if s.canvasData != nil && gone {
 		if err := s.canvasData.Purge(id); err != nil {
 			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing stored data: %w", fsCause(err)))
 			left = append(left, "stored data")
@@ -209,9 +226,11 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string, delErr error) {
 // snapshots or the stored data said so with a 500; retrying it lands here and
 // finishes the job, so the record is not left to hand its owner and grants to
 // the next canvas created under the id, nor the history to anyone listing it.
-// Only someone who may write the canvas the record names gets that far (the
-// gate and lockForWrite decide that, canWriteIfExists); when nothing is left
-// at all the id is a plain 404. The caller holds id's write lock.
+// While a record names an owner, only someone who may write that canvas gets
+// this far (the gate and lockForWrite decide that, canWriteIfExists). Once no
+// record names one, anyone who may write gets here and may finish clearing the
+// leftovers -- as any create under the id would. When nothing is left at all
+// the id is a plain 404. The caller holds id's write lock.
 func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id string) {
 	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
