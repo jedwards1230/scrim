@@ -103,7 +103,9 @@ func TestServeHTTPLifecycle(t *testing.T) {
 	}
 	if !up {
 		cancel()
-		<-errCh
+		if err := <-errCh; err != nil {
+			t.Logf("ServeHTTP returned %v after shutdown", err)
+		}
 		t.Fatal("server did not become healthy")
 	}
 

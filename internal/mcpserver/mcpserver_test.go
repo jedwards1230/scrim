@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -397,8 +398,11 @@ func TestServeStdioReturnsOnCancel(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- Serve(ctx, cfg, "test", nil, io.Discard) }()
 	select {
-	case <-done:
+	case err := <-done:
 		// Returned (nil or a context error) — either is a clean stop.
+		if err != nil && !errors.Is(err, context.Canceled) && !errors.Is(err, context.DeadlineExceeded) {
+			t.Errorf("Serve returned %v, want nil or a context error", err)
+		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Serve did not return after ctx cancel")
 	}
