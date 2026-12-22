@@ -207,3 +207,45 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 		}
 	}
 }
+
+// TestHeavyIdleSlowHub: a read_file through the real handlers, against a hub
+// slower than the idle write timeout, still delivers its whole response. The
+// idle timeout bounds writing the response, not the call before it.
+func TestHeavyIdleSlowHub(t *testing.T) {
+	file := bytes.Repeat([]byte("0123456789abcdef"), (200<<10)/16)
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || !strings.Contains(r.URL.Path, "/files/") {
+			http.NotFound(w, r)
+			return
+		}
+		time.Sleep(800 * time.Millisecond)
+		w.Header().Set("Content-Type", "application/octet-stream")
+		_, _ = w.Write(file)
+	}))
+	t.Cleanup(hub.Close)
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	l := limits(4, 1, 3*time.Second)
+	l.heavyIdle = 300 * time.Millisecond
+	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil, l, nil))
+	t.Cleanup(srv.Close)
+
+	req, err := http.NewRequest(http.MethodPost, srv.URL+mcpPath,
+		bytes.NewReader(toolCallBody(t, "read_file", map[string]any{"id": "slow-canvas", "path": "index.html"})))
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Content-Type", "application/json")
+	req.Header.Set("Accept", "application/json, text/event-stream")
+	resp, err := srv.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := io.ReadAll(resp.Body)
+	if err != nil {
+		t.Fatalf("response cut off after %d bytes: %v", len(body), err)
+	}
+	if resp.StatusCode != http.StatusOK || len(body) < len(file) || !bytes.Contains(body, file[:4096]) {
+		t.Fatalf("status %d, %d bytes; want the %d-byte file in a 200", resp.StatusCode, len(body), len(file))
+	}
+}

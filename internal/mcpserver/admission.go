@@ -49,7 +49,7 @@ import (
 //     flight (subjectLimiter), and at most maxHeavyPerSubject file-tool calls,
 //     so one account cannot take every slot.
 //   - A request holding a heavy slot must keep its response moving: each
-//     write must complete within heavyWriteIdle of the last, and the whole
+//     slice of it must be written within heavyWriteIdle, and the whole
 //     response within heavyWriteCeiling of taking the slot, so a client that
 //     stops reading cannot pin the slot while a slow one still finishes.
 //
@@ -90,12 +90,14 @@ const (
 	// heavyWriteIdle and heavyWriteCeiling bound the response of a request
 	// that holds a heavy slot. The server has no WriteTimeout (streams are
 	// unbounded), so without them a client that never reads its response
-	// would pin the slot. Each write that completes pushes the deadline out
-	// by heavyWriteIdle, so a reader that stalls frees the slot within that
-	// and one that is slow but still reading finishes; heavyWriteCeiling,
-	// counted from taking the slot, caps the whole response. JSON escaping
-	// can grow a 2 MiB file to about 12 MB on the wire, which needs about
-	// 70 KB/s to finish within the ceiling.
+	// would pin the slot. The response is written in slices (idleWriter),
+	// and each slice must reach the connection within heavyWriteIdle of
+	// starting, so a reader that stalls frees the slot within that and one
+	// that is slow but still reading finishes. heavyWriteCeiling, counted
+	// from taking the slot, caps the whole call. JSON escaping can grow a
+	// 2 MiB file to about 12 MB on the wire, which needs about 70 KB/s to
+	// finish within the ceiling, and at least idleSlice per heavyWriteIdle
+	// (about 9 KB/s) to avoid the idle cut.
 	heavyWriteIdle    = 15 * time.Second
 	heavyWriteCeiling = 3 * time.Minute
 
@@ -447,9 +449,14 @@ func oauthSubject(ctx context.Context) (string, bool) {
 }
 
 // idleWriter is the ResponseWriter of a request that may hold a heavy slot.
-// Once armed it keeps a write deadline on the connection that each write
-// pushes out by idle, never past the ceiling set when it was armed. Before
-// that it passes writes through untouched.
+// Once armed it bounds the response with a write deadline that tracks
+// progress: before every slice of at most idleSlice bytes it sets the
+// deadline idle from now, never past the ceiling set when it was armed. The
+// go-sdk writes a whole response in one Write, so the slicing is what lets a
+// slow reader that keeps reading finish; pushing before each slice, the first
+// included, means time spent before the first write (waiting for slots, the
+// hub call) is not counted against it. Before it is armed it passes writes
+// through untouched.
 type idleWriter struct {
 	http.ResponseWriter
 	rc   *http.ResponseController
@@ -459,8 +466,12 @@ type idleWriter struct {
 	until time.Time // the ceiling; zero until armed
 }
 
-// arm starts the idle deadline, with a ceiling of ceiling from now. Only the
-// first call counts.
+// idleSlice is the most an armed idleWriter writes under one deadline.
+const idleSlice = 128 << 10
+
+// arm starts bounding the response, with a ceiling of ceiling from now. Only
+// the first call counts. It also sets the deadline idle from now, which the
+// first write moves.
 func (w *idleWriter) arm(ceiling time.Duration) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -471,38 +482,47 @@ func (w *idleWriter) arm(ceiling time.Duration) {
 	w.pushLocked()
 }
 
-// pushLocked sets the deadline idle from now, capped at the ceiling. w.mu is
-// held.
-func (w *idleWriter) pushLocked() {
+// push sets the deadline idle from now, capped at the ceiling, and reports
+// whether the writer is armed.
+func (w *idleWriter) push() bool {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	return w.pushLocked()
+}
+
+// pushLocked is push with w.mu held.
+func (w *idleWriter) pushLocked() bool {
 	if w.until.IsZero() {
-		return
+		return false
 	}
 	d := time.Now().Add(w.idle)
 	if d.After(w.until) {
 		d = w.until
 	}
 	_ = w.rc.SetWriteDeadline(d)
-}
-
-func (w *idleWriter) push() {
-	w.mu.Lock()
-	w.pushLocked()
-	w.mu.Unlock()
+	return true
 }
 
 func (w *idleWriter) Write(p []byte) (int, error) {
-	n, err := w.ResponseWriter.Write(p)
-	if err == nil {
+	if !w.push() {
+		return w.ResponseWriter.Write(p)
+	}
+	written := 0
+	for {
+		n := min(len(p)-written, idleSlice)
+		k, err := w.ResponseWriter.Write(p[written : written+n])
+		written += k
+		if err != nil || written == len(p) {
+			return written, err
+		}
 		w.push()
 	}
-	return n, err
 }
 
 // Flush keeps the streaming the SDK relies on working through the wrapper.
 func (w *idleWriter) Flush() {
-	if w.rc.Flush() == nil {
-		w.push()
-	}
+	w.push()
+	_ = w.rc.Flush()
 }
 
 // Unwrap lets http.ResponseController reach the underlying writer.

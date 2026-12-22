@@ -706,18 +706,15 @@ const heavyBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name
 func TestHeavyWriteDeadline(t *testing.T) {
 	l := limits(4, 1, 3*time.Second)
 	l.heavyIdle = 300 * time.Millisecond
-	big := bytes.Repeat([]byte("x"), 64<<10)
+	big := bytes.Repeat([]byte("x"), 64<<20)
 	h := newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Big") == "" {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
-		// A large response: far more than the socket buffers hold.
-		for range 1024 {
-			if _, err := w.Write(big); err != nil {
-				return
-			}
-		}
+		// A large response, far more than the socket buffers hold, in one
+		// Write as the go-sdk writes one.
+		_, _ = w.Write(big)
 	}))
 	srv := httptest.NewServer(h)
 	t.Cleanup(srv.Close)
@@ -932,18 +929,15 @@ func TestHeavyMiddlewareWithHoldDoesNotWait(t *testing.T) {
 }
 
 // bigResponseServer serves a 64 MiB response to a heavy call, far more than
-// the socket buffers hold, behind admission with the given write bounds.
+// the socket buffers hold, in one Write as the go-sdk writes a response,
+// behind admission with the given write bounds.
 func bigResponseServer(t *testing.T, idle, ceiling time.Duration) *httptest.Server {
 	t.Helper()
 	l := limits(4, 1, 3*time.Second)
 	l.heavyIdle, l.heavyCeiling = idle, ceiling
-	big := bytes.Repeat([]byte("x"), 64<<10)
+	big := bytes.Repeat([]byte("x"), 64<<20)
 	srv := httptest.NewServer(newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		for range 1024 {
-			if _, err := w.Write(big); err != nil {
-				return
-			}
-		}
+		_, _ = w.Write(big)
 	})))
 	t.Cleanup(srv.Close)
 	return srv
