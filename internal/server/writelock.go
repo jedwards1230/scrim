@@ -2,7 +2,9 @@ package server
 
 import (
 	"errors"
+	"io/fs"
 	"net/http"
+	"os"
 	"slices"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -107,10 +109,17 @@ func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
 	if c.Admin {
 		return true, nil
 	}
-	if !canvas.Exists(s.canvasesDir, id) {
-		if canvas.ValidateID(id) != nil {
-			return true, nil
-		}
+	if canvas.ValidateID(id) != nil {
+		return true, nil
+	}
+	// Only what a stat reports absent, or reports is not a directory (not a
+	// canvas), counts as missing, as with canvas.Gone: a directory that
+	// cannot be inspected may be a live canvas, so it fails the check.
+	fi, err := os.Stat(canvas.Dir(s.canvasesDir, id))
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		return false, err
+	}
+	if err != nil || !fi.IsDir() {
 		rec, err := canvas.HasRecord(s.metaDir, id)
 		if err != nil {
 			return false, err

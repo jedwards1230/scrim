@@ -2,8 +2,8 @@ package server
 
 import (
 	"encoding/json"
-	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +12,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -616,7 +617,7 @@ func TestHubUnreadableCanvasKeepsItsHistory(t *testing.T) {
 	}
 	mustStatus(t, "snapshot list of an uninspectable canvas", list, 500)
 	mustStatus(t, "delete of an uninspectable canvas", del, 500)
-	mustStatus(t, "create over an uninspectable canvas", create, 500)
+	mustStatus(t, "create over an uninspectable canvas", create, 403)
 	for _, id := range []string{"other", "adm"} {
 		if !canvas.Exists(f.s.canvasesDir, id) {
 			t.Errorf("%s: the canvas is gone", id)
@@ -701,11 +702,12 @@ func TestHubCreateAfterFailedDeleteStartsFresh(t *testing.T) {
 	}
 }
 
-// TestHubPartialDeleteLeavesALiveCanvasUnmarked pins that a delete whose
-// directory removal fails with the canvas still there leaves it unmarked, so
-// no later create takes the live canvas for deleted and wipes its history.
-// Its shares stay dropped.
-func TestHubPartialDeleteLeavesALiveCanvasUnmarked(t *testing.T) {
+// TestHubPartialDeleteLeavesNoLiveCanvas pins that a delete whose file
+// removal fails partway never leaves the canvas live and half removed: its
+// directory is moved aside before the record is marked, so the canvas is gone
+// with its shares, the 500 says the files are left, and the owner's retry
+// removes them.
+func TestHubPartialDeleteLeavesNoLiveCanvas(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
@@ -723,16 +725,76 @@ func TestHubPartialDeleteLeavesALiveCanvasUnmarked(t *testing.T) {
 	if err := os.Chmod(locked, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	t.Cleanup(func() { _ = os.Chmod(locked, 0o700) })
-	mustStatus(t, "delete with an unremovable file", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
-	if !canvas.Exists(f.s.canvasesDir, "other") {
-		t.Fatal("the canvas directory is gone; the test needs it to survive")
+	unlock := func() {
+		dirs, _ := filepath.Glob(filepath.Join(f.s.canvasesDir, ".deleted-other.*", "locked"))
+		for _, d := range append(dirs, locked) {
+			_ = os.Chmod(d, 0o700)
+		}
 	}
-	if deleting, err := canvas.Deleting(f.s.metaDir, "other"); err != nil || deleting {
-		t.Errorf("Deleting = %v, %v; want a live canvas left unmarked", deleting, err)
+	t.Cleanup(unlock)
+	rec := f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", "")
+	mustStatus(t, "delete with an unremovable file", rec, 500)
+	if !strings.Contains(rec.Body.String(), "files could not be removed") {
+		t.Errorf("500 body = %q, want it to say the files are left", rec.Body.String())
+	}
+	if canvas.Exists(f.s.canvasesDir, "other") {
+		t.Error("a delete that failed partway left the canvas live")
+	}
+	if deleting, err := canvas.Deleting(f.s.metaDir, "other"); err != nil || !deleting {
+		t.Errorf("Deleting = %v, %v; want the record marked", deleting, err)
 	}
 	if _, grants, _ := canvas.LoadOwnerGrants(f.s.metaDir, "other"); len(grants) != 0 {
-		t.Errorf("grants = %+v, want them still dropped", grants)
+		t.Errorf("grants = %+v, want them dropped", grants)
+	}
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); !has {
+		t.Fatal("no moved-aside files left; the test needs them")
+	}
+	unlock()
+	mustStatus(t, "the owner's retry", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 204)
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); has {
+		t.Error("the retry left the moved-aside files")
+	}
+	if rec, _ := canvas.HasRecord(f.s.metaDir, "other"); rec {
+		t.Error("the retry left the record")
+	}
+}
+
+// TestHubDeleteFinishesMovedAsideFiles pins that a retry with nothing left
+// but the moved-aside files -- no record, no snapshots, no stored data --
+// still removes them rather than answering 404.
+func TestHubDeleteFinishesMovedAsideFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	locked := filepath.Join(canvas.Dir(f.s.canvasesDir, "adm"), "locked")
+	if err := os.MkdirAll(locked, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(locked, "f"), []byte("x"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(locked, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	unlock := func() {
+		dirs, _ := filepath.Glob(filepath.Join(f.s.canvasesDir, ".deleted-adm.*", "locked"))
+		for _, d := range append(dirs, locked) {
+			_ = os.Chmod(d, 0o700)
+		}
+	}
+	t.Cleanup(unlock)
+	mustStatus(t, "delete with an unremovable file", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 500)
+	if rec, _ := canvas.HasRecord(f.s.metaDir, "adm"); rec {
+		t.Fatal("the test needs a canvas with no record")
+	}
+	unlock()
+	mustStatus(t, "retry", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 204)
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "adm"); has {
+		t.Error("the retry left the moved-aside files")
 	}
 }
 
@@ -877,12 +939,18 @@ func TestHubFailedCopyOntoStrandedCanvasKeepsItsData(t *testing.T) {
 		t.Fatal(err)
 	}
 	orig := renameStagedSwap
-	renameStagedSwap = func(_, _ string) error { return errors.New("injected rename failure") }
+	renameStagedSwap = func(_, _ string) error {
+		return &os.LinkError{Op: "rename", Old: "/srv/hub/staging", New: "/srv/hub/canvases/stranded", Err: os.ErrPermission}
+	}
 	t.Cleanup(func() { renameStagedSwap = orig })
 	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases/bobs/copy", hubToken, []byte(`{"to":"stranded"}`))
+	body, _ := io.ReadAll(resp.Body)
 	_ = resp.Body.Close()
 	if resp.StatusCode != http.StatusInternalServerError {
 		t.Fatalf("copy with a failing rename = %d, want 500", resp.StatusCode)
+	}
+	if strings.Contains(string(body), "/srv/hub") {
+		t.Errorf("500 body = %q, want no server path in it", body)
 	}
 	if !s.canvasData.Holds("stranded") {
 		t.Error("a copy that never landed removed the stranded canvas's stored data")
@@ -892,5 +960,62 @@ func TestHubFailedCopyOntoStrandedCanvasKeepsItsData(t *testing.T) {
 	}
 	if owner, _, _ := canvas.LoadOwnerGrants(s.metaDir, "stranded"); owner.Address != "alice@example.com" {
 		t.Errorf("owner after the failed copy = %q, want alice's", owner)
+	}
+}
+
+// TestWriteCheckFailsOnAnUninspectableCanvas pins that the write check takes
+// only a canvas directory stat reports absent for missing: one that cannot be
+// inspected fails the check rather than reading as an id anyone may write.
+func TestWriteCheckFailsOnAnUninspectableCanvas(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(f.s.canvasesDir, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.canvasesDir, 0o700) })
+	ok, err := f.s.canWriteIfExists("adm", identity.Claims{Subject: "sub-bob", Email: "bob@example.com"})
+	if ok || err == nil {
+		t.Errorf("canWriteIfExists on an uninspectable canvas = %v, %v; want false and an error", ok, err)
+	}
+}
+
+// TestOverwriteCopyKeepsEveryCopyOnADoubleFault pins that an overwrite copy
+// whose swap fails and whose old canvas then cannot be moved back deletes
+// nothing that survives: the old canvas's precopy snapshot and the staged copy
+// are both kept, and the 500 carries no server path.
+func TestOverwriteCopyKeepsEveryCopyOnADoubleFault(t *testing.T) {
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	orig := renameStagedSwap
+	renameStagedSwap = func(_, dst string) error {
+		// Something now sits where the old canvas would be moved back.
+		if err := os.MkdirAll(filepath.Join(dst, "blocker"), 0o755); err != nil {
+			t.Error(err)
+		}
+		return &os.LinkError{Op: "rename", Old: "/srv/hub/staging", New: "/srv/hub/canvases/other", Err: os.ErrPermission}
+	}
+	t.Cleanup(func() { renameStagedSwap = orig })
+	rec := f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"other","overwrite":true}`)
+	mustStatus(t, "overwrite copy with a failed swap and rollback", rec, 500)
+	if strings.Contains(rec.Body.String(), "/srv/hub") {
+		t.Errorf("500 body = %q, want no server path in it", rec.Body.String())
+	}
+	if got := snapshotsOf(t, versions, "other"); len(got) != 1 {
+		t.Errorf("snapshots of the overwritten canvas = %+v, want its precopy snapshot kept", got)
+	}
+	staged, _ := filepath.Glob(filepath.Join(f.s.cfg.Dir, "push-staging", "other-copy-*"))
+	var copies int
+	for _, d := range staged {
+		if !strings.Contains(filepath.Base(d), "-copy-old-") {
+			copies++
+		}
+	}
+	if copies != 1 {
+		t.Errorf("staged copies left = %d (%v), want the copy kept", copies, staged)
 	}
 }

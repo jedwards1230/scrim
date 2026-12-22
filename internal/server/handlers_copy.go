@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"os"
@@ -91,12 +92,12 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 
 	stagingRoot := filepath.Join(s.cfg.Dir, "push-staging")
 	if err := os.MkdirAll(stagingRoot, 0o755); err != nil { //nolint:gosec // staging dir lives under the hub's owner-only data dir
-		writeJSONError(w, http.StatusInternalServerError, "preparing staging area: "+err.Error())
+		copyFailed(w, "preparing the staging area", err)
 		return
 	}
 	staging, err := os.MkdirTemp(stagingRoot, to+"-copy-*")
 	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "creating staging directory: "+err.Error())
+		copyFailed(w, "creating the staging directory", err)
 		return
 	}
 	stagingOwned := true
@@ -120,7 +121,7 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if err := os.MkdirAll(s.canvasesDir, 0o755); err != nil { //nolint:gosec // canvases dir is a user-owned working directory
-		writeJSONError(w, http.StatusInternalServerError, "preparing canvases directory: "+err.Error())
+		copyFailed(w, "preparing the canvases directory", err)
 		return
 	}
 
@@ -198,7 +199,7 @@ func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, sta
 		// overwriteCopy, so a failed rename leaves the data as it was, and a
 		// failed purge moves the copy back out.
 		if err := renameStagedSwap(staging, targetDir); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
+			copyFailed(w, "swapping the copied canvas into place", err)
 			return errResponded
 		}
 		if err := d.Purge(); err != nil {
@@ -308,18 +309,26 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		}
 		if err != nil {
 			dropSnapshot()
-			writeJSONError(w, http.StatusInternalServerError, "preparing canvas swap: "+err.Error())
+			copyFailed(w, "preparing the canvas swap", err)
 			return errResponded
 		}
 		if err := os.Rename(targetDir, aside); err != nil {
 			dropSnapshot()
-			writeJSONError(w, http.StatusInternalServerError, "moving previous canvas aside: "+err.Error())
+			copyFailed(w, "moving the previous canvas aside", err)
 			return errResponded
 		}
-		if err := os.Rename(staging, targetDir); err != nil {
-			_ = os.Rename(aside, targetDir) // best-effort restore
-			dropSnapshot()
-			writeJSONError(w, http.StatusInternalServerError, "swapping copied canvas into place: "+err.Error())
+		if err := renameStagedSwap(staging, targetDir); err != nil {
+			if rbErr := os.Rename(aside, targetDir); rbErr != nil {
+				// Neither the old canvas nor the copy is in place. Keep
+				// every surviving copy -- the old canvas set aside, its
+				// precopy snapshot and the staged copy -- for recovery by
+				// hand rather than delete one of them.
+				*stagingOwned = false
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: moving the previous canvas back: %w", fsCause(rbErr)))
+			} else {
+				dropSnapshot()
+			}
+			copyFailed(w, "swapping the copied canvas into place", err)
 			return errResponded
 		}
 
@@ -327,6 +336,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 			// Put the old target back; the staged copy returns to staging,
 			// which the caller removes.
 			if os.Rename(targetDir, staging) != nil || os.Rename(aside, targetDir) != nil {
+				*stagingOwned = false // the copy may be all that is in place
 				d.FailClosed()
 				logging.Error(logging.CategoryConfig, errors.New("copy canvas: the target's stored data could not be removed and the overwrite could not be undone; its data is closed until the hub restarts"))
 				writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed and the overwrite could not be undone")
@@ -357,6 +367,14 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed, so nothing was copied")
 	}
 	return false
+}
+
+// copyFailed answers a copy whose file operation failed with a generic 500
+// naming the step, logging only the error's cause: neither the response nor
+// the log carries a server path.
+func copyFailed(w http.ResponseWriter, step string, err error) {
+	logging.Error(logging.CategoryHTTP, fmt.Errorf("copy canvas: %s: %w", step, fsCause(err)))
+	writeJSONError(w, http.StatusInternalServerError, step+" failed")
 }
 
 // copyResponse is POST /api/canvases/{id}/copy's body. Owner and Visibility

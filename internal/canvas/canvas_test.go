@@ -1037,3 +1037,29 @@ func TestCopyMetaKeepOwnerKeepsTargetGrants(t *testing.T) {
 		t.Errorf("to grants when told not to keep its own = %+v, want the source's two", info.Grants)
 	}
 }
+
+// TestCopiesNeverCarryTheDeletingMark pins that neither copy carries a
+// source's deleting mark onto its target: the mark is the source's own state.
+func TestCopiesNeverCarryTheDeletingMark(t *testing.T) {
+	copies := map[string]func(metaDir string) error{
+		"CopyMeta": func(metaDir string) error { return CopyMeta(metaDir, "src", "dst") },
+		"CopyMetaKeepOwner": func(metaDir string) error {
+			return CopyMetaKeepOwner(metaDir, "src", "dst", Ref{Address: "alice@example.com"}, nil)
+		},
+	}
+	for name, copyMeta := range copies {
+		t.Run(name, func(t *testing.T) {
+			metaDir := t.TempDir()
+			if err := os.WriteFile(filepath.Join(metaDir, "src.json"),
+				[]byte(`{"owner":"alice@example.com","title":"T","deleting_at":"2026-01-02T03:04:05Z"}`), 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if err := copyMeta(metaDir); err != nil {
+				t.Fatal(err)
+			}
+			if deleting, err := Deleting(metaDir, "dst"); err != nil || deleting {
+				t.Errorf("Deleting(dst) = %v, %v; want the mark left behind", deleting, err)
+			}
+		})
+	}
+}

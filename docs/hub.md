@@ -346,8 +346,11 @@ creating the canvas again. A missing directory whose metadata records no owner
 is the admin's, as a canvas with that record would be: only the admin can
 create over it or delete it, and either wipes the snapshots, stored data and
 record left there. Only an id with no record at all is anyone's to create,
-and that create wipes whatever is left under it first. A canvas whose
-directory a delete could not remove stays live, with its shares dropped. A
+and that create wipes whatever is left under it first. A delete first
+moves the canvas's directory aside, so a canvas is never left live and half
+removed: if the shares then cannot be dropped, the directory is moved back
+and nothing has changed; any later failure leaves a deleted canvas whose
+owner's retry removes what is left, files included. A
 copy to a new id clears what is left under it only once the copy is ready to
 land, so a copy that fails leaves it as it was. A missing directory whose
 metadata cannot be read cannot be cleaned up through the API (every `DELETE`,

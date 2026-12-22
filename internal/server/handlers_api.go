@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io/fs"
 	"net/http"
 	"os"
 	"strings"
@@ -200,31 +201,39 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		w.WriteHeader(http.StatusNoContent)
 		return
 	}
-	// Marked first, so any later failure leaves a record with no shares that
-	// the owner's next create starts fresh from (clearForCreate). If it
-	// cannot be marked, nothing is removed.
-	if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
-		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
+	// All or nothing for the live canvas, as snapshot.DeleteAll is for its
+	// history: the directory is first moved aside to a tombstone, so the
+	// canvas stops being live in one step with nothing removed yet. Only then
+	// is the record marked, which drops its shares; if that fails, the
+	// directory is moved back and nothing has changed. Past the mark the
+	// canvas is no longer live, so any later failure -- the tombstone, the
+	// snapshots, the stored data or the record -- leaves a deleted canvas
+	// with no shares, which the owner's retry (deleteLeftovers) or next
+	// create (clearForCreate) finishes. A retry finds no directory to move.
+	tomb, err := canvas.MoveAside(s.canvasesDir, id)
+	if err != nil && !errors.Is(err, fs.ErrNotExist) {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: moving the canvas aside: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
-	// Marking first fails closed: if the removal below fails partway, the
-	// canvas may still be live with its shares already dropped, and the
-	// owner's retry finishes the delete.
-	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, id)); err != nil {
-		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: %w", fsCause(err)))
-		// Still there, the canvas is live: unmarked, so no later create
-		// takes it for deleted and wipes its history and data. Its shares
-		// stay dropped.
-		if canvas.Exists(s.canvasesDir, id) {
-			if err := canvas.UnmarkDeleting(s.metaDir, id); err != nil {
-				logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: unmarking the record: %w", fsCause(err)))
+	if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
+		if tomb != "" {
+			if err := os.Rename(tomb, canvas.Dir(s.canvasesDir, id)); err != nil {
+				// The record still names its owner and keeps its shares, so
+				// the canvas reads as stranded: its owner's retry deletes
+				// it, and the tombstone with it.
+				logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: moving the canvas back: %w", fsCause(err)))
 			}
 		}
-		writeJSONError(w, http.StatusInternalServerError, errDeleteSharesRemoved)
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
 	var left []string
+	if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing the files: %w", fsCause(err)))
+		left = append(left, "files")
+	}
 	// Left behind, the snapshots would be listed and revertable by whoever
 	// next creates a canvas under this id.
 	if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
@@ -292,7 +301,14 @@ func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id stri
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
-	if !rec && len(snaps) == 0 && !tomb && (s.canvasData == nil || !s.canvasData.Holds(id)) {
+	// So are the files of a canvas moved aside but not yet removed.
+	files, err := canvas.HasTombstone(s.canvasesDir, id)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: listing canvases: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
+		return
+	}
+	if !rec && len(snaps) == 0 && !tomb && !files && (s.canvasData == nil || !s.canvasData.Holds(id)) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
