@@ -48,9 +48,10 @@ import (
 //   - With OAuth on, one subject may have at most maxPerSubject requests in
 //     flight (subjectLimiter), and at most maxHeavyPerSubject file-tool calls,
 //     so one account cannot take every slot.
-//   - A request holding a heavy slot must have written its response within
-//     heavyWriteTimeout of taking it, so a client that stops reading cannot
-//     pin the slot.
+//   - A request holding a heavy slot must keep its response moving: each
+//     write must complete within heavyWriteIdle of the last, and the whole
+//     response within heavyWriteCeiling of taking the slot, so a client that
+//     stops reading cannot pin the slot while a slow one still finishes.
 //
 // A request that cannot get a slot within admissionWait is refused 503 with a
 // Retry-After, rather than queued without limit. Refusals are logged, at most
@@ -86,11 +87,17 @@ const (
 	// calls, so one account cannot hold every heavy slot.
 	maxHeavyPerSubject = 1
 
-	// heavyWriteTimeout bounds a request that holds a heavy slot, from the
-	// moment it takes the slot until its response is written. The server
-	// has no WriteTimeout (streams are unbounded), so without this a client
-	// that never reads its response would pin the slot.
-	heavyWriteTimeout = 60 * time.Second
+	// heavyWriteIdle and heavyWriteCeiling bound the response of a request
+	// that holds a heavy slot. The server has no WriteTimeout (streams are
+	// unbounded), so without them a client that never reads its response
+	// would pin the slot. Each write that completes pushes the deadline out
+	// by heavyWriteIdle, so a reader that stalls frees the slot within that
+	// and one that is slow but still reading finishes; heavyWriteCeiling,
+	// counted from taking the slot, caps the whole response. JSON escaping
+	// can grow a 2 MiB file to about 12 MB on the wire, which needs about
+	// 70 KB/s to finish within the ceiling.
+	heavyWriteIdle    = 15 * time.Second
+	heavyWriteCeiling = 3 * time.Minute
 
 	// admissionWait is how long a request waits for a slot before it is
 	// refused, so a short burst (an agent issuing parallel tool calls) queues
@@ -143,11 +150,12 @@ type admission struct {
 	// heavySubjects caps each OAuth subject's file-tool calls.
 	heavySubjects *subjectLimiter
 
-	wait       time.Duration
-	smallRead  time.Duration
-	largeRead  time.Duration
-	heavyWrite time.Duration
-	log        *refusalLog
+	wait         time.Duration
+	smallRead    time.Duration
+	largeRead    time.Duration
+	heavyIdle    time.Duration
+	heavyCeiling time.Duration
+	log          *refusalLog
 }
 
 // admissionLimits sizes an admission controller.
@@ -155,8 +163,9 @@ type admissionLimits struct {
 	inFlight, largeInFlight, heavyInFlight int
 	wait                                   time.Duration
 	smallRead, largeRead                   time.Duration
-	// heavyWrite is heavyWriteTimeout; zero means heavyWriteTimeout.
-	heavyWrite time.Duration
+	// heavyIdle and heavyCeiling are heavyWriteIdle and heavyWriteCeiling;
+	// zero means the default.
+	heavyIdle, heavyCeiling time.Duration
 }
 
 // defaultAdmissionLimits are the limits /mcp is served with.
@@ -167,12 +176,16 @@ var defaultAdmissionLimits = admissionLimits{
 	wait:          admissionWait,
 	smallRead:     bodyReadTimeout,
 	largeRead:     largeBodyReadTimeout,
-	heavyWrite:    heavyWriteTimeout,
+	heavyIdle:     heavyWriteIdle,
+	heavyCeiling:  heavyWriteCeiling,
 }
 
 func newAdmission(l admissionLimits, logTo io.Writer) *admission {
-	if l.heavyWrite == 0 {
-		l.heavyWrite = heavyWriteTimeout
+	if l.heavyIdle == 0 {
+		l.heavyIdle = heavyWriteIdle
+	}
+	if l.heavyCeiling == 0 {
+		l.heavyCeiling = heavyWriteCeiling
 	}
 	log := newRefusalLog(logTo, refusalLogInterval)
 	return &admission{
@@ -184,7 +197,8 @@ func newAdmission(l admissionLimits, logTo io.Writer) *admission {
 		wait:          l.wait,
 		smallRead:     l.smallRead,
 		largeRead:     l.largeRead,
-		heavyWrite:    l.heavyWrite,
+		heavyIdle:     l.heavyIdle,
+		heavyCeiling:  l.heavyCeiling,
 		log:           log,
 	}
 }
@@ -261,13 +275,13 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 
 		// The heavy-tool middleware (heavyToolMiddleware) adds its slots to
 		// this hold, and they are released only once the response is written.
-		hold := &heavyHold{sem: a.heavy, arm: func() {
-			_ = rc.SetWriteDeadline(time.Now().Add(a.heavyWrite))
-		}}
-		// A heavy slot arms a write deadline (heavyHold.arm). It also covers
-		// the final flush after this handler returns; net/http clears it
-		// once the response is finished, before the next request on the
-		// connection.
+		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: a.heavyIdle}
+		hold := &heavyHold{sem: a.heavy, arm: func() { iw.arm(a.heavyCeiling) }}
+		w = iw
+		// A heavy slot arms an idle write deadline (heavyHold.arm,
+		// idleWriter). The last one set also covers the final flush after
+		// this handler returns; net/http clears it once the response is
+		// finished, before the next request on the connection.
 		defer hold.release()
 		if callsHeavyTool(body) {
 			// Take the heavy slot here, before the general one, as a large
@@ -285,11 +299,16 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			}
 			hctx, hcancel := context.WithTimeout(r.Context(), a.wait)
 			okHeavy := acquire(hctx, a.heavy)
+			hcancel()
+			okAll := false
 			if okHeavy {
 				hold.prepaid()
+				// The general slot gets its own wait, as in promote: time
+				// spent waiting for the heavy slot is not taken from it.
+				gctx, gcancel := context.WithTimeout(r.Context(), a.wait)
+				okAll = held.take(gctx, a.all)
+				gcancel()
 			}
-			okAll := okHeavy && held.take(hctx, a.all)
-			hcancel()
 			switch {
 			case !okHeavy:
 				a.refuse(w, http.StatusServiceUnavailable, refusedHeavy)
@@ -357,6 +376,11 @@ func (a *admission) refuse(w http.ResponseWriter, status int, reason string) {
 // heavyHold, so it is released after the response is written; with no hold
 // (stdio) it is released when the call returns. A call that cannot have a
 // slot is answered with a tool error saying why, so the agent can retry.
+//
+// Over HTTP the request holds a general slot while it is dispatched, so a
+// call with a hold only tries for its slots and never waits: waiting would
+// hold that general slot and could crowd out light calls. Only a call with
+// no hold (stdio) waits, up to a.wait.
 func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandler {
 	return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
 		if method != "tools/call" {
@@ -371,6 +395,12 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 			// Admission took this call's slot before dispatch.
 			return next(ctx, method, req)
 		}
+		wait := a.wait
+		if hasHold {
+			wait = 0
+		}
+		wctx, cancel := context.WithTimeout(ctx, wait)
+		defer cancel()
 		if sub, ok := oauthSubject(ctx); ok {
 			if hasHold && h.hasSubject() {
 				// This request already holds the account's one file-tool
@@ -378,7 +408,7 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 				a.log.note(refusedHeavyPer)
 				return toolBusy("this account may run one file operation (read_file, write_file, edit_file, push) at a time, so a batch can carry only one; send the others separately"), nil
 			}
-			release, ok := a.heavySubjects.acquire(ctx, sub)
+			release, ok := a.heavySubjects.acquire(wctx, sub)
 			if !ok {
 				a.log.note(refusedHeavyPer)
 				return toolBusy("this account already has a file operation in progress; retry when it finishes"), nil
@@ -387,10 +417,7 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 				defer release()
 			}
 		}
-		wctx, cancel := context.WithTimeout(ctx, a.wait)
-		got := acquire(wctx, a.heavy)
-		cancel()
-		if !got {
+		if !acquire(wctx, a.heavy) {
 			a.log.note(refusedHeavy)
 			return toolBusy(fmt.Sprintf(
 				"server busy: %d file operations (read_file, write_file, edit_file, push) are already running, the most at once; retry in %d seconds",
@@ -418,6 +445,68 @@ func oauthSubject(ctx context.Context) (string, bool) {
 	}
 	return a.ID, true
 }
+
+// idleWriter is the ResponseWriter of a request that may hold a heavy slot.
+// Once armed it keeps a write deadline on the connection that each write
+// pushes out by idle, never past the ceiling set when it was armed. Before
+// that it passes writes through untouched.
+type idleWriter struct {
+	http.ResponseWriter
+	rc   *http.ResponseController
+	idle time.Duration
+
+	mu    sync.Mutex
+	until time.Time // the ceiling; zero until armed
+}
+
+// arm starts the idle deadline, with a ceiling of ceiling from now. Only the
+// first call counts.
+func (w *idleWriter) arm(ceiling time.Duration) {
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	if !w.until.IsZero() {
+		return
+	}
+	w.until = time.Now().Add(ceiling)
+	w.pushLocked()
+}
+
+// pushLocked sets the deadline idle from now, capped at the ceiling. w.mu is
+// held.
+func (w *idleWriter) pushLocked() {
+	if w.until.IsZero() {
+		return
+	}
+	d := time.Now().Add(w.idle)
+	if d.After(w.until) {
+		d = w.until
+	}
+	_ = w.rc.SetWriteDeadline(d)
+}
+
+func (w *idleWriter) push() {
+	w.mu.Lock()
+	w.pushLocked()
+	w.mu.Unlock()
+}
+
+func (w *idleWriter) Write(p []byte) (int, error) {
+	n, err := w.ResponseWriter.Write(p)
+	if err == nil {
+		w.push()
+	}
+	return n, err
+}
+
+// Flush keeps the streaming the SDK relies on working through the wrapper.
+func (w *idleWriter) Flush() {
+	if w.rc.Flush() == nil {
+		w.push()
+	}
+}
+
+// Unwrap lets http.ResponseController reach the underlying writer.
+func (w *idleWriter) Unwrap() http.ResponseWriter { return w.ResponseWriter }
 
 // heavyHoldKey carries a request's *heavyHold in its context.
 type heavyHoldKey struct{}

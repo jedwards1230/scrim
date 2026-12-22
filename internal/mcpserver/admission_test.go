@@ -705,7 +705,7 @@ const heavyBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name
 // response on a kept-alive connection.
 func TestHeavyWriteDeadline(t *testing.T) {
 	l := limits(4, 1, 3*time.Second)
-	l.heavyWrite = 300 * time.Millisecond
+	l.heavyIdle = 300 * time.Millisecond
 	big := bytes.Repeat([]byte("x"), 64<<10)
 	h := newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Big") == "" {
@@ -850,5 +850,187 @@ func TestHeavyBatchPerSubject(t *testing.T) {
 	hold.release()
 	if len(a.heavy) != 0 {
 		t.Fatalf("%d heavy slots still held after release", len(a.heavy))
+	}
+}
+
+// TestHeavyGeneralRetakeOwnWait: a file call that waited most of its budget
+// for a heavy slot still gets a full wait for its general slot.
+func TestHeavyGeneralRetakeOwnWait(t *testing.T) {
+	const wait = time.Second
+	a := newAdmission(limits(1, 1, wait), nil)
+	h := a.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+	a.heavy <- struct{}{} // the one heavy slot is taken
+
+	done := make(chan int, 1)
+	go func() {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader(heavyBody)))
+		done <- rec.Code
+	}()
+	// The request drops its general slot to wait for the heavy one; take
+	// that general slot so it is full when the heavy slot frees.
+	time.Sleep(100 * time.Millisecond)
+	a.all <- struct{}{}
+	time.Sleep(500 * time.Millisecond)
+	<-a.heavy // heavy frees at ~0.6s: most of the heavy wait is spent
+	time.Sleep(600 * time.Millisecond)
+	<-a.all // general frees at ~1.2s: past the heavy wait's end, within its own
+
+	select {
+	case code := <-done:
+		if code != http.StatusOK {
+			t.Fatalf("file call = %d, want 200: the general slot's wait was cut short by the heavy one", code)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("file call neither served nor refused")
+	}
+}
+
+// TestHeavyMiddlewareWithHoldDoesNotWait: over HTTP the request holds a
+// general slot while dispatched, so a file call that finds no slot is
+// refused at once rather than waiting while holding it.
+func TestHeavyMiddlewareWithHoldDoesNotWait(t *testing.T) {
+	a := newAdmission(limits(4, 1, 2*time.Second), nil)
+	ok := func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{}, nil
+	}
+	mw := a.heavyToolMiddleware(ok)
+	a.heavy <- struct{}{} // all heavy slots are taken
+
+	hold := &heavyHold{sem: a.heavy}
+	ctx := context.WithValue(context.Background(), heavyHoldKey{}, hold)
+	start := time.Now()
+	res, _ := mw(ctx, "tools/call", heavyCall("read_file"))
+	if r, _ := res.(*mcp.CallToolResult); r == nil || !r.IsError {
+		t.Fatal("file call admitted with no heavy slot free")
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("file call with a hold waited %v for a heavy slot; it must not wait", d)
+	}
+
+	// Same for the per-subject slot, held elsewhere by the same account,
+	// with a heavy slot free.
+	<-a.heavy
+	sctx := ctxWithOAuthActor(context.Background(), actor{ID: "alice", Email: "alice@example.com"})
+	release, got := a.heavySubjects.acquire(sctx, "alice")
+	if !got {
+		t.Fatal("setup: alice's subject slot")
+	}
+	defer release()
+	hctx := context.WithValue(sctx, heavyHoldKey{}, &heavyHold{sem: a.heavy})
+	start = time.Now()
+	res, _ = mw(hctx, "tools/call", heavyCall("read_file"))
+	if r, _ := res.(*mcp.CallToolResult); r == nil || !r.IsError {
+		t.Fatal("alice's second file call admitted")
+	}
+	if d := time.Since(start); d > 500*time.Millisecond {
+		t.Fatalf("file call with a hold waited %v for the subject slot; it must not wait", d)
+	}
+	if n := len(a.heavy); n != 0 {
+		t.Fatalf("%d heavy slots taken after a refused call, want 0", n)
+	}
+}
+
+// bigResponseServer serves a 64 MiB response to a heavy call, far more than
+// the socket buffers hold, behind admission with the given write bounds.
+func bigResponseServer(t *testing.T, idle, ceiling time.Duration) *httptest.Server {
+	t.Helper()
+	l := limits(4, 1, 3*time.Second)
+	l.heavyIdle, l.heavyCeiling = idle, ceiling
+	big := bytes.Repeat([]byte("x"), 64<<10)
+	srv := httptest.NewServer(newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		for range 1024 {
+			if _, err := w.Write(big); err != nil {
+				return
+			}
+		}
+	})))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+// slowRead reads a heavy call's response 1 MiB at a time with a pause after
+// each, until the server closes the connection, and returns the bytes read.
+func slowRead(t *testing.T, srv *httptest.Server, pause time.Duration) int {
+	t.Helper()
+	br, _ := rawRequest(t, srv, fmt.Sprintf("POST /mcp HTTP/1.1\r\nHost: x\r\nConnection: close\r\nContent-Length: %d", len(heavyBody)), heavyBody)
+	buf := make([]byte, 1<<20)
+	total := 0
+	for {
+		n, err := io.ReadFull(br, buf)
+		total += n
+		if err != nil {
+			return total
+		}
+		time.Sleep(pause)
+	}
+}
+
+// TestHeavyWriteIdle: the write deadline is an idle one. A reader that is
+// slow but keeps reading gets its whole response, though it takes several
+// idle periods; the ceiling still ends one that takes too long.
+func TestHeavyWriteIdle(t *testing.T) {
+	const want = 64 << 20
+	t.Run("a slow but progressing reader finishes", func(t *testing.T) {
+		srv := bigResponseServer(t, 300*time.Millisecond, 20*time.Second)
+		start := time.Now()
+		got := slowRead(t, srv, 30*time.Millisecond)
+		if got < want {
+			t.Fatalf("read %d bytes in %v, want the whole %d-byte response", got, time.Since(start), want)
+		}
+		if d := time.Since(start); d < 600*time.Millisecond {
+			t.Fatalf("read took %v; the test needs it to span several idle periods", d)
+		}
+	})
+	t.Run("the ceiling ends a response that takes too long", func(t *testing.T) {
+		srv := bigResponseServer(t, 300*time.Millisecond, 700*time.Millisecond)
+		if got := slowRead(t, srv, 30*time.Millisecond); got >= want {
+			t.Fatalf("read the whole response (%d bytes) past a 700ms ceiling", got)
+		}
+	})
+}
+
+// TestHeavyHoldAddArms: a slot the middleware takes itself into a hold (a
+// call admission did not prepay) arms the response's write deadline.
+func TestHeavyHoldAddArms(t *testing.T) {
+	a := newAdmission(limits(4, 1, 30*time.Millisecond), nil)
+	mw := a.heavyToolMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{}, nil
+	})
+	armed := 0
+	hold := &heavyHold{sem: a.heavy, arm: func() { armed++ }}
+	ctx := context.WithValue(context.Background(), heavyHoldKey{}, hold)
+	if res, _ := mw(ctx, "tools/call", heavyCall("read_file")); res.(*mcp.CallToolResult).IsError {
+		t.Fatal("file call refused")
+	}
+	if armed != 1 {
+		t.Fatalf("arm ran %d times, want 1", armed)
+	}
+	hold.release()
+}
+
+// TestHeavySubjectReleasedWithoutHold: a call that cannot leave its subject
+// slot to a hold (none, or one already released) releases it itself.
+func TestHeavySubjectReleasedWithoutHold(t *testing.T) {
+	a := newAdmission(limits(4, 1, 30*time.Millisecond), nil)
+	mw := a.heavyToolMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
+		return &mcp.CallToolResult{}, nil
+	})
+	sctx := ctxWithOAuthActor(context.Background(), actor{ID: "alice", Email: "alice@example.com"})
+	released := &heavyHold{sem: a.heavy}
+	released.release()
+	for name, ctx := range map[string]context.Context{
+		"no hold":       sctx,
+		"released hold": context.WithValue(sctx, heavyHoldKey{}, released),
+	} {
+		if res, _ := mw(ctx, "tools/call", heavyCall("write_file")); res.(*mcp.CallToolResult).IsError {
+			t.Fatalf("%s: file call refused", name)
+		}
+		a.heavySubjects.mu.Lock()
+		n := len(a.heavySubjects.sems)
+		a.heavySubjects.mu.Unlock()
+		if n != 0 {
+			t.Fatalf("%s: alice's subject slot still held after the call", name)
+		}
 	}
 }

@@ -197,15 +197,21 @@ hundreds of MiB:
 - At most 2 calls to `read_file`, `write_file`, `edit_file` or `push` run at
   once. A call to one takes that slot before its general slot, so a call
   waiting for one does not block lighter calls, and holds it until the
-  response has been written. Writing that response has a 60-second deadline,
-  so a client that stops reading loses the connection and frees the slot.
+  response has been written.
+- The response of such a call has to keep moving. Each write must complete
+  within 15 seconds of the last one, and the whole response within 3 minutes
+  of taking the slot; otherwise the connection is closed and the slot freed.
+  So a client that stops reading frees the slot within about 15 seconds, and
+  a slow one still finishes if it reads the response at about 70 KB/s or
+  more: JSON escaping can grow a 2 MiB file to about 12 MB on the wire.
 - With OAuth on, one subject may run one of those calls at a time. A second
-  is refused `429` with `Retry-After: 2`.
+  request with one waits up to 5 seconds for the first to finish, then is
+  refused `429` with `Retry-After: 2`.
 - A JSON-RPC batch holds its file-tool slots until the whole batch response
   is written, so a batch with more than two file calls, or with OAuth on more
-  than one, cannot fully succeed: a call past the limit gets a tool error
-  saying why (after waiting up to 5 seconds for a slot, or at once for the
-  per-subject limit). Send file calls one per request.
+  than one, cannot fully succeed: a call past the limit gets a tool error at
+  once saying why, since waiting would hold the request's general slot. Send
+  file calls one per request.
 - With OAuth on, one subject may have at most 4 requests in flight, checked
   after the bearer is validated and before any slot is taken or body read. More
   is refused `429` with `Retry-After: 2`.
@@ -216,6 +222,12 @@ Refusals are logged to stderr at most once a minute, as a count per reason.
 They never include a token or request content.
 
 `/healthz` and the OAuth metadata document are outside it.
+
+Known limit: the per-subject caps stop one account from taking every slot,
+not two. Two authenticated accounts can each hold one of the two file-tool
+slots, and a client that stops reading keeps its slot for up to 15 seconds.
+While two accounts each hold one, other accounts' file calls wait or are
+refused. Light calls are unaffected.
 
 Two identity layers apply to `--http`. They compose, but for per-user
 attribution a validated OAuth token wins (see precedence below):
