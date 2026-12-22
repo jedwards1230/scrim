@@ -368,28 +368,30 @@ func TestShellRechargesAReusedTokenToTheNewOwner(t *testing.T) {
 	}
 }
 
-// TestFrameStoreOnePrincipalCannotEvictAnother proves that under store
-// pressure one principal cannot evict another principal's recently used
+// TestFrameStoreOnePrincipalCannotEvictOthers proves that under store
+// pressure one principal cannot evict other principals' recently used
 // tokens: with the store full, one signed-in principal mints a token on more
-// canvases than the store holds, and every token of the in-use viewers
-// survives. Once the spread principal holds the most entries, each further
-// mint evicts its own, so it settles at two.
-func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
+// canvases than the store holds, and every token of four in-use viewers --
+// four separate signed-in principals -- survives. The viewers are minted
+// before the fillers, so only their use (lookup) makes them the freshest.
+// Once the spread principal holds the most entries, each further mint evicts
+// its own, so it settles at two.
+func TestFrameStoreOnePrincipalCannotEvictOthers(t *testing.T) {
 	fs, clk := newClockedFrameStore()
-	fillFrameStore(t, fs, frameStoreCap-4)
 	var mine []string
 	for i := range 4 {
-		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "alice-" + strconv.Itoa(i), claims: identity.Claims{Subject: "sub-alice-" + strconv.Itoa(i)}})
+		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "viewer-" + strconv.Itoa(i), claims: identity.Claims{Subject: "sub-viewer-" + strconv.Itoa(i)}})
 		if err != nil {
 			t.Fatal(err)
 		}
 		mine = append(mine, tok)
 	}
+	fillFrameStore(t, fs, frameStoreCap-4)
 	if got := len(fs.grants); got != frameStoreCap {
 		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
 	}
 	clk.t = clk.t.Add(time.Second)
-	for i, tok := range mine { // in use: fresher than every filler
+	for i, tok := range mine { // in use: the lookup makes them fresher than every filler
 		if _, ok := fs.lookup(tok, "busy"); !ok {
 			t.Fatalf("viewer %d's token is not live", i)
 		}
@@ -420,20 +422,20 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 // each further mint evicting its own.
 func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 	fs, clk := newClockedFrameStore()
-	fillFrameStore(t, fs, frameStoreCap-4)
 	var mine []string
-	for i := range 4 {
+	for i := range 4 { // minted before the fillers: only their use makes them fresh
 		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "viewer-" + strconv.Itoa(i)})
 		if err != nil {
 			t.Fatal(err)
 		}
 		mine = append(mine, tok)
 	}
+	fillFrameStore(t, fs, frameStoreCap-4)
 	if got := len(fs.grants); got != frameStoreCap {
 		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
 	}
 	clk.t = clk.t.Add(time.Second)
-	for i, tok := range mine { // in use: fresher than every filler
+	for i, tok := range mine { // in use: the lookup makes them fresher than every filler
 		if _, ok := fs.lookup(tok, "busy"); !ok {
 			t.Fatalf("viewer %d's token is not live", i)
 		}
