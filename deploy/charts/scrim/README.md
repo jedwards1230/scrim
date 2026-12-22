@@ -212,6 +212,14 @@ limit, and it does not cap total container memory.
 To choose the value yourself, set `GOMEMLIMIT` in `hub.extraEnv` or
 `mcp.extraEnv`; scrim then leaves the runtime's limit as you set it.
 
+The `mcp` workload defaults to a 256Mi limit. `/mcp` admits up to 16 requests
+at once, two of them file-tool calls of up to 4 MiB, and while they run memory
+outside the Go heap grows too: socket buffers, goroutine stacks and the
+runtime's own overhead. The soft limit cannot see that memory. Under a load
+within those admission limits, a 128Mi container at the 90% soft limit was
+OOM-killed, and 256Mi was not. Don't set `mcp.resources.limits.memory` below
+256Mi, and don't lower the 90% share instead.
+
 ## Optional integrations
 
 Everything that depends on another controller is off or empty by default:

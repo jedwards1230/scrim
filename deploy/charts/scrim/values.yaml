@@ -205,14 +205,16 @@ mcp:
       secretName: ""
 
   # limits.memory also sets the Go runtime's memory limit, to 90% of it
-  # (README: Memory limits).
+  # (README: Memory limits). Keep it at 256Mi or more: concurrent file-tool
+  # calls hold memory outside the Go heap that the runtime limit cannot see,
+  # and 128Mi has been OOM-killed under load /mcp admits.
   resources:
     requests:
       cpu: 25m
       memory: 32Mi
     limits:
       cpu: 200m
-      memory: 128Mi
+      memory: 256Mi
 
   nodeSelector: {}
   tolerations: []
