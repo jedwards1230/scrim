@@ -185,7 +185,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	if userTok != nil {
 		userTokenID = userTok.ID
 	}
-	frameTok, err := s.mintFrameToken(id, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok))
+	frameTok, err := s.mintFrameToken(id, info.Owner, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok))
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return

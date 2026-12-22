@@ -312,7 +312,7 @@ func TestStorageCrossCanvasIsolation(t *testing.T) {
 
 	// Canvas script holds only its frame URL. A request under it is a file
 	// read of the framed canvas, never the storage API.
-	tok, err := f.s.mintFrameToken("notes", claimsFromSession(t, f.s, f.owner.cookie), "", "", "", nil)
+	tok, err := f.s.mintFrameToken("notes", canvas.Ref{}, claimsFromSession(t, f.s, f.owner.cookie), "", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -739,7 +739,7 @@ func TestStorageBridgeNonce(t *testing.T) {
 
 	// Another frame token, another nonce; and it is keyed, not a plain hash of
 	// the (canvas-visible) token.
-	otherTok, err := hub.mintFrameToken("demo", identity.Claims{Email: "someone-else@example.com"}, "", "", "", nil)
+	otherTok, err := hub.mintFrameToken("demo", canvas.Ref{}, identity.Claims{Email: "someone-else@example.com"}, "", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}

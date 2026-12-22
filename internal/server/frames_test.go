@@ -23,7 +23,7 @@ import (
 // local daemon / non-OIDC hub case) and returns the framed path for its root.
 func frameURL(t *testing.T, s *Server, id string) string {
 	t.Helper()
-	tok, err := s.mintFrameToken(id, identity.Claims{}, "", "", "", nil)
+	tok, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -261,6 +261,69 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 	}
 }
 
+// TestFrameStoreOneOwnerCannotEvictAnother spreads one owner's anonymous
+// viewers over more canvases than the store holds and proves another
+// principal's recently used tokens all survive: every one of those viewers is
+// charged to the owner, whose budget pays for itself.
+func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	var mine []string
+	for i := range 4 {
+		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "viewer-" + strconv.Itoa(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine = append(mine, tok)
+	}
+	clk.t = clk.t.Add(time.Second)
+	owner := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
+	for i := range frameStoreCap + 16 {
+		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), linkID: "l", ownerPrincipal: owner}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fs.counts[owner]; got > framePrincipalCap {
+		t.Errorf("one owner's anonymous viewers hold %d entries, over the cap %d", got, framePrincipalCap)
+	}
+	for i, tok := range mine {
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Errorf("viewer %d's token was evicted by another owner's anonymous viewers", i)
+		}
+	}
+}
+
+// TestShellChargesAnonymousViewersToTheOwner loads link viewers of several
+// canvases with one owner through the shell and proves the hub charges every
+// one of them to that owner's principal.
+func TestShellChargesAnonymousViewersToTheOwner(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	const n = 5
+	for i := range n {
+		id := "shared-" + strconv.Itoa(i)
+		ownedCanvas(t, s, id, "mallory@example.com")
+		linkID, secret, err := canvas.NewLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := canvas.AddGrant(s.metaDir, id, canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+			t.Fatal(err)
+		}
+		if rec := getAs(t, s, "/c/"+id+"/?k="+secret, nil, "text/html"); rec.Code != http.StatusOK {
+			t.Fatalf("link viewer shell = %d", rec.Code)
+		}
+	}
+	info, err := canvas.Get(s.canvasesDir, s.metaDir, "shared-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.frames.mu.Lock()
+	got := s.frames.counts[ownerPrincipal(info.Owner)]
+	s.frames.mu.Unlock()
+	if got != n {
+		t.Errorf("the owner's principal holds %d entries, want all %d link viewers", got, n)
+	}
+}
+
 // TestFramePrincipal pins who an entry is charged to.
 func TestFramePrincipal(t *testing.T) {
 	a := frameGrant{canvasID: "x", sessionID: "s1", claims: identity.Claims{Subject: "sub"}}
@@ -268,9 +331,24 @@ func TestFramePrincipal(t *testing.T) {
 	if a.principal() != b.principal() {
 		t.Error("one subject's session and token are charged to different principals")
 	}
+	// Local daemon: no owner principal, so anonymous viewers are per canvas.
 	anonX, anonY := frameGrant{canvasID: "x", linkID: "l1"}, frameGrant{canvasID: "y", linkID: "l1"}
 	if anonX.principal() != (frameGrant{canvasID: "x"}).principal() || anonX.principal() == anonY.principal() {
-		t.Error("anonymous viewers are not one principal per canvas")
+		t.Error("the local daemon's anonymous viewers are not one principal per canvas")
+	}
+	// Hub: anonymous viewers are charged to the canvas owner, across canvases.
+	mallory := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
+	if (frameGrant{canvasID: "x", linkID: "l1", ownerPrincipal: mallory}).principal() != (frameGrant{canvasID: "y", ownerPrincipal: mallory}).principal() {
+		t.Error("one owner's anonymous viewers on two canvases are charged to different principals")
+	}
+	if mallory == ownerPrincipal(canvas.Ref{Address: "alice@example.com"}) {
+		t.Error("two owners share a principal")
+	}
+	if ownerPrincipal(canvas.Ref{}) != ownerPrincipal(canvas.Ref{Address: "Admin"}) {
+		t.Error("an ownerless and an admin-owned canvas are charged to different principals")
+	}
+	if ownerPrincipal(canvas.Ref{Subject: "s", Address: "m@example.com"}) == (frameGrant{claims: identity.Claims{Subject: "s"}}).principal() {
+		t.Error("an owner principal collides with a signed-in one")
 	}
 	if (frameGrant{canvasID: "x", sessionID: "s1"}).principal() == (frameGrant{canvasID: "x", sessionID: "s2"}).principal() {
 		t.Error("two subject-less sessions share a principal")

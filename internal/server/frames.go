@@ -74,10 +74,12 @@ const (
 	// framePrincipalCap is one principal's share of the store: a principal at
 	// it evicts its OWN least-recently-used entry to mint, however many
 	// canvases its entries are spread over. A signed-in person is one
-	// principal; anonymous viewers are one principal per canvas, and hold at
-	// most one entry per live link of that canvas (canvas.MaxLinkGrants) plus
-	// one without a link. Entries of a deleted link are not purged but age
-	// out at frameIdleTTL.
+	// principal. On a hub, anonymous viewers are charged to the canvas's
+	// owner -- one principal across all of that owner's canvases, each
+	// holding at most one entry per live link (canvas.MaxLinkGrants) plus one
+	// without a link -- so sharing many canvases fills the owner's budget,
+	// not the store. Entries of a deleted link are not purged but age out at
+	// frameIdleTTL.
 	framePrincipalCap = 256
 	// frameTokenBytes is the token's entropy before encoding.
 	frameTokenBytes = 32
@@ -114,6 +116,10 @@ type frameGrant struct {
 	// the agent from the devices page cuts its frame off too.
 	agent *agentActor
 
+	// ownerPrincipal is the principal an anonymous viewer of this canvas is
+	// charged to (see ownerPrincipal): the canvas owner's, on a hub. Empty on
+	// the local daemon, whose anonymous viewers are charged per canvas.
+	ownerPrincipal string
 	// principalKey is who the entry was minted for (see principal), fixed
 	// at mint: a reuse hit can only come from the same principal.
 	principalKey string
@@ -175,8 +181,11 @@ func (g frameGrant) reuseKey() string {
 // principal names who g is minted for, for the store's budgets: the signed-in
 // subject when there is one (all of a person's sessions, tokens and agent
 // connections together), else the session, user token, agent connection or
-// admin credential, and else -- an anonymous viewer -- the canvas. Every
-// field comes from an authenticated credential or from the canvas id.
+// admin credential. An anonymous viewer (a share link, or a public canvas) is
+// charged to the canvas's owner on a hub, so an owner who spreads anonymous
+// viewers over many canvases fills one budget, not one per canvas; on the
+// local daemon it is charged to the canvas. Every field comes from an
+// authenticated credential or from the canvas's own record.
 func (g frameGrant) principal() string {
 	switch {
 	case g.claims.Subject != "":
@@ -189,8 +198,25 @@ func (g frameGrant) principal() string {
 		return "agent:" + strconv.Quote(g.agent.subject) + "," + strconv.Quote(g.agent.clientID)
 	case g.claims.Admin:
 		return "admin"
+	case g.ownerPrincipal != "":
+		return g.ownerPrincipal
 	default:
 		return "anon:" + strconv.Quote(g.canvasID)
+	}
+}
+
+// ownerPrincipal is the principal a hub charges anonymous viewers of a canvas
+// owned by owner to: the owner's account when one is recorded, else its
+// address, and one shared "owner:admin" for an admin-owned or ownerless
+// canvas. Kept apart from the signed-in principals by its prefix.
+func ownerPrincipal(owner canvas.Ref) string {
+	switch {
+	case owner.Subject != "":
+		return "owner:sub:" + strconv.Quote(owner.Subject)
+	case owner.Address == "" || isAdminOwner(owner.Address):
+		return "owner:admin"
+	default:
+		return "owner:addr:" + strconv.Quote(strings.ToLower(strings.TrimSpace(owner.Address)))
 	}
 }
 
@@ -358,15 +384,19 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 // bound to the credential the shell request authenticated with.
 // linkID must name one of the canvas's link grants (matchingLink), never be
 // derived from an unmatched secret.
-func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
-	return s.frames.mint(frameGrant{
+func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
+	g := frameGrant{
 		canvasID:    id,
 		claims:      c,
 		sessionID:   sessionID,
 		userTokenID: userTokenID,
 		linkID:      linkID,
 		agent:       agent,
-	})
+	}
+	if s.isHub() {
+		g.ownerPrincipal = ownerPrincipal(owner)
+	}
+	return s.frames.mint(g)
 }
 
 // frameAuthorized reports whether tok authorizes a read of canvas id right
