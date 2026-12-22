@@ -230,12 +230,25 @@ func TestFrameStoreFullBreaksTiesByRecency(t *testing.T) {
 	}
 }
 
+// fillFrameStore mints n entries, each its own single-entry principal, so a
+// test can start from a store at its cap: the spread that follows must then
+// evict to mint at all.
+func fillFrameStore(t *testing.T, fs *frameStore, n int) {
+	t.Helper()
+	for i := range n {
+		if _, err := fs.mint(frameGrant{canvasID: "filler", sessionID: "filler-" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
 // TestFrameStoreOnePrincipalCannotEvictAnother spreads one signed-in
 // principal over more canvases than the store holds, one token each, and
 // proves another principal's recently used tokens -- several on one canvas --
 // all survive: the spread principal pays for itself at its own cap.
 func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 	fs, clk := newClockedFrameStore()
+	fillFrameStore(t, fs, frameStoreCap-4)
 	var mine []string
 	for i := range 4 {
 		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "alice-" + strconv.Itoa(i), claims: identity.Claims{Subject: "sub-alice-" + strconv.Itoa(i)}})
@@ -243,6 +256,9 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 		mine = append(mine, tok)
+	}
+	if got := len(fs.grants); got != frameStoreCap {
+		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
 	}
 	clk.t = clk.t.Add(time.Second)
 	spread := identity.Claims{Subject: "sub-spread"}
@@ -253,6 +269,9 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 	}
 	if got := fs.counts[frameGrant{claims: spread}.principal()]; got > framePrincipalCap {
 		t.Errorf("one principal holds %d entries, over its cap %d", got, framePrincipalCap)
+	}
+	if got := len(fs.grants); got > frameStoreCap {
+		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
 	}
 	for i, tok := range mine {
 		if _, ok := fs.lookup(tok, "busy"); !ok {
@@ -267,6 +286,7 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 // charged to the owner, whose budget pays for itself.
 func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 	fs, clk := newClockedFrameStore()
+	fillFrameStore(t, fs, frameStoreCap-4)
 	var mine []string
 	for i := range 4 {
 		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "viewer-" + strconv.Itoa(i)})
@@ -274,6 +294,9 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 		mine = append(mine, tok)
+	}
+	if got := len(fs.grants); got != frameStoreCap {
+		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
 	}
 	clk.t = clk.t.Add(time.Second)
 	owner := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
@@ -284,6 +307,9 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 	}
 	if got := fs.counts[owner]; got > framePrincipalCap {
 		t.Errorf("one owner's anonymous viewers hold %d entries, over the cap %d", got, framePrincipalCap)
+	}
+	if got := len(fs.grants); got > frameStoreCap {
+		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
 	}
 	for i, tok := range mine {
 		if _, ok := fs.lookup(tok, "busy"); !ok {
@@ -340,6 +366,30 @@ func TestLocalDaemonChargesFramesPerCanvas(t *testing.T) {
 	}
 }
 
+// TestOpenHubFramesSurviveManyCanvases views 300 canvases of one owner once
+// each on an Open (CIDR-gated) hub and proves every frame still resolves.
+// Every viewer there is anonymous, so charging owners would put the whole hub
+// in one principal's budget; the store itself is far from full.
+func TestOpenHubFramesSurviveManyCanvases(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"192.0.2.0/24"}, "")
+	const n = 300
+	frames := make([]string, 0, n)
+	for i := range n {
+		id := "open-" + strconv.Itoa(i)
+		ownedCanvas(t, s, id, "alice@example.com")
+		rec := getAs(t, s, "/c/"+id+"/", nil, "text/html")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell %s = %d", id, rec.Code)
+		}
+		frames = append(frames, iframeSrc(t, rec.Body.String()))
+	}
+	for i, src := range frames {
+		if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+			t.Errorf("frame %d = %d, want 200", i, rec.Code)
+		}
+	}
+}
+
 // TestFramePrincipal pins who an entry is charged to.
 func TestFramePrincipal(t *testing.T) {
 	a := frameGrant{canvasID: "x", sessionID: "s1", claims: identity.Claims{Subject: "sub"}}
@@ -360,8 +410,13 @@ func TestFramePrincipal(t *testing.T) {
 	if mallory == ownerPrincipal(canvas.Ref{Address: "alice@example.com"}) {
 		t.Error("two owners share a principal")
 	}
-	if ownerPrincipal(canvas.Ref{}) != ownerPrincipal(canvas.Ref{Address: "Admin"}) {
-		t.Error("an ownerless and an admin-owned canvas are charged to different principals")
+	if ownerPrincipal(canvas.Ref{}) != "" || ownerPrincipal(canvas.Ref{Address: "Admin"}) != "" {
+		t.Error("an ownerless or admin-owned canvas's anonymous viewers are charged to a shared owner")
+	}
+	device := frameGrant{canvasID: "x", userTokenID: "d1", claims: identity.Claims{Account: "acct-1", Email: "p@example.com"}}
+	session := frameGrant{canvasID: "y", sessionID: "s9", claims: identity.Claims{Account: "acct-1", Subject: "idp-1"}}
+	if device.principal() != session.principal() {
+		t.Error("a person's device and session are charged to different principals")
 	}
 	if ownerPrincipal(canvas.Ref{Subject: "s", Address: "m@example.com"}) == (frameGrant{claims: identity.Claims{Subject: "s"}}).principal() {
 		t.Error("an owner principal collides with a signed-in one")

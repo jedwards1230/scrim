@@ -118,14 +118,15 @@ deleted; a `?k=` that opens no link grant of the canvas (or is longer than any
 secret scrim mints) is ignored, so it adds nothing to the in-memory token store.
 A link grant with no id opens nothing at all, at the gate or in the frame. The
 store holds 4096 tokens, and each principal may hold at most 256 of them. A
-principal is the signed-in person (all of their sessions, user tokens and agent
-connections together), or the session, token or agent connection when it
-carries no subject. On a hub, anonymous viewers are charged to the canvas's
-owner: one principal across all of that owner's canvases (one shared
-principal for admin-owned and ownerless canvases), with at most one token per
+principal is the hub account or signed-in person (all of their sessions,
+devices and agent connections together), or the session, token or agent
+connection when it names neither. On an Accounts
+hub, anonymous viewers of a canvas a person owns are charged to that owner:
+one principal across all of the owner's canvases, with at most one token per
 live share link of a canvas (at most 32) plus one without a link, so sharing
-many canvases fills the owner's budget rather than the store. The local
-daemon charges them per canvas. A deleted link's token is not purged at once but ages out
+many canvases fills the owner's budget rather than the store. Anonymous
+viewers of an admin-owned or ownerless canvas, of any canvas on an Open hub,
+and on the local daemon are charged per canvas. A deleted link's token is not purged at once but ages out
 after 12 idle hours. A principal at its share evicts its own
 least-recently-used token, wherever its tokens are, and a full store evicts
 the least-recently-used token among the principals holding the most (the

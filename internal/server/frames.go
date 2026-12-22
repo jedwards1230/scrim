@@ -74,11 +74,12 @@ const (
 	// framePrincipalCap is one principal's share of the store: a principal at
 	// it evicts its OWN least-recently-used entry to mint, however many
 	// canvases its entries are spread over. A signed-in person is one
-	// principal. On a hub, anonymous viewers are charged to the canvas's
-	// owner -- one principal across all of that owner's canvases, each
-	// holding at most one entry per live link (canvas.MaxLinkGrants) plus one
-	// without a link -- so sharing many canvases fills the owner's budget,
-	// not the store. Entries of a deleted link are not purged but age out at
+	// principal. On an Accounts hub, anonymous viewers of a person's canvas
+	// are charged to that owner -- one principal across all of the owner's
+	// canvases, each holding at most one entry per live link
+	// (canvas.MaxLinkGrants) plus one without a link -- so sharing many
+	// canvases fills the owner's budget, not the store. Anonymous viewers of
+	// any other canvas are charged per canvas. Entries of a deleted link are not purged but age out at
 	// frameIdleTTL.
 	framePrincipalCap = 256
 	// frameTokenBytes is the token's entropy before encoding.
@@ -117,8 +118,9 @@ type frameGrant struct {
 	agent *agentActor
 
 	// ownerPrincipal is the principal an anonymous viewer of this canvas is
-	// charged to (see ownerPrincipal): the canvas owner's, on a hub. Empty on
-	// the local daemon, whose anonymous viewers are charged per canvas.
+	// charged to (see ownerPrincipal): the canvas owner's, on an Accounts
+	// hub. Empty elsewhere, and for an admin-owned or ownerless canvas, whose
+	// anonymous viewers are charged per canvas.
 	ownerPrincipal string
 	// principalKey is who the entry was minted for (see principal), fixed
 	// at mint: a reuse hit can only come from the same principal.
@@ -178,16 +180,19 @@ func (g frameGrant) reuseKey() string {
 	return strings.Join(parts, ",")
 }
 
-// principal names who g is minted for, for the store's budgets: the signed-in
-// subject when there is one (all of a person's sessions, tokens and agent
-// connections together), else the session, user token, agent connection or
-// admin credential. An anonymous viewer (a share link, or a public canvas) is
-// charged to the canvas's owner on a hub, so an owner who spreads anonymous
-// viewers over many canvases fills one budget, not one per canvas; on the
-// local daemon it is charged to the canvas. Every field comes from an
+// principal names who g is minted for, for the store's budgets: the hub
+// account the credential acts as, else the signed-in subject (either way all
+// of a person's sessions, devices and agent connections together), else the
+// session, user token, agent connection or admin credential. On an Accounts
+// hub an anonymous viewer (a share link, or a public canvas) of a canvas with
+// a person as owner is charged to that owner, so an owner who spreads
+// anonymous viewers over many canvases fills one budget, not one per canvas;
+// any other anonymous viewer is charged to the canvas. Every field comes from an
 // authenticated credential or from the canvas's own record.
 func (g frameGrant) principal() string {
 	switch {
+	case g.claims.Account != "":
+		return "sub:" + strconv.Quote(g.claims.Account)
 	case g.claims.Subject != "":
 		return "sub:" + strconv.Quote(g.claims.Subject)
 	case g.sessionID != "":
@@ -205,16 +210,18 @@ func (g frameGrant) principal() string {
 	}
 }
 
-// ownerPrincipal is the principal a hub charges anonymous viewers of a canvas
-// owned by owner to: the owner's account when one is recorded, else its
-// address, and one shared "owner:admin" for an admin-owned or ownerless
-// canvas. Kept apart from the signed-in principals by its prefix.
+// ownerPrincipal is the principal an Accounts hub charges anonymous viewers
+// of a canvas owned by owner to: the owner's account when one is recorded,
+// else its address. An admin-owned or ownerless canvas has no person to
+// charge, so it returns "" and its viewers stay charged per canvas -- one
+// shared bucket for all of them would hold far fewer tokens than the store.
+// Kept apart from the signed-in principals by its prefix.
 func ownerPrincipal(owner canvas.Ref) string {
 	switch {
 	case owner.Subject != "":
 		return "owner:sub:" + strconv.Quote(owner.Subject)
 	case owner.Address == "" || isAdminOwner(owner.Address):
-		return "owner:admin"
+		return ""
 	default:
 		return "owner:addr:" + strconv.Quote(strings.ToLower(strings.TrimSpace(owner.Address)))
 	}
@@ -393,7 +400,10 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 		linkID:      linkID,
 		agent:       agent,
 	}
-	if s.isHub() {
+	// Only an Accounts hub has owners who are distinct people. On an Open
+	// hub every viewer is anonymous and most canvases are admin-owned, so
+	// charging owners would fold the whole hub into one budget.
+	if s.HubMode() == HubModeAccounts {
 		g.ownerPrincipal = ownerPrincipal(owner)
 	}
 	return s.frames.mint(g)
