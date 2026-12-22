@@ -732,9 +732,10 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   the pins it made. If an older scrim later drops a pin and the address has
   since been bound to another account, a re-run reports the record as
   ambiguous (`pinned_to_another_account_before`) and leaves it for a transfer,
-  rather than handing it to the new account. A revert forgets the pins it
-  removes. Pins written by a create, a grant, or a transfer are not in that
-  file. The runbook is in [hub.md](hub.md#identity-migration).
+  rather than handing it to the new account. An apply also adopts into that
+  file every account already recorded that it would have pinned, so a failed
+  save, or an account a create, grant or transfer recorded, is covered from the
+  next apply on. A revert forgets the pins it removes. The runbook is in [hub.md](hub.md#identity-migration).
 
 On every hub startup, any canvas whose metadata predates ownership is stamped
 `owner: admin`. The gallery's Claim button and `POST /api/canvases/{id}/claim`

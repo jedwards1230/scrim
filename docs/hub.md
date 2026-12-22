@@ -455,15 +455,18 @@ A device pin is recorded apart from the account a device is minted with
 account: for access, for the Devices & access page, and for the disable switch.
 
 **A re-run after a rollback never re-pins elsewhere.** An apply records the pins
-it made in `identity-migration.pins.json` under the meta dir. If an older
+it made in `identity-migration.pins.json` under the meta dir, and also adopts
+every account already recorded that is exactly what it would pin (so a run
+whose file could not be saved, or an account a create, grant or transfer
+recorded, is covered from the next apply on). If an older
 binary has since dropped a pin and the address is now bound to a different
 account, a later apply reports the record under `ambiguous` with the reason
 `pinned_to_another_account_before` and leaves it as it is: settle it with a
 transfer. A revert forgets the pins it removes and deletes the file once it is
-empty. The file covers only the migration's own pins, not accounts recorded by
-a create, a grant or a transfer. A file that cannot be read stops every run
+empty. An account recorded since the last apply, then dropped by a rollback
+before the next one, is not covered. A file that cannot be read stops every run
 (`503`), and one that cannot be saved after an apply is reported under `failed`
-(`kind: ledger`).
+(`kind: ledger`); re-running the apply records it.
 
 **Rolling back to an older binary** is safe. An older hub ignores the new
 fields, and drops them from a file the next time it rewrites it: a device's

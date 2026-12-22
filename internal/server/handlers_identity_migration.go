@@ -341,6 +341,7 @@ func (m *identityMigration) canvas(id string) error {
 		ambiguous    []ambiguousRecord
 		owners       []unresolvedAddress
 		targets      []unresolvedAddress
+		adopted      []subjectChange
 		resolveErr   error
 	)
 	edit := func(sub *canvas.Subjects) bool {
@@ -378,7 +379,12 @@ func (m *identityMigration) canvas(id string) error {
 				f.ref.Subject = ""
 				changed = true
 			case f.ref.Subject != "":
-				// Already recorded: never changed.
+				// Already recorded: never changed. One that is what an apply
+				// would record is adopted into the ledger (adopt), so a run whose
+				// ledger save failed does not leave its pins unguarded.
+				if bound && why == "" && f.ref.Subject == want {
+					adopted = append(adopted, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
+				}
 			case !bound:
 				if f.listUnresolved && f.ref.Address != "" && !isAdminOwner(f.ref.Address) {
 					u := unresolvedAddress{Canvas: id, Address: f.ref.Address}
@@ -414,6 +420,7 @@ func (m *identityMigration) canvas(id string) error {
 	}
 	m.record(counts, kept, changes)
 	m.note(changes)
+	m.adopt(adopted)
 	m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguous...)
 	m.resp.Unresolved.Owners = append(m.resp.Unresolved.Owners, owners...)
 	m.resp.Unresolved.GrantTargets = append(m.resp.Unresolved.GrantTargets, targets...)
@@ -461,6 +468,22 @@ func (m *identityMigration) note(changes []subjectChange) {
 	}
 }
 
+// adopt records in the ledger, on an apply, the subjects a record already
+// carries that are exactly what an apply would pin -- unless the ledger
+// already has an entry for them. A run whose ledger save failed has pinned
+// records the ledger does not know; the next apply finds them already pinned
+// and records nothing new, so without this the guard against re-pinning them
+// elsewhere after a rollback would never hold. A revert strips exactly such
+// subjects and forgets them again, so apply-then-revert still leaves no file.
+func (m *identityMigration) adopt(changes []subjectChange) {
+	if m.dryRun || m.revert {
+		return
+	}
+	for _, c := range changes {
+		m.ledger.adopt(c.Kind, c.ID, c.Field, c.Address, c.Subject)
+	}
+}
+
 // devices migrates the device store. Apply pins every live device with no
 // subject whose owner address is bound and unambiguous; revert unpins every
 // device the migration pinned whose address still resolves, unambiguously, to
@@ -498,6 +521,13 @@ func (m *identityMigration) devices() {
 					m.record(one, subjectCounts{}, change)
 					m.note(change)
 				}
+			}
+			continue
+		}
+		if d.OwnerSubject == "" && d.PinnedSubject != "" {
+			// Pinned already, perhaps by a run whose ledger save failed (see adopt).
+			if want, bound, why, err := m.resolve(d.OwnerEmail); err == nil && bound && why == "" && want == d.PinnedSubject {
+				m.adopt([]subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: want}})
 			}
 			continue
 		}

@@ -1068,11 +1068,13 @@ paths:
         response is `500`, so re-running finishes the job. A canvas whose metadata has a field
         this version does not know is also listed under `failed`, in every mode, and is never
         rewritten, so no run drops that field. An apply records the pins it made in
-        `identity-migration.pins.json` under the meta dir; a later run lists a record it pinned
+        `identity-migration.pins.json` under the meta dir (and adopts any account already recorded
+        that it would pin); a later run lists a record it pinned
         to a different account than the address resolves to now (an older scrim dropped the pin)
         as ambiguous (`pinned_to_another_account_before`) and leaves it. A revert forgets the pins
         it removes. A pin file that cannot be read is `503` before anything runs; one that
-        cannot be saved after an apply is listed under `failed` with `kind: ledger`.
+        cannot be saved after an apply is listed under `failed` with `kind: ledger`, and
+        re-running the apply records it.
       security:
         - pushToken: []
       parameters:

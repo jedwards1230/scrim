@@ -555,3 +555,54 @@ func TestMigrationLedgerRefusesToRepinElsewhere(t *testing.T) {
 	}
 	assertSameFiles(t, "re-run after a rollback", metaFiles(t, s), before)
 }
+
+// TestMigrationLedgerSurvivesAFailedSave: an apply whose ledger save failed
+// has pinned records the ledger does not know (simulated by removing the file
+// after the apply). The next apply adopts those pins into the ledger, so a
+// rollback and a re-bind of the address still cannot re-pin them elsewhere --
+// canvases and devices alike.
+func TestMigrationLedgerSurvivesAFailedSave(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	bindAccount(t, s, "sub-alice", "alice@example.com", true)
+	ownedCanvas(t, s, "c", "alice@example.com")
+	_, d, err := s.devices.Mint("ci", "alice@example.com", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	runIdentityMigration(t, s, "?mode=apply")
+	ledger := filepath.Join(s.metaDir, pinLedgerFile)
+	if err := os.Remove(ledger); err != nil {
+		t.Fatal(err)
+	}
+	if resp := runIdentityMigration(t, s, "?mode=apply"); len(resp.Changes) != 0 {
+		t.Fatalf("re-run changes = %+v, want none", resp.Changes)
+	}
+	if _, err := os.Stat(ledger); err != nil {
+		t.Fatalf("the re-run adopted nothing into the ledger: %v", err)
+	}
+
+	// Roll back (an older scrim drops the subjects) and re-bind the address.
+	if err := canvas.SetOwner(s.metaDir, "c", canvas.Ref{Address: "alice@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	rollBackDevices(t, s)
+	if err := os.Remove(filepath.Join(s.metaDir, "accounts.json")); err != nil {
+		t.Fatal(err)
+	}
+	reloadAccounts(s)
+	bindAccount(t, s, "sub-other", "alice@example.com", true)
+
+	resp := runIdentityMigration(t, s, "?mode=apply")
+	got := map[string]bool{}
+	for _, a := range resp.Ambiguous {
+		if a.Reason == ambiguousPinnedElsewhere {
+			got[a.Kind+":"+a.ID] = true
+		}
+	}
+	if !got["canvas:c"] || !got["device:"+d.ID] {
+		t.Errorf("ambiguous = %+v, want canvas c and device %s reported %q", resp.Ambiguous, d.ID, ambiguousPinnedElsewhere)
+	}
+	if len(resp.Changes) != 0 {
+		t.Errorf("changes = %+v, want none", resp.Changes)
+	}
+}

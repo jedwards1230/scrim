@@ -625,8 +625,12 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // and nothing else does: no address decides access there, so none decides the
 // switch either.
 //
-// On an Open hub, which records no accounts of its own, the rule is the one
-// that held before enforcement moved onto the account:
+// So on an Accounts hub a forwarded actor is decided by its account alone;
+// the email it asserts is display only and is not consulted.
+//
+// Only on an Open hub, which records no accounts of its own (any record there
+// predates a switch from Accounts), does the rule that held before enforcement
+// moved onto the account still apply:
 //
 //   - a forwarded actor (attestor or admin bearer + actor headers): its subject
 //     when it has an account, AND its email through account.Store.EmailDisabled,

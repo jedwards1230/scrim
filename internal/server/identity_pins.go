@@ -87,6 +87,16 @@ func (l *pinLedger) record(kind, id, field, address, subject string) {
 	}
 }
 
+// adopt notes a pin found already on a record, unless the ledger has an entry
+// for it (an earlier pin stays what it was).
+func (l *pinLedger) adopt(kind, id, field, address, subject string) {
+	k := pinKeyOf(kind, id, field, address)
+	if _, ok := l.entries[k]; !ok {
+		l.entries[k] = subject
+		l.changed = true
+	}
+}
+
 // forget drops a pin a revert removed.
 func (l *pinLedger) forget(kind, id, field, address string) {
 	k := pinKeyOf(kind, id, field, address)
