@@ -318,10 +318,12 @@ func TestShellRechargesAReusedTokenToTheNewOwner(t *testing.T) {
 	}
 }
 
-// TestFrameStoreOnePrincipalCannotEvictAnother spreads one signed-in
-// principal over more canvases than the store holds, one token each, and
-// proves another principal's recently used tokens -- several on one canvas --
-// all survive: the spread principal pays for itself at its own cap.
+// TestFrameStoreOnePrincipalCannotEvictAnother proves that under store
+// pressure one principal cannot evict another principal's recently used
+// tokens: with the store full, one signed-in principal mints a token on more
+// canvases than the store holds, and every token of the in-use viewers
+// survives. Once the spread principal holds the most entries, each further
+// mint evicts its own, so it settles at two.
 func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 	fs, clk := newClockedFrameStore()
 	fillFrameStore(t, fs, frameStoreCap-4)
@@ -348,8 +350,8 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := fs.counts[frameGrant{claims: spread}.principal()]; got > framePrincipalCap {
-		t.Errorf("one principal holds %d entries, over its cap %d", got, framePrincipalCap)
+	if got := fs.counts[frameGrant{claims: spread}.principal()]; got != 2 {
+		t.Errorf("the spread principal holds %d entries, want 2: past that it should pay for itself", got)
 	}
 	if got := len(fs.grants); got > frameStoreCap {
 		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
@@ -361,10 +363,11 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 	}
 }
 
-// TestFrameStoreOneOwnerCannotEvictAnother spreads one owner's anonymous
-// viewers over more canvases than the store holds and proves another
-// principal's recently used tokens all survive: every one of those viewers is
-// charged to the owner, whose budget pays for itself.
+// TestFrameStoreOneOwnerCannotEvictAnother proves the same for anonymous
+// viewers charged to one owner: with the store full, they spread over more
+// canvases than the store holds, every token of the in-use viewers survives,
+// and the owner -- one principal for all of them -- settles at two entries,
+// each further mint evicting its own.
 func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 	fs, clk := newClockedFrameStore()
 	fillFrameStore(t, fs, frameStoreCap-4)
@@ -391,8 +394,8 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 			t.Fatal(err)
 		}
 	}
-	if got := fs.counts[owner]; got > framePrincipalCap {
-		t.Errorf("one owner's anonymous viewers hold %d entries, over the cap %d", got, framePrincipalCap)
+	if got := fs.counts[owner]; got != 2 {
+		t.Errorf("the owner's anonymous viewers hold %d entries, want 2: past that they should pay for themselves", got)
 	}
 	if got := len(fs.grants); got > frameStoreCap {
 		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
