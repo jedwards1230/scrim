@@ -1028,3 +1028,60 @@ func TestHeavySubjectReleasedWithoutHold(t *testing.T) {
 		}
 	}
 }
+
+// TestAdmissionOwnWaitPerSlot: a request that spent most of its wait on its
+// large slot still gets a full wait for its general one, for a declared
+// length and for an unknown length promoted once it turned out large.
+func TestAdmissionOwnWaitPerSlot(t *testing.T) {
+	const wait = time.Second
+	largeBody := `{"jsonrpc":"2.0","id":1,"method":"tools/list","pad":"` + strings.Repeat("x", largeBodyBytes) + `"}`
+	for _, tc := range []struct {
+		name     string
+		inFlight int
+		req      func() *http.Request
+	}{
+		{"declared length", 1, func() *http.Request {
+			return httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader(largeBody))
+		}},
+		// Unknown length: it takes a general slot, reads the prefix, then
+		// drops that slot to wait for a large one. The second general slot
+		// is the one the test holds.
+		{"promoted", 2, func() *http.Request {
+			r := httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, io.MultiReader(strings.NewReader(largeBody)))
+			r.ContentLength = -1
+			return r
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			a := newAdmission(limits(tc.inFlight, 1, wait), nil)
+			h := a.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) }))
+			a.large <- struct{}{} // the one large slot is taken
+			for range tc.inFlight - 1 {
+				a.all <- struct{}{}
+			}
+			done := make(chan int, 1)
+			go func() {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, tc.req())
+				done <- rec.Code
+			}()
+			// While the request waits for its large slot, fill the general
+			// pool so it is full when the large slot frees.
+			time.Sleep(100 * time.Millisecond)
+			a.all <- struct{}{}
+			time.Sleep(500 * time.Millisecond)
+			<-a.large // large frees at ~0.6s: most of the large wait is spent
+			time.Sleep(600 * time.Millisecond)
+			<-a.all // general frees at ~1.2s: past the large wait's end, within its own
+
+			select {
+			case code := <-done:
+				if code != http.StatusOK {
+					t.Fatalf("request = %d, want 200: the general slot's wait was cut short by the large one", code)
+				}
+			case <-time.After(3 * time.Second):
+				t.Fatal("request neither served nor refused")
+			}
+		})
+	}
+}

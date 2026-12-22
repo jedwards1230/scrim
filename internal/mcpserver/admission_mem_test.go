@@ -57,8 +57,10 @@ func toolCallBody(t *testing.T, tool string, args map[string]any) []byte {
 }
 
 // peakHeap runs fn while sampling the live heap, and returns the most it grew
-// over the heap at the start. GC runs at a low target so the samples follow
-// live memory rather than uncollected garbage.
+// over a baseline taken, after a full GC, just before fn starts. GC runs at a
+// low target so the samples follow live memory rather than uncollected
+// garbage. Whatever already exists at the baseline (servers, pooled
+// connections, earlier tests' leftovers) is not counted.
 func peakHeap(fn func()) uint64 {
 	defer debug.SetGCPercent(debug.SetGCPercent(10))
 	runtime.GC()
@@ -175,6 +177,15 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 		})
 	}
 
+	// Warm up: one call of each kind first, so one-time allocations (the
+	// SDK's tool schemas, connection setup) are in every baseline rather
+	// than counted as growth.
+	for _, b := range [][]byte{read, write} {
+		if err := call(b); err != nil {
+			t.Fatalf("warm-up call: %v", err)
+		}
+	}
+
 	reads := make([][]byte, maxInFlight)
 	for i := range reads {
 		reads[i] = read
@@ -187,11 +198,15 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 			mixed[i] = write
 		}
 	}
-	// The bounds sit between what the admitted calls cost (measured at
-	// 13-22 MiB for reads and 33-47 MiB mixed, race detector included) and
-	// what the same load cost without heavy slots held to the response, or
-	// with the file returned twice (37-39 MiB for reads, 85 MiB mixed with no
-	// heavy slots at all).
+	// Each bound is growth over the baseline peakHeap takes. They sit
+	// between what the admitted calls cost and what the same load costs with
+	// part of the fix removed:
+	//   - reads: measured 15-22 MiB (race detector included); 30 MiB leaves
+	//     8+ MiB of headroom, under the 37-39 MiB of slots released when the
+	//     call returns or the file returned twice, and 126 MiB with no heavy
+	//     slots at all.
+	//   - mixed: measured 31-47 MiB; 64 MiB leaves 17+ MiB of headroom, under
+	//     the 85 MiB with no heavy slots.
 	for _, tc := range []struct {
 		name   string
 		bodies [][]byte
@@ -200,6 +215,9 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 		{"16 read_file", reads, 30 << 20},
 		{"16 mixed read_file and write_file", mixed, 64 << 20},
 	} {
+		// Start each load from the same state: no pooled connections left
+		// from the one before (peakHeap collects garbage before its baseline).
+		srv.Client().CloseIdleConnections()
 		peak := run(tc.bodies)
 		t.Logf("%s: peak heap growth %.1f MiB", tc.name, float64(peak)/(1<<20))
 		if peak > tc.bound {

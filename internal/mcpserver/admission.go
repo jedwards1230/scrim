@@ -96,8 +96,11 @@ const (
 	// that is slow but still reading finishes. heavyWriteCeiling, counted
 	// from taking the slot, caps the whole call. JSON escaping can grow a
 	// 2 MiB file to about 12 MB on the wire, which needs about 70 KB/s to
-	// finish within the ceiling, and at least idleSlice per heavyWriteIdle
-	// (about 9 KB/s) to avoid the idle cut.
+	// finish within the ceiling. The rate the idle cut needs depends on
+	// socket buffering, not only on idleSlice: a slice waits behind whatever
+	// the kernel already holds for the connection, so it is far above one
+	// slice per heavyWriteIdle (measured at about 65 KB/s for responses
+	// over about 2.6 MB).
 	heavyWriteIdle    = 15 * time.Second
 	heavyWriteCeiling = 3 * time.Minute
 
@@ -213,19 +216,18 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			a.refuse(w, http.StatusRequestEntityTooLarge, refusedOversize)
 			return
 		}
-		ctx, cancel := context.WithTimeout(r.Context(), a.wait)
-		defer cancel()
 		var held slots
 		defer held.releaseAll()
 
 		// A large request takes its large slot first, so one waiting for a
 		// large slot holds no general slot and cannot crowd out small ones.
+		// Each take gets its own wait.
 		large := r.ContentLength > largeBodyBytes
-		if large && !held.take(ctx, a.large) {
+		if large && !a.take(r.Context(), &held, a.large) {
 			a.refuse(w, http.StatusServiceUnavailable, refusedLarge)
 			return
 		}
-		if !held.take(ctx, a.all) {
+		if !a.take(r.Context(), &held, a.all) {
 			a.refuse(w, http.StatusServiceUnavailable, refusedAll)
 			return
 		}
@@ -241,10 +243,7 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			// slot, and only if more follows, trade it for a large slot.
 			body, err = readUpTo(r.Body, largeBodyBytes+1)
 			if err == nil && len(body) > largeBodyBytes {
-				// A fresh wait: reading the prefix may have used up ctx.
-				pctx, pcancel := context.WithTimeout(r.Context(), a.wait)
-				reason, ok := a.promote(pctx, &held)
-				pcancel()
+				reason, ok := a.promote(r.Context(), &held)
 				if !ok {
 					a.refuse(w, http.StatusServiceUnavailable, reason)
 					return
@@ -305,11 +304,9 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			okAll := false
 			if okHeavy {
 				hold.prepaid()
-				// The general slot gets its own wait, as in promote: time
-				// spent waiting for the heavy slot is not taken from it.
-				gctx, gcancel := context.WithTimeout(r.Context(), a.wait)
-				okAll = held.take(gctx, a.all)
-				gcancel()
+				// The general slot gets its own wait (a.take): time spent
+				// waiting for the heavy slot is not taken from it.
+				okAll = a.take(r.Context(), &held, a.all)
 			}
 			switch {
 			case !okHeavy:
@@ -325,7 +322,8 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 }
 
 // promote trades the general slot held by a request of unknown length that
-// turned out large for a large slot and a general one, taken in that order.
+// turned out large for a large slot and a general one, taken in that order,
+// each with its own wait.
 func (a *admission) promote(ctx context.Context, held *slots) (string, bool) {
 	select {
 	case a.promoting <- struct{}{}:
@@ -334,13 +332,22 @@ func (a *admission) promote(ctx context.Context, held *slots) (string, bool) {
 	}
 	defer func() { <-a.promoting }()
 	held.drop(a.all)
-	if !held.take(ctx, a.large) {
+	if !a.take(ctx, held, a.large) {
 		return refusedLarge, false
 	}
-	if !held.take(ctx, a.all) {
+	if !a.take(ctx, held, a.all) {
 		return refusedAll, false
 	}
 	return "", true
+}
+
+// take takes a slot from sem into held, waiting up to a.wait for it. Each
+// take gets its own wait, so time spent waiting for one slot is not taken
+// from the next.
+func (a *admission) take(ctx context.Context, held *slots, sem chan struct{}) bool {
+	wctx, cancel := context.WithTimeout(ctx, a.wait)
+	defer cancel()
+	return held.take(wctx, sem)
 }
 
 func (a *admission) readTimeout(large bool) time.Duration {
