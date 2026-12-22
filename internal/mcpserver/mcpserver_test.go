@@ -18,6 +18,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/fileedit"
 	"github.com/jedwards1230/scrim/internal/gzipx"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 	"github.com/jedwards1230/scrim/internal/state"
@@ -989,5 +990,36 @@ func TestReadFilePlainTextReturnsTheFileOnce(t *testing.T) {
 	}
 	if res.StructuredContent != nil {
 		t.Fatalf("structured content = %v, want none", res.StructuredContent)
+	}
+}
+
+// TestCallToolEditFileBatchCap proves edit_file refuses a batch over
+// fileedit.MaxEdits before touching the file.
+func TestCallToolEditFileBatchCap(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
+	session := connectInMemory(t, NewServer(cfg, "test", nil))
+	dir := filepath.Join(cfg.CanvasesDir(), "c1")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "index.html"), []byte("a"), 0o644)
+	edits := make([]any, fileedit.MaxEdits+1)
+	for i := range edits {
+		edits[i] = map[string]any{"old_string": "a", "new_string": "a" + strings.Repeat("a", i%2+1), "replace_all": true}
+	}
+	// A missing file gets the same refusal: the cap is checked before the
+	// backend is called.
+	for _, path := range []string{"index.html", "missing.html"} {
+		res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
+			Name:      "edit_file",
+			Arguments: map[string]any{"id": "c1", "path": path, "edits": edits},
+		})
+		if err != nil {
+			t.Fatalf("CallTool: %v", err)
+		}
+		if !res.IsError || !strings.Contains(mustText(t, res), "more than 256") {
+			t.Errorf("over-cap batch on %s = %v, want a tool error naming the cap", path, res.Content)
+		}
+	}
+	if got, _ := os.ReadFile(filepath.Join(dir, "index.html")); string(got) != "a" {
+		t.Errorf("file changed to %q by a refused batch", got)
 	}
 }

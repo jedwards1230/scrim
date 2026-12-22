@@ -2,6 +2,7 @@ package server
 
 import (
 	"compress/gzip"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -378,6 +379,13 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 			"edits is mutually exclusive with old_string/new_string/replace_all")
 		return
 	}
+	// Each edit scans the whole file, so the batch length bounds the work
+	// done under the canvas's write lock; refuse an oversize batch before
+	// taking it.
+	if len(body.Edits) > fileedit.MaxEdits {
+		writeJSONError(w, http.StatusBadRequest, fileedit.ErrTooManyEdits.Error())
+		return
+	}
 
 	// Serialize with handlePush's rename-aside/swap sequence (and the other
 	// mutating machine-API handlers) on the same canvas id, so the
@@ -440,9 +448,12 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 		for i, e := range body.Edits {
 			edits[i] = fileedit.Edit{OldString: e.OldString, NewString: e.NewString, ReplaceAll: e.ReplaceAll}
 		}
-		edited, replacements, err = fileedit.ApplyBatch(data, edits, maxFileBytes)
+		edited, replacements, err = fileedit.ApplyBatch(r.Context(), data, edits, maxFileBytes)
 	} else {
 		edited, replacements, err = fileedit.Apply(data, body.OldString, body.NewString, body.ReplaceAll, maxFileBytes)
+	}
+	if errors.Is(err, context.Canceled) {
+		return // the client is gone; there is nobody to answer
 	}
 	if err != nil {
 		// fileedit messages are path-free by construction (a BatchError adds

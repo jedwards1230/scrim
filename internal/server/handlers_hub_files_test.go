@@ -3,7 +3,9 @@ package server
 import (
 	"bytes"
 	"compress/gzip"
+	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -11,6 +13,9 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/fileedit"
 )
 
 // hubDo issues an authenticated (or, when token=="", unauthenticated) request
@@ -726,4 +731,107 @@ func gzipBytes(t *testing.T, raw []byte) []byte {
 		t.Fatal(err)
 	}
 	return buf.Bytes()
+}
+
+// TestHubEditFileOverCapReplaceAllIsRefused proves the PATCH route refuses an
+// over-cap replace_all with 413 and leaves the file as it was. That the
+// result is never built is pinned in fileedit
+// (TestApplyRefusesOversizeWithoutBuildingIt), away from process-wide
+// allocation counters.
+func TestHubEditFileOverCapReplaceAllIsRefused(t *testing.T) {
+	_, ts := newHubTestServer(t, nil, "")
+	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases", hubToken, []byte(`{"id":"c1"}`))
+	_ = resp.Body.Close()
+	resp = hubDo(t, http.MethodPut, ts.URL+"/api/canvases/c1/files/index.html", hubToken, bytes.Repeat([]byte("a"), maxFileBytes))
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusNoContent {
+		t.Fatalf("PUT = %d", resp.StatusCode)
+	}
+
+	body := []byte(`{"old_string":"a","new_string":"` + strings.Repeat("b", 32) + `","replace_all":true}`)
+	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, body)
+	msg, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusRequestEntityTooLarge {
+		t.Fatalf("over-cap replace_all = %d %s, want 413", resp.StatusCode, msg)
+	}
+	resp = hubDo(t, http.MethodGet, ts.URL+"/api/canvases/c1/files/index.html", hubToken, nil)
+	got, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if !bytes.Equal(got, bytes.Repeat([]byte("a"), maxFileBytes)) {
+		t.Error("a refused edit changed the file")
+	}
+}
+
+// TestHubEditFileBatchCap proves a batch is capped at fileedit.MaxEdits: one
+// over is a 400 naming the cap, and exactly the cap applies.
+func TestHubEditFileBatchCap(t *testing.T) {
+	_, ts := newHubTestServer(t, nil, "")
+	resp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases", hubToken, []byte(`{"id":"c1"}`))
+	_ = resp.Body.Close()
+	var content strings.Builder
+	for i := range fileedit.MaxEdits + 1 {
+		fmt.Fprintf(&content, "<w%d>", i)
+	}
+	resp = hubDo(t, http.MethodPut, ts.URL+"/api/canvases/c1/files/index.html", hubToken, []byte(content.String()))
+	_ = resp.Body.Close()
+	batch := func(n int) []byte {
+		edits := make([]map[string]string, n)
+		for i := range edits {
+			edits[i] = map[string]string{"old_string": fmt.Sprintf("<w%d>", i), "new_string": fmt.Sprintf("<v%d>", i)}
+		}
+		b, err := json.Marshal(map[string]any{"edits": edits})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return b
+	}
+
+	for _, file := range []string{"index.html", "missing.html"} {
+		// Refused before the lock and the file read: a missing file is the
+		// same 400, not a 404.
+		resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/"+file, hubToken, batch(fileedit.MaxEdits+1))
+		msg, _ := io.ReadAll(resp.Body)
+		_ = resp.Body.Close()
+		if resp.StatusCode != http.StatusBadRequest || !strings.Contains(string(msg), "more than 256") {
+			t.Errorf("over-cap batch on %s = %d %s, want 400 naming the cap", file, resp.StatusCode, msg)
+		}
+	}
+	resp = hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/c1/files/index.html", hubToken, batch(fileedit.MaxEdits))
+	msg, _ := io.ReadAll(resp.Body)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Errorf("batch at the cap = %d %s, want 200", resp.StatusCode, msg)
+	}
+}
+
+// TestHubEditFileCancelledBatch proves a PATCH whose client has gone away
+// mid-batch writes nothing: no response and the file byte-identical.
+func TestHubEditFileCancelledBatch(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"c1"}`))); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	if rec := do(t, s, adminReq(http.MethodPut, "/api/canvases/c1/files/index.html", []byte("<p>keep</p>"))); rec.Code != http.StatusNoContent {
+		t.Fatalf("PUT = %d", rec.Code)
+	}
+	target := filepath.Join(canvas.Dir(s.canvasesDir, "c1"), "index.html")
+	before, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"edits":[{"old_string":"<","new_string":"[","replace_all":true}]}`)
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+	rec := do(t, s, adminReq(http.MethodPatch, "/api/canvases/c1/files/index.html", body).WithContext(ctx))
+	if rec.Body.Len() != 0 {
+		t.Errorf("cancelled batch answered %d %s, want no response", rec.Code, rec.Body)
+	}
+	after, err := os.ReadFile(target)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !bytes.Equal(before, after) {
+		t.Error("a cancelled batch changed the file")
+	}
 }

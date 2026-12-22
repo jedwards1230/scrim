@@ -1,8 +1,12 @@
 package server
 
 import (
+	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -19,7 +23,7 @@ import (
 // local daemon / non-OIDC hub case) and returns the framed path for its root.
 func frameURL(t *testing.T, s *Server, id string) string {
 	t.Helper()
-	tok, err := s.mintFrameToken(id, identity.Claims{}, "", "", "", nil)
+	tok, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -123,33 +127,443 @@ func TestFrameStoreReusesTokenPerViewer(t *testing.T) {
 	}
 }
 
+// TestFrameStoreEvictsLeastRecentlyUsedAtCap pins eviction within one
+// principal: a principal at framePrincipalCap gives up its own
+// least-recently-used entry to mint another, whichever canvas it is on.
 func TestFrameStoreEvictsLeastRecentlyUsedAtCap(t *testing.T) {
 	fs, clk := newClockedFrameStore()
-	first, _ := fs.mint(frameGrant{canvasID: "a", sessionID: "first"})
-	second, _ := fs.mint(frameGrant{canvasID: "a", sessionID: "second"})
+	sub := identity.Claims{Subject: "sub-a"}
+	first, _ := fs.mint(frameGrant{canvasID: "c0", claims: sub})
+	second, _ := fs.mint(frameGrant{canvasID: "c1", claims: sub})
+	other, _ := fs.mint(frameGrant{canvasID: "c0", sessionID: "other"})
 	clk.t = clk.t.Add(time.Second)
-	if _, ok := fs.lookup(first, "a"); !ok { // touch first: second is now the LRU
+	if _, ok := fs.lookup(first, "c0"); !ok { // touch first: second is now sub-a's LRU
 		t.Fatal("first token not live")
 	}
-	for i := 2; i < frameStoreCap; i++ {
-		if _, err := fs.mint(frameGrant{canvasID: "a", sessionID: "filler-" + string(rune('a'+i%26)) + strings.Repeat("x", i)}); err != nil {
+	for i := 2; i < framePrincipalCap; i++ {
+		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), claims: sub}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	if got := len(fs.grants); got != frameStoreCap {
-		t.Fatalf("store holds %d grants, want %d", got, frameStoreCap)
+	key := frameGrant{claims: sub}.principal()
+	if got := fs.counts[key]; got != framePrincipalCap {
+		t.Fatalf("sub-a holds %d grants, want %d", got, framePrincipalCap)
 	}
-	if _, err := fs.mint(frameGrant{canvasID: "a", sessionID: "one-too-many"}); err != nil {
+	if _, err := fs.mint(frameGrant{canvasID: "one-too-many", claims: sub}); err != nil {
 		t.Fatal(err)
 	}
-	if got := len(fs.grants); got != frameStoreCap {
-		t.Errorf("store holds %d grants after a mint at the cap, want %d", got, frameStoreCap)
+	if got := fs.counts[key]; got != framePrincipalCap {
+		t.Errorf("sub-a holds %d grants after a mint at its cap, want %d", got, framePrincipalCap)
 	}
-	if _, ok := fs.lookup(second, "a"); ok {
+	if _, ok := fs.lookup(second, "c1"); ok {
 		t.Error("the least-recently-used token survived eviction")
 	}
-	if _, ok := fs.lookup(first, "a"); !ok {
+	if _, ok := fs.lookup(first, "c0"); !ok {
 		t.Error("a recently-used token was evicted instead of the LRU one")
+	}
+	if _, ok := fs.lookup(other, "c0"); !ok {
+		t.Error("another principal's token paid for sub-a's cap")
+	}
+}
+
+// TestFrameStoreFullEvictsFromTheHeaviestPrincipal pins eviction across
+// principals: a full store takes its victim from the principal holding the
+// most entries, so many principals each filled to their own cap cannot evict
+// a light viewer's token.
+func TestFrameStoreFullEvictsFromTheHeaviestPrincipal(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	light, _ := fs.mint(frameGrant{canvasID: "light", sessionID: "viewer"})
+	clk.t = clk.t.Add(time.Second)
+	// More principals, each filled to its own cap, than the store holds.
+	for p := range frameStoreCap/framePrincipalCap + 2 {
+		for i := range framePrincipalCap {
+			g := frameGrant{canvasID: "c" + strconv.Itoa(i), sessionID: "flood-" + strconv.Itoa(p)}
+			if _, err := fs.mint(g); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	if got := len(fs.grants); got > frameStoreCap {
+		t.Errorf("store holds %d grants, over its cap %d", got, frameStoreCap)
+	}
+	if _, ok := fs.lookup(light, "light"); !ok {
+		t.Error("the light viewer's token was evicted; the heaviest principal should pay")
+	}
+}
+
+// TestFrameStoreFullBreaksTiesByRecency fills the store with principals that
+// hold one entry each, all tied for heaviest, and proves each mint at the cap
+// evicts the stalest of them: a viewer whose token is in use survives every
+// round, and the entries go oldest first.
+func TestFrameStoreFullBreaksTiesByRecency(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	toks := make([]string, 0, frameStoreCap)
+	for i := range frameStoreCap - 1 {
+		tok, err := fs.mint(frameGrant{canvasID: "c", sessionID: "single-" + strconv.Itoa(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		toks = append(toks, tok)
+		clk.t = clk.t.Add(time.Millisecond)
+	}
+	victim, err := fs.mint(frameGrant{canvasID: "v", sessionID: "victim"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for round := range 8 {
+		clk.t = clk.t.Add(time.Second)
+		if _, ok := fs.lookup(victim, "v"); !ok {
+			t.Fatalf("round %d: the in-use viewer's token was evicted", round)
+		}
+		if _, err := fs.mint(frameGrant{canvasID: "c", sessionID: "new-" + strconv.Itoa(round)}); err != nil {
+			t.Fatal(err)
+		}
+		if _, ok := fs.grants[toks[round]]; ok {
+			t.Fatalf("round %d: the stalest entry survived a mint at the cap", round)
+		}
+		if _, ok := fs.grants[toks[round+1]]; !ok {
+			t.Fatalf("round %d: a fresher entry was evicted before the stalest", round)
+		}
+	}
+	if _, ok := fs.lookup(victim, "v"); !ok {
+		t.Error("the in-use viewer's token was evicted")
+	}
+}
+
+// fillFrameStore mints n entries, each its own single-entry principal, so a
+// test can start from a store at its cap: the spread that follows must then
+// evict to mint at all.
+func fillFrameStore(t *testing.T, fs *frameStore, n int) {
+	t.Helper()
+	for i := range n {
+		if _, err := fs.mint(frameGrant{canvasID: "filler", sessionID: "filler-" + strconv.Itoa(i)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// TestFrameStoreTiesBreakByUseOrder freezes the clock, so every entry shares
+// one lastUsed instant, and proves a mint at the cap still evicts the entry
+// used longest ago -- the first minted -- and nothing else.
+func TestFrameStoreTiesBreakByUseOrder(t *testing.T) {
+	fs, _ := newClockedFrameStore()
+	toks := make([]string, 0, frameStoreCap)
+	for i := range frameStoreCap {
+		tok, err := fs.mint(frameGrant{canvasID: "c", sessionID: "tied-" + strconv.Itoa(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		toks = append(toks, tok)
+	}
+	if _, ok := fs.lookup(toks[0], "c"); !ok { // the first is now the most recent use
+		t.Fatal("first token not live")
+	}
+	for round := range 2 {
+		if _, err := fs.mint(frameGrant{canvasID: "c", sessionID: "new-" + strconv.Itoa(round)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := fs.grants[toks[0]]; !ok {
+		t.Error("the most recently used entry was evicted")
+	}
+	for i := 1; i <= 2; i++ {
+		if _, ok := fs.grants[toks[i]]; ok {
+			t.Errorf("entry %d, among the longest unused, survived", i)
+		}
+	}
+	if len(fs.grants) != frameStoreCap {
+		t.Errorf("store holds %d grants, want %d", len(fs.grants), frameStoreCap)
+	}
+}
+
+// TestFrameStoreRechargeAtTheNewPrincipalsCap reuses a token whose canvas now
+// belongs to a principal already at framePrincipalCap: the token moves to that
+// principal, which then gives up its own least-recently-used entry, so it
+// stays at its cap, the old principal's count drops by one, nothing new is
+// minted, and the reused token still resolves.
+func TestFrameStoreRechargeAtTheNewPrincipalsCap(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	p := ownerPrincipal(canvas.Ref{Address: "p@example.com"})
+	q := ownerPrincipal(canvas.Ref{Address: "q@example.com"})
+	for i := range framePrincipalCap {
+		if _, err := fs.mint(frameGrant{canvasID: "p-" + strconv.Itoa(i), ownerPrincipal: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, err := fs.mint(frameGrant{canvasID: "moved", ownerPrincipal: q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.mint(frameGrant{canvasID: "q-other", ownerPrincipal: q}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(fs.grants)
+	if fs.counts[p] != framePrincipalCap || fs.counts[q] != 2 {
+		t.Fatalf("before: p %d, q %d; want %d, 2", fs.counts[p], fs.counts[q], framePrincipalCap)
+	}
+
+	clk.t = clk.t.Add(time.Second)
+	// The same anonymous viewer reloads "moved", which now belongs to p.
+	tok, err := fs.mint(frameGrant{canvasID: "moved", ownerPrincipal: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok != moved {
+		t.Fatal("the reload minted a new token instead of reusing the viewer's")
+	}
+	if fs.counts[p] != framePrincipalCap {
+		t.Errorf("p holds %d entries after the recharge, want its cap %d", fs.counts[p], framePrincipalCap)
+	}
+	if fs.counts[q] != 1 {
+		t.Errorf("q holds %d entries after the recharge, want 1", fs.counts[q])
+	}
+	// The move adds nothing; p's eviction removes one of its own.
+	if got := len(fs.grants); got != before-1 {
+		t.Errorf("store holds %d grants, want %d", got, before-1)
+	}
+	if _, ok := fs.lookup(tok, "moved"); !ok {
+		t.Error("the recharged token no longer resolves")
+	}
+}
+
+// TestShellRechargesAReusedTokenToTheNewOwner moves a canvas to a new owner
+// after an anonymous link viewer has loaded it, reloads, and proves the reused
+// token is now charged to the new owner and no longer to the old one.
+func TestShellRechargesAReusedTokenToTheNewOwner(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "moved", "alice@example.com")
+	linkID, secret, err := canvas.NewLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := canvas.AddGrant(s.metaDir, "moved", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	load := func() string {
+		t.Helper()
+		rec := getAs(t, s, "/c/moved/?k="+secret, nil, "text/html")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("link viewer shell = %d", rec.Code)
+		}
+		return frameTokenOf(t, iframeSrc(t, rec.Body.String()))
+	}
+	counts := func() (alice, bob int) {
+		s.frames.mu.Lock()
+		defer s.frames.mu.Unlock()
+		return s.frames.counts[ownerPrincipal(canvas.Ref{Address: "alice@example.com"})],
+			s.frames.counts[ownerPrincipal(canvas.Ref{Address: "bob@example.com"})]
+	}
+	before := load()
+	if a, b := counts(); a != 1 || b != 0 {
+		t.Fatalf("before the move: alice %d, bob %d; want 1, 0", a, b)
+	}
+	if err := canvas.SetOwner(s.metaDir, "moved", canvas.Ref{Address: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := load(); after != before {
+		t.Fatal("the reload minted a new token instead of reusing the viewer's")
+	}
+	if a, b := counts(); a != 0 || b != 1 {
+		t.Errorf("after the move: alice %d, bob %d; want 0, 1", a, b)
+	}
+}
+
+// TestFrameStoreOnePrincipalCannotEvictOthers proves that under store
+// pressure one principal cannot evict other principals' recently used
+// tokens: with the store full, one signed-in principal mints a token on more
+// canvases than the store holds, and every token of four in-use viewers --
+// four separate signed-in principals -- survives. The viewers are minted
+// before the fillers, so only their use (lookup) makes them the freshest.
+// Once the spread principal holds the most entries, each further mint evicts
+// its own, so it settles at two.
+func TestFrameStoreOnePrincipalCannotEvictOthers(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	var mine []string
+	for i := range 4 {
+		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "viewer-" + strconv.Itoa(i), claims: identity.Claims{Subject: "sub-viewer-" + strconv.Itoa(i)}})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine = append(mine, tok)
+	}
+	fillFrameStore(t, fs, frameStoreCap-4)
+	if got := len(fs.grants); got != frameStoreCap {
+		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
+	}
+	clk.t = clk.t.Add(time.Second)
+	for i, tok := range mine { // in use: the lookup makes them fresher than every filler
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Fatalf("viewer %d's token is not live", i)
+		}
+	}
+	spread := identity.Claims{Subject: "sub-spread"}
+	for i := range frameStoreCap + 16 {
+		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), claims: spread}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fs.counts[frameGrant{claims: spread}.principal()]; got != 2 {
+		t.Errorf("the spread principal holds %d entries, want 2: past that it should pay for itself", got)
+	}
+	if got := len(fs.grants); got > frameStoreCap {
+		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
+	}
+	for i, tok := range mine {
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Errorf("viewer %d's token was evicted by another principal", i)
+		}
+	}
+}
+
+// TestFrameStoreOneOwnerCannotEvictAnother proves the same for anonymous
+// viewers charged to one owner: with the store full, they spread over more
+// canvases than the store holds, every token of the in-use viewers survives,
+// and the owner -- one principal for all of them -- settles at two entries,
+// each further mint evicting its own.
+func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	var mine []string
+	for i := range 4 { // minted before the fillers: only their use makes them fresh
+		tok, err := fs.mint(frameGrant{canvasID: "busy", sessionID: "viewer-" + strconv.Itoa(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		mine = append(mine, tok)
+	}
+	fillFrameStore(t, fs, frameStoreCap-4)
+	if got := len(fs.grants); got != frameStoreCap {
+		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
+	}
+	clk.t = clk.t.Add(time.Second)
+	for i, tok := range mine { // in use: the lookup makes them fresher than every filler
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Fatalf("viewer %d's token is not live", i)
+		}
+	}
+	owner := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
+	for i := range frameStoreCap + 16 {
+		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), linkID: "l", ownerPrincipal: owner}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if got := fs.counts[owner]; got != 2 {
+		t.Errorf("the owner's anonymous viewers hold %d entries, want 2: past that they should pay for themselves", got)
+	}
+	if got := len(fs.grants); got > frameStoreCap {
+		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
+	}
+	for i, tok := range mine {
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Errorf("viewer %d's token was evicted by another owner's anonymous viewers", i)
+		}
+	}
+}
+
+// TestShellChargesAnonymousViewersToTheOwner loads link viewers of several
+// canvases with one owner through the shell and proves the hub charges every
+// one of them to that owner's principal.
+func TestShellChargesAnonymousViewersToTheOwner(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	const n = 5
+	for i := range n {
+		id := "shared-" + strconv.Itoa(i)
+		ownedCanvas(t, s, id, "mallory@example.com")
+		linkID, secret, err := canvas.NewLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := canvas.AddGrant(s.metaDir, id, canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+			t.Fatal(err)
+		}
+		if rec := getAs(t, s, "/c/"+id+"/?k="+secret, nil, "text/html"); rec.Code != http.StatusOK {
+			t.Fatalf("link viewer shell = %d", rec.Code)
+		}
+	}
+	info, err := canvas.Get(s.canvasesDir, s.metaDir, "shared-0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.frames.mu.Lock()
+	got := s.frames.counts[ownerPrincipal(info.Owner)]
+	s.frames.mu.Unlock()
+	if got != n {
+		t.Errorf("the owner's principal holds %d entries, want all %d link viewers", got, n)
+	}
+}
+
+// TestLocalDaemonChargesFramesPerCanvas pins that the local daemon keeps
+// charging its anonymous frame entries per canvas: owner budgets are hub-only.
+func TestLocalDaemonChargesFramesPerCanvas(t *testing.T) {
+	s := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour})
+	for _, id := range []string{"one", "two"} {
+		if _, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	s.frames.mu.Lock()
+	defer s.frames.mu.Unlock()
+	if len(s.frames.counts) != 2 {
+		t.Errorf("the local daemon charged two canvases' frames to %d principals, want one each", len(s.frames.counts))
+	}
+}
+
+// TestOpenHubFramesSurviveManyCanvases views 300 canvases of one owner once
+// each on an Open (CIDR-gated) hub and proves every frame still resolves.
+// Every viewer there is anonymous, so charging owners would put the whole hub
+// in one principal's budget; the store itself is far from full.
+func TestOpenHubFramesSurviveManyCanvases(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"192.0.2.0/24"}, "")
+	const n = 300
+	frames := make([]string, 0, n)
+	for i := range n {
+		id := "open-" + strconv.Itoa(i)
+		ownedCanvas(t, s, id, "alice@example.com")
+		rec := getAs(t, s, "/c/"+id+"/", nil, "text/html")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("shell %s = %d", id, rec.Code)
+		}
+		frames = append(frames, iframeSrc(t, rec.Body.String()))
+	}
+	for i, src := range frames {
+		if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+			t.Errorf("frame %d = %d, want 200", i, rec.Code)
+		}
+	}
+}
+
+// TestFramePrincipal pins who an entry is charged to.
+func TestFramePrincipal(t *testing.T) {
+	a := frameGrant{canvasID: "x", sessionID: "s1", claims: identity.Claims{Subject: "sub"}}
+	b := frameGrant{canvasID: "y", userTokenID: "t1", claims: identity.Claims{Subject: "sub"}}
+	if a.principal() != b.principal() {
+		t.Error("one subject's session and token are charged to different principals")
+	}
+	// Local daemon: no owner principal, so anonymous viewers are per canvas.
+	anonX, anonY := frameGrant{canvasID: "x", linkID: "l1"}, frameGrant{canvasID: "y", linkID: "l1"}
+	if anonX.principal() != (frameGrant{canvasID: "x"}).principal() || anonX.principal() == anonY.principal() {
+		t.Error("the local daemon's anonymous viewers are not one principal per canvas")
+	}
+	// Hub: anonymous viewers are charged to the canvas owner, across canvases.
+	mallory := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
+	if (frameGrant{canvasID: "x", linkID: "l1", ownerPrincipal: mallory}).principal() != (frameGrant{canvasID: "y", ownerPrincipal: mallory}).principal() {
+		t.Error("one owner's anonymous viewers on two canvases are charged to different principals")
+	}
+	if mallory == ownerPrincipal(canvas.Ref{Address: "alice@example.com"}) {
+		t.Error("two owners share a principal")
+	}
+	if ownerPrincipal(canvas.Ref{}) != "" || ownerPrincipal(canvas.Ref{Address: "Admin"}) != "" {
+		t.Error("an ownerless or admin-owned canvas's anonymous viewers are charged to a shared owner")
+	}
+	device := frameGrant{canvasID: "x", userTokenID: "d1", claims: identity.Claims{Account: "acct-1", Email: "p@example.com"}}
+	session := frameGrant{canvasID: "y", sessionID: "s9", claims: identity.Claims{Account: "acct-1", Subject: "idp-1"}}
+	if device.principal() != session.principal() {
+		t.Error("a person's device and session are charged to different principals")
+	}
+	if ownerPrincipal(canvas.Ref{Subject: "s", Address: "m@example.com"}) == (frameGrant{claims: identity.Claims{Subject: "s"}}).principal() {
+		t.Error("an owner principal collides with a signed-in one")
+	}
+	if (frameGrant{canvasID: "x", sessionID: "s1"}).principal() == (frameGrant{canvasID: "x", sessionID: "s2"}).principal() {
+		t.Error("two subject-less sessions share a principal")
 	}
 }
 
@@ -538,5 +952,185 @@ func TestFrameStoreFloodCannotEvictAnotherViewer(t *testing.T) {
 	}
 	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
 		t.Errorf("alice's frame after the flood = %d, want 200 (evicted)", rec.Code)
+	}
+}
+
+// TestGrantRouteCapsLinks proves the grants route refuses a share link past
+// canvas.MaxLinkGrants with 409, so no canvas can hold more links (and so
+// more anonymous frame-store entries) than that.
+func TestGrantRouteCapsLinks(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"c1"}`))); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	for i := range canvas.MaxLinkGrants {
+		if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/c1/grants", []byte(`{"kind":"link"}`))); rec.Code != http.StatusCreated {
+			t.Fatalf("link %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/c1/grants", []byte(`{"kind":"link"}`)))
+	if rec.Code != http.StatusConflict || !strings.Contains(rec.Body.String(), "share links") {
+		t.Errorf("link past the cap = %d %s, want 409 naming the cap", rec.Code, rec.Body)
+	}
+}
+
+// TestCopiedLinksCountTowardTheCap copies a canvas holding the maximum of
+// share links and proves the copy can add no more: it carries the links.
+func TestCopiedLinksCountTowardTheCap(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases", []byte(`{"id":"src"}`))); rec.Code != http.StatusCreated {
+		t.Fatalf("create = %d", rec.Code)
+	}
+	for i := range canvas.MaxLinkGrants {
+		if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/src/grants", []byte(`{"kind":"link"}`))); rec.Code != http.StatusCreated {
+			t.Fatalf("link %d = %d %s", i, rec.Code, rec.Body)
+		}
+	}
+	if rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/src/copy", []byte(`{"to":"dst"}`))); rec.Code != http.StatusOK {
+		t.Fatalf("copy = %d %s", rec.Code, rec.Body)
+	}
+	rec := do(t, s, adminReq(http.MethodPost, "/api/canvases/dst/grants", []byte(`{"kind":"link"}`)))
+	if rec.Code != http.StatusConflict {
+		t.Errorf("link on a copy at the cap = %d %s, want 409", rec.Code, rec.Body)
+	}
+}
+
+// TestLegacyLinksOverCapStillOpen writes metadata holding more links than the
+// cap allows, as a canvas shared before the cap could, and proves its last
+// link still opens the canvas while the grants route refuses another.
+func TestLegacyLinksOverCapStillOpen(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "old", "alice@example.com")
+	var last string
+	for range canvas.MaxLinkGrants {
+		linkID, secret, err := canvas.NewLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := canvas.AddGrant(s.metaDir, "old", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	// Past the cap, by hand, as metadata from before it.
+	metaFile := filepath.Join(s.metaDir, "old.json")
+	raw, err := os.ReadFile(metaFile)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var m map[string]any
+	if err := json.Unmarshal(raw, &m); err != nil {
+		t.Fatal(err)
+	}
+	grants, _ := m["grants"].([]any)
+	for range 4 {
+		linkID, secret, err := canvas.NewLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		g := canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}
+		b, _ := json.Marshal(g)
+		var gm map[string]any
+		_ = json.Unmarshal(b, &gm)
+		grants = append(grants, gm)
+		last = secret
+	}
+	m["grants"] = grants
+	raw, _ = json.Marshal(m)
+	if err := os.WriteFile(metaFile, raw, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if _, got, _ := canvas.LoadOwnerGrants(s.metaDir, "old"); len(got) != canvas.MaxLinkGrants+4 {
+		t.Fatalf("legacy meta holds %d grants, want %d", len(got), canvas.MaxLinkGrants+4)
+	}
+
+	rec := getAs(t, s, "/c/old/?k="+last, nil, "text/html")
+	if rec.Code != http.StatusOK {
+		t.Fatalf("legacy link shell = %d", rec.Code)
+	}
+	if frame := getAs(t, s, iframeSrc(t, rec.Body.String()), nil, ""); frame.Code != http.StatusOK {
+		t.Errorf("legacy link frame = %d, want 200", frame.Code)
+	}
+	if err := canvas.AddGrant(s.metaDir, "old", canvas.Grant{Kind: canvas.GrantLink, LinkID: "more"}); !errors.Is(err, canvas.ErrTooManyLinks) {
+		t.Errorf("link on legacy meta over the cap = %v, want ErrTooManyLinks", err)
+	}
+}
+
+// TestLinkViewersShareOneEntryPerLink loads every share link of a canvas as
+// an anonymous viewer, twice over, and proves the store holds one entry per
+// link: a reload reuses the link's entry instead of adding one.
+func TestLinkViewersShareOneEntryPerLink(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "flood", "mallory@example.com")
+	secrets := make([]string, canvas.MaxLinkGrants)
+	for i := range secrets {
+		linkID, secret, err := canvas.NewLink()
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := canvas.AddGrant(s.metaDir, "flood", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+			t.Fatal(err)
+		}
+		secrets[i] = secret
+	}
+	for range 2 {
+		for _, secret := range secrets {
+			if rec := getAs(t, s, "/c/flood/?k="+secret, nil, "text/html"); rec.Code != http.StatusOK {
+				t.Fatalf("link viewer shell = %d", rec.Code)
+			}
+		}
+	}
+	if got := frameStoreLen(s); got != canvas.MaxLinkGrants {
+		t.Errorf("store holds %d entries, want one per link (%d)", got, canvas.MaxLinkGrants)
+	}
+}
+
+// TestSignedInViewerWithMatchingLink pins a signed-in viewer who also presents
+// a matching ?k=: the frame binds both, so it lives as long as either the
+// viewer's own grant or the link does.
+func TestSignedInViewerWithMatchingLink(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	linkID, secret, err := canvas.NewLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
+	src := iframeSrc(t, getAs(t, s, "/c/mine/?k="+secret, bob, "text/html").Body.String())
+	if g, ok := s.frames.lookup(frameTokenOf(t, src), "mine"); !ok || g.linkID != linkID || g.sessionID == "" {
+		t.Fatalf("frame grant = link %q session %q (live %v), want both bound", g.linkID, g.sessionID, ok)
+	}
+	if _, err := canvas.RemoveGrant(s.metaDir, "mine", func(g canvas.Grant) bool { return g.LinkID == linkID }); err != nil {
+		t.Fatal(err)
+	}
+	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusOK {
+		t.Errorf("frame after the link was deleted = %d, want 200 (bob's own grant still admits him)", rec.Code)
+	}
+	if _, err := canvas.RemoveGrant(s.metaDir, "mine", func(g canvas.Grant) bool { return g.Target == "bob@example.com" }); err != nil {
+		t.Fatal(err)
+	}
+	if rec := getAs(t, s, src, nil, ""); rec.Code != http.StatusNotFound {
+		t.Errorf("frame after both were removed = %d, want 404", rec.Code)
+	}
+}
+
+// TestIDlessLinkGrantOpensNothing pins that the gate and the frame agree on a
+// link grant with no id: neither admits it, rather than the shell answering
+// 200 for a frame that then refuses the viewer.
+func TestIDlessLinkGrantOpensNothing(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "mine", "alice@example.com")
+	const secret = "legacy-secret" //nolint:gosec // a test fixture, not a credential
+	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantLink, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	without := getAs(t, s, "/c/mine/", nil, "text/html").Code
+	if got := getAs(t, s, "/c/mine/?k="+secret, nil, "text/html").Code; got == http.StatusOK || got != without {
+		t.Errorf("shell via an id-less link grant = %d, want %d, as with no secret at all", got, without)
 	}
 }

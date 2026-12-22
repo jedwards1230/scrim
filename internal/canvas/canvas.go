@@ -410,11 +410,21 @@ func setOwnerIf(metaDir, id string, newOwner Ref, allow func(current Ref) bool, 
 	return prev, true, m.Grants, nil
 }
 
+// MaxLinkGrants bounds one canvas's share links. Each link a viewer opens can
+// hold its own frame token on the hub, so the count is bounded where links
+// are made rather than left to whoever holds the canvas.
+const MaxLinkGrants = 32
+
+// ErrTooManyLinks is AddGrant's refusal of a link grant past MaxLinkGrants.
+var ErrTooManyLinks = fmt.Errorf("canvas already has %d share links; delete one first", MaxLinkGrants)
+
 // AddGrant appends g to canvas id's grants, preserving every other metadata
 // field. It does no de-duplication -- the caller (a grant endpoint, #52) is
-// responsible for rejecting a duplicate before calling. The write is atomic.
-// Unreadable metadata is an error and is left as it is (see SetOwner): a grant
-// written over it would erase the canvas's recorded owner.
+// responsible for rejecting a duplicate before calling. A link grant past
+// MaxLinkGrants is ErrTooManyLinks; link grants without an id open nothing
+// and cannot be deleted by id, so they do not count. The write is atomic. Unreadable metadata
+// is an error and is left as it is (see SetOwner): a grant written over it
+// would erase the canvas's recorded owner.
 func AddGrant(metaDir, id string, g Grant) error {
 	if err := ValidateID(id); err != nil {
 		return err
@@ -423,6 +433,17 @@ func AddGrant(metaDir, id string, g Grant) error {
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
 		return err
+	}
+	if g.Kind == GrantLink {
+		links := 0
+		for _, existing := range m.Grants {
+			if existing.Kind == GrantLink && existing.LinkID != "" {
+				links++
+			}
+		}
+		if links >= MaxLinkGrants {
+			return ErrTooManyLinks
+		}
 	}
 	m.Grants = append(m.Grants, g)
 	return writeMeta(metaDir, id, m)

@@ -801,7 +801,7 @@ type editFileInput struct {
 	OldString  string     `json:"old_string,omitempty" jsonschema:"exact text to replace; must occur exactly once unless replace_all is set. Required for a single edit; omit when using edits"`
 	NewString  string     `json:"new_string,omitempty" jsonschema:"replacement text; must differ from old_string. Pairs with old_string for a single edit"`
 	ReplaceAll bool       `json:"replace_all,omitempty" jsonschema:"replace every occurrence of old_string instead of requiring exactly one"`
-	Edits      []editSpec `json:"edits,omitempty" jsonschema:"a transactional batch of edits applied in order (all-or-nothing); mutually exclusive with old_string/new_string/replace_all"`
+	Edits      []editSpec `json:"edits,omitempty" jsonschema:"a transactional batch of at most 256 edits applied in order (all-or-nothing); mutually exclusive with old_string/new_string/replace_all"`
 }
 
 // editSpec is one entry in edit_file's batch array -- the same three fields a
@@ -831,6 +831,9 @@ func (s *server) handleEditFile(ctx context.Context, req *mcp.CallToolRequest, i
 	if len(in.Edits) > 0 {
 		if in.OldString != "" || in.NewString != "" || in.ReplaceAll {
 			return errorResult("edits is mutually exclusive with old_string/new_string/replace_all"), editFileOutput{}, nil
+		}
+		if len(in.Edits) > fileedit.MaxEdits {
+			return errorResult(fileedit.ErrTooManyEdits.Error()), editFileOutput{}, nil
 		}
 		edits := make([]fileedit.Edit, len(in.Edits))
 		for i, e := range in.Edits {

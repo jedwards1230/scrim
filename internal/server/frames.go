@@ -62,13 +62,26 @@ const (
 	frameMaxLifetime = 7 * 24 * time.Hour
 	// frameStoreCap bounds the store's memory. Minting reuses a live token for
 	// the same viewer and canvas, so the store grows with distinct
-	// (viewer, canvas) pairs, not with page loads; past the cap the
-	// least-recently-used entry is evicted, and its tab recovers through the
-	// same shell reload a restart triggers. Every field of that pair comes
-	// from an authenticated credential or the canvas's own link grants --
-	// never from a caller-chosen value such as an unmatched `?k=` -- so an
-	// anonymous caller gets one entry per canvas and cannot drive eviction.
+	// (viewer, canvas) pairs, not with page loads. Every field of that pair
+	// comes from an authenticated credential or one of the canvas's own link
+	// grants -- never from a caller-chosen value such as an unmatched `?k=`.
+	// A store at the cap evicts the least-recently-used entry among the
+	// principals (see frameGrant.principal) holding the most -- the stalest
+	// of them when several tie -- so whoever fills it pays for it, not a
+	// lighter viewer. Evicted tabs recover through the
+	// same shell reload a restart triggers.
 	frameStoreCap = 4096
+	// framePrincipalCap is one principal's share of the store: a principal at
+	// it evicts its OWN least-recently-used entry to mint, however many
+	// canvases its entries are spread over. A signed-in person is one
+	// principal. On an Accounts hub, anonymous viewers of a person's canvas
+	// are charged to that owner -- one principal across all of the owner's
+	// canvases, each holding at most one entry per live link
+	// (canvas.MaxLinkGrants) plus one without a link -- so sharing many
+	// canvases fills the owner's budget, not the store. Anonymous viewers of
+	// any other canvas are charged per canvas. Entries of a deleted link are not purged but age out at
+	// frameIdleTTL.
+	framePrincipalCap = 256
 	// frameTokenBytes is the token's entropy before encoding.
 	frameTokenBytes = 32
 )
@@ -104,8 +117,32 @@ type frameGrant struct {
 	// the agent from the devices page cuts its frame off too.
 	agent *agentActor
 
+	// ownerPrincipal is the principal an anonymous viewer of this canvas is
+	// charged to (see ownerPrincipal): the canvas owner's, on an Accounts
+	// hub. Empty elsewhere, and for an admin-owned or ownerless canvas, whose
+	// anonymous viewers are charged per canvas.
+	ownerPrincipal string
+	// principalKey is who the entry is charged to (see principal). It is set
+	// at mint and recomputed on every reuse hit, whose request may resolve to
+	// another principal -- an anonymous viewer's canvas transferred to a new
+	// owner -- with the store's counts moved along.
+	principalKey string
+
 	created  time.Time
 	lastUsed time.Time
+	// seq is the store's use counter at the entry's latest mint, reuse or
+	// lookup: it orders uses that share a lastUsed instant, so eviction ties
+	// break the same way every time (see staler).
+	seq uint64
+}
+
+// staler reports whether g was last used before o: by lastUsed, then, for
+// uses at the same instant, by seq.
+func (g *frameGrant) staler(o *frameGrant) bool {
+	if !g.lastUsed.Equal(o.lastUsed) {
+		return g.lastUsed.Before(o.lastUsed)
+	}
+	return g.seq < o.seq
 }
 
 // frameStore holds the live frame tokens. It is safe for concurrent use.
@@ -113,13 +150,22 @@ type frameStore struct {
 	mu     sync.Mutex
 	grants map[string]*frameGrant // token -> grant
 	byKey  map[string]string      // reuse key -> token
+	counts map[string]int         // principal -> live entries
+	seq    uint64                 // use counter, see frameGrant.seq
 	now    func() time.Time
+}
+
+// touchLocked marks g used now.
+func (fs *frameStore) touchLocked(g *frameGrant, now time.Time) {
+	fs.seq++
+	g.lastUsed, g.seq = now, fs.seq
 }
 
 func newFrameStore() *frameStore {
 	return &frameStore{
 		grants: make(map[string]*frameGrant),
 		byKey:  make(map[string]string),
+		counts: make(map[string]int),
 		now:    time.Now,
 	}
 }
@@ -156,6 +202,53 @@ func (g frameGrant) reuseKey() string {
 	return strings.Join(parts, ",")
 }
 
+// principal names who g is minted for, for the store's budgets: the hub
+// account the credential acts as, else the signed-in subject (either way all
+// of a person's sessions, devices and agent connections together), else the
+// session, user token, agent connection or admin credential. On an Accounts
+// hub an anonymous viewer (a share link, or a public canvas) of a canvas with
+// a person as owner is charged to that owner, so an owner who spreads
+// anonymous viewers over many canvases fills one budget, not one per canvas;
+// any other anonymous viewer is charged to the canvas. Every field comes from an
+// authenticated credential or from the canvas's own record.
+func (g frameGrant) principal() string {
+	switch {
+	case g.claims.Account != "":
+		return "sub:" + strconv.Quote(g.claims.Account)
+	case g.claims.Subject != "":
+		return "sub:" + strconv.Quote(g.claims.Subject)
+	case g.sessionID != "":
+		return "session:" + strconv.Quote(g.sessionID)
+	case g.userTokenID != "":
+		return "token:" + strconv.Quote(g.userTokenID)
+	case g.agent != nil:
+		return "agent:" + strconv.Quote(g.agent.subject) + "," + strconv.Quote(g.agent.clientID)
+	case g.claims.Admin:
+		return "admin"
+	case g.ownerPrincipal != "":
+		return g.ownerPrincipal
+	default:
+		return "anon:" + strconv.Quote(g.canvasID)
+	}
+}
+
+// ownerPrincipal is the principal an Accounts hub charges anonymous viewers
+// of a canvas owned by owner to: the owner's account when one is recorded,
+// else its address. An admin-owned or ownerless canvas has no person to
+// charge, so it returns "" and its viewers stay charged per canvas -- one
+// shared bucket for all of them would hold far fewer tokens than the store.
+// Kept apart from the signed-in principals by its prefix.
+func ownerPrincipal(owner canvas.Ref) string {
+	switch {
+	case owner.Subject != "":
+		return "owner:sub:" + strconv.Quote(owner.Subject)
+	case owner.Address == "" || isAdminOwner(owner.Address):
+		return ""
+	default:
+		return "owner:addr:" + strconv.Quote(strings.ToLower(strings.TrimSpace(owner.Address)))
+	}
+}
+
 // expired reports whether g has passed its idle window or its lifetime cap.
 func (g *frameGrant) expired(now time.Time) bool {
 	return now.Sub(g.lastUsed) > frameIdleTTL || now.Sub(g.created) > frameMaxLifetime
@@ -175,15 +268,30 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 			// is never authorized on claims older than the latest shell load.
 			existing.claims = g.claims
 			existing.agent = g.agent
-			existing.lastUsed = now
+			existing.ownerPrincipal = g.ownerPrincipal
+			fs.touchLocked(existing, now)
+			// Charge it to whoever it now belongs to: the canvas may have
+			// changed owners since the token was minted.
+			if p := existing.principal(); p != existing.principalKey {
+				fs.uncountLocked(existing.principalKey)
+				existing.principalKey = p
+				fs.counts[p]++
+				if fs.counts[p] > framePrincipalCap {
+					fs.evictLRULocked(p)
+				}
+			}
 			return tok, nil
 		}
 		fs.removeLocked(tok)
 	}
 
 	fs.pruneLocked(now)
-	if len(fs.grants) >= frameStoreCap {
-		fs.evictLRULocked()
+	g.principalKey = g.principal()
+	switch {
+	case fs.counts[g.principalKey] >= framePrincipalCap:
+		fs.evictLRULocked(g.principalKey)
+	case len(fs.grants) >= frameStoreCap:
+		fs.evictHeaviestLocked()
 	}
 
 	buf := make([]byte, frameTokenBytes)
@@ -191,9 +299,11 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 		return "", fmt.Errorf("minting frame token: %w", err)
 	}
 	tok := base64.RawURLEncoding.EncodeToString(buf)
-	g.created, g.lastUsed = now, now
+	g.created = now
+	fs.touchLocked(&g, now)
 	fs.grants[tok] = &g
 	fs.byKey[key] = tok
+	fs.counts[g.principalKey]++
 	return tok, nil
 }
 
@@ -218,7 +328,7 @@ func (fs *frameStore) lookup(tok, canvasID string) (frameGrant, bool) {
 	if g.canvasID != canvasID {
 		return frameGrant{}, false
 	}
-	g.lastUsed = now
+	fs.touchLocked(g, now)
 	return *g, true
 }
 
@@ -228,6 +338,14 @@ func (fs *frameStore) removeLocked(tok string) {
 			delete(fs.byKey, g.reuseKey())
 		}
 		delete(fs.grants, tok)
+		fs.uncountLocked(g.principalKey)
+	}
+}
+
+// uncountLocked drops one entry from principal's count.
+func (fs *frameStore) uncountLocked(principal string) {
+	if fs.counts[principal]--; fs.counts[principal] <= 0 {
+		delete(fs.counts, principal)
 	}
 }
 
@@ -239,12 +357,39 @@ func (fs *frameStore) pruneLocked(now time.Time) {
 	}
 }
 
-func (fs *frameStore) evictLRULocked() {
+// evictHeaviestLocked removes the least-recently-used entry among the
+// principals holding the most entries. When several tie -- every principal
+// holding one entry, say -- the stalest of their entries goes (staler: by
+// lastUsed, then by use order), never one picked by map order, so a light
+// viewer's fresh token outlives stale ones.
+func (fs *frameStore) evictHeaviestLocked() {
+	most := 0
+	for _, n := range fs.counts {
+		most = max(most, n)
+	}
 	var oldest string
-	var oldestAt time.Time
 	for tok, g := range fs.grants {
-		if oldest == "" || g.lastUsed.Before(oldestAt) {
-			oldest, oldestAt = tok, g.lastUsed
+		if fs.counts[g.principalKey] != most {
+			continue
+		}
+		if oldest == "" || g.staler(fs.grants[oldest]) {
+			oldest = tok
+		}
+	}
+	if oldest != "" {
+		fs.removeLocked(oldest)
+	}
+}
+
+// evictLRULocked removes principal's least-recently-used entry.
+func (fs *frameStore) evictLRULocked(principal string) {
+	var oldest string
+	for tok, g := range fs.grants {
+		if g.principalKey != principal {
+			continue
+		}
+		if oldest == "" || g.staler(fs.grants[oldest]) {
+			oldest = tok
 		}
 	}
 	if oldest != "" {
@@ -284,15 +429,22 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 // bound to the credential the shell request authenticated with.
 // linkID must name one of the canvas's link grants (matchingLink), never be
 // derived from an unmatched secret.
-func (s *Server) mintFrameToken(id string, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
-	return s.frames.mint(frameGrant{
+func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
+	g := frameGrant{
 		canvasID:    id,
 		claims:      c,
 		sessionID:   sessionID,
 		userTokenID: userTokenID,
 		linkID:      linkID,
 		agent:       agent,
-	})
+	}
+	// Only an Accounts hub has owners who are distinct people. On an Open
+	// hub every viewer is anonymous and most canvases are admin-owned, so
+	// charging owners would fold the whole hub into one budget.
+	if s.HubMode() == HubModeAccounts {
+		g.ownerPrincipal = ownerPrincipal(owner)
+	}
+	return s.frames.mint(g)
 }
 
 // frameAuthorized reports whether tok authorizes a read of canvas id right
