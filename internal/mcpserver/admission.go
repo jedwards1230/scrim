@@ -43,8 +43,8 @@ import (
 //     waiting for one holds no general slot. The go-sdk middleware claims
 //     that slot at dispatch, or takes one itself for a call admission did not
 //     see (a second heavy call in a batch). Either way it is held until the
-//     HTTP response has been written, because the response is the copy that
-//     lives longest.
+//     HTTP response has been written and flushed, because the response is
+//     the copy that lives longest; the general slot is released after it.
 //   - With OAuth on, one subject may have at most maxPerSubject requests in
 //     flight (subjectLimiter), and at most maxHeavyPerSubject file-tool calls,
 //     so one account cannot take every slot.
@@ -285,20 +285,21 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: a.writeIdle}
 		iw.arm(a.writeCeiling)
 		w = iw
-		// When the handler returns, flush what is buffered under the
-		// deadline, then clear it so it cannot outlive this response on a
-		// kept-alive connection. net/http clears it after every response
-		// too (conn.serve, after finishRequest); this does not rely on that.
-		// Deferred before the heavy hold's release, it runs after it; the
-		// general slot, deferred first, is released last.
-		defer func() {
-			iw.Flush()
-			_ = rc.SetWriteDeadline(time.Time{})
-		}()
 		// The heavy-tool middleware (heavyToolMiddleware) adds its slots to
 		// this hold, and they are released only once the response is written.
 		hold := &heavyHold{sem: a.heavy}
 		defer hold.release()
+		// When the handler returns, flush what is buffered under the
+		// deadline, then clear it so it cannot outlive this response on a
+		// kept-alive connection. net/http clears it after every response
+		// too (conn.serve, after finishRequest); this does not rely on that.
+		// Deferred after the hold's release, it runs before it: the last
+		// bytes are written while the heavy slots and the general slot (whose
+		// release was deferred first, so it runs last) are still held.
+		defer func() {
+			iw.Flush()
+			_ = rc.SetWriteDeadline(time.Time{})
+		}()
 		if callsHeavyTool(body) {
 			// Take the heavy slot here, before the general one, as a large
 			// request does, so a call waiting for a heavy slot holds no

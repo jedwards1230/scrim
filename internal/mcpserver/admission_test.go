@@ -1207,3 +1207,39 @@ func TestHeavyWaitersBounded(t *testing.T) {
 		}
 	})
 }
+
+// flushRecorder records which slots were still held when the response was
+// last flushed.
+type flushRecorder struct {
+	*httptest.ResponseRecorder
+	a          *admission
+	heavy, all int
+	flushes    int
+}
+
+func (f *flushRecorder) Flush() {
+	f.flushes++
+	f.heavy, f.all = len(f.a.heavy), len(f.a.all)
+	f.ResponseRecorder.Flush()
+}
+
+// TestFinalFlushHoldsSlots: the final flush of a response happens while its
+// heavy and general slots are still held, so a slot is never freed before
+// the last bytes are written.
+func TestFinalFlushHoldsSlots(t *testing.T) {
+	a := newAdmission(limits(4, 1, time.Second), nil)
+	h := a.wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = w.Write([]byte("tail")) // buffered until the final flush
+	}))
+	rec := &flushRecorder{ResponseRecorder: httptest.NewRecorder(), a: a}
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader(heavyBody)))
+	if rec.flushes == 0 {
+		t.Fatal("the response was never flushed")
+	}
+	if rec.heavy != 1 || rec.all != 1 {
+		t.Fatalf("at the final flush %d heavy and %d general slots were held, want 1 and 1", rec.heavy, rec.all)
+	}
+	if len(a.heavy)+len(a.all) != 0 {
+		t.Fatal("slots still held after the request")
+	}
+}
