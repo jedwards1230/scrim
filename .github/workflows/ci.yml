@@ -369,6 +369,7 @@ jobs:
           ref() {
             yq -N "select(.kind == \"Deployment\" and .metadata.name == \"$1\") \
               | .spec.template.spec.containers[0].env[] | select(.name == \"SCRIM_MEMORY_LIMIT_BYTES\") \
+              | select(.valueFrom.resourceFieldRef != null) \
               | .valueFrom.resourceFieldRef.containerName + \"/\" + .valueFrom.resourceFieldRef.resource"
           }
           # Every lookup is captured first so a yq failure fails the step
@@ -393,6 +394,12 @@ jobs:
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
             --set mcp.resources=null --set hub.extraEnv.SCRIM_MEMORY_LIMIT_BYTES=100000000)
           check "$out" "" ""
+          # An operator-set mcp value suppresses the downward-API one there
+          # (it renders as a plain value, which ref ignores) and leaves the
+          # hub's in place.
+          out=$(helm template scrim deploy/charts/scrim --namespace scrim \
+            --set mcp.extraEnv.SCRIM_MEMORY_LIMIT_BYTES=100000000)
+          check "$out" hub/limits.memory ""
           # A null limits block renders cleanly, without the variable.
           out=$(helm template scrim deploy/charts/scrim --namespace scrim \
             --set hub.resources.limits=null)
