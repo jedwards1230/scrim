@@ -276,6 +276,56 @@ func TestFrameStoreTiesBreakByUseOrder(t *testing.T) {
 	}
 }
 
+// TestFrameStoreRechargeAtTheNewPrincipalsCap reuses a token whose canvas now
+// belongs to a principal already at framePrincipalCap: the token moves to that
+// principal, which then gives up its own least-recently-used entry, so it
+// stays at its cap, the old principal's count drops by one, nothing new is
+// minted, and the reused token still resolves.
+func TestFrameStoreRechargeAtTheNewPrincipalsCap(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	p := ownerPrincipal(canvas.Ref{Address: "p@example.com"})
+	q := ownerPrincipal(canvas.Ref{Address: "q@example.com"})
+	for i := range framePrincipalCap {
+		if _, err := fs.mint(frameGrant{canvasID: "p-" + strconv.Itoa(i), ownerPrincipal: p}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	moved, err := fs.mint(frameGrant{canvasID: "moved", ownerPrincipal: q})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := fs.mint(frameGrant{canvasID: "q-other", ownerPrincipal: q}); err != nil {
+		t.Fatal(err)
+	}
+	before := len(fs.grants)
+	if fs.counts[p] != framePrincipalCap || fs.counts[q] != 2 {
+		t.Fatalf("before: p %d, q %d; want %d, 2", fs.counts[p], fs.counts[q], framePrincipalCap)
+	}
+
+	clk.t = clk.t.Add(time.Second)
+	// The same anonymous viewer reloads "moved", which now belongs to p.
+	tok, err := fs.mint(frameGrant{canvasID: "moved", ownerPrincipal: p})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if tok != moved {
+		t.Fatal("the reload minted a new token instead of reusing the viewer's")
+	}
+	if fs.counts[p] != framePrincipalCap {
+		t.Errorf("p holds %d entries after the recharge, want its cap %d", fs.counts[p], framePrincipalCap)
+	}
+	if fs.counts[q] != 1 {
+		t.Errorf("q holds %d entries after the recharge, want 1", fs.counts[q])
+	}
+	// The move adds nothing; p's eviction removes one of its own.
+	if got := len(fs.grants); got != before-1 {
+		t.Errorf("store holds %d grants, want %d", got, before-1)
+	}
+	if _, ok := fs.lookup(tok, "moved"); !ok {
+		t.Error("the recharged token no longer resolves")
+	}
+}
+
 // TestShellRechargesAReusedTokenToTheNewOwner moves a canvas to a new owner
 // after an anonymous link viewer has loaded it, reloads, and proves the reused
 // token is now charged to the new owner and no longer to the old one.
