@@ -242,6 +242,82 @@ func fillFrameStore(t *testing.T, fs *frameStore, n int) {
 	}
 }
 
+// TestFrameStoreTiesBreakByUseOrder freezes the clock, so every entry shares
+// one lastUsed instant, and proves a mint at the cap still evicts the entry
+// used longest ago -- the first minted -- and nothing else.
+func TestFrameStoreTiesBreakByUseOrder(t *testing.T) {
+	fs, _ := newClockedFrameStore()
+	toks := make([]string, 0, frameStoreCap)
+	for i := range frameStoreCap {
+		tok, err := fs.mint(frameGrant{canvasID: "c", sessionID: "tied-" + strconv.Itoa(i)})
+		if err != nil {
+			t.Fatal(err)
+		}
+		toks = append(toks, tok)
+	}
+	if _, ok := fs.lookup(toks[0], "c"); !ok { // the first is now the most recent use
+		t.Fatal("first token not live")
+	}
+	for round := range 2 {
+		if _, err := fs.mint(frameGrant{canvasID: "c", sessionID: "new-" + strconv.Itoa(round)}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if _, ok := fs.grants[toks[0]]; !ok {
+		t.Error("the most recently used entry was evicted")
+	}
+	for i := 1; i <= 2; i++ {
+		if _, ok := fs.grants[toks[i]]; ok {
+			t.Errorf("entry %d, among the longest unused, survived", i)
+		}
+	}
+	if len(fs.grants) != frameStoreCap {
+		t.Errorf("store holds %d grants, want %d", len(fs.grants), frameStoreCap)
+	}
+}
+
+// TestShellRechargesAReusedTokenToTheNewOwner moves a canvas to a new owner
+// after an anonymous link viewer has loaded it, reloads, and proves the reused
+// token is now charged to the new owner and no longer to the old one.
+func TestShellRechargesAReusedTokenToTheNewOwner(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	ownedCanvas(t, s, "moved", "alice@example.com")
+	linkID, secret, err := canvas.NewLink()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := canvas.AddGrant(s.metaDir, "moved", canvas.Grant{Kind: canvas.GrantLink, LinkID: linkID, LinkSecretHash: canvas.HashLinkSecret(secret)}); err != nil {
+		t.Fatal(err)
+	}
+	load := func() string {
+		t.Helper()
+		rec := getAs(t, s, "/c/moved/?k="+secret, nil, "text/html")
+		if rec.Code != http.StatusOK {
+			t.Fatalf("link viewer shell = %d", rec.Code)
+		}
+		return frameTokenOf(t, iframeSrc(t, rec.Body.String()))
+	}
+	counts := func() (alice, bob int) {
+		s.frames.mu.Lock()
+		defer s.frames.mu.Unlock()
+		return s.frames.counts[ownerPrincipal(canvas.Ref{Address: "alice@example.com"})],
+			s.frames.counts[ownerPrincipal(canvas.Ref{Address: "bob@example.com"})]
+	}
+	before := load()
+	if a, b := counts(); a != 1 || b != 0 {
+		t.Fatalf("before the move: alice %d, bob %d; want 1, 0", a, b)
+	}
+	if err := canvas.SetOwner(s.metaDir, "moved", canvas.Ref{Address: "bob@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	if after := load(); after != before {
+		t.Fatal("the reload minted a new token instead of reusing the viewer's")
+	}
+	if a, b := counts(); a != 0 || b != 1 {
+		t.Errorf("after the move: alice %d, bob %d; want 0, 1", a, b)
+	}
+}
+
 // TestFrameStoreOnePrincipalCannotEvictAnother spreads one signed-in
 // principal over more canvases than the store holds, one token each, and
 // proves another principal's recently used tokens -- several on one canvas --
@@ -261,6 +337,11 @@ func TestFrameStoreOnePrincipalCannotEvictAnother(t *testing.T) {
 		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
 	}
 	clk.t = clk.t.Add(time.Second)
+	for i, tok := range mine { // in use: fresher than every filler
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Fatalf("viewer %d's token is not live", i)
+		}
+	}
 	spread := identity.Claims{Subject: "sub-spread"}
 	for i := range frameStoreCap + 16 {
 		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), claims: spread}); err != nil {
@@ -299,6 +380,11 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
 	}
 	clk.t = clk.t.Add(time.Second)
+	for i, tok := range mine { // in use: fresher than every filler
+		if _, ok := fs.lookup(tok, "busy"); !ok {
+			t.Fatalf("viewer %d's token is not live", i)
+		}
+	}
 	owner := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
 	for i := range frameStoreCap + 16 {
 		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), linkID: "l", ownerPrincipal: owner}); err != nil {

@@ -122,12 +122,27 @@ type frameGrant struct {
 	// hub. Empty elsewhere, and for an admin-owned or ownerless canvas, whose
 	// anonymous viewers are charged per canvas.
 	ownerPrincipal string
-	// principalKey is who the entry was minted for (see principal), fixed
-	// at mint: a reuse hit can only come from the same principal.
+	// principalKey is who the entry is charged to (see principal). It is set
+	// at mint and recomputed on every reuse hit, whose request may resolve to
+	// another principal -- an anonymous viewer's canvas transferred to a new
+	// owner -- with the store's counts moved along.
 	principalKey string
 
 	created  time.Time
 	lastUsed time.Time
+	// seq is the store's use counter at the entry's latest mint, reuse or
+	// lookup: it orders uses that share a lastUsed instant, so eviction ties
+	// break the same way every time (see staler).
+	seq uint64
+}
+
+// staler reports whether g was last used before o: by lastUsed, then, for
+// uses at the same instant, by seq.
+func (g *frameGrant) staler(o *frameGrant) bool {
+	if !g.lastUsed.Equal(o.lastUsed) {
+		return g.lastUsed.Before(o.lastUsed)
+	}
+	return g.seq < o.seq
 }
 
 // frameStore holds the live frame tokens. It is safe for concurrent use.
@@ -136,7 +151,14 @@ type frameStore struct {
 	grants map[string]*frameGrant // token -> grant
 	byKey  map[string]string      // reuse key -> token
 	counts map[string]int         // principal -> live entries
+	seq    uint64                 // use counter, see frameGrant.seq
 	now    func() time.Time
+}
+
+// touchLocked marks g used now.
+func (fs *frameStore) touchLocked(g *frameGrant, now time.Time) {
+	fs.seq++
+	g.lastUsed, g.seq = now, fs.seq
 }
 
 func newFrameStore() *frameStore {
@@ -246,7 +268,18 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 			// is never authorized on claims older than the latest shell load.
 			existing.claims = g.claims
 			existing.agent = g.agent
-			existing.lastUsed = now
+			existing.ownerPrincipal = g.ownerPrincipal
+			fs.touchLocked(existing, now)
+			// Charge it to whoever it now belongs to: the canvas may have
+			// changed owners since the token was minted.
+			if p := existing.principal(); p != existing.principalKey {
+				fs.uncountLocked(existing.principalKey)
+				existing.principalKey = p
+				fs.counts[p]++
+				if fs.counts[p] > framePrincipalCap {
+					fs.evictLRULocked(p)
+				}
+			}
 			return tok, nil
 		}
 		fs.removeLocked(tok)
@@ -266,7 +299,8 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 		return "", fmt.Errorf("minting frame token: %w", err)
 	}
 	tok := base64.RawURLEncoding.EncodeToString(buf)
-	g.created, g.lastUsed = now, now
+	g.created = now
+	fs.touchLocked(&g, now)
 	fs.grants[tok] = &g
 	fs.byKey[key] = tok
 	fs.counts[g.principalKey]++
@@ -294,7 +328,7 @@ func (fs *frameStore) lookup(tok, canvasID string) (frameGrant, bool) {
 	if g.canvasID != canvasID {
 		return frameGrant{}, false
 	}
-	g.lastUsed = now
+	fs.touchLocked(g, now)
 	return *g, true
 }
 
@@ -304,9 +338,14 @@ func (fs *frameStore) removeLocked(tok string) {
 			delete(fs.byKey, g.reuseKey())
 		}
 		delete(fs.grants, tok)
-		if fs.counts[g.principalKey]--; fs.counts[g.principalKey] <= 0 {
-			delete(fs.counts, g.principalKey)
-		}
+		fs.uncountLocked(g.principalKey)
+	}
+}
+
+// uncountLocked drops one entry from principal's count.
+func (fs *frameStore) uncountLocked(principal string) {
+	if fs.counts[principal]--; fs.counts[principal] <= 0 {
+		delete(fs.counts, principal)
 	}
 }
 
@@ -320,21 +359,21 @@ func (fs *frameStore) pruneLocked(now time.Time) {
 
 // evictHeaviestLocked removes the least-recently-used entry among the
 // principals holding the most entries. When several tie -- every principal
-// holding one entry, say -- the stalest of their entries goes, never one
-// picked by map order, so a light viewer's fresh token outlives stale ones.
+// holding one entry, say -- the stalest of their entries goes (staler: by
+// lastUsed, then by use order), never one picked by map order, so a light
+// viewer's fresh token outlives stale ones.
 func (fs *frameStore) evictHeaviestLocked() {
 	most := 0
 	for _, n := range fs.counts {
 		most = max(most, n)
 	}
 	var oldest string
-	var oldestAt time.Time
 	for tok, g := range fs.grants {
 		if fs.counts[g.principalKey] != most {
 			continue
 		}
-		if oldest == "" || g.lastUsed.Before(oldestAt) {
-			oldest, oldestAt = tok, g.lastUsed
+		if oldest == "" || g.staler(fs.grants[oldest]) {
+			oldest = tok
 		}
 	}
 	if oldest != "" {
@@ -345,13 +384,12 @@ func (fs *frameStore) evictHeaviestLocked() {
 // evictLRULocked removes principal's least-recently-used entry.
 func (fs *frameStore) evictLRULocked(principal string) {
 	var oldest string
-	var oldestAt time.Time
 	for tok, g := range fs.grants {
 		if g.principalKey != principal {
 			continue
 		}
-		if oldest == "" || g.lastUsed.Before(oldestAt) {
-			oldest, oldestAt = tok, g.lastUsed
+		if oldest == "" || g.staler(fs.grants[oldest]) {
+			oldest = tok
 		}
 	}
 	if oldest != "" {
