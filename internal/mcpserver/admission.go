@@ -133,13 +133,14 @@ var heavyTools = map[string]bool{
 
 // Reasons a request is refused, as logged.
 const (
-	refusedAll      = "all request slots busy"
-	refusedLarge    = "all large-body slots busy"
-	refusedHeavy    = "all file-tool slots busy"
-	refusedSubject  = "per-subject limit reached"
-	refusedHeavyPer = "per-subject file-tool limit reached"
-	refusedOversize = "body over the size cap"
-	refusedSlowBody = "body not received in time"
+	refusedAll       = "all request slots busy"
+	refusedLarge     = "all large-body slots busy"
+	refusedHeavy     = "all file-tool slots busy"
+	refusedHeavyWait = "too many waiting for a file-tool slot"
+	refusedSubject   = "per-subject limit reached"
+	refusedHeavyPer  = "per-subject file-tool limit reached"
+	refusedOversize  = "body over the size cap"
+	refusedSlowBody  = "body not received in time"
 )
 
 // admission is the /mcp admission controller. The zero value is unusable;
@@ -151,6 +152,10 @@ type admission struct {
 	// promoting bounds requests of unknown length that turned out large and
 	// are waiting for a large slot, each holding up to largeBodyBytes.
 	promoting chan struct{}
+	// heavyWaiting bounds file-tool calls waiting for their heavy slot. They
+	// hold no general slot while they wait but keep their body (up to
+	// maxRPCBodyBytes), so without it nothing would bound those bodies.
+	heavyWaiting chan struct{}
 
 	// heavySubjects caps each OAuth subject's file-tool calls.
 	heavySubjects *subjectLimiter
@@ -198,6 +203,7 @@ func newAdmission(l admissionLimits, logTo io.Writer) *admission {
 		large:         make(chan struct{}, l.largeInFlight),
 		heavy:         make(chan struct{}, l.heavyInFlight),
 		promoting:     make(chan struct{}, l.inFlight),
+		heavyWaiting:  make(chan struct{}, l.inFlight),
 		heavySubjects: newSubjectLimiter(maxHeavyPerSubject, l.wait, log),
 		wait:          l.wait,
 		smallRead:     l.smallRead,
@@ -297,7 +303,17 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			// Take the heavy slot here, before the general one, as a large
 			// request does, so a call waiting for a heavy slot holds no
 			// general slot and cannot crowd out light calls. The
-			// middleware claims it when the SDK dispatches the call.
+			// middleware claims it when the SDK dispatches the call. A
+			// waiter still holds its body, so the waiters are bounded too
+			// (heavyWaiting): one that finds no room is refused at once.
+			select {
+			case a.heavyWaiting <- struct{}{}:
+			default:
+				a.refuse(w, http.StatusServiceUnavailable, refusedHeavyWait)
+				return
+			}
+			doneWaiting := sync.OnceFunc(func() { <-a.heavyWaiting })
+			defer doneWaiting()
 			held.drop(a.all)
 			if sub, ok := oauthSubject(r.Context()); ok {
 				release, ok := a.heavySubjects.acquire(r.Context(), sub)
@@ -314,6 +330,7 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 			hctx, hcancel := context.WithTimeout(r.Context(), a.wait)
 			okHeavy := acquire(hctx, a.heavy)
 			hcancel()
+			doneWaiting()
 			okAll := false
 			if okHeavy {
 				hold.prepaid()

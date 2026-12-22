@@ -1110,3 +1110,100 @@ func TestAdmissionOwnWaitPerSlot(t *testing.T) {
 		})
 	}
 }
+
+// TestHeavyWaitersBounded: file-tool calls waiting for their heavy slot give
+// up their general slot but keep their body, so their number is bounded on
+// its own. With OAuth off, calls past the bound are refused at once, and the
+// bound is released on every path.
+func TestHeavyWaitersBounded(t *testing.T) {
+	heavyReq := func() *http.Request {
+		return httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader(heavyBody))
+	}
+	t.Run("excess waiters are refused and the bound is released", func(t *testing.T) {
+		const inFlight, calls = 2, 5
+		hold := newHoldingHandler()
+		a := newAdmission(limits(inFlight, 1, 3*time.Second), nil)
+		h := a.wrap(hold)
+		a.heavy <- struct{}{} // the one heavy slot is taken: every call waits
+
+		codes := make(chan int, calls)
+		for range calls {
+			go func() {
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, heavyReq())
+				codes <- rec.Code
+			}()
+		}
+		// Every call past the bound is refused 503 at once, not after the wait.
+		deadline := time.After(time.Second)
+		for range calls - inFlight {
+			select {
+			case code := <-codes:
+				if code != http.StatusServiceUnavailable {
+					t.Fatalf("excess waiter = %d, want 503", code)
+				}
+			case <-deadline:
+				t.Fatalf("waiters past the bound of %d were not refused at once", inFlight)
+			}
+		}
+		if n := len(a.heavyWaiting); n != inFlight {
+			t.Fatalf("%d waiting, want the bound of %d", n, inFlight)
+		}
+		// A waiter takes its place in the bound just before it drops its
+		// general slot, so give the last drop a moment.
+		for end := time.Now().Add(time.Second); len(a.all) != 0 && time.Now().Before(end); {
+			time.Sleep(5 * time.Millisecond)
+		}
+		if n := len(a.all); n != 0 {
+			t.Fatalf("waiters hold %d general slots, want 0", n)
+		}
+
+		// A waiter that gets its heavy slot stops counting as waiting.
+		<-a.heavy
+		<-hold.entered
+		if n := len(a.heavyWaiting); n != inFlight-1 {
+			t.Fatalf("%d waiting once one call is running, want %d", n, inFlight-1)
+		}
+		close(hold.release)
+		for range inFlight {
+			if code := <-codes; code != http.StatusOK {
+				t.Fatalf("waiter = %d, want 200", code)
+			}
+		}
+		if w, g, hv := len(a.heavyWaiting), len(a.all), len(a.heavy); w+g+hv != 0 {
+			t.Fatalf("after every call: %d waiting, %d general, %d heavy slots still taken", w, g, hv)
+		}
+	})
+	t.Run("a wait that ends without a slot releases it", func(t *testing.T) {
+		a := newAdmission(limits(2, 1, 50*time.Millisecond), nil)
+		h := a.wrap(newHoldingHandler())
+		a.heavy <- struct{}{}
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, heavyReq())
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Fatalf("= %d, want 503", rec.Code)
+		}
+		if n := len(a.heavyWaiting); n != 0 {
+			t.Fatalf("%d still waiting after the wait ended", n)
+		}
+	})
+	t.Run("a per-subject refusal releases it", func(t *testing.T) {
+		a := newAdmission(limits(2, 1, 50*time.Millisecond), nil)
+		h := a.wrap(newHoldingHandler())
+		release, ok := a.heavySubjects.acquire(context.Background(), "alice")
+		if !ok {
+			t.Fatal("setup: alice's subject slot")
+		}
+		defer release()
+		r := heavyReq()
+		r = r.WithContext(ctxWithOAuthActor(r.Context(), actor{ID: "alice", Email: "alice@example.com"}))
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, r)
+		if rec.Code != http.StatusTooManyRequests {
+			t.Fatalf("= %d, want 429", rec.Code)
+		}
+		if n := len(a.heavyWaiting); n != 0 {
+			t.Fatalf("%d still waiting after the per-subject refusal", n)
+		}
+	})
+}

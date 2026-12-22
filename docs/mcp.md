@@ -197,7 +197,9 @@ hundreds of MiB:
 - At most 2 calls to `read_file`, `write_file`, `edit_file` or `push` run at
   once. A call to one takes that slot before its general slot, so a call
   waiting for one does not block lighter calls, and holds it until the
-  response has been written.
+  response has been written. A waiting call still holds its body, so at most
+  16 may wait at once; one more is refused `503` with `Retry-After: 2`
+  without waiting.
 - Every response, light or file-tool, has to keep moving. It is written in
   pieces of up to 128 KiB, each of which must reach the connection within
   15 seconds of starting, and the whole call (slot waits and the hub request
