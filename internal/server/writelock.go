@@ -125,7 +125,17 @@ func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
 			return false, err
 		}
 		if !rec {
-			return true, nil
+			// No record, but files a delete moved aside and could not mark
+			// (canvas.MoveAside): an admin's canvas mid-delete, since every
+			// other owner has a record. Anyone else may not touch the id
+			// until that delete is finished.
+			aside, err := canvas.HasTombstone(s.canvasesDir, id)
+			if err != nil {
+				return false, err
+			}
+			if !aside {
+				return true, nil
+			}
 		}
 	}
 	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)

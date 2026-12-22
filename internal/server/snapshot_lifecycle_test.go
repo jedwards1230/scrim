@@ -761,18 +761,11 @@ func TestHubPartialDeleteLeavesNoLiveCanvas(t *testing.T) {
 	}
 }
 
-// TestHubDeleteFinishesMovedAsideFiles pins that a retry with nothing left
-// but the moved-aside files -- no record, no snapshots, no stored data --
-// still removes them rather than answering 404.
-func TestHubDeleteFinishesMovedAsideFiles(t *testing.T) {
-	if os.Geteuid() == 0 {
-		t.Skip("root ignores directory permissions")
-	}
-	f := newStorageFixture(t)
-	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
-		t.Fatal(err)
-	}
-	locked := filepath.Join(canvas.Dir(f.s.canvasesDir, "adm"), "locked")
+// lockedFile puts a file in canvas id that cannot be removed until the
+// returned function is called, so removing the canvas's files fails partway.
+func lockedFile(t *testing.T, canvasesDir, id string) (unlock func()) {
+	t.Helper()
+	locked := filepath.Join(canvas.Dir(canvasesDir, id), "locked")
 	if err := os.MkdirAll(locked, 0o755); err != nil {
 		t.Fatal(err)
 	}
@@ -782,21 +775,122 @@ func TestHubDeleteFinishesMovedAsideFiles(t *testing.T) {
 	if err := os.Chmod(locked, 0o500); err != nil {
 		t.Fatal(err)
 	}
-	unlock := func() {
-		dirs, _ := filepath.Glob(filepath.Join(f.s.canvasesDir, ".deleted-adm.*", "locked"))
+	unlock = func() {
+		dirs, _ := filepath.Glob(filepath.Join(canvasesDir, ".deleted-"+id+".*", "locked"))
 		for _, d := range append(dirs, locked) {
 			_ = os.Chmod(d, 0o700)
 		}
 	}
 	t.Cleanup(unlock)
-	mustStatus(t, "delete with an unremovable file", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 500)
+	return unlock
+}
+
+// TestHubFailedDeleteOfARecordlessCanvasStaysTheAdmins pins that an admin's
+// canvas with no metadata record keeps the admin-only write check when its
+// delete fails after the files were moved aside: the mark writes a record
+// holding only the mark, so no other writer may create over the id (and wipe
+// what is left) or delete it, and the admin's retry finishes the delete and
+// leaves no record.
+func TestHubFailedDeleteOfARecordlessCanvasStaysTheAdmins(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
 	if rec, _ := canvas.HasRecord(f.s.metaDir, "adm"); rec {
 		t.Fatal("the test needs a canvas with no record")
 	}
+	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, "adm"), versions, "adm", ""); err != nil {
+		t.Fatal(err)
+	}
+	unlock := lockedFile(t, f.s.canvasesDir, "adm")
+	mustStatus(t, "delete with an unremovable file", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 500)
+	if deleting, err := canvas.Deleting(f.s.metaDir, "adm"); err != nil || !deleting {
+		t.Fatalf("Deleting = %v, %v; want a record holding the mark", deleting, err)
+	}
+	if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "adm"); owner.Address != "" {
+		t.Fatalf("owner = %+v, want none recorded (the admin's)", owner)
+	}
+	mustStatus(t, "bob's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"adm"}`), 403)
+	mustStatus(t, "bob's delete", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 403)
+	if got := snapshotsOf(t, versions, "adm"); len(got) != 0 {
+		t.Errorf("snapshots = %+v; the failed delete should have removed them", got)
+	}
 	unlock()
-	mustStatus(t, "retry", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 204)
+	mustStatus(t, "the admin's retry", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 204)
 	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "adm"); has {
 		t.Error("the retry left the moved-aside files")
+	}
+	if rec, _ := canvas.HasRecord(f.s.metaDir, "adm"); rec {
+		t.Error("the retry left a record")
+	}
+	mustStatus(t, "delete with nothing left", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 404)
+}
+
+// TestHubUnmarkedRecordlessCanvasStaysTheAdmins pins the same for a delete
+// that could neither mark the record nor move the files back: with no record
+// at all, the files moved aside still keep the id the admin's until the
+// admin's retry finishes the delete.
+func TestHubUnmarkedRecordlessCanvasStaysTheAdmins(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	if err := f.s.canvasData.Set("adm", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+		t.Fatal(err)
+	}
+	orig := moveCanvasBack
+	moveCanvasBack = func(string, string) error { return os.ErrPermission }
+	t.Cleanup(func() { moveCanvasBack = orig })
+	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(f.s.metaDir, 0o700) })
+	mustStatus(t, "delete that can neither mark nor move back", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 500)
+	if err := os.Chmod(f.s.metaDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	moveCanvasBack = orig
+	if rec, _ := canvas.HasRecord(f.s.metaDir, "adm"); rec {
+		t.Fatal("the test needs the id left with no record")
+	}
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "adm"); !has {
+		t.Fatal("the test needs the files left moved aside")
+	}
+	mustStatus(t, "bob's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"adm"}`), 403)
+	mustStatus(t, "bob's delete", f.granteeToken.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 403)
+	if !f.s.canvasData.Holds("adm") {
+		t.Fatal("a refused write cleared the admin's stored data")
+	}
+	mustStatus(t, "the admin's retry", f.admin.do(t, f.s, http.MethodDelete, "/api/canvases/adm", ""), 204)
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "adm"); has {
+		t.Error("the retry left the moved-aside files")
+	}
+	if rec, _ := canvas.HasRecord(f.s.metaDir, "adm"); rec || f.s.canvasData.Holds("adm") {
+		t.Errorf("after the retry: record %v, stored data %v; want neither", rec, f.s.canvasData.Holds("adm"))
+	}
+}
+
+// TestHubCreateClearsMovedAsideFiles pins that the owner's create after a
+// delete that could not remove the moved-aside files removes them with the
+// rest of what the delete left.
+func TestHubCreateClearsMovedAsideFiles(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	unlock := lockedFile(t, f.s.canvasesDir, "other")
+	mustStatus(t, "delete with an unremovable file", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
+	unlock()
+	mustStatus(t, "the owner's create", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	if has, _ := canvas.HasTombstone(f.s.canvasesDir, "other"); has {
+		t.Error("the create left the moved-aside files of the deleted canvas")
 	}
 }
 

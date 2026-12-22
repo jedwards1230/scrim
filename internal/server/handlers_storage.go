@@ -674,6 +674,11 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 			return false
 		}
 	}
+	if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
+		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: removing files a delete left under the id: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "clearing files left under this canvas id failed")
+		return false
+	}
 	if err := snapshot.DeleteAll(s.cfg.VersionsDir(), id, logTombstoneError); err != nil {
 		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: removing snapshots left under the id: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "clearing snapshots left under this canvas id failed")

@@ -350,15 +350,13 @@ func SetOwner(metaDir, id string, owner Ref) error {
 // but a hub delete could not yet remove everything else. It drops the
 // canvas's grants, so no share outlives the delete, and keeps the owner, whose
 // claim on the id holds until the delete is finished. A canvas with no
-// metadata file is left without one.
+// metadata file -- the admin's -- gets one holding only the mark, so the id
+// stays the admin's (no owner recorded) until the delete removes the record.
 func MarkDeleting(metaDir, id string) error {
 	if err := ValidateID(id); err != nil {
 		return err
 	}
 	defer metaLocks.lock(id)()
-	if _, err := os.Stat(metaPath(metaDir, id)); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
 		return err

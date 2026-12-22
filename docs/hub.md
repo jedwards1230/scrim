@@ -345,7 +345,9 @@ answer `404`, as for any id with no canvas); the owner gets its history back by
 creating the canvas again. A missing directory whose metadata records no owner
 is the admin's, as a canvas with that record would be: only the admin can
 create over it or delete it, and either wipes the snapshots, stored data and
-record left there. Only an id with no record at all is anyone's to create,
+record left there. A failed delete of a canvas with no record (the admin's)
+keeps it the admin's the same way, with a record holding only the deleting
+mark, or with no record at all while its files sit moved aside. Only an id with no record at all is anyone's to create,
 and that create wipes whatever is left under it first. A delete first
 moves the canvas's directory aside, so a canvas is never left live and half
 removed: if the shares then cannot be dropped, the directory is moved back
