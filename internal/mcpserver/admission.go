@@ -48,10 +48,10 @@ import (
 //   - With OAuth on, one subject may have at most maxPerSubject requests in
 //     flight (subjectLimiter), and at most maxHeavyPerSubject file-tool calls,
 //     so one account cannot take every slot.
-//   - A request holding a heavy slot must keep its response moving: each
-//     slice of it must be written within heavyWriteIdle, and the whole
-//     response within heavyWriteCeiling of taking the slot, so a client that
-//     stops reading cannot pin the slot while a slow one still finishes.
+//   - A request holding a slot must keep its response moving: each slice of
+//     it must be written within writeIdle, and the whole request served
+//     within writeCeiling of its body being read, so a client that stops
+//     reading cannot pin a slot while a slow one still finishes.
 //
 // A request that cannot get a slot within admissionWait is refused 503 with a
 // Retry-After, rather than queued without limit. Refusals are logged, at most
@@ -87,22 +87,22 @@ const (
 	// calls, so one account cannot hold every heavy slot.
 	maxHeavyPerSubject = 1
 
-	// heavyWriteIdle and heavyWriteCeiling bound the response of a request
-	// that holds a heavy slot. The server has no WriteTimeout (streams are
-	// unbounded), so without them a client that never reads its response
-	// would pin the slot. The response is written in slices (idleWriter),
-	// and each slice must reach the connection within heavyWriteIdle of
-	// starting, so a reader that stalls frees the slot within that and one
-	// that is slow but still reading finishes. heavyWriteCeiling, counted
-	// from taking the slot, caps the whole call. JSON escaping can grow a
-	// 2 MiB file to about 12 MB on the wire, which needs about 70 KB/s to
-	// finish within the ceiling. The rate the idle cut needs depends on
-	// socket buffering, not only on idleSlice: a slice waits behind whatever
-	// the kernel already holds for the connection, so it is far above one
-	// slice per heavyWriteIdle (measured at about 65 KB/s for responses
-	// over about 2.6 MB).
-	heavyWriteIdle    = 15 * time.Second
-	heavyWriteCeiling = 3 * time.Minute
+	// defaultWriteIdle and defaultWriteCeiling bound the response of every
+	// request that holds a slot, light or file-tool. The server has no
+	// WriteTimeout (streams are unbounded), so without them a client that
+	// never reads its response would pin its slot. The response is written
+	// in slices (idleWriter), and each slice must reach the connection
+	// within the idle bound of starting, so a reader that stalls frees the
+	// slot within that and one that is slow but still reading finishes. The
+	// ceiling, counted from the body being read, caps the whole call. JSON
+	// escaping can grow a 2 MiB file to about 12 MB on the wire, which needs
+	// about 70 KB/s to finish within the ceiling. The rate the idle cut
+	// needs depends on socket buffering, not only on idleSlice: a slice
+	// waits behind whatever the kernel already holds for the connection, so
+	// it is far above one slice per idle period (measured at about 65 KB/s
+	// for responses over about 2.6 MB).
+	defaultWriteIdle    = 15 * time.Second
+	defaultWriteCeiling = 3 * time.Minute
 
 	// admissionWait is how long a request waits for a slot before it is
 	// refused, so a short burst (an agent issuing parallel tool calls) queues
@@ -158,8 +158,8 @@ type admission struct {
 	wait         time.Duration
 	smallRead    time.Duration
 	largeRead    time.Duration
-	heavyIdle    time.Duration
-	heavyCeiling time.Duration
+	writeIdle    time.Duration
+	writeCeiling time.Duration
 	log          *refusalLog
 }
 
@@ -168,9 +168,9 @@ type admissionLimits struct {
 	inFlight, largeInFlight, heavyInFlight int
 	wait                                   time.Duration
 	smallRead, largeRead                   time.Duration
-	// heavyIdle and heavyCeiling are heavyWriteIdle and heavyWriteCeiling;
+	// writeIdle and writeCeiling are defaultWriteIdle and defaultWriteCeiling;
 	// zero means the default.
-	heavyIdle, heavyCeiling time.Duration
+	writeIdle, writeCeiling time.Duration
 }
 
 // defaultAdmissionLimits are the limits /mcp is served with.
@@ -181,16 +181,16 @@ var defaultAdmissionLimits = admissionLimits{
 	wait:          admissionWait,
 	smallRead:     bodyReadTimeout,
 	largeRead:     largeBodyReadTimeout,
-	heavyIdle:     heavyWriteIdle,
-	heavyCeiling:  heavyWriteCeiling,
+	writeIdle:     defaultWriteIdle,
+	writeCeiling:  defaultWriteCeiling,
 }
 
 func newAdmission(l admissionLimits, logTo io.Writer) *admission {
-	if l.heavyIdle == 0 {
-		l.heavyIdle = heavyWriteIdle
+	if l.writeIdle == 0 {
+		l.writeIdle = defaultWriteIdle
 	}
-	if l.heavyCeiling == 0 {
-		l.heavyCeiling = heavyWriteCeiling
+	if l.writeCeiling == 0 {
+		l.writeCeiling = defaultWriteCeiling
 	}
 	log := newRefusalLog(logTo, refusalLogInterval)
 	return &admission{
@@ -202,8 +202,8 @@ func newAdmission(l admissionLimits, logTo io.Writer) *admission {
 		wait:          l.wait,
 		smallRead:     l.smallRead,
 		largeRead:     l.largeRead,
-		heavyIdle:     l.heavyIdle,
-		heavyCeiling:  l.heavyCeiling,
+		writeIdle:     l.writeIdle,
+		writeCeiling:  l.writeCeiling,
 		log:           log,
 	}
 }
@@ -274,15 +274,17 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 		}
 		r.Body = &bufferedBody{Reader: bytes.NewReader(body), buf: body}
 
+		// Every admitted request holds a slot from here on, so its response
+		// gets the idle write deadline (idleWriter). The last one set also
+		// covers the final flush after this handler returns; net/http clears
+		// it once the response is finished, before the next request on the
+		// connection.
+		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: a.writeIdle}
+		iw.arm(a.writeCeiling)
+		w = iw
 		// The heavy-tool middleware (heavyToolMiddleware) adds its slots to
 		// this hold, and they are released only once the response is written.
-		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: a.heavyIdle}
-		hold := &heavyHold{sem: a.heavy, arm: func() { iw.arm(a.heavyCeiling) }}
-		w = iw
-		// A heavy slot arms an idle write deadline (heavyHold.arm,
-		// idleWriter). The last one set also covers the final flush after
-		// this handler returns; net/http clears it once the response is
-		// finished, before the next request on the connection.
+		hold := &heavyHold{sem: a.heavy}
 		defer hold.release()
 		if callsHeavyTool(body) {
 			// Take the heavy slot here, before the general one, as a large
@@ -455,15 +457,14 @@ func oauthSubject(ctx context.Context) (string, bool) {
 	return a.ID, true
 }
 
-// idleWriter is the ResponseWriter of a request that may hold a heavy slot.
-// Once armed it bounds the response with a write deadline that tracks
-// progress: before every slice of at most idleSlice bytes it sets the
-// deadline idle from now, never past the ceiling set when it was armed. The
-// go-sdk writes a whole response in one Write, so the slicing is what lets a
-// slow reader that keeps reading finish; pushing before each slice, the first
-// included, means time spent before the first write (waiting for slots, the
-// hub call) is not counted against it. Before it is armed it passes writes
-// through untouched.
+// idleWriter is the ResponseWriter of an admitted request. Once armed it
+// bounds the response with a write deadline that tracks progress: before
+// every slice of at most idleSlice bytes it sets the deadline idle from now,
+// never past the ceiling set when it was armed. The go-sdk writes a whole
+// response in one Write, so the slicing is what lets a slow reader that
+// keeps reading finish; pushing before each slice, the first included, means
+// time spent before the first write (waiting for slots, the hub call) is not
+// counted against it. Before it is armed it passes writes through untouched.
 type idleWriter struct {
 	http.ResponseWriter
 	rc   *http.ResponseController
@@ -551,18 +552,6 @@ type heavyHold struct {
 	// subject releases the account's file-tool slot (subjectLimiter), if
 	// this request holds it.
 	subject func()
-	// arm sets the response's write deadline; it runs when the first slot
-	// is taken, and is nil where there is no response to bound.
-	arm   func()
-	armed bool
-}
-
-// armLocked runs arm once. h.mu is held.
-func (h *heavyHold) armLocked() {
-	if !h.armed && h.arm != nil {
-		h.armed = true
-		h.arm()
-	}
 }
 
 // prepaid records a slot admission took for this request.
@@ -570,7 +559,6 @@ func (h *heavyHold) prepaid() {
 	h.mu.Lock()
 	h.n++
 	h.spare++
-	h.armLocked()
 	h.mu.Unlock()
 }
 
@@ -612,7 +600,6 @@ func (h *heavyHold) add() bool {
 		return false
 	}
 	h.n++
-	h.armLocked()
 	return true
 }
 

@@ -198,15 +198,16 @@ hundreds of MiB:
   once. A call to one takes that slot before its general slot, so a call
   waiting for one does not block lighter calls, and holds it until the
   response has been written.
-- The response of such a call has to keep moving. It is written in pieces of
-  up to 128 KiB, each of which must reach the connection within 15 seconds of
-  starting, and the whole call (the hub request included) must finish within
-  3 minutes of taking the slot; otherwise the connection is closed and the
-  slot freed. Time before the response starts does not count against the
-  15 seconds. So a client that stops reading frees the slot within about
-  15 seconds, and a slow one finishes if it keeps reading: JSON escaping can
-  grow a 2 MiB file to about 12 MB on the wire, which needs about 70 KB/s
-  (about 80 KB/s after a slow hub call) to finish within 3 minutes.
+- Every response, light or file-tool, has to keep moving. It is written in
+  pieces of up to 128 KiB, each of which must reach the connection within
+  15 seconds of starting, and the whole call (slot waits and the hub request
+  included) must finish within 3 minutes of its body being read; otherwise
+  the connection is closed and its slots freed. Time before the response
+  starts does not count against the 15 seconds. So a client that stops
+  reading frees its slots within about 15 seconds, and a slow one finishes if
+  it keeps reading: JSON escaping can grow a 2 MiB file to about 12 MB on the
+  wire, which needs about 70 KB/s (more after a slow hub call) to finish
+  within 3 minutes.
 - With OAuth on, one subject may run one of those calls at a time. A second
   request with one waits up to 5 seconds for the first to finish, then is
   refused `429` with `Retry-After: 2`.

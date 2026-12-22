@@ -243,7 +243,7 @@ func TestHeavyIdleSlowHub(t *testing.T) {
 	t.Cleanup(hub.Close)
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
 	l := limits(4, 1, 3*time.Second)
-	l.heavyIdle = 300 * time.Millisecond
+	l.writeIdle = 300 * time.Millisecond
 	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil, l, nil))
 	t.Cleanup(srv.Close)
 

@@ -705,7 +705,7 @@ const heavyBody = `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name
 // response on a kept-alive connection.
 func TestHeavyWriteDeadline(t *testing.T) {
 	l := limits(4, 1, 3*time.Second)
-	l.heavyIdle = 300 * time.Millisecond
+	l.writeIdle = 300 * time.Millisecond
 	big := bytes.Repeat([]byte("x"), 64<<20)
 	h := newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("X-Big") == "" {
@@ -934,7 +934,7 @@ func TestHeavyMiddlewareWithHoldDoesNotWait(t *testing.T) {
 func bigResponseServer(t *testing.T, idle, ceiling time.Duration) *httptest.Server {
 	t.Helper()
 	l := limits(4, 1, 3*time.Second)
-	l.heavyIdle, l.heavyCeiling = idle, ceiling
+	l.writeIdle, l.writeCeiling = idle, ceiling
 	big := bytes.Repeat([]byte("x"), 64<<20)
 	srv := httptest.NewServer(newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		_, _ = w.Write(big)
@@ -984,23 +984,38 @@ func TestHeavyWriteIdle(t *testing.T) {
 	})
 }
 
-// TestHeavyHoldAddArms: a slot the middleware takes itself into a hold (a
-// call admission did not prepay) arms the response's write deadline.
-func TestHeavyHoldAddArms(t *testing.T) {
-	a := newAdmission(limits(4, 1, 30*time.Millisecond), nil)
-	mw := a.heavyToolMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
-		return &mcp.CallToolResult{}, nil
-	})
-	armed := 0
-	hold := &heavyHold{sem: a.heavy, arm: func() { armed++ }}
-	ctx := context.WithValue(context.Background(), heavyHoldKey{}, hold)
-	if res, _ := mw(ctx, "tools/call", heavyCall("read_file")); res.(*mcp.CallToolResult).IsError {
-		t.Fatal("file call refused")
+// TestLightWriteDeadline: a light request holds a general slot too, so a
+// client that stops reading its response frees that slot within the idle
+// bound, like a file-tool call's.
+func TestLightWriteDeadline(t *testing.T) {
+	l := limits(1, 1, 3*time.Second)
+	l.writeIdle = 300 * time.Millisecond
+	big := bytes.Repeat([]byte("x"), 64<<20)
+	srv := httptest.NewServer(newAdmission(l, nil).wrap(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get("X-Big") != "" {
+			_, _ = w.Write(big) // far more than the socket buffers hold
+			return
+		}
+		w.WriteHeader(http.StatusOK)
+	})))
+	t.Cleanup(srv.Close)
+
+	// A light call (no file tool) that never reads takes the one general slot.
+	rawRequest(t, srv, "POST /mcp HTTP/1.1\r\nHost: x\r\nX-Big: 1\r\nContent-Length: 2", "{}")
+	time.Sleep(100 * time.Millisecond)
+
+	start := time.Now()
+	resp, err := srv.Client().Post(srv.URL+mcpPath, "application/json", strings.NewReader("{}"))
+	if err != nil {
+		t.Fatal(err)
 	}
-	if armed != 1 {
-		t.Fatalf("arm ran %d times, want 1", armed)
+	_ = resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("light call behind a stalled reader = %d, want 200 once its slot is released", resp.StatusCode)
 	}
-	hold.release()
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("waited %v for the stalled reader's general slot; the idle bound is 300ms", d)
+	}
 }
 
 // TestHeavySubjectReleasedWithoutHold: a call that cannot leave its subject
