@@ -537,9 +537,10 @@ func rollBackDevices(t *testing.T, s *Server) {
 	s.devices = device.New(s.metaDir, device.DefaultIdleTTL, device.DefaultMaxLifetime)
 }
 
-// TestPinningKeepsTheDisableOutcome: a device the migration pins is decided
-// on exactly as before -- by its owner address -- so in every disable state it
-// gets what an unpinned device of the same address gets, and a rollback to a
+// TestPinningKeepsTheDisableOutcome: a device the migration pins acts as the
+// account it was pinned to, which is the account its address was bound to --
+// the one an unpinned device of that address acts as (#208) -- so in every
+// disable state it gets what the unpinned device gets, and a rollback to a
 // binary that predates the pin leaves the device and those outcomes unchanged.
 func TestPinningKeepsTheDisableOutcome(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
@@ -589,9 +590,9 @@ func TestPinningKeepsTheDisableOutcome(t *testing.T) {
 	}
 	check("pinned")
 
-	// With the bound account's record gone, the address is bound to nobody,
-	// so any disabled account that asserted it refuses it. A pin honoured as
-	// an account would answer from the missing record instead.
+	// With the bound account's record gone, the pinned device's account has no
+	// record and the control's address is bound to nobody: both act as no
+	// account and are refused.
 	accountsPath := filepath.Join(s.metaDir, "accounts.json")
 	saved, err := os.ReadFile(accountsPath)
 	if err != nil {
@@ -625,8 +626,9 @@ func TestPinningKeepsTheDisableOutcome(t *testing.T) {
 }
 
 // TestPinningChangesNoRecoveryOrWhoami: a pinned device answers whoami
-// exactly as before the pin, and is still refused a create as an unbound
-// device when the account registry no longer binds its address.
+// exactly as before the pin (it already acted as that account through the
+// binding), and once the account registry is lost it acts as no account and
+// creates nothing.
 func TestPinningChangesNoRecoveryOrWhoami(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	bindAccount(t, s, "sub-bob", "bob@example.com", true)

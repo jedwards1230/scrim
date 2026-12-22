@@ -175,7 +175,8 @@ mcp:
   #               this workload at all: an envFrom naming the tokens Secret, or
   #               an extraEnv entry for the push token, also fails the render.
   #   pushToken - legacy: the hub's admin push token. Whoever reaches /mcp
-  #               without a user identity acts as admin.
+  #               without a user identity acts as admin. Open hubs only: an
+  #               Accounts hub refuses agent calls that ride it.
   #   ""        - derive it: pushToken when mcp.oauth.issuer is unset (an
   #               unauthenticated /mcp has no user to attest for). With the
   #               issuer set the render FAILS until you choose, so an upgrade

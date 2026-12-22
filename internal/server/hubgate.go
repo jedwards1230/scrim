@@ -223,6 +223,12 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// On an Accounts hub a device or forwarded actor that acts as no
+		// account is refused, saying what to do (#208).
+		if !s.admitAccountless(w, r, c, tok) {
+			return
+		}
+
 		// A browser session that just authenticated slides forward: its idle
 		// deadline is pushed out and its cookie re-issued to match. This lives
 		// here, not in resolveClaims, for one reason -- resolveClaims takes
@@ -413,6 +419,12 @@ func forwardedActorClaims(r *http.Request) identity.Claims {
 // reads the presented credential only. Its one side effect is feeding the
 // display-only principal registry when a forwarded actor is resolved
 // (best-effort; enforcement never reads that registry).
+//
+// On an Accounts hub each person's claims carry the account the credential
+// acts as (withAccount), which is all ownership and user grants match
+// (identity.Claims.Is). A device or forwarded actor that acts as no account is
+// refused by the gate (admitAccountless); a browser session whose subject has
+// no account record is anonymous.
 func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device, *oidc.Session) {
 	// 1. The global admin push token: the machine/bootstrap credential.
 	if s.hasValidPushToken(r) {
@@ -424,12 +436,12 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		// 1a's, so both forwarded-actor paths agree on what a usable actor is
 		// without relying on withHubGate having refused the rest first.
 		if completeForwardedActor(r) {
-			fc := forwardedActorClaims(r)
-			c := s.claimsWithoutForeignEmail(fc, fc.Subject)
-			s.observeCFActor(c)
 			// The legacy plane: the actor is asserted by whoever holds the
-			// admin token, so it is never taken for an account.
-			return s.withAccount(c, ""), nil, nil
+			// admin token, so it is never taken for an account, and an
+			// Accounts hub refuses it (admitAccountless).
+			c := s.withAccount(forwardedActorClaims(r), "")
+			s.observeCFActor(c)
+			return c, nil, nil
 		}
 		// Incomplete actor headers never become Admin. withHubGate
 		// refuses such a request before it gets here; this keeps resolveClaims
@@ -449,9 +461,9 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 			return identity.Claims{}, nil, nil
 		}
 		fc := forwardedActorClaims(r)
-		c := s.claimsWithoutForeignEmail(fc, fc.Subject)
+		c := s.withAccount(fc, s.attestedAccount(r, fc.Subject))
 		s.observeCFActor(c)
-		return s.withAccount(c, s.attestedAccount(r, fc.Subject)), nil, nil
+		return c, nil, nil
 	}
 
 	// 2. A live device token acts AS its owner. Looked up ABOVE the session
@@ -461,15 +473,7 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// already answered such a request 503, see deviceStoreFailed).
 	if raw, ok := bearerToken(r); ok && s.devices != nil {
 		if d, ok, err := s.devices.Authenticate(raw); err == nil && ok {
-			c := identity.Claims{Email: d.OwnerEmail}
-			if d.OwnerSubject != "" {
-				// Minted from a person's session: it carries their address, which
-				// is never the admin principal's (see withoutAdminEmail). A device
-				// the admin token minted for "admin" has no subject and stays the
-				// admin-owned device it was minted as.
-				c = withoutAdminEmail(c, d.OwnerSubject)
-			}
-			return s.withAccount(s.claimsWithoutForeignEmail(c, d.OwnerSubject), d.AccountSubject()), &d, nil
+			return s.withAccount(identity.Claims{Email: d.OwnerEmail}, s.deviceAccount(d)), &d, nil
 		}
 	}
 
@@ -480,12 +484,15 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	// left and authenticates nothing).
 	if s.oidcAuth != nil {
 		if sess, ok := s.oidcAuth.SessionFromRequest(r); ok && s.sessionLive(sess.ID) {
-			return s.withAccount(s.claimsWithoutForeignEmail(withoutAdminEmail(identity.Claims{
+			if s.sessionHasNoAccount(sess.Subject) {
+				return identity.Claims{}, nil, nil
+			}
+			return s.withAccount(identity.Claims{
 				Subject: sess.Subject,
 				Email:   sess.Email,
 				Name:    sess.Name,
 				Groups:  sess.Groups,
-			}, sess.Subject), sess.Subject), sess.Subject), nil, &sess
+			}, sess.Subject), nil, &sess
 		}
 	}
 
@@ -493,73 +500,17 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 	return identity.Claims{}, nil, nil
 }
 
-// withoutAdminEmail returns c without its email when that email is the admin
-// principal's name ("admin", trimmed and case-folded; see isAdminOwner). Owners
-// are matched on the email string and "admin" is the owner recorded for what
-// the admin token made, so an IdP account whose email claim is literally
-// "admin" -- or a device minted from its session -- would otherwise own every
-// admin-owned canvas. It is the session and device counterpart of
-// completeForwardedActor's refusal of such an actor. c keeps subject (as its
-// Subject when it had none), so it is still an authenticated principal, one
-// that matches no owner and no user grant; on an Accounts hub it is
-// recovery-only and creates nothing (see recoveryOnly).
-func withoutAdminEmail(c identity.Claims, subject string) identity.Claims {
-	if !isAdminOwner(c.Email) {
-		return c
-	}
-	c.Email = ""
-	if c.Subject == "" {
-		c.Subject = subject
-	}
-	return c
-}
-
-// claimsWithoutForeignEmail is a stopgap for #208 on an Accounts hub: owners
-// and user grants are still matched on the email string, and an identity
-// provider can let a second account assert someone else's address
-// (email_verified=false). When c's email is BOUND, in the account store, to an
-// account other than subject -- the IdP subject of a session, the account a
-// device was minted from, or a forwarded actor's id -- c is returned without
-// its email, so it is matched by no owner and no user grant through that
-// address. Its subject, groups and name are kept (a device gets the subject it
-// was minted under): group and everyone grants still apply. With no subject to compare (a device the admin token minted for
-// an address) nothing changes. A store that cannot be read drops the email
-// too: it fails closed, and admitAccount answers such a request 503 anyway.
-//
-// A forwarded actor is held to the same rule whether or not its id is an
-// account on this hub: an id that has never signed in is still not the
-// account the address is bound to. (On the HMAC gateway plane the id is the
-// gateway's own user id, never an account's subject, so an address bound to
-// an account is withheld there too.) The account off switch still sees the
-// asserted email (admitAccount).
-//
-// The warning is a constant string: the addresses involved are not logged.
-func (s *Server) claimsWithoutForeignEmail(c identity.Claims, subject string) identity.Claims {
-	if !s.emailBoundElsewhere(subject, c.Email) {
-		return c
-	}
-	logging.Error(logging.CategoryAuth, errors.New("identity: a credential asserted an email address bound to another account; it is not matched by that address"))
-	c.Email = ""
-	// A device's claims carry only its email; it keeps the subject it was
-	// minted under instead, so it is still an authenticated principal (one
-	// that matches no owner and no user grant).
-	if c.Subject == "" {
-		c.Subject = subject
-	}
-	return c
-}
-
-// emailBoundElsewhere reports whether email is bound to an account whose
-// subject is not subject (see claimsWithoutForeignEmail). Accounts hubs only.
-func (s *Server) emailBoundElsewhere(subject, email string) bool {
-	if s.HubMode() != HubModeAccounts || s.accounts == nil || subject == "" || email == "" {
+// sessionHasNoAccount reports whether, on an Accounts hub, a browser session's
+// subject has no account record -- the record was lost, or the session
+// predates the store. Such a session is anonymous: signing in again creates the
+// account. A store that cannot be read is not "no account": the session stays
+// authenticated, and admitAccount answers it 503.
+func (s *Server) sessionHasNoAccount(subject string) bool {
+	if s.HubMode() != HubModeAccounts || s.accounts == nil {
 		return false
 	}
-	rec, bound, err := s.accounts.ResolveEmail(email)
-	if err != nil {
-		return true
-	}
-	return bound && rec.Subject != subject
+	_, ok, err := s.accounts.Lookup(subject)
+	return err == nil && !ok
 }
 
 // deviceStoreFailed reports whether r presents a bearer that is not a
@@ -666,17 +617,27 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 
 // admitAccount enforces the hub-side account off switch (internal/account). It
 // reports whether the request may proceed, having already written the response
-// when it may not. Which account a request belongs to depends on the
-// credential:
+// when it may not.
 //
-//   - a browser session: its IdP subject, the account's key;
+// On an Accounts hub a credential belongs to the account it acts as
+// (identity.Claims.Account): a browser session's, a device's (deviceAccount)
+// or an attested forwarded actor's. That account being disabled refuses it,
+// and nothing else does: no address decides access there, so none decides the
+// switch either.
+//
+// So on an Accounts hub a forwarded actor is decided by its account alone;
+// the email it asserts is display only and is not consulted.
+//
+// Only on an Open hub, which records no accounts of its own (any record there
+// predates a switch from Accounts), does the rule that held before enforcement
+// moved onto the account still apply:
+//
 //   - a forwarded actor (attestor or admin bearer + actor headers): its subject
 //     when it has an account, AND its email through account.Store.EmailDisabled,
-//     either one refusing -- the headers are asserted, not verified, so an
-//     enabled subject cannot carry a disabled person's email past the gate;
+//     either one refusing -- the headers are asserted, not verified;
 //   - a user token: the minting account's subject (Token.OwnerSubject), or --
-//     for a token with none (admin-minted, or minted before the field existed)
-//     -- its owner email, through account.Store.EmailDisabled.
+//     for a token with none -- its owner email, through
+//     account.Store.EmailDisabled.
 //
 // The BARE admin push token (Admin) and an anonymous caller carry no account
 // and are untouched. A store in its fail-closed state answers 503 for every
@@ -685,12 +646,6 @@ func (s *Server) admitAgentConn(w http.ResponseWriter, r *http.Request, c identi
 // out of it.
 func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device, sess *oidc.Session) bool {
 	forwarded := sess == nil && tok == nil && s.hasForwardingBearer(r)
-	if forwarded && c.Authenticated() {
-		// The off switch checks the email the actor ASSERTED, even when
-		// resolveClaims withheld it (claimsWithoutForeignEmail): naming a
-		// disabled person's address is refused, as it always was.
-		c.Email = forwardedActorClaims(r).Email
-	}
 	disabled, err := s.accountDisabled(c, tok, sess != nil, forwarded)
 	if err != nil {
 		http.Error(w, "service unavailable: account registry unreadable", http.StatusServiceUnavailable)
@@ -709,16 +664,24 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 // account behind an already-resolved credential is disabled. c is the
 // credential's claims; tok is the user token it is, if any; session marks a
 // browser session (whose claims carry its IdP subject); forwarded marks the
-// admin-bearer forwarded-actor plane. It is shared with frameAuthorized, which
-// re-checks the credential a shell was loaded with on every framed request, so
-// the gate and the frame can't disagree about who is switched off. An error is
-// the store's fail-closed state; callers treat it as a refusal.
+// forwarded-actor plane. It is shared with frameAuthorized, which re-checks the
+// credential a shell was loaded with on every framed request, so the gate and
+// the frame can't disagree about who is switched off. An error is the store's
+// fail-closed state; callers treat it as a refusal.
 func (s *Server) accountDisabled(c identity.Claims, tok *device.Device, session, forwarded bool) (bool, error) {
-	// A device is checked even when its claims carry nothing (its email was
-	// withheld, see claimsWithoutForeignEmail): the account it was minted from
-	// can still be switched off.
 	if s.accounts == nil || c.Admin || (!c.Authenticated() && tok == nil) {
 		return false, nil
+	}
+	if s.HubMode() == HubModeAccounts {
+		if err := s.accounts.Err(); err != nil {
+			return false, err
+		}
+		if c.Account == "" {
+			// Acts as no account: refused by admitAccountless (or, a session,
+			// resolved anonymous), not by the switch.
+			return false, nil
+		}
+		return s.accounts.SubjectDisabled(c.Account)
 	}
 	switch {
 	case session:
@@ -731,9 +694,6 @@ func (s *Server) accountDisabled(c identity.Claims, tok *device.Device, session,
 		// The actor headers are asserted by the forwarding credential's holder,
 		// not verified here, so the subject and the email are checked
 		// independently: either one naming a disabled account refuses.
-		// Checking only a known subject would let an enabled person's sub carry
-		// a disabled person's email, and enforcement still matches on email
-		// (until #192), so that email's grants would stay reachable.
 		_, known, err := s.accounts.Lookup(c.Subject)
 		if err != nil {
 			return false, err
@@ -746,6 +706,72 @@ func (s *Server) accountDisabled(c identity.Claims, tok *device.Device, session,
 		return s.accounts.EmailDisabled(c.Email)
 	}
 	return false, nil
+}
+
+// The 403s an Accounts hub gives a credential that names a person but acts
+// as no account (admitAccountless). A device refusal also carries the
+// `scrim login` hint (writeNeedsLogin).
+const (
+	adminDeviceRefusal = "forbidden: this device was minted for admin, which is no person; " +
+		"on an Accounts hub a device acts as the signed-in person it belongs to"
+	accountlessDeviceRefusal = "forbidden: this device acts as no account on this hub: " +
+		"the address it was minted for is bound to no account, or its account has no record here"
+	adminActorRefusal = "forbidden: on an Accounts hub a forwarded actor must arrive with the attestor credential; " +
+		"the admin push token speaks for no person (set mcp.hubCredential to attestor)"
+	hmacActorRefusal = "forbidden: on an Accounts hub only an actor signed in through this hub's identity provider " +
+		"(scrim mcp's OAuth plane) is accepted; HMAC gateway identities are not"
+	issuerActorRefusal      = "forbidden: the actor's token was not issued by this hub's identity provider"
+	accountlessActorRefusal = "forbidden: this person has never signed in to this hub: " +
+		"sign in to this hub once in a browser, then retry"
+)
+
+// admitAccountless refuses, on an Accounts hub, a credential that names a
+// person but acts as no account (#208). It reports whether the request may
+// proceed, having already written the 403 when it may not:
+//
+//   - a device whose owner is the admin label, or that was minted for an
+//     address bound to no account (and was never pinned to one), or whose
+//     account has no record on this hub;
+//   - a forwarded actor riding the admin push token (that plane is asserted
+//     by whoever holds the token, and is never taken for an account);
+//   - a forwarded actor on the attestor with no OAuth client (the HMAC
+//     gateway plane), a token from another issuer, or a subject that has
+//     never signed in to the hub. Accounts are created only by a hub sign-in.
+//
+// A device may still describe or revoke itself (whoami, logout). The bare
+// admin push token, an anonymous caller and a browser session (anonymous when
+// it has no account, see resolveClaims) pass, as does every credential on an
+// Open hub. It runs after admitAccount, which answers 503 while the account
+// store cannot be read.
+func (s *Server) admitAccountless(w http.ResponseWriter, r *http.Request, c identity.Claims, tok *device.Device) bool {
+	if s.HubMode() != HubModeAccounts || c.Admin || c.Account != "" {
+		return true
+	}
+	if tok != nil {
+		if isBearerSelfPath(r) {
+			return true
+		}
+		msg := accountlessDeviceRefusal
+		if tok.AccountSubject() == "" && isAdminOwner(tok.OwnerEmail) {
+			msg = adminDeviceRefusal
+		}
+		writeNeedsLogin(w, http.StatusForbidden, msg)
+		return false
+	}
+	if !c.Authenticated() || !s.hasForwardingBearer(r) {
+		return true
+	}
+	msg := accountlessActorRefusal
+	switch {
+	case s.hasValidPushToken(r):
+		msg = adminActorRefusal
+	case strings.TrimSpace(r.Header.Get(actorHeaderClientID)) == "":
+		msg = hmacActorRefusal
+	case s.attestedAccount(r, c.Subject) == "":
+		msg = issuerActorRefusal
+	}
+	http.Error(w, msg, http.StatusForbidden)
+	return false
 }
 
 // agentActor is the agent connection a forwarded-actor request speaks for:
@@ -799,8 +825,11 @@ func splitActorGroups(raw string) []string {
 // gateway-forwarded actor. Best-effort: a registry write failure is logged
 // (scrubbed) but never fails the request, and enforcement never reads the
 // registry.
+//
+// On an Accounts hub only an actor that acts as an account is recorded: one
+// the gate refuses (admitAccountless) must not plant names in autocomplete.
 func (s *Server) observeCFActor(c identity.Claims) {
-	if s.principals == nil || c.Email == "" {
+	if s.principals == nil || c.Email == "" || (s.HubMode() == HubModeAccounts && c.Account == "") {
 		return
 	}
 	if err := s.principals.Observe(c.Email, c.Name, c.Groups, principal.SourceCFHeader); err != nil {
@@ -903,7 +932,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	}
 
 	if isTokenPath(r.URL.Path) {
-		if c.Email != "" && tok == nil && !machineActor {
+		if s.personKey(c) != "" && tok == nil && !machineActor {
 			// A session may list and revoke its tokens, but not mint one here.
 			// Canvas script runs on this origin with the viewer's session, so a
 			// session-authorized mint was a credential handed to any canvas the
@@ -948,7 +977,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// Ownership is the whole gate: a session owner is unrestricted over its own
 	// canvas, exactly as its devices are. The admin (served earlier), device,
 	// and forwarded-actor grant paths are handled above and stay unchanged.
-	if isGrantMutationPath(r.Method, r.URL.Path) && c.Email != "" && tok == nil && !machineActor {
+	if isGrantMutationPath(r.Method, r.URL.Path) && s.personKey(c) != "" && tok == nil && !machineActor {
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
@@ -988,7 +1017,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// not widen it: any logged-in principal can already mint a user token and
 	// take the existing path, and the shell never sends "overwrite".
 	if (isCopyPath(r.Method, r.URL.Path) || isCanvasDeletePath(r.Method, r.URL.Path)) &&
-		c.Email != "" && tok == nil && !machineActor {
+		s.personKey(c) != "" && tok == nil && !machineActor {
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
@@ -1015,7 +1044,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// token, forwarded actor -- handled above) reaches the same routes through
 	// the ordinary write rule below, which covers the shared scope; the handler
 	// refuses it the viewer scope.
-	if id, scope, key, ok := storagePathOf(r.URL.Path); ok && c.Email != "" && tok == nil && !machineActor {
+	if id, scope, key, ok := storagePathOf(r.URL.Path); ok && s.personKey(c) != "" && tok == nil && !machineActor {
 		s.serveStorageSessionWrite(w, r, next, c, id, scope, key)
 		return
 	}
@@ -1150,7 +1179,8 @@ func isSessionPath(path string) bool {
 // admitSessionPlaneRead gates a GET/HEAD on the session plane (/api/sessions*,
 // /api/agent-connections*, /api/tokens*) with serveWrite's rules for the same
 // paths: a browser session only -- keyed on Subject for sessions and agent
-// connections, on Email for tokens -- never a user token or the machine plane.
+// connections, on the person (personKey) for tokens -- never a user token or
+// the machine plane.
 // It reports whether the request may proceed, having written the refusal when
 // it may not; any other path passes. The bare admin token is served before this
 // and keeps its answers.
@@ -1160,7 +1190,7 @@ func (s *Server) admitSessionPlaneRead(w http.ResponseWriter, r *http.Request, c
 	case isSessionPath(r.URL.Path) || isAgentConnPath(r.URL.Path):
 		key = c.Subject
 	case isTokenPath(r.URL.Path):
-		key = c.Email
+		key = s.personKey(c)
 	default:
 		return true
 	}

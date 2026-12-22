@@ -51,8 +51,18 @@ when empty, so an older binary reads the files and ignores them (and drops
 them when it rewrites a file; re-run the migration after upgrading again), and
 a revert restores the files byte for byte when nothing else wrote in between. The migration
 never rewrites a canvas whose metadata has a field this version does not know; it lists it as
-failed instead. Access is
-still decided by address until a later release moves it onto these fields.
+failed instead. An apply also writes `meta/identity-migration.pins.json`, the
+pins it made, so a re-run after a rollback never pins a record to a different
+account (a revert removes the file once it is empty).
+
+Since the release that moved access onto these fields
+([#208](https://github.com/jedwards1230/scrim/issues/208)), an Accounts hub
+decides ownership, user grants and devices by account. That is a breaking
+change for credentials that act as no account (a device owned by `admin` or
+minted for an address nobody holds, an agent on the HMAC gateway plane or on
+the admin push token, and a person who has never signed in), which get `403`
+where they used to work; run the identity migration before or right after
+upgrading. A rollback to an older binary still reads the files.
 
 Not everything that changed layout got a migration. The v0.1 `.scrim.json`
 sidecar was **replaced** by external `meta/<id>.json` files, not migrated: a

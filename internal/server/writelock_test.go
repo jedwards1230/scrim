@@ -39,13 +39,14 @@ func aliceCallers(t *testing.T, s *Server, cookie *http.Cookie) []raceCaller {
 			r.Header.Set("Authorization", "Bearer "+tok)
 			return r
 		}},
-		// The attestor plane: on an Accounts hub the admin bearer carrying an
-		// actor creates nothing (#192), and several races create.
+		// The attestor's OAuth plane: on an Accounts hub it is the only
+		// forwarded actor taken for an account (#208).
 		{name: "forwarded actor", req: func(method, path string, body []byte) *http.Request {
 			r := adminReq(method, path, body)
 			r.Header.Set("Authorization", "Bearer "+testAttestorToken)
-			r.Header.Set(actorHeaderID, "sub-alice")
-			r.Header.Set(actorHeaderEmail, "alice@example.com")
+			for k, v := range attestedActor(s, "sub-alice", "alice@example.com") {
+				r.Header.Set(k, v)
+			}
 			return r
 		}},
 		{name: "session", session: true, req: func(method, path string, body []byte) *http.Request {

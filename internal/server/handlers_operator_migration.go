@@ -56,10 +56,11 @@ type operatorMigrationResponse struct {
 	// a CI job may still depend on one. Until revoked, each still writes the
 	// canvases left admin-owned, and on an Accounts hub creates nothing.
 	AdminDevices []adminDevice `json:"admin_devices"`
-	// UnboundDevices are the live devices the admin push token minted for an
-	// address no account is bound to (see unboundDevice), for the operator to
-	// revoke or re-mint from the person's own session. On an Accounts hub each
-	// creates nothing; until revoked, each still writes what its address owns.
+	// UnboundDevices are the live devices that act as no account: minted with
+	// no subject for an address no account is bound to, and never pinned (see
+	// deviceAccount). An Accounts hub refuses each one (#208) until its
+	// address is bound -- it then acts as that account -- so the operator
+	// revokes it or has its person re-mint it from their own session.
 	UnboundDevices []adminDevice `json:"unbound_devices"`
 }
 
@@ -108,7 +109,7 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusConflict, "no operator account is configured: start the hub with --operator-email (or SCRIM_OPERATOR_EMAIL)")
 		return
 	}
-	rec, err := s.accountOwner(s.hubCfg.operatorEmail)
+	rec, operator, err := s.accountOwner(s.hubCfg.operatorEmail)
 	if err != nil {
 		writeAccountOwnerError(w, err)
 		return
@@ -141,7 +142,7 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 		if dryRun {
 			moved, links, err = s.adminOwned(info.ID)
 		} else {
-			moved, links, err = s.migrateToOperator(info.ID, canvas.Ref{Subject: rec.Subject, Address: rec.Email})
+			moved, links, err = s.migrateToOperator(info.ID, operator)
 		}
 		switch {
 		case err != nil:
@@ -160,7 +161,8 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 
 // legacyDevices returns the live devices the recovery rule holds back on an
 // Accounts hub that the operator should revoke: those whose owner is "admin"
-// (any spelling, see isAdminOwner), and the unbound ones (see unboundDevice).
+// (any spelling, see isAdminOwner), and the ones that act as no account (see
+// deviceAccount).
 // An error is the device store's fail-closed state.
 func (s *Server) legacyDevices() (admins, unbound []adminDevice, err error) {
 	admins, unbound = []adminDevice{}, []adminDevice{}
@@ -178,7 +180,7 @@ func (s *Server) legacyDevices() (admins, unbound []adminDevice, err error) {
 		switch {
 		case isAdminOwner(d.OwnerEmail):
 			admins = append(admins, adminDevice{ID: d.ID, Name: d.Name})
-		case s.unboundDevice(d):
+		case s.deviceAccount(d) == "":
 			unbound = append(unbound, adminDevice{ID: d.ID, Name: d.Name})
 		}
 	}

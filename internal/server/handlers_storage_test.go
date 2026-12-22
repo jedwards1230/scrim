@@ -127,10 +127,9 @@ func newStorageFixture(t *testing.T) storageFixture {
 	if err != nil {
 		t.Fatal(err)
 	}
+	withAttestor(t, s)
 	actor := func(name, sub, email string) storageCaller {
-		return storageCaller{name: name, bearer: "test-push-token", headers: map[string]string{
-			actorHeaderID: sub, actorHeaderEmail: email,
-		}}
+		return storageCaller{name: name, bearer: testAttestorToken, headers: attestedActor(s, sub, email)}
 	}
 	ownerCookie := hubLogin(t, s, idp, "sub-alice", "alice@example.com", true, nil)
 	strangerCookie := hubLogin(t, s, idp, "sub-carol", "carol@example.com", true, nil)
@@ -206,10 +205,9 @@ func TestStorageAuthzMatrix(t *testing.T) {
 		// a forwarded actor (an OAuth agent through scrim mcp) likewise.
 		{f.ownerActor, want{200, 204, 403, 403, 200, 403}},
 		{f.granteeActor, want{200, 403, 403, 403, 200, 403}},
-		// An address bound to an account matches only that account: a forwarded
-		// actor under any other id (an HMAC gateway's user id, or a subject that
-		// has never signed in) asserting it is a stranger.
-		{f.foreignActor, want{404, 403, 404, 403, 404, 404}},
+		// A forwarded actor whose id has never signed in to the hub acts as no
+		// account and is refused outright (#208), whatever address it asserts.
+		{f.foreignActor, want{403, 403, 403, 403, 403, 403}},
 		// A bearer beside a cookie is the credential: the request is the
 		// token's, never the session's, so it gets no viewer scope.
 		{f.ownerCookieBobToken, want{200, 403, 403, 403, 200, 403}},
@@ -1290,7 +1288,7 @@ func TestStorageRateLimitKeys(t *testing.T) {
 		f := newStorageFixture(t)
 		freeze(f.s)
 		bob := []storageCaller{f.grantee, f.granteeToken, // session; an admin-minted device (email only, bound to sub-bob)
-			{name: "bob's forwarded agent", bearer: "test-push-token", headers: map[string]string{actorHeaderID: "sub-bob", actorHeaderEmail: "bob@example.com"}}}
+			f.granteeActor}
 		for i := range 5 {
 			tok, _, err := f.s.devices.Mint(fmt.Sprintf("bob-%d", i), "bob@example.com", "sub-bob")
 			if err != nil {
@@ -1310,22 +1308,24 @@ func TestStorageRateLimitKeys(t *testing.T) {
 		}
 		// Another person is untouched.
 		mustStatus(t, "dave", f.groupMember.do(t, f.s, http.MethodGet, shared, ""), 200)
-		// So is a forwarded actor under another id asserting bob's address: the
-		// address is bound to sub-bob, so it is withheld and the actor keys on
-		// its own subject (it reaches the canvas through its group).
-		other := storageCaller{name: "an actor under another id with bob's address", bearer: "test-push-token", headers: map[string]string{
-			actorHeaderID: "gw-bob", actorHeaderEmail: "bob@example.com", actorHeaderGroups: "team",
-		}}
+		// So is another account's forwarded actor asserting bob's address: the
+		// address is display-only (#208), so the actor keys on its own account
+		// (it reaches the canvas through its group).
+		groupActor := func(name, sub string) storageCaller {
+			bindAccount(t, f.s, sub, sub+"@example.com", true)
+			h := attestedActor(f.s, sub, "bob@example.com")
+			h[actorHeaderGroups] = "team"
+			return storageCaller{name: name, bearer: testAttestorToken, headers: h}
+		}
+		other := groupActor("another account's actor with bob's address", "sub-mallory")
 		mustStatus(t, other.name, other.do(t, f.s, http.MethodGet, shared, ""), 200)
-		// Its bucket is its own, not one shared by every withheld actor: once
-		// gw-bob drains it, a second withheld id is still served.
+		// Its bucket is its own, not one shared by everyone asserting that
+		// address: once it drains it, a second account is still served.
 		for range storageRateBurst {
 			other.do(t, f.s, http.MethodGet, shared, "")
 		}
 		mustStatus(t, other.name+", drained", other.do(t, f.s, http.MethodGet, shared, ""), 429)
-		carol := storageCaller{name: "a second actor under another id with bob's address", bearer: "test-push-token", headers: map[string]string{
-			actorHeaderID: "gw-carol", actorHeaderEmail: "bob@example.com", actorHeaderGroups: "team",
-		}}
+		carol := groupActor("a second account's actor with bob's address", "sub-eve")
 		mustStatus(t, carol.name, carol.do(t, f.s, http.MethodGet, shared, ""), 200)
 	})
 
@@ -1951,10 +1951,7 @@ func TestStorageRevokedCredentials(t *testing.T) {
 	mustStatus(t, "revoked device read", dev.do(t, f.s, http.MethodGet, shared, ""), 401)
 	mustStatus(t, "revoked device write", dev.do(t, f.s, http.MethodPut, shared, `2`), 401)
 
-	agent := storageCaller{name: "agent", bearer: "test-push-token", headers: map[string]string{
-		actorHeaderID: "sub-alice", actorHeaderEmail: "alice@example.com",
-		actorHeaderClientID: "claude-desktop",
-	}}
+	agent := f.ownerActor // client id claude-desktop
 	mustStatus(t, "agent write", agent.do(t, f.s, http.MethodPut, shared, `3`), 204)
 	conns, _ := listAgentConns(t, f.s, f.owner.cookie)
 	var id string
@@ -2071,7 +2068,8 @@ func TestStorageTransferStampFailurePurgesNothing(t *testing.T) {
 // TestStorageReconcileIgnoresForeignEmail: reconciling viewer data after a
 // grant change matches an account by its address only when that address is
 // bound to it. An account that asserts an address bound to another account
-// (the #208 stopgap) loses data it kept only through a grant to that address.
+// (#208: it matches nothing through that address) loses data it kept only
+// through a grant to that address.
 func TestStorageReconcileIgnoresForeignEmail(t *testing.T) {
 	f := newStorageFixture(t)
 	// bob's address is bound to sub-bob; mallory signed in asserting it,

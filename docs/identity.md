@@ -253,8 +253,8 @@ Three properties are load-bearing:
 A third thing can reach a principal's canvases, and until recently it appeared on
 no list at all: an **MCP client authenticated by OAuth**. When an agent connects
 to `scrim mcp --http` with `--oauth-issuer` set, its calls arrive at the hub as
-scrim mcp's hub credential (the [attestor](#the-attestor-credential), or legacy
-the admin push token) plus verified `X-Scrim-Actor-*` headers (see [the
+scrim mcp's hub credential (the [attestor](#the-attestor-credential); on an
+Open hub, legacy, the admin push token) plus verified `X-Scrim-Actor-*` headers (see [the
 forwarded-identity plane](#the-forwarded-identity-plane) below) — neither a
 browser session nor a user token, so an agent holding a live refresh token had
 ongoing access that nothing on the devices page mentioned.
@@ -310,8 +310,8 @@ What revoking does, exactly:
   ride on (the attestor, or the admin push token). Whoever holds that credential
   can assert a fresh client id, so a revocation is no barrier against a stolen
   attestor. Two things are: disabling the account
-  (see [Account records](#account-records); both its `sub` and its email are
-  refused whatever the headers claim), and rotating the attestor.
+  (see [Account records](#account-records); the account is refused whatever
+  the headers claim), and rotating the attestor.
 
 The same three properties the session registry has hold here, for the same
 reasons:
@@ -328,9 +328,9 @@ reasons:
   it, which is what keeps `scrim push` and CI working while the rest fails
   closed.
 - **A revocation is never silently unenforceable.** A caller with no client id
-  (the HMAC forwarded-identity plane, which carries no JWT) keys on the
-  principal's empty-client row, so revoking that row cuts off that whole plane
-  for the principal until it is restored.
+  (the HMAC forwarded-identity plane, which carries no JWT, and which only an
+  Open hub accepts) keys on the principal's empty-client row, so revoking that
+  row cuts off that whole plane for the principal until it is restored.
 - **Restoring is the owner's alone**, on the same session-only, same-origin
   plane: another principal's id, an unknown id, or a connection that is not
   revoked is `404`. A restore that cannot be saved admits nothing.
@@ -351,91 +351,77 @@ email, `email_verified`, name, and groups are replaced from the token each time,
 not merged, so a group someone was removed from at the IdP does not linger. The
 `disabled` flag and the creation time survive every refresh.
 
-**Accounts start at the next login after the upgrade.** Nothing is backfilled,
-since the hub never recorded who held a pre-existing session or token. Until a
-person signs in again they have no record, `PATCH /api/accounts/{sub}` is `404`
-for them, and the disable switch cannot reach what they already hold. Their
-existing browser sessions are bounded by `--oidc-session-max-lifetime`. Their
-existing user tokens carry no `sub` and match by email only once the account
-exists, and they have **no expiry**. To cut off someone who hasn't signed in
-since the upgrade, revoke their tokens and sessions directly.
+**Accounts start at a person's first sign-in.** Nothing is backfilled, since
+the hub never recorded who held a session or token before accounts existed.
+Until a person signs in they have no record, and on an Accounts hub a
+credential with no account behind it acts as nobody: a browser session is
+anonymous, and a device or agent is refused with a `403` that says to sign in
+(see [Who a credential acts as](#who-a-credential-acts-as)). One browser sign-in
+creates the record and restores them. `PATCH /api/accounts/{sub}` is `404` until
+then.
 
 **The owner key is `sub`.** A record is keyed on the IdP's `sub` claim, the one
 identifier OIDC guarantees is stable and unique per issuer. The email is a
 display and lookup attribute: it can change, be reassigned, or be asserted
-unverified. Devices and canvas owners will reference the account by `sub`.
-Today canvas owners and user grants are still matched on the request's email;
-moving them onto `sub` is a later change
-([#208](https://github.com/jedwards1230/scrim/issues/208)), and this record is
-what it reads. The record already decides where the operator's ownership moves
-may send a canvas: a [transfer](#transfer-and-the-operator-migration) or the
-operator migration goes only to an address bound to an enabled account, and
-records that account's email as the owner.
+unverified. On an Accounts hub every ownership, user-grant, device, and disable
+decision goes by the account a credential acts as, never by the email it
+asserts ([#208](https://github.com/jedwards1230/scrim/issues/208)). An Open hub
+has no accounts and still matches owners and user grants on the email.
 
 **What an unverified email may do.** `email_verified` never gates signing in:
 any subject the IdP authenticates gets an account, whatever the claim says. It
 gates only **email binding**, the one place an address is allowed to stand for
 a person:
 
-- A grant written to an address before its holder has ever signed in is a
-  *pending* grant. The first time an account signs in with that address **and**
-  `email_verified=true`, the address is bound to that account's `sub`, and a
-  pending grant to it resolves to that account.
+- The first account to sign in with an address **and** `email_verified=true`
+  binds it to its `sub`. From then on the address stands for that account: a
+  canvas recorded under the address, or a user grant to it, belongs to that
+  account and to no other.
 - Binding is **first-come and sticky**. A later account asserting the same
   verified address cannot take it over, and an account keeps its bindings when
   it changes its email.
 - An **unverified** address is recorded on the account for display and binds
-  nothing, so the account record never resolves a pending grant to it. A
-  disabled account binds nothing either, because its logins are refused before
-  the record is touched.
+  nothing. Its claimant matches no canvas and no grant through it, by session,
+  device, or agent. A disabled account binds nothing either, because its logins
+  are refused before the record is touched.
+- A user grant to an address bound to nobody yet is **pending**: it matches
+  nobody, and `GET /api/canvases/{id}/grants` marks it `"pending": true`. The
+  first verified sign-in with the address binds it, and the grant then matches
+  that account. A grant to an address already bound records the account's `sub`
+  when it is written.
 - Matching ignores case and surrounding whitespace.
 
 The claim is read strictly: a JSON `true`, or the string `"true"` that some IdPs
 send, is verified. A missing claim, `false`, or anything else is unverified.
 
-> **Partly enforced.** Owner and user-grant checks still compare the email
-> string; moving them onto the account `sub` is
-> [#208](https://github.com/jedwards1230/scrim/issues/208). Until then an
-> Accounts hub applies a stopgap: when a credential's email is **bound to a
-> different account**, the credential is not matched by that address. That
-> covers a browser session (its IdP `sub`), a device minted from a session (the
-> `sub` it is pinned to), and a forwarded actor whose id is not that account,
-> whether or not the id is an account on this hub. Such a credential keeps its subject and groups, so group
-> and `everyone` grants still apply, but it owns nothing and matches no user
-> grant through the address, and on an Accounts hub it creates nothing (it
-> would record the canvas as admin's). The hub logs a constant-string warning
-> when it withholds an address. Viewer data kept through a grant to the address
-> is dropped at the next reconcile, by the same rule.
->
-> What the stopgap does **not** cover: an address that is bound to nobody yet
-> (an unverified browser claimant of it still matches grants to it), and a
-> device minted for an address with no `sub` on record. Those still match by
-> email until #208; the protection for them is an IdP that verifies addresses
-> or does not allow self-registration. Ownership moves use the bindings too: a
-> transfer or the operator migration never sends a canvas to an unbound or
-> unverified address. On an Accounts hub a device minted for an address with
-> no account bound to it creates nothing (see [recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub)),
-> but it still reads and writes what that address owns.
->
-> **Through MCP, the address must be verified.** `scrim mcp` refuses an OAuth
-> token whose `email_verified` claim is not true (`403`, see
-> [mcp.md](mcp.md#oauth-20-resource-mode---http-only)), so an agent can only
-> act under an address the IdP has verified for that person. A verified
-> address bound to an account matches only that account, by the stopgap above;
-> one bound to nobody yet matches whoever the IdP verified it for. The
-> forwarded-identity HMAC plane carries no such claim, and its actor id is the
-> gateway's own user id, so on an Accounts hub it matches only group and
-> `everyone` grants for an address bound to an account (see
-> [the forwarded-identity plane](#the-forwarded-identity-plane)).
+#### Who a credential acts as
 
-**The address `admin`.** `admin` is the owner recorded for what the admin push
-token made, and owners are matched on the email string, so an identity whose
-email is literally `admin` would own all of it. The hub never matches one by it:
-a forwarded actor naming `admin` is refused (`403`), and a browser session or a
-device minted from one whose email is `admin` -- trimmed and in any case -- has
-the email withheld. It is still signed in, as nobody who owns anything; on an
-Accounts hub it creates nothing. A device the admin token minted for `admin`
-(no `sub`) stays the admin-owned device it was minted as.
+On an Accounts hub each credential acts as one account, or as none:
+
+| Credential | Acts as |
+|---|---|
+| Browser session | The account of its IdP `sub`. A session whose `sub` has no record is anonymous until the person signs in again. |
+| Device minted from a session | The account that minted it (`owner_subject`). |
+| Device with no `sub` (admin-minted, or minted before devices recorded one) | The account the [identity migration](hub.md#identity-migration) pinned it to; before that, the account its address is bound to. Refused while the address is bound to nobody. |
+| Device owned by `admin` | No account: refused. |
+| Agent (forwarded actor) on the attestor, with an OAuth client id and this hub's issuer | The account of the actor's `sub`, if that person has signed in to the hub. Refused otherwise. |
+| Agent on the HMAC gateway plane, on another issuer's token, or riding the admin push token | No account: refused. |
+| Bare admin push token | No account: [recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub). |
+
+A canvas owner or user grant that records an account's `sub` matches that
+account alone. One that records only an address matches the account the address
+is bound to; an address bound to nobody matches nobody. The label `admin` never
+matches an account, in any spelling, even one that a hand-edited
+`accounts.json` lists as bound.
+
+The refusals are `403`s, each with a message that says why. A device's says to
+run `scrim login`, and `GET /api/whoami` and `POST /api/logout` still work, so
+the device can describe and revoke itself. An agent's says to sign in to the
+hub once in a browser.
+
+What a person keeps when their email changes: everything. Their canvases, the
+grants made to them, their devices, and their agents follow the account, and
+so do canvases and grants recorded under an old address the account bound.
 
 **Disabling an account.** Disabling a person in the IdP does not revoke what
 the hub already issued: their sessions, user tokens, and agent connections would
@@ -456,48 +442,15 @@ a user token, or a forwarded agent gets `403`, so nobody can list everyone who
 has signed in or re-enable themselves. An unknown `sub` is `404`, because an
 account is created by a login, never by this endpoint.
 
-A disabled account is refused at the hub gate on its very next request, whatever
-it presents, with a `403`:
-
-- a **browser session**, matched by its `sub`, and refused before the session is
-  renewed;
-- a **user token** a person minted on the Devices & access page (the step-up
-  mint), matched by the minting account's `sub`, which the token records at
-  mint time (`owner_subject`). Its
-  email plays no part, so it is reached whatever the account's email does later,
-  and nobody else's account state affects it;
-- a user token with no `sub` recorded (one the admin minted for a named owner,
-  or one minted before tokens were pinned), matched by its owner email. An
-  address **bound** to an account is decided by that account alone: the token
-  is refused exactly when that account is disabled, and disabling some other
-  account that once signed in asserting the address unverified does not touch
-  it. The flip side: a token with no `sub` that such a claimant was handed for
-  the holder's address (one minted before tokens were pinned) keeps acting as
-  the holder while the holder's account is enabled, so revoke it from the
-  holder's Devices & access page or by the operator rather than relying on the
-  claimant's disable. An **unbound** address errs toward refusing: the token is refused when
-  any disabled account has ever signed in with that address, verified or not,
-  since an email cannot say which account minted it. Minting a fresh token on
-  the Devices & access page gives one pinned to the minter's own `sub`. A mint
-  whose account is disabled while its holder is at the IdP is refused too;
-- an **agent connection** (forwarded actor, on the attestor or the admin push
-  token alike), refused when its `sub` names a disabled account **or** its email
-  does (by the same rule as an email-only user token). Both are checked because
-  the hub doesn't verify the actor headers, it trusts the credential they ride
-  on: an enabled `sub` paired with a disabled person's email is refused, since
-  enforcement still matches on email. The HMAC gateway plane's actor id need not
-  be the IdP `sub`, so there the email is what matches. The switch checks the
-  **asserted** email, so an unbound address errs toward refusing exactly as for
-  an email-only user token; a bound one is decided by its account alone, so
-  disabling an unverified claimant of a bound address leaves the holder's
-  agents working;
-- the **canvas frame** the shell embeds. Its frame token re-checks the
-  credential the shell was loaded with on every request, using the same rule,
-  so a frame opened before the disable stops loading (as `404`, like a revoked
-  session's frame) rather than living out the frame token's lifetime;
-- a **new login**, which the callback refuses with a `403` before any session
-  exists, and without refreshing the record, so a refused login cannot rewrite
-  the identity an admin disabled.
+A disabled account is refused at the hub gate on its very next request, with a
+`403`, through every credential that acts as it (see the table above): its
+browser sessions, its devices, its agent connections, and the **canvas frame**
+the shell embeds (the frame token re-checks the shell's credential on every
+request, so a frame opened before the disable stops loading, as `404`). A
+**new login** is refused in the callback before any session exists, and without
+refreshing the record, so a refused login cannot rewrite the identity an admin
+disabled. The email a credential asserts plays no part: disabling an
+unverified claimant of an address leaves the holder of that address untouched.
 
 Disabling deletes nothing, so re-enabling restores every one of those on the
 next request. The bare admin push token is never affected.
@@ -512,13 +465,16 @@ consults the registry, so it stays the recovery path. Repair the file in place
 or restore it from a backup, then restart the hub.
 
 Do **not** "start over" by moving the file aside. A missing file is an empty
-registry, so every disabled account is silently re-enabled and its live
-sessions, tokens, and agents work again. A clean start cannot simply be
-followed by re-disabling them either: an account reappears only at its owner's
-next login, so `PATCH /api/accounts/{sub}` is `404` until then, and in the
-meantime its sessions, tokens, and agents are admitted. If a clean start is
-unavoidable anyway, revoke those sessions and tokens first, then disable each
-account as it reappears in `GET /api/accounts`.
+registry. Every browser session turns anonymous and every device and agent is
+refused until its person signs in again, and each sign-in creates a fresh,
+**enabled** record, so a disabled person who signs in is let back in, with
+their own canvases and devices. What records an account's `sub` (canvases,
+grants, and devices pinned by the [identity migration](hub.md#identity-migration)
+or created since) stays that account's. What records only an address goes to
+whoever next signs in with that address verified, which need not be the person
+who held it. If a clean start is unavoidable anyway, run the identity migration
+first so everything is pinned, and revoke a disabled person's sessions and
+devices before they can sign in again.
 
 `internal/principal` is unchanged and separate. It is the display-only
 autocomplete feeder behind `GET /api/principals`, which tolerates a corrupt file
@@ -574,14 +530,18 @@ cookies but does **not** redirect to the IdP, so scrim can't be used as an open
 
 **Authentik gotcha:** Authentik's default scope mapping returns
 `email_verified: false` unless you fix it per-application. scrim does **not**
-gate on `email_verified`, so this locks nobody out and needs no workaround. Note
-that ownership and `user` grants match the `email` claim (not `sub`), and the
-value is trusted as the IdP issues it, verified or not.
+gate sign-in on `email_verified`, so this locks nobody out. It does decide
+whether an address binds to the account (see [Account records](#account-records)):
+with the claim left `false`, nobody's address binds, so canvases and grants
+recorded under an address alone match nobody until it is fixed. Map the claim
+to `true` for addresses the IdP has verified.
 
 ## Ownership, sharing & tokens
 
-Every canvas has an **owner** (a principal's email, or `admin` for the admin push
-token and legacy canvases) and a **grant list** — private by default, visible
+Every canvas has an **owner** (on an Accounts hub the account that created it,
+recorded by `sub` with an address as its display label; on an Open hub an
+email; `admin` for the admin push token and legacy canvases) and a **grant
+list** — private by default, visible
 only to the owner, the admin push token, and explicit grantees until shared.
 `admin` is a pseudo-principal, not a person: nobody can sign in as it, so on an
 OIDC hub an admin-owned canvas that isn't shared is visible to **no signed-in
@@ -618,7 +578,9 @@ the root write credential.
   above the devices, each individually signable-out — see
   [Browser sessions](#browser-sessions-devices).
 - **Sharing** — `GET`/`POST /api/canvases/{id}/grants`,
-  `DELETE .../grants/{grantRef}`. Grant kinds: `user` (one email), `group`,
+  `DELETE .../grants/{grantRef}`. Grant kinds: `user` (one email; on an
+  Accounts hub it matches the account the address is bound to, and lists as
+  `pending` while it is bound to nobody), `group`,
   `everyone` (any authenticated viewer), `link` (an unguessable secret, shown
   once at creation, redeemed as `?k=<secret>`). The browser's share dialog drives
   these natively for a session that owns the canvas — safe against CSRF because
@@ -653,11 +615,11 @@ changes hands mid-request is refused rather than written (see
 ### The admin push token is recovery-only on an Accounts hub
 
 On an Accounts (OIDC) hub a canvas belongs to the person who creates it, and a
-device to the person it acts as, so the admin push token creates neither --
-bare, or carrying a forwarded actor in `X-Scrim-Actor-*` headers (whoever holds
-the token asserts that actor, so it could name anyone; the attestor is the
-plane that speaks for a person, and it is unaffected). It **reads, fixes,
-transfers and migrates**:
+device to the person it acts as, so the bare admin push token creates neither.
+Carrying a forwarded actor in `X-Scrim-Actor-*` headers it is refused
+altogether (whoever holds the token asserts that actor, so it could name
+anyone; the attestor is the plane that speaks for a person). Bare, it **reads,
+fixes, transfers and migrates**:
 
 | With the admin push token, on an Accounts hub | |
 |---|---|
@@ -675,18 +637,21 @@ and the handler decides again under the canvas lock, so a canvas deleted between
 the two is not re-created. An Open hub is unchanged: there, the admin token is
 the root write credential and keeps create and mint.
 
-Three other credentials are held to the same create and mint refusal. Two
-would record what they created as admin-owned: a **device whose owner is
-`admin`** in any spelling (`Admin`, ` admin `; what `POST /api/tokens` minted
-with no owner before this change), and a credential whose address is withheld
-because it is bound to another account or is `admin` itself (above). The third
-is a **device the admin token minted for an address no account is bound to**:
-nobody has proved they hold that address, so what it created would belong to
-whoever first signs in with it. An admin-owned device still fixes admin-owned
-canvases until the operator migration moves them, and an unbound device still
-fixes what its address owns; once a person signs in with that address verified,
-it creates again. The migration lists both kinds so the operator can revoke
-them.
+Every other credential that acts as no account is refused outright, reads
+included (see [Who a credential acts as](#who-a-credential-acts-as)): a
+**device whose owner is `admin`** in any spelling (`Admin`, ` admin `; what
+`POST /api/tokens` minted with no owner before accounts existed), a **device the
+admin token minted for an address no account is bound to** (nobody has proved
+they hold that address), and a forwarded actor on the admin push token. Each
+`403` says what to do: `scrim login` for a device, the attestor for an agent.
+An unbound device works again once a person signs in with its address
+verified, as that person. The operator migration lists both kinds of device so
+the operator can revoke them.
+
+An account that holds no verified address still owns what it creates: the
+canvas records its `sub`, labelled with the address it asserted. If that
+address is bound to another account, there is no label to record, and the
+create is refused (`403`).
 
 ### Transfer and the operator migration
 
@@ -712,13 +677,15 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
 - **Transfer**, `POST /api/canvases/{id}/transfer` with `{"to": email}` and an
   optional `"from"` (a compare-and-set: `409` when the canvas no longer has that
   owner). `to` must be an address **bound** to an **enabled** account (its holder
-  signed in once with the IdP reporting it verified) and still the address that
-  account signs in with; otherwise `409` says which. The canvas is recorded as
-  owned by that account's email. A transfer is a change of author, so it drops
+  signed in once with the IdP reporting it verified), any of the account's
+  bound addresses; otherwise `409` says which. The canvas is recorded as owned
+  by that account's `sub`, labelled with the bound address. A transfer is a change of author, so it drops
   the canvas's stored data (`shared` and every viewer scope) under the canvas's
   data lock **before** it changes the owner, and a purge that fails aborts it
-  with owner and data untouched (`500`). Transferring to the current owner is a
-  `200` no-op that drops nothing. The target account is checked again once the
+  with owner and data untouched (`500`). Transferring to the account that
+  already owns the canvas drops nothing and changes no grant: it is a `200`
+  no-op, or, for a canvas recorded only under an address bound to that account,
+  it records the account's `sub` and answers `"subject_recorded": true`. The target account is checked again once the
   transfer holds the canvas's locks, so an account disabled in between gets
   nothing. A canvas with no owner on record is stamped `admin` before the purge,
   so a failed stamp also aborts with the data intact. One failure is not
@@ -758,11 +725,17 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   with, or whose account is disabled, is reported as ambiguous and left
   unpinned. A transfer and the operator migration record the target account's
   `sub` themselves, as do a create, push or copy by a credential that acts as
-  an account, and a user grant to a bound address. A forwarded actor acts as
-  an account only on the OAuth plane, with a token from the hub's own OIDC
-  issuer (`X-Scrim-Actor-Issuer`). **Access is still decided by
-  address**: nothing reads these fields yet, and the move onto them is a later
-  release (#208). The runbook is in [hub.md](hub.md#identity-migration).
+  an account, and a user grant to a bound address. **Access is decided by
+  these fields** (#208): a recorded `sub` matches that account alone, whatever
+  the address beside it, so run the migration before an address can change
+  hands. An apply also writes `identity-migration.pins.json` under the meta dir,
+  the pins it made. If an older scrim later drops a pin and the address has
+  since been bound to another account, a re-run reports the record as
+  ambiguous (`pinned_to_another_account_before`) and leaves it for a transfer,
+  rather than handing it to the new account. An apply also adopts into that
+  file every account already recorded that it would have pinned, so a failed
+  save, or an account a create, grant or transfer recorded, is covered from the
+  next apply on. A revert forgets the pins it removes. The runbook is in [hub.md](hub.md#identity-migration).
 
 On every hub startup, any canvas whose metadata predates ownership is stamped
 `owner: admin`. The gallery's Claim button and `POST /api/canvases/{id}/claim`
@@ -782,14 +755,16 @@ docs call a device token a *user token*; they are the same thing.)
   secrets would break a static token in a plugin config or a Kubernetes
   Secret, and parallel `scrim mcp` processes would race each other on rotation.
 - **Owner.** Each device records its owner's email and, when a signed-in
-  person minted it, their account `sub` (`owner_subject`), which the
-  [account disable switch](#account-records) keys on. A
-  device the admin push token minted for a named owner (on an Open hub, or on
-  an Accounts hub before it became recovery-only) has no `sub` and is matched
-  by email. The [identity migration](hub.md#identity-migration) records the
-  account its address is bound to as `pinned_subject` (with `pinned_at`),
-  apart from `owner_subject`: nothing decides on it yet, so a pinned device is
-  still matched by email, and an older binary drops the pin whole.
+  person minted it, their account `sub` (`owner_subject`). On an Accounts hub
+  that account is the one the device acts as, for access, for the Devices &
+  access page, and for the [disable switch](#account-records). A device the
+  admin push token minted for a named owner (on an Open hub, or on an Accounts
+  hub before it became recovery-only) has no `sub`. The
+  [identity migration](hub.md#identity-migration) pins it to the account its
+  address is bound to (`pinned_subject`, with `pinned_at`); until then it acts
+  as whichever account the address is bound to, and is refused while it is
+  bound to none. An older binary drops the pin whole. On an Open hub a device
+  is matched by its email.
 - **Expiry.** A device stops working **90 days after its last use** (or its
   creation, if never used), and in any case **a year after it was minted**,
   however busy it is. Neither is stored: both are derived from the created
@@ -971,9 +946,9 @@ authenticates the end user and forwards the principal as HMAC-signed
 `SCRIM_MCP_IDENTITY_HMAC_SECRET`); scrim mcp verifies them and re-emits the
 verified principal to the hub as `X-Scrim-Actor-*` on top of its own hub bearer,
 so a canvas is attributed to the real caller rather than the shared credential.
-On an Accounts hub this plane matches only group and `everyone` grants for an
-address bound to an account, because its actor id is the gateway's own user id
-and never that account's subject; the plane is slated for removal in
+An Accounts hub refuses this plane (`403`): its actor id is the gateway's own
+user id, never an account's subject, so it can act as no account. Only an Open
+hub accepts it; the plane is slated for removal in
 [#221](https://github.com/jedwards1230/scrim/issues/221).
 
 The mechanism is generic and names no particular product: the gateway is any
@@ -1020,10 +995,10 @@ headers":
 
 | Request | Result |
 |---|---|
-| Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see |
+| Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see. On an Accounts hub the actor must also carry an OAuth client id and this hub's issuer (`X-Scrim-Actor-Issuer`), and the person must have signed in to the hub once; otherwise `403`, saying which. The email is display only there: it decides nothing |
 | Attestor alone, or with a partial actor (or the email `admin`, a legacy canvas's owner string) | `403`. Never admin, never anonymous |
 | Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`), the session plane, or the device-self routes (`/api/whoami`, `/api/logout`: the attestor is no device, so it is never described as admin and can revoke nothing) | Refused |
-| Attestor + actor of a disabled account (by `sub` or by email) | `403`, exactly as on the admin-bearer plane |
+| Attestor + actor of a disabled account | `403` |
 | Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards, until the owner restores it. A holder of the attestor itself can assert a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
 
 Agent-connection keying is unchanged: a connection is still (IdP subject, OAuth
@@ -1033,18 +1008,16 @@ Devices & access page; the hub refuses to start when it equals the push or read
 token. Token passthrough stays forbidden: scrim mcp never forwards the client's
 own bearer to the hub.
 
-**The HMAC plane rides the attestor too.** The hub cannot tell the two identity
-planes apart and doesn't need to: both arrive as the same `X-Scrim-Actor-*`
-headers, and the HMAC plane already carries a subject and an email (scrim mcp
-refuses to forward it otherwise). What it lacks — the OAuth client id — makes
-its connection the principal's empty-client row in the agent-connection
-registry. So a
-gateway-fronted scrim mcp swaps to the attestor exactly as an OAuth one does,
-and nothing about the HMAC verification changes.
+**The HMAC plane rides the attestor too**, on an Open hub. Both planes arrive
+as the same `X-Scrim-Actor-*` headers, and the HMAC plane already carries a
+subject and an email (scrim mcp refuses to forward it otherwise). What it
+lacks, the OAuth client id, makes its connection the principal's empty-client
+row in the agent-connection registry, and is how an Accounts hub tells it apart
+and refuses it.
 
-The admin push token still accepts actor headers, so a deployment can switch the
-mcp workload to the attestor without a flag day; dropping that compatibility path
-is a later step of #184. A bare admin push token remains the machine and
+On an Open hub the admin push token still accepts actor headers. An Accounts
+hub refuses them there (`403`, saying to use the attestor): whoever holds the
+token asserts the actor, so it could name anyone. A bare admin push token remains the machine and
 recovery credential; on an Accounts hub it is recovery-only (see
 [above](#the-admin-push-token-is-recovery-only-on-an-accounts-hub)).
 

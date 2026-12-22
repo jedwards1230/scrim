@@ -3,8 +3,10 @@ package server
 import (
 	"context"
 	"net/http"
+	"slices"
 	"strings"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
@@ -126,11 +128,13 @@ func (s *Server) attestedAccount(r *http.Request, subject string) string {
 
 // withAccount fills the account fields of a person's claims (#208): on an
 // Accounts hub, Account and Addresses from the account store's record for
-// subject -- the session's IdP subject, the account a device was minted from
-// or pinned to (device.Device.AccountSubject), or an attested forwarded
-// actor's id (attestedAccount) -- when it has one; on an Open hub,
-// EmailMatch. Nothing decides on these fields yet, so a store that cannot be
-// read leaves them empty (admitAccount answers such a request 503 anyway).
+// subject -- the session's IdP subject, the account a device acts as
+// (deviceAccount), or an attested forwarded actor's id (attestedAccount) --
+// when it has one; on an Open hub, EmailMatch. A subject with no record, or a
+// store that cannot be read, leaves them empty: the credential then acts as no
+// account, which the gate refuses (admitAccountless) or, for a browser
+// session, treats as anonymous (resolveClaims); an unreadable store is
+// answered 503 before either (admitAccount).
 func (s *Server) withAccount(c identity.Claims, subject string) identity.Claims {
 	if s.HubMode() != HubModeAccounts {
 		c.EmailMatch = true
@@ -148,16 +152,84 @@ func (s *Server) withAccount(c identity.Claims, subject string) identity.Claims 
 	return c
 }
 
-// ownerRef is the owner to record on a canvas the given claims create: the
-// label ownerFromClaims derives and, on an Accounts hub, the account the
-// credential acts as (identity.Claims.Account) -- never on an Open hub, which
-// records no subjects, and never for the admin label, which names no account.
-func (s *Server) ownerRef(c identity.Claims) canvas.Ref {
-	ref := canvas.Ref{Address: ownerFromClaims(c)}
-	if s.HubMode() == HubModeAccounts && c.Account != "" && !isAdminOwner(ref.Address) {
-		ref.Subject = c.Account
+// deviceAccount is the account device d acts as on an Accounts hub (#208):
+// the one it was minted from, else the one the identity migration pinned it
+// to, else -- for a device minted with no subject (by the admin token, or
+// before devices recorded one) -- the account its address is bound to now.
+// The admin label names no account. A store that cannot be read gives none.
+func (s *Server) deviceAccount(d device.Device) string {
+	if sub := d.AccountSubject(); sub != "" {
+		return sub
 	}
-	return ref
+	if s.accounts == nil || isAdminOwner(d.OwnerEmail) {
+		return ""
+	}
+	rec, ok, err := s.accounts.ResolveEmail(d.OwnerEmail)
+	if err != nil || !ok {
+		return ""
+	}
+	return rec.Subject
+}
+
+// personKey is what a person-only rule keys on: on an Accounts hub the
+// account the credential acts as, elsewhere its email. Empty for a
+// credential that names no person (anonymous, or the admin push token).
+func (s *Server) personKey(c identity.Claims) string {
+	if s.HubMode() == HubModeAccounts {
+		return c.Account
+	}
+	return c.Email
+}
+
+// ownerLabel is the owner label to record on a canvas c creates on an
+// Accounts hub, and whether c may own one at all. The label is display only
+// (the account decides, identity.Claims.Is), but it is also what an older
+// scrim matches if the hub is rolled back, so it is an address the account
+// holds: c's email when it is bound to c's account, else the account's first
+// bound address, else c's email when it is bound to nobody (an account whose
+// identity provider never verified it). An email bound to another account, or
+// the admin label, with no bound address to fall back on, is no label: such a
+// credential creates nothing, as it created nothing before enforcement moved
+// onto the account. A credential with no account owns nothing either.
+func (s *Server) ownerLabel(c identity.Claims) (string, bool) {
+	if c.Account == "" {
+		return "", false
+	}
+	email := strings.TrimSpace(c.Email)
+	key := account.NormalizeEmail(email)
+	if key != "" && slices.Contains(c.Addresses, key) {
+		return email, true
+	}
+	if len(c.Addresses) > 0 {
+		return c.Addresses[0], true
+	}
+	if key == "" || isAdminOwner(key) || s.accounts == nil {
+		return "", false
+	}
+	_, bound, err := s.accounts.ResolveEmail(key)
+	if err != nil || bound {
+		return "", false
+	}
+	return email, true
+}
+
+// ownerRef is the owner to record on a canvas the given claims create. On an
+// Accounts hub it is the account the credential acts as
+// (identity.Claims.Account) with its ownerLabel; a credential with no label
+// is refused before anything is created (recoveryOnly). Elsewhere it is the
+// label ownerFromClaims derives and no subject: an Open hub records none.
+func (s *Server) ownerRef(c identity.Claims) canvas.Ref {
+	if s.HubMode() != HubModeAccounts {
+		return canvas.Ref{Address: ownerFromClaims(c)}
+	}
+	if c.Admin {
+		return canvas.Ref{Address: adminLabel}
+	}
+	label, ok := s.ownerLabel(c)
+	if !ok {
+		return canvas.Ref{Address: adminLabel}
+	}
+	return canvas.Ref{Subject: c.Account, Address: label}
 }
 
 // maxLinkSecretLen bounds the `?k=` value scrim will treat as a share-link

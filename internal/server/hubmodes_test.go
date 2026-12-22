@@ -258,52 +258,59 @@ func TestAccountsHubAdminTokenIsRecoveryOnly(t *testing.T) {
 	}
 }
 
-// TestAccountsHubRecoveryOnlyCredentials extends the recovery-only rule past
-// the bare admin token: on an Accounts hub the admin bearer carrying an actor
-// (asserted by whoever holds the token, so it could name anyone) creates
-// nothing, and neither does a device whose owner is "admin" (the admin
-// token's default mint before #192), which would record what it creates as
-// admin-owned. Each refusal is a 403 with the `scrim login` hint, and nothing
-// is created. The admin-owned device still fixes what is admin-owned; the
-// attestor plane is unaffected (TestAdminTokenUnchangedByAttestor).
-func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
+// TestAccountsHubAccountlessCredentials: on an Accounts hub a credential that
+// names a person but acts as no account is refused outright (#208), each with
+// a 403 that says what to do -- the admin bearer carrying an actor (asserted
+// by whoever holds the token, so it could name anyone), a device whose owner
+// is "admin" in any spelling (the admin token's default mint before #192), and
+// a device minted for an address no account is bound to. Nothing is created,
+// fixed or minted. A device for an address acts as that address's account the
+// moment a verified sign-in binds it (#208 decision 3). The attestor plane is
+// covered by TestAdminTokenUnchangedByAttestor.
+func TestAccountsHubAccountlessCredentials(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	ownedCanvas(t, s, "legacy", "admin")
 	ownedCanvas(t, s, "bobs", "bob@example.com")
 	adminDevice := mintDevice(t, s, "old-ci", "admin")
-	// Any spelling of admin is the admin principal (see isAdminOwner) --
-	// even once an account has bound the address "admin", so the device is
-	// not merely unbound.
+	// Any spelling of admin is the admin label (see isAdminOwner), and
+	// account.Upsert refuses to bind it.
 	bindAccount(t, s, "sub-x", "admin", true)
 	spelledAdmin := mintDevice(t, s, "old-ci-2", " Admin ")
 	// Minted by the admin token for an address no account is bound to.
 	unbound := mintDevice(t, s, "bob-ci", "bob@example.com")
 	tarBody := string(buildTar(t, []tarEntry{regFile("index.html", "x")}))
 	creds := []struct {
-		name               string
-		creds              apiCreds
-		createMsg, mintMsg string
+		name      string
+		creds     apiCreds
+		wantMsg   string
+		loginHint bool
 	}{
-		{"admin bearer with an actor", apiCreds{bearer: "test-push-token", actorSub: "sub-victim", actorEmail: "victim@example.com"}, adminCreateRefusal, adminMintRefusal},
-		{"device owned by admin", apiCreds{bearer: adminDevice}, ownerlessCreateRefusal, ownerlessMintRefusal},
-		{"device owned by Admin", apiCreds{bearer: spelledAdmin}, ownerlessCreateRefusal, ownerlessMintRefusal},
-		{"device for an unbound address", apiCreds{bearer: unbound}, ownerlessCreateRefusal, ownerlessMintRefusal},
+		{"admin bearer with an actor", apiCreds{bearer: "test-push-token", actorSub: "sub-victim", actorEmail: "victim@example.com"}, adminActorRefusal, false},
+		{"device owned by admin", apiCreds{bearer: adminDevice}, adminDeviceRefusal, true},
+		{"device owned by Admin", apiCreds{bearer: spelledAdmin}, adminDeviceRefusal, true},
+		{"device for an unbound address", apiCreds{bearer: unbound}, accountlessDeviceRefusal, true},
 	}
 	for _, cr := range creds {
 		n := 0
-		for _, c := range []struct{ what, path, body, wantMsg string }{
-			{"create", "/api/canvases", `{"id":"%s"}`, cr.createMsg},
-			{"push of a new id", "/api/push/%s", tarBody, cr.createMsg},
-			{"copy to a new id", "/api/canvases/legacy/copy", `{"to":"%s"}`, cr.createMsg},
-			{"device mint", "/api/tokens", `{"name":"x","owner_email":"victim@example.com"}`, cr.mintMsg},
+		for _, c := range []struct{ what, method, path, body string }{
+			{"create", http.MethodPost, "/api/canvases", `{"id":"%s"}`},
+			{"push of a new id", http.MethodPost, "/api/push/%s", tarBody},
+			{"copy to a new id", http.MethodPost, "/api/canvases/legacy/copy", `{"to":"%s"}`},
+			{"device mint", http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"victim@example.com"}`},
+			{"fix an admin-owned canvas", http.MethodPost, "/api/push/legacy", tarBody},
+			{"update its address's canvas", http.MethodPost, "/api/push/bobs", tarBody},
+			{"read", http.MethodGet, "/api/canvases", ""},
 		} {
 			n++
 			id := "new-" + strings.ReplaceAll(cr.name, " ", "-") + "-" + string(rune('a'+n))
 			path, body := strings.Replace(c.path, "%s", id, 1), strings.Replace(c.body, "%s", id, 1)
 			t.Run(cr.name+"/"+c.what, func(t *testing.T) {
-				rec := apiRequest(t, s, http.MethodPost, path, cr.creds, body)
-				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), c.wantMsg) || !strings.Contains(rec.Body.String(), "scrim login") {
-					t.Errorf("%s = %d (%q), want 403 %q with the `scrim login` hint", c.what, rec.Code, rec.Body.String(), c.wantMsg)
+				rec := apiRequest(t, s, c.method, path, cr.creds, body)
+				if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), cr.wantMsg) {
+					t.Errorf("%s = %d (%q), want 403 %q", c.what, rec.Code, rec.Body.String(), cr.wantMsg)
+				}
+				if cr.loginHint != strings.Contains(rec.Body.String(), "scrim login") {
+					t.Errorf("%s: the `scrim login` hint present = %v, want %v (%q)", c.what, !cr.loginHint, cr.loginHint, rec.Body.String())
 				}
 				if canvas.Exists(s.canvasesDir, id) {
 					t.Errorf("refused %s created %q", c.what, id)
@@ -314,17 +321,20 @@ func TestAccountsHubRecoveryOnlyCredentials(t *testing.T) {
 	if devs, err := s.devices.List("victim@example.com"); err != nil || len(devs) != 0 {
 		t.Errorf("devices for the named actor after refused mints = %v (err %v), want none", devs, err)
 	}
-	if rec := apiRequest(t, s, http.MethodPost, "/api/push/legacy", apiCreds{bearer: adminDevice}, tarBody); rec.Code != http.StatusOK {
-		t.Errorf("admin-owned device fixing an admin-owned canvas = %d (%q), want 200", rec.Code, rec.Body.String())
+	// A device may still describe itself, so `scrim whoami` can say why.
+	if rec := apiRequest(t, s, http.MethodGet, whoamiPath, apiCreds{bearer: unbound}, ""); rec.Code != http.StatusOK {
+		t.Errorf("unbound device whoami = %d (%q), want 200", rec.Code, rec.Body.String())
 	}
-	// Recovery-only, not dead: the unbound device still updates what its
-	// address owns, and creates once a person holds that address.
-	if rec := apiRequest(t, s, http.MethodPost, "/api/push/bobs", apiCreds{bearer: unbound}, tarBody); rec.Code != http.StatusOK {
-		t.Errorf("unbound device updating its address's canvas = %d (%q), want 200", rec.Code, rec.Body.String())
-	}
+	// Once a verified sign-in binds bob's address, the device acts as bob.
 	bindAccount(t, s, "sub-bob", "bob@example.com", true)
+	if rec := apiRequest(t, s, http.MethodPost, "/api/push/bobs", apiCreds{bearer: unbound}, tarBody); rec.Code != http.StatusOK {
+		t.Errorf("device updating its address's canvas once bound = %d (%q), want 200", rec.Code, rec.Body.String())
+	}
 	if rec := apiRequest(t, s, http.MethodPost, "/api/canvases", apiCreds{bearer: unbound}, `{"id":"bob-new"}`); rec.Code != http.StatusCreated {
 		t.Errorf("device creating once its address is bound = %d (%q), want 201", rec.Code, rec.Body.String())
+	}
+	if owner, _, _ := canvas.LoadOwnerGrants(s.metaDir, "bob-new"); owner != (canvas.Ref{Subject: "sub-bob", Address: "bob@example.com"}) {
+		t.Errorf("bob-new owner = %+v, want sub-bob labelled bob@example.com", owner)
 	}
 }
 

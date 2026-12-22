@@ -99,7 +99,8 @@ type Grant struct {
 	// TargetSubject is, for a user grant, the hub account `sub` the target
 	// address was bound to when the grant was written (or when the identity
 	// migration pinned it); empty while the address is bound to nobody. Target
-	// stays the display label. Nothing decides on it yet (#208).
+	// stays the display label. On an Accounts hub it decides who the grant
+	// matches (#208).
 	TargetSubject  string    `json:"target_subject,omitempty"`
 	LinkID         string    `json:"link_id,omitempty"`          // link kind only: public id in the share URL
 	LinkSecretHash string    `json:"link_secret_hash,omitempty"` // link kind only: SHA-256 hex of the link secret
@@ -166,8 +167,9 @@ func ValidateID(id string) error {
 // was resolved to when it was written, stored as `owner_subject` /
 // `previous_owner_subject` / `target_subject`; empty when none was recorded
 // (the local daemon, an Open hub, a credential with no account, or a record
-// written before #208). Access decisions do not read Subject yet: until
-// enforcement moves onto the account, the label is what is matched.
+// written before #208). On an Accounts hub a recorded Subject decides who the
+// Ref names (identity.Claims.Is); without one, the account Address is bound to
+// does. An Open hub matches Address.
 type Ref struct {
 	Subject string
 	Address string

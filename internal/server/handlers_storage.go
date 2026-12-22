@@ -18,6 +18,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/identity"
@@ -601,13 +602,9 @@ func (s *Server) reconcileViewerStorage(id string) error {
 		if err != nil || !found {
 			return false
 		}
-		// The same stopgap the gate applies (claimsWithoutForeignEmail): an
-		// account whose current address is bound to another account is not
-		// matched by it.
-		c := identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}
-		if s.emailBoundElsewhere(rec.Subject, rec.Email) {
-			c.Email = ""
-		}
+		// The claims the viewer's browser session resolves to (resolveClaims):
+		// matched on the account, never on its current email.
+		c := s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject)
 		return identity.CanView(owner, grants, c, "")
 	})
 }
@@ -810,67 +807,36 @@ func (s *Server) withStorageHeld(id string, fn func(d heldData) error) error {
 }
 
 // storagePrincipal is who a storage request is rate-limited as: the PERSON,
-// not the credential (#202 review). A browser session, a forwarded agent
-// acting for someone (see actorPerson) and their device tokens are all
-// "sub:<IdP subject>", so minting more devices buys no more requests. A device minted without a
-// subject (by the admin) and an actor with only an email resolve through the
-// account their address is bound to, else key on the address. The admin push
-// token is "admin". Every anonymous caller (a share-link visitor, a visitor to
-// a hub without OIDC) is ONE caller, deliberately not told apart by client
-// address: behind a reverse proxy every request has the proxy's address, and
-// an address is cheap to vary anyway.
+// not the credential (#202 review), so minting more devices buys no more
+// requests. On an Accounts hub that is the account the credential acts as
+// ("sub:<subject>": a browser session, its devices and its agents together);
+// on an Open hub, which has no accounts, a device or forwarded actor keys on
+// its email, or on an OAuth actor's subject. The admin push token is "admin".
+// Every anonymous caller (a share-link visitor, a visitor to a hub without
+// OIDC) is ONE caller, deliberately not told apart by client address: behind a
+// reverse proxy every request has the proxy's address, and an address is cheap
+// to vary anyway.
 func (s *Server) storagePrincipal(r *http.Request) string {
 	c := claimsFrom(r.Context())
 	switch tok := deviceFrom(r.Context()); {
 	case c.Admin:
 		return "admin"
-	case tok != nil && tok.OwnerSubject != "":
-		return "sub:" + tok.OwnerSubject
+	case s.HubMode() == HubModeAccounts:
+		if c.Account != "" {
+			return "sub:" + c.Account
+		}
 	case tok != nil:
-		return s.personByEmail(tok.OwnerEmail)
+		return "email:" + account.NormalizeEmail(tok.OwnerEmail)
 	case s.hasForwardingBearer(r) && completeForwardedActor(r):
-		return s.actorPerson(r, c)
-	case c.Subject != "":
-		return "sub:" + c.Subject
-	case c.Email != "":
-		return s.personByEmail(c.Email)
+		// The OAuth plane (it carries a client id) names the person by the
+		// token's `sub`; the HMAC plane's id is the gateway's own, so the
+		// email keys it, as a device minted for the address is keyed.
+		if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) != "" {
+			return "sub:" + c.Subject
+		}
+		return "email:" + account.NormalizeEmail(c.Email)
 	}
 	return storageAnon
-}
-
-// actorPerson is the rate-limit identity of a forwarded actor. Its subject is
-// not always the hub's own: on the OAuth plane it is the verified token's
-// `sub`, but on the HMAC plane it is whatever id the gateway forwards, which
-// need not be the IdP subject the person's browser session is keyed on. So the
-// account the actor's email is bound to comes first -- that is the subject
-// their session and devices use -- then, unbound, the OAuth `sub` (the plane
-// that carries a client id), else the email, as a device minted for the
-// address is keyed. An actor whose email was withheld (bound to another
-// account) has none to key on, so it keys on its own id: keying it on the
-// empty email would pool every such actor on the hub into one bucket. Left
-// over: a person on the HMAC plane whose address is bound to no account (an
-// unverified login) can hold two buckets, their session's and their agent's.
-func (s *Server) actorPerson(r *http.Request, c identity.Claims) string {
-	if s.accounts != nil {
-		if rec, ok, err := s.accounts.ResolveEmail(c.Email); err == nil && ok && rec.Subject != "" {
-			return "sub:" + rec.Subject
-		}
-	}
-	if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) != "" || (strings.TrimSpace(c.Email) == "" && c.Subject != "") {
-		return "sub:" + c.Subject
-	}
-	return "email:" + strings.ToLower(strings.TrimSpace(c.Email))
-}
-
-// personByEmail is the rate-limit identity of a person known only by email:
-// the account the address is bound to, when there is one.
-func (s *Server) personByEmail(email string) string {
-	if s.accounts != nil {
-		if rec, ok, err := s.accounts.ResolveEmail(email); err == nil && ok && rec.Subject != "" {
-			return "sub:" + rec.Subject
-		}
-	}
-	return "email:" + strings.ToLower(strings.TrimSpace(email))
 }
 
 // Storage rate limits: a token bucket per (caller, canvas), and one per canvas

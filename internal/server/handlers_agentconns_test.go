@@ -14,16 +14,19 @@ import (
 )
 
 // agentRead performs an ordinary authenticated read AS a forwarded agent: the
-// admin push-token bearer plus the verified X-Scrim-Actor-* headers scrim mcp
-// attaches, including the OAuth client id, and any extra headers given. It
-// returns the status code -- 200 while the connection is live, 403 once it is
-// revoked.
+// attestor bearer plus the verified X-Scrim-Actor-* headers scrim mcp attaches
+// -- the OAuth client id and the hub's own token issuer -- and any extra
+// headers given. It returns the status code -- 200 while the connection is
+// live, 403 once it is revoked. The subject must have signed in to the hub
+// (an Accounts hub refuses an actor with no account, #208).
 func agentRead(t *testing.T, s *Server, subject, clientID string, extra ...string) int {
 	t.Helper()
+	withAttestor(t, s)
 	req := httptest.NewRequest(http.MethodGet, "/api/canvases", nil)
-	req.Header.Set("Authorization", "Bearer test-push-token")
+	req.Header.Set("Authorization", "Bearer "+testAttestorToken)
 	req.Header.Set("X-Scrim-Actor-Id", subject)
 	req.Header.Set("X-Scrim-Actor-Email", subject+"@example.com")
+	req.Header.Set(actorHeaderIssuer, s.hubCfg.oidcIssuer)
 	if clientID != "" {
 		req.Header.Set("X-Scrim-Actor-Client-Id", clientID)
 	}
@@ -471,26 +474,19 @@ func TestAgentConnEndpointsAreSessionOnly(t *testing.T) {
 	}
 }
 
-// TestAgentRevocationHoldsAgainstTheHMACPlane covers the credential that
-// carries no JWT: a gateway-forwarded (HMAC) actor presents no client id, so it
-// keys on the principal's empty-client row -- and a revocation of THAT row
-// blocks it. A revocation must never be silently unenforceable.
-func TestAgentRevocationHoldsAgainstTheHMACPlane(t *testing.T) {
+// TestHMACPlaneIsRefusedOnAnAccountsHub covers the credential that carries no
+// JWT: a gateway-forwarded (HMAC) actor presents no client id, and its id is
+// the gateway's own user id, never an account here. An Accounts hub refuses it
+// outright (#208) -- even naming a subject that has signed in -- so it records
+// no connection and there is nothing a revocation would have to block.
+func TestHMACPlaneIsRefusedOnAnAccountsHub(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 
-	if code := agentRead(t, s, "sub-alice", ""); code != http.StatusOK {
-		t.Fatalf("HMAC-plane actor read = %d, want 200", code)
-	}
-	got, _ := listAgentConns(t, s, alice)
-	if len(got) != 1 || got[0].ClientID != "" {
-		t.Fatalf("connections = %+v, want one unnamed (client-id-less) connection", got)
-	}
-	if code := deleteAgentConn(t, s, alice, got[0].ID); code != http.StatusNoContent {
-		t.Fatalf("revoke = %d, want 204", code)
-	}
-
 	if code := agentRead(t, s, "sub-alice", ""); code != http.StatusForbidden {
-		t.Errorf("HMAC-plane actor after revocation = %d, want 403", code)
+		t.Fatalf("HMAC-plane actor read = %d, want 403", code)
+	}
+	if got, _ := listAgentConns(t, s, alice); len(got) != 0 {
+		t.Errorf("connections = %+v, want none recorded for a refused actor", got)
 	}
 }

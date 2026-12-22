@@ -49,7 +49,7 @@ func TestCreatePushCopyReportOwnership(t *testing.T) {
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 	aliceToken := mintTokenViaStepUp(t, oidcHub, idp, alice, "sub-alice", "alice@example.com", url.Values{"name": {"agent"}})
 	// An admin-minted device creates on an Accounts hub only for an address an
-	// account is bound to (see unboundDevice).
+	// account is bound to: otherwise it acts as no account (admitAccountless).
 	bindAccount(t, oidcHub, "sub-alice", "alice@example.com", true)
 	adminMinted := mintDevice(t, oidcHub, "agent", "alice@example.com")
 	plainHub, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
@@ -241,6 +241,12 @@ func TestDefaultDaemonCreateHasNoVisibility(t *testing.T) {
 	}
 }
 
+// accountClaims are the claims of an Accounts-hub person: account sub with
+// email as both its asserted address and its one bound address.
+func accountClaims(sub, email string) identity.Claims {
+	return identity.Claims{Subject: sub, Email: email, Account: sub, Addresses: []string{email}}
+}
+
 // TestOwnershipOfWithheldFromNonWriter pins the read-back's disclosure bound:
 // the gate authorizes a push/copy before the handler's per-id lock, so in a
 // race the canvas can belong to someone else by the time it is read back. The
@@ -257,10 +263,10 @@ func TestOwnershipOfWithheldFromNonWriter(t *testing.T) {
 		claims identity.Claims
 		wantOK bool
 	}{
-		{name: "owner sees it", claims: identity.Claims{Email: "alice@example.com"}, wantOK: true},
+		{name: "owner sees it", claims: accountClaims("sub-alice", "alice@example.com"), wantOK: true},
 		{name: "admin sees it", claims: identity.Claims{Admin: true}, wantOK: true},
-		{name: "another principal does not", claims: identity.Claims{Email: "bob@example.com"}, wantOK: false},
-		{name: "a view-only grantee does not", claims: identity.Claims{Email: "carol@example.com"}, wantOK: false},
+		{name: "another principal does not", claims: accountClaims("sub-bob", "bob@example.com"), wantOK: false},
+		{name: "a view-only grantee does not", claims: accountClaims("sub-carol", "carol@example.com"), wantOK: false},
 		{name: "anonymous does not", claims: identity.Claims{}, wantOK: false},
 	}
 	for _, tt := range tests {

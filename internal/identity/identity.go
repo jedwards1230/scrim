@@ -14,7 +14,9 @@ import (
 	"crypto/sha256"
 	"crypto/subtle"
 	"encoding/hex"
+	"slices"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
@@ -25,7 +27,9 @@ type Claims struct {
 	// Subject is the IdP `sub` for a browser session, or the actor id a
 	// forwarded-identity request re-emits as X-Scrim-Actor-Id. May be empty.
 	Subject string
-	// Email is the principal id used for ownership and user/everyone grants.
+	// Email is the address the credential asserts. On an Open hub it is the
+	// principal id ownership and user grants match (EmailMatch); on an Accounts
+	// hub it is a display label only, and Account decides.
 	Email string
 	// Name is a display name, best-effort, for UI only -- never consulted by
 	// CanView/CanWrite.
@@ -38,33 +42,61 @@ type Claims struct {
 
 	// Account is the `sub` of the hub account the credential acts as: set on
 	// an Accounts hub, from the account store, for a browser session, a device
-	// pinned to an account, and an attestor-forwarded actor whose id is an
-	// account. Empty otherwise.
+	// (the account it was minted from or pinned to, else the one its address
+	// is bound to) and an attestor-forwarded actor whose id is an account.
+	// Empty otherwise. On an Accounts hub it is the whole identity Is matches.
 	Account string
 	// Addresses are Account's bound email addresses (normalized, see
-	// account.NormalizeEmail): the addresses a verified sign-in proved it holds.
+	// account.NormalizeEmail): the addresses a verified sign-in proved it
+	// holds. An owner or user-grant target that records no subject matches
+	// Account through these, never through Email.
 	Addresses []string
 	// EmailMatch is true only on an Open hub, which has no accounts, for a
-	// credential that names a person: there the email string is the identity.
+	// credential that names a person: there the email string is the identity,
+	// compared exactly. Everywhere else (an Accounts hub, and the zero value)
+	// Is decides on Account.
 	EmailMatch bool
-	// Account, Addresses and EmailMatch are recorded for the move of
-	// enforcement onto the account (#208); no decision reads them yet.
 }
 
 // adminOwner is the label the admin push token's canvases are recorded with
 // (and what an empty, legacy owner is treated as).
 const adminOwner = "admin"
 
-// Is reports whether the principal r names is c. Today it decides on the
-// label alone, exactly as ownership and user grants always have: r's address
-// equals c's email, and the "admin" label is also the admin push token. r's
-// Subject and c's account fields are not consulted yet (#208 moves the match
-// onto the account).
+// Is reports whether the principal r names is c.
+//
+// The admin label names the admin push token and nobody else, on every hub.
+//
+// On an Open hub (EmailMatch) the decision is the email string, compared
+// exactly: r's address equals c's email.
+//
+// Everywhere else it is the account (#208). A credential with no account is
+// nobody. A Ref that records a subject is c exactly when that subject is c's
+// account; one that records none is an address reference, c when the address
+// is one of the account's verified, bound addresses (normalized). The email the
+// credential asserts is never compared, and the admin label never matches
+// through an address, whatever the account record holds.
 func (c Claims) Is(r canvas.Ref) bool {
 	if c.Admin && r.Address == adminOwner {
 		return true
 	}
-	return r.Address != "" && r.Address == c.Email
+	if c.EmailMatch {
+		return r.Address != "" && r.Address == c.Email
+	}
+	if c.Account == "" || isAdminLabel(r.Address) {
+		return false
+	}
+	if r.Subject != "" {
+		return r.Subject == c.Account
+	}
+	addr := account.NormalizeEmail(r.Address)
+	return addr != "" && slices.Contains(c.Addresses, addr)
+}
+
+// isAdminLabel reports whether address is the admin label in any spelling
+// (trimmed, case-folded), so a near-miss spelling can't match through a bound
+// address either.
+func isAdminLabel(address string) bool {
+	return account.NormalizeEmail(address) == adminOwner
 }
 
 // Authenticated reports whether the claims identify any principal at all --
@@ -76,12 +108,15 @@ func (c Claims) Authenticated() bool {
 }
 
 // CanView reports whether claims may view a canvas with the given owner and
-// grants (an empty owner is no owner; callers pass "admin" for a legacy one). presentedLinkSecret is the raw secret from a share-link URL (?k=…),
-// or "" when none was presented.
+// grants (an empty owner is no owner; callers pass "admin" for a legacy one).
+// presentedLinkSecret is the raw secret from a share-link URL (?k=…), or ""
+// when none was presented.
 //
-// Rules, in order: admin sees everything; the owner sees their own canvas; then
-// each grant is consulted -- everyone (any authenticated caller), user (email
-// match), group (group membership), link (the presented secret hashes to the
+// Rules, in order: admin sees everything; the owner (Is) sees their own canvas;
+// then each grant is consulted -- everyone (any authenticated caller), user (its
+// target Is the caller: the email on an Open hub, the account on an Accounts
+// hub, so a pending grant to an address bound to nobody matches no one), group
+// (group membership), link (the presented secret hashes to the
 // grant's stored hash, compared in constant time). An anonymous caller (empty
 // email, no matching link) can view only via a valid link secret.
 func CanView(owner canvas.Ref, grants []canvas.Grant, c Claims, presentedLinkSecret string) bool {

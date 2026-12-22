@@ -35,8 +35,8 @@ naming.
 
 | Value | The `mcp` pod gets | When |
 |---|---|---|
-| `attestor` | `SCRIM_ATTESTOR_TOKEN` only — **no admin token** | OAuth (`mcp.oauth.issuer`) or a signing gateway (`SCRIM_MCP_IDENTITY_HMAC_SECRET` via `mcp.envFrom`) authenticates each caller |
-| `pushToken` | `SCRIM_PUSH_TOKEN` (legacy) | You accept the admin token in the internet-facing pod |
+| `attestor` | `SCRIM_ATTESTOR_TOKEN` only — **no admin token** | OAuth (`mcp.oauth.issuer`) or a signing gateway (`SCRIM_MCP_IDENTITY_HMAC_SECRET` via `mcp.envFrom`, Open hubs only) authenticates each caller |
+| `pushToken` | `SCRIM_PUSH_TOKEN` (legacy) | You accept the admin token in the internet-facing pod. Open hubs only: an Accounts hub refuses agents on it |
 | `""` (default) | `pushToken` when `mcp.oauth.issuer` is unset; **render fails** when it is set | — |
 
 The [attestor](../../../docs/identity.md#the-attestor-credential) can only speak
@@ -70,7 +70,10 @@ in the `mcp` pod nor silently needs a key that isn't there. To migrate:
 2. Set `mcp.hubCredential: attestor` and sync. Both pods restart; the hub now
    accepts the attestor, and the `mcp` pod no longer has the push token.
 
-`mcp.hubCredential: pushToken` keeps the old behavior if you need to defer.
+`mcp.hubCredential: pushToken` keeps the old behavior on an Open hub. An
+Accounts hub refuses every agent call that rides the push token (`403`), and
+accepts agents only through OAuth on the attestor, for people who have signed
+in to the hub once in a browser.
 
 ## Hub mode
 
@@ -82,7 +85,10 @@ The hub runs in one of two [modes](../../../docs/hub.md#hub-modes), and
   (any user token on an Open hub is minted with it).
 - **Accounts** (issuer set): people sign in through OIDC and own their canvases.
   The push token is recovery-only there: it reads, fixes, transfers and
-  migrates, and creates no canvas or device. Set `hub.operatorEmail`
+  migrates, and creates no canvas or device. Ownership, sharing and devices go
+  by account, not email: run the
+  [identity migration](../../../docs/hub.md#identity-migration) when upgrading
+  to the release that enforces it. Set `hub.operatorEmail`
   (`SCRIM_OPERATOR_EMAIL`) to the account that canvases the push token created
   earlier move to, through the one-time
   [operator migration](../../../docs/hub.md#operator-migration).

@@ -19,7 +19,13 @@ import (
 // permitted GET /c/<id>/ returns 200 (not the 404 an empty canvas dir yields).
 func ownedCanvas(t *testing.T, s *Server, id, owner string) {
 	t.Helper()
-	if _, err := canvas.Create(s.canvasesDir, s.metaDir, id, "", "", "", canvas.Ref{Address: owner}); err != nil {
+	ownedCanvasRef(t, s, id, canvas.Ref{Address: owner})
+}
+
+// ownedCanvasRef is ownedCanvas with a full owner reference, subject and all.
+func ownedCanvasRef(t *testing.T, s *Server, id string, owner canvas.Ref) {
+	t.Helper()
+	if _, err := canvas.Create(s.canvasesDir, s.metaDir, id, "", "", "", owner); err != nil {
 		t.Fatalf("Create(%s): %v", id, err)
 	}
 	if err := os.WriteFile(filepath.Join(canvas.Dir(s.canvasesDir, id), "index.html"),

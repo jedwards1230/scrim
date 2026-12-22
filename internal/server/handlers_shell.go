@@ -233,7 +233,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		// Reuse the gallery's owner/share decision rather than restating it, so
 		// the two surfaces can't drift on who owns what.
 		var ic indexCanvas
-		decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner).Address, info.Grants, c)
+		decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner), info.Grants, c)
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanShare
 		data.CanDuplicate = ic.CanShare

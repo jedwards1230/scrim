@@ -55,11 +55,11 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return
 	}
-	if !canSeeACL(ownerOrAdmin(owner).Address, grants, claimsFrom(r.Context())) {
+	if !canSeeACL(ownerOrAdmin(owner), grants, claimsFrom(r.Context())) {
 		writeJSONError(w, http.StatusForbidden, "not permitted to view this canvas's sharing list")
 		return
 	}
-	pub := publicGrants(grants)
+	pub := s.publicGrants(grants)
 	if pub == nil {
 		pub = []apiclient.CanvasGrant{}
 	}
@@ -69,20 +69,19 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 // canSeeACL reports whether claims may enumerate a canvas's full sharing list
 // (its owner email and every grantee target) -- a strictly narrower permission
 // than viewing the canvas. Admin, the owner, or a principal that is itself an
-// explicit user/group grantee may see it; a link-secret-only (anonymous)
-// viewer, or a caller admitted only by an "everyone" grant, may view the canvas
-// but may not learn who else it is shared with.
-func canSeeACL(owner string, grants []canvas.Grant, c identity.Claims) bool {
-	if c.Admin {
-		return true
-	}
-	if c.Email != "" && c.Email == owner {
+// explicit user/group grantee may see it, each decided as CanView decides it
+// (identity.Claims.Is: the account on an Accounts hub, the email on an Open
+// one); a link-secret-only (anonymous) viewer, or a caller admitted only by an
+// "everyone" grant, may view the canvas but may not learn who else it is
+// shared with.
+func canSeeACL(owner canvas.Ref, grants []canvas.Grant, c identity.Claims) bool {
+	if c.Admin || c.Is(owner) {
 		return true
 	}
 	for _, g := range grants {
 		switch g.Kind {
 		case canvas.GrantUser:
-			if c.Email != "" && c.Email == g.Target {
+			if c.Is(canvas.Ref{Subject: g.TargetSubject, Address: g.Target}) {
 				return true
 			}
 		case canvas.GrantGroup:
@@ -201,10 +200,11 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 
 // boundSubject is the subject to record on a new grant (#208): for a user
 // grant on an Accounts hub, the account its target address is bound to, if
-// any. An address bound to nobody records none -- it is a pending grant until
-// a verified sign-in binds it -- and so does the admin label, and an account
-// store that cannot be read (the identity migration fills it in later).
-// Nothing decides on it yet.
+// any, so the grant keeps naming that account whatever its address does
+// later. An address bound to nobody records none -- it is a pending grant,
+// matching only the account a verified sign-in later binds the address to --
+// and so does the admin label, and an account store that cannot be read (the
+// grant then matches through the binding; the identity migration records it).
 func (s *Server) boundSubject(kind, target string) string {
 	if kind != canvas.GrantUser || s.HubMode() != HubModeAccounts || s.accounts == nil || isAdminOwner(target) {
 		return ""

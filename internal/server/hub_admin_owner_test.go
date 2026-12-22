@@ -5,6 +5,7 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
+	"strings"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -92,19 +93,17 @@ func TestTransferOverCorruptMetadata(t *testing.T) {
 	metaUntouched(t, s, "c", corrupt, "a refused transfer")
 }
 
-// TestAdminEmailIsNoOwner: "admin" is the owner recorded for what the admin
-// token made, and owners are matched on the email string, so an IdP account
-// whose email claim is literally "admin" would own all of it,
-// as would a device minted from its session. Neither does: its email is
-// withheld, as a forwarded actor naming "admin" is refused. It is still signed
-// in, as nobody who owns anything. A device the admin token minted for
-// "admin" is the admin-owned device it was minted as, and keeps fixing those
-// canvases.
+// TestAdminEmailIsNoOwner: "admin" is the owner label recorded for what the
+// admin token made. On an Accounts hub only the bare admin token matches it
+// (#208): an IdP account whose email claim is literally "admin", and a device
+// minted from its session, own none of it, as a forwarded actor naming
+// "admin" is refused. It is still signed in, as nobody who owns anything. A
+// device the admin token minted for "admin" acts as no person, so it is
+// refused with the `scrim login` hint.
 func TestAdminEmailIsNoOwner(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
 	ownedCanvas(t, s, "legacy", "admin")
-	// Unverified, so the address binds to no account and the foreign-email
-	// stopgap has nothing to say: only the admin-email rule stands in the way.
+	// Unverified: account.Upsert would refuse to bind "admin" anyway.
 	session := hubLogin(t, s, idp, "sub-x", "admin", false, nil)
 	pinned, _, err := s.devices.Mint("laptop", "admin", "sub-x")
 	if err != nil {
@@ -134,8 +133,9 @@ func TestAdminEmailIsNoOwner(t *testing.T) {
 		t.Fatal("an admin-email credential deleted the admin-owned canvas")
 	}
 	adminDevice := mintDevice(t, s, "old-ci", "admin")
-	if rec := apiRequest(t, s, http.MethodGet, "/api/canvases/legacy/files/index.html", apiCreds{bearer: adminDevice}, ""); rec.Code != http.StatusOK {
-		t.Errorf("admin-minted admin device reading an admin-owned canvas = %d, want 200", rec.Code)
+	rec := apiRequest(t, s, http.MethodGet, "/api/canvases/legacy/files/index.html", apiCreds{bearer: adminDevice}, "")
+	if rec.Code != http.StatusForbidden || !strings.Contains(rec.Body.String(), adminDeviceRefusal) || !strings.Contains(rec.Body.String(), "scrim login") {
+		t.Errorf("admin-minted admin device reading an admin-owned canvas = %d (%q), want 403 %q with the login hint", rec.Code, rec.Body.String(), adminDeviceRefusal)
 	}
 }
 
@@ -213,17 +213,18 @@ func TestOverwriteCopyAcrossOwnersKeepsTargetGrants(t *testing.T) {
 	}
 }
 
-// TestForwardedActorIDIsTrimmedForTheStopgap: the foreign-email stopgap must
-// compare the forwarded actor's id as the gate resolved it. A padded id names
-// the same account; compared raw, " sub-mallory " is no account, so the
-// stopgap would let the actor keep an address bound to someone else.
-func TestForwardedActorIDIsTrimmedForTheStopgap(t *testing.T) {
+// TestForwardedActorIDIsTrimmed: the forwarded actor's id is taken for an
+// account as the gate resolved it, trimmed. A padded id names the same
+// account: " sub-mallory " is mallory, who owns nothing of alice's whatever
+// address she asserts, and " sub-alice " is alice. The admin-bearer plane is
+// refused on an Accounts hub (#208).
+func TestForwardedActorIDIsTrimmed(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
 	bindAccount(t, s, "sub-alice", "alice@example.com", true)
 	bindAccount(t, s, "sub-mallory", "mallory@example.com", true)
 	ownedCanvas(t, s, "alices", "alice@example.com")
-	rec := attestorRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", actorOf(" sub-mallory ", "alice@example.com"), "")
+	rec := attestorRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", attestedActor(s, " sub-mallory ", "alice@example.com"), "")
 	if rec.Code == http.StatusOK {
 		t.Errorf("attestor: an actor whose padded id is another account, asserting alice's address, read her canvas (200); want refused")
 	}
@@ -231,7 +232,7 @@ func TestForwardedActorIDIsTrimmedForTheStopgap(t *testing.T) {
 	if rec := apiRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", legacy, ""); rec.Code == http.StatusOK {
 		t.Errorf("admin bearer: an actor whose padded id is another account, asserting alice's address, read her canvas (200); want refused")
 	}
-	if rec := attestorRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", actorOf(" sub-alice ", "alice@example.com"), ""); rec.Code != http.StatusOK {
+	if rec := attestorRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", attestedActor(s, " sub-alice ", "alice@example.com"), ""); rec.Code != http.StatusOK {
 		t.Errorf("alice's own padded actor id reading her canvas = %d, want 200", rec.Code)
 	}
 }
