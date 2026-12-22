@@ -345,6 +345,40 @@ func SetOwner(metaDir, id string, owner Ref) error {
 	return writeMeta(metaDir, id, m)
 }
 
+// MarkDeleting records that canvas id is being deleted: its files are gone
+// but a hub delete could not yet remove everything else. It drops the
+// canvas's grants, so no share outlives the delete, and keeps the owner, whose
+// claim on the id holds until the delete is finished. A canvas with no
+// metadata file is left without one.
+func MarkDeleting(metaDir, id string) error {
+	if err := ValidateID(id); err != nil {
+		return err
+	}
+	defer metaLocks.lock(id)()
+	if _, err := os.Stat(metaPath(metaDir, id)); errors.Is(err, fs.ErrNotExist) {
+		return nil
+	}
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return err
+	}
+	now := time.Now().UTC()
+	m.DeletingAt, m.Grants = &now, nil
+	return writeMeta(metaDir, id, m)
+}
+
+// Deleting reports whether canvas id's metadata is marked by MarkDeleting.
+func Deleting(metaDir, id string) (bool, error) {
+	if err := ValidateID(id); err != nil {
+		return false, err
+	}
+	m, err := readMetaStrict(metaDir, id)
+	if err != nil {
+		return false, err
+	}
+	return m.DeletingAt != nil, nil
+}
+
 // SetOwnerIf is a compare-and-set on canvas id's owner: under id's metadata
 // lock it reads the recorded owner, and writes newOwner only when allow
 // reports true for it. It returns the owner recorded BEFORE the call and
@@ -801,6 +835,9 @@ type meta struct {
 	PreviousOwnerSubject string `json:"previous_owner_subject,omitempty"`
 	// Grants is the canvas's sharing list; empty means owner-only.
 	Grants []Grant `json:"grants,omitempty"`
+	// DeletingAt marks a canvas whose hub delete removed its files but not
+	// yet everything else (MarkDeleting); absent on every other record.
+	DeletingAt *time.Time `json:"deleting_at,omitempty"`
 }
 
 // owner returns m's owner as a Ref.

@@ -218,6 +218,11 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		}
 	}
 	if len(left) > 0 {
+		// The record stays for the owner's retry, marked so its shares are
+		// gone and the owner's next create starts fresh (clearForCreate).
+		if err := canvas.MarkDeleting(s.metaDir, id); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: marking the record: %w", fsCause(err)))
+		}
 		writeJSONError(w, http.StatusInternalServerError, "canvas deleted, but its "+strings.Join(left, " and ")+" could not be removed; retry the delete")
 		return
 	}

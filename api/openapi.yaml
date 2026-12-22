@@ -1583,7 +1583,9 @@ paths:
       summary: List a canvas's snapshots.
       description: >-
         Every snapshot for the canvas, newest-first. A canvas with no snapshots returns `[]`; an id
-        with no canvas returns `404`.
+        with no canvas directory returns `404`, even when snapshots are recorded under it (a canvas
+        whose directory went missing: its recorded owner gets its history back by creating the
+        canvas again).
       security:
         - pushToken: []
         - sessionCookie: []
@@ -1657,7 +1659,8 @@ paths:
       description: >-
         Reverts the canvas to the named snapshot. The target is resolved first (a typo'd name fails
         `404` BEFORE any pre-revert safety snapshot is taken). A pre-revert safety snapshot is taken
-        so the revert is itself undoable.
+        so the revert is itself undoable. An id with no canvas directory returns `404`; the recorded
+        owner of a canvas whose directory went missing creates the canvas again first.
       parameters:
         - $ref: '#/components/parameters/CanvasId'
         - name: name

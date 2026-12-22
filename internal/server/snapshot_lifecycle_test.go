@@ -534,3 +534,59 @@ func TestHubDeleteLeavesNonCanvasEntries(t *testing.T) {
 		t.Errorf("the non-directory entry was removed: %v", err)
 	}
 }
+
+// TestHubCreateAfterFailedDeleteStartsFresh covers an owner who creates under
+// the id of their canvas whose delete failed partway. The failed delete drops
+// the canvas's shares at once; the create then finishes the wipe, so the new
+// canvas carries none of the old grants, data, snapshots or title. Anyone else
+// is still refused.
+func TestHubCreateAfterFailedDeleteStartsFresh(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	f := newStorageFixture(t)
+	versions := f.s.cfg.VersionsDir()
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "dave@example.com"}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "snapshot", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", ""), 201)
+	mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
+	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
+	if err := os.Chmod(filepath.Join(dataDir, "other.json"), 0o400); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Chmod(dataDir, 0o500); err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(dataDir, 0o700) })
+	mustStatus(t, "delete with unremovable data", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/other", ""), 500)
+	if err := os.Chmod(dataDir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	owner, grants, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if owner.Address != "alice@example.com" || len(grants) != 0 {
+		t.Fatalf("after the failed delete: owner %+v, grants %+v; want alice's, with no grants", owner, grants)
+	}
+	mustStatus(t, "someone else's create", f.granteeToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 403)
+
+	mustStatus(t, "the owner's create", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"other"}`), 201)
+	info, err := canvas.Get(f.s.canvasesDir, f.s.metaDir, "other")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner.Address != "alice@example.com" || len(info.Grants) != 0 || !info.PreviousOwner.IsZero() {
+		t.Errorf("new canvas: owner %+v, grants %+v, previous owner %+v; want alice's and nothing else", info.Owner, info.Grants, info.PreviousOwner)
+	}
+	if f.s.canvasData.Holds("other") {
+		t.Error("the new canvas inherited the old stored data")
+	}
+	if got := snapshotsOf(t, versions, "other"); len(got) != 0 {
+		t.Errorf("the new canvas inherited the old snapshots: %+v", got)
+	}
+	if deleting, _ := canvas.Deleting(f.s.metaDir, "other"); deleting {
+		t.Error("the new canvas is still marked as deleting")
+	}
+}

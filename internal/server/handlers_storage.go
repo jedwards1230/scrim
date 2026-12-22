@@ -649,14 +649,21 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
 		return false
 	}
-	if owner.Address != "" {
+	deleting, err := canvas.Deleting(s.metaDir, id)
+	if err != nil {
+		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
+		return false
+	}
+	if owner.Address != "" && !deleting {
 		// Stranded: keep the snapshots and the stored data. Only the recorded
 		// owner or the admin token can get here (canWriteIfExists), and the
 		// canvas keeps that owner, so its data stays with the same principal
 		// -- unlike an overwrite by someone else, which purges it.
 		return true
 	}
-	// No owner recorded -- no record at all, or an ownerless one -- means
+	// No owner recorded -- no record at all, or an ownerless one -- or a
+	// record a failed delete marked (only its owner gets here) means
 	// deleted, not stranded: the id is anyone's to create, so whatever is
 	// left under it is wiped rather than handed to the new creator: stored
 	// data, snapshots, and the record itself (its grants and previous owner).

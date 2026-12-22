@@ -330,14 +330,17 @@ took. Take that into account before transferring a canvas whose earlier
 versions the new owner should not see. Deleting a canvas on the hub deletes its
 snapshots with it (if they, the stored data or the metadata record cannot be
 removed, the canvas is still deleted, the response is a `500` saying so, the
-metadata record and so the owner's claim on the id stay, and the owner's retried
-delete removes what is left), and creating a canvas under an id with snapshots
+metadata record and so the owner's claim on the id stay, with its shares dropped,
+and the owner's retried delete removes what is left, as does the owner's next
+create under the id before it starts the canvas afresh), and creating a canvas under an id with snapshots
 left behind removes them first (the create fails with `500` if they cannot be
 removed), so a new canvas never inherits another canvas's history. A canvas
 whose directory went missing while its metadata still names an owner is not
 treated as deleted: only its owner can create, push or copy over it, which keeps
 that owner, its snapshots and its stored data, and its owner's delete removes
-all of them. A missing directory whose metadata records no owner counts as
+all of them. Until then its snapshots cannot be listed or reverted to (both
+answer `404`, as for any id with no canvas); the owner gets its history back by
+creating the canvas again. A missing directory whose metadata records no owner counts as
 deleted: anyone may create a canvas under the id, and that create wipes the
 snapshots, stored data and record left there first. A missing directory whose
 metadata cannot be read cannot be cleaned up through the API (every `DELETE`,
