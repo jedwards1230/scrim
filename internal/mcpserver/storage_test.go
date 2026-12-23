@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -354,7 +355,7 @@ func TestCanvasDataRoundTripPushToken(t *testing.T) {
 		t.Fatalf("list keys = %v, want one", sc["keys"])
 	}
 	k0, _ := keys[0].(map[string]any)
-	if k0["key"] != "prefs" || k0["size"] != float64(len("prefs")+len(canonical)) {
+	if k0["key"] != "prefs" || k0["size"] != json.Number(strconv.Itoa(len("prefs")+len(canonical))) {
 		t.Errorf("list entry = %v", k0)
 	}
 
