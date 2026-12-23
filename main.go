@@ -1,5 +1,5 @@
 // Command scrim is a self-starting daemon that serves agent-authored HTML
-// canvases with live reload, viewed by a human in a browser. See CLAUDE.md
+// canvases with live reload, viewed by a human in a browser. See AGENTS.md
 // for the architecture.
 package main
 

@@ -5,7 +5,7 @@ info:
   version: 0.6.0
   summary: HTTP control surface a remote MCP client (scrim mcp --hub) uses to author canvas content on a scrim hub.
   description: |-
-    The machine API exposed by `scrim hub` (see the repo `CLAUDE.md` "Hub" section). It is the
+    The machine API exposed by `scrim hub` (see the repo `AGENTS.md` "Hub" section). It is the
     same serving engine as `scrim serve`, plus a bearer-gated write/read surface for a remote
     client with no shared disk: per-file read/write/edit, whole-canvas push and copy, snapshot
     control, and canvas CRUD.

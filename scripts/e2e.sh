@@ -32,7 +32,7 @@ log() { printf '\n=== %s ===\n' "$1"; }
 # Every scenario that starts a daemon, hub, or MCP server takes its port from
 # this allocator rather than falling through to scrim's default 7777. Two
 # reasons, both real: 7777 is where a developer's actual daemon lives (see the
-# Test Isolation rule in CLAUDE.md), and scenarios that share one port cannot
+# Test Isolation rule in AGENTS.md), and scenarios that share one port cannot
 # run concurrently -- with a second copy of this suite, or with anything else
 # on a shared CI runner.
 #
