@@ -61,7 +61,8 @@ const bearerPrefix = "Bearer "
 // who makes it.
 //
 // On every hub the admin push token speaks for no person: carrying any
-// X-Scrim-Actor-* header it is refused outright (#215).
+// X-Scrim-Actor-* header it is refused outright (#215). Only the public routes
+// exempted first below still answer it, as they answer anyone.
 //
 // OIDC vs CIDR is deliberately exclusive, not layered: when OIDC is on it is
 // the whole read gate -- a valid session cookie is required and the CIDR/
@@ -759,7 +760,7 @@ type agentActor struct {
 // on the forwarded-actor path (see admitAgentConn for exactly which callers
 // that excludes, and why).
 func (s *Server) agentActorOf(r *http.Request, c identity.Claims, tok *device.Device) *agentActor {
-	if s.agents == nil || c.Admin || tok != nil || !c.Authenticated() || !s.hasValidAttestor(r) {
+	if c.Admin || tok != nil || !c.Authenticated() || !s.hasValidAttestor(r) {
 		return nil
 	}
 	return &agentActor{

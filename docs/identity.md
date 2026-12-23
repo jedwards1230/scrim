@@ -951,7 +951,7 @@ What the hub does with those headers depends only on the credential they ride:
 | Credential | With any `X-Scrim-Actor-*` header |
 |---|---|
 | The [attestor](#the-attestor-credential) | Acts as the named person, on both hub modes. Refused (`403`) unless the actor has a subject and an email |
-| The admin push token | Refused (`403`) on both hub modes, whatever the headers say, even one that is empty. The token speaks for no person: whoever holds it could name anyone |
+| The admin push token | Refused (`403`) on both hub modes, whatever the headers say, even one that is empty (the hub's public routes, such as `/healthz` and the login pages, answer it as they answer anyone). The token speaks for no person: whoever holds it could name anyone |
 | A device token, a session, or none | Ignored: the request is whatever it would be without them |
 
 **An Open hub accepts forwarded actors too**, through the attestor alone. It has

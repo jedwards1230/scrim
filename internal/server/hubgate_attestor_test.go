@@ -340,6 +340,21 @@ func TestAttestorAgentConnectionsAreRecordedAndRevocable(t *testing.T) {
 	}
 }
 
+// TestForwardedActorNeedsTheAgentRegistry: with no registry to check a
+// revocation against, a forwarded actor is refused (503), never let through.
+func TestForwardedActorNeedsTheAgentRegistry(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	withAttestor(t, s)
+	bindAccount(t, s, "sub-alice", "alice@example.com", true)
+	s.agents = nil
+	for _, method := range []string{http.MethodGet, http.MethodPost} {
+		rec := attestorRequest(t, s, method, "/api/canvases", attestedActor(s, "sub-alice", "alice@example.com"), `{"name":"x"}`)
+		if rec.Code != http.StatusServiceUnavailable {
+			t.Errorf("%s with no agent registry = %d, want 503", method, rec.Code)
+		}
+	}
+}
+
 // TestAdminTokenUnchangedByAttestor: configuring an attestor changes nothing
 // about the admin push token -- bare, it is still the superuser; with actor
 // headers, complete or partial, it is refused (#215) -- and the two

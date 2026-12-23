@@ -230,3 +230,20 @@ func readCanvasFile(t *testing.T, s *Server, id, name string) string {
 	}
 	return string(data)
 }
+
+// TestExemptRoutesReadNoActor: the routes the gate exempts answer everyone, so
+// they are served before the admin-with-actor refusal. They must take nothing
+// from the credential either: the answer is the anonymous one.
+func TestExemptRoutesReadNoActor(t *testing.T) {
+	s, _, _ := newOIDCHub(t)
+	bindAccount(t, s, "sub-alice", "alice@example.com", true)
+	for _, p := range []string{openAPISpecPath, healthzPath, readyzPath, loggedOutPath} {
+		t.Run(p, func(t *testing.T) {
+			anon := apiRequest(t, s, http.MethodGet, p, apiCreds{}, "")
+			actor := apiRequest(t, s, http.MethodGet, p, apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, "")
+			if anon.Code != http.StatusOK || actor.Code != anon.Code || actor.Body.String() != anon.Body.String() {
+				t.Errorf("admin bearer with an actor = %d, anonymous = %d; want the same 200 and body", actor.Code, anon.Code)
+			}
+		})
+	}
+}
