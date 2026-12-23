@@ -42,6 +42,13 @@ var metaStates = []metaState{
 			t.Fatal(err)
 		}
 	}},
+	{name: "wrong-shape record", denied: true, set: func(t *testing.T, s *Server, id string) {
+		// Valid JSON whose fields have the wrong type: a parse error that is
+		// not a syntax error.
+		if err := os.WriteFile(filepath.Join(s.metaDir, id+".json"), []byte(`{"owner":{"email":"alice@example.com"}}`), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}},
 	{name: "unreadable record", denied: true, set: func(t *testing.T, s *Server, id string) {
 		// A directory in the file's place fails the read whoever runs the test.
 		removeMeta(t, s, id)
