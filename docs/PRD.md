@@ -200,7 +200,7 @@ fully usable as a standalone binary, chart or no chart.
    from hub mode — a hard invariant with a test that enforces it.
 6. **Agent-native, not agent-adapted.** The MCP surface is a first-class transport for the same
    operations, not a wrapper bolted onto a CLI.
-7. **Small and cross-compilable.** Seven direct dependencies, no CGO, five release platforms.
+7. **Small and cross-compilable.** Six direct dependencies, no CGO, four release platforms (linux and darwin, amd64 and arm64).
 8. **The human's reply is as cheap as the agent's push. (Not built.)** A person who opens a shared
    canvas can respond to it — in place, on the page, in a form the agent that made it can read —
    without leaving the canvas or opening another tool. A feedback surface the human must exit the
@@ -216,8 +216,9 @@ fully usable as a standalone binary, chart or no chart.
 | A reverse-tunnel relay to live local daemons | **Firm — and reaffirmed by construction.** The hub is a *central store* clients push to, not a proxy. This dissolved the URL-rewriting, token-vault, and node-spoofing problems a relay carried. |
 | Public-internet exposure by default | **Firm, reaffirmed 2026-09-05** (§13.8). LAN/Tailscale + IdP. Anything wider is the environment's job. |
 | An anonymous `public` grant kind | **Firm** (§13.8). `everyone` means every *authenticated* principal; `link` is the widest anonymous reach and stays a bearer secret rather than an open door. A canvas readable with no credential at all makes the hub a publishing platform, which is a different product with a different threat model. |
-| Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a seven-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
+| Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a six-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
 | Deployment manifests (K8s, ingress) in this repo | **Reversed, narrowly.** A Helm chart ships at `deploy/charts/scrim` — two workloads (`hub`, `mcp`), their ingresses, and a NetworkPolicy, with Secrets referenced by name — CI-gated by `chart-lint` (§10) and published to `oci://ghcr.io/jedwards1230/charts` on every release (§9). What stays out is the cluster-*specific* wiring. The chart is optional packaging: the hub is still fully usable standalone. |
+| A Windows build | **Dropped 2026-12-22** (§13.1). It shipped without ever being run in CI. Linux and macOS are the supported platforms. |
 | Generated OpenAPI / client codegen | **Firm.** The spec is hand-authored and CI-linted. |
 | Browser-driven tests of the reload script | **Firm.** Four statements of JS, already exercised end-to-end (`scripts/e2e.sh` scenarios 3 and 15 assert a real `event: reload` reaches a real client; 17 and the hub scenario assert the injection itself); a real browser would be the flakiest thing in the repo. |
 | Load-generation harness (`k6`/`vegeta`) | **Firm.** It would measure GitHub's runners, not scrim. |
@@ -233,7 +234,7 @@ fully usable as a standalone binary, chart or no chart.
 | Decision | Choice | Why |
 |---|---|---|
 | Language | Go, stdlib `net/http` + `embed`, no CGO | Must cross-compile without a C toolchain; single static binary is the whole distribution story. |
-| Dependencies | 7 direct, and adding one needs a real justification | Every dependency is supply-chain surface on a tool that serves agent-authored content. |
+| Dependencies | 6 direct, and adding one needs a real justification | Every dependency is supply-chain surface on a tool that serves agent-authored content. |
 | Process model | Shared self-starting daemon per machine, fixed default port `7777`, canvases at `/c/<id>/` | The agent must never pick a port or manage a process. |
 | Lifecycle | Idle spindown is a hard requirement; canvas files persist | No week-old orphan daemons holding ports. An open kiosk tab (live SSE) counts as in-use and prevents reaping. |
 | Reload | fsnotify → SSE → full `location.reload()` | No WebSocket, no HMR, no build step. Debounced 200ms, coalesced. |
@@ -244,7 +245,7 @@ fully usable as a standalone binary, chart or no chart.
 | Identity (hub) | OIDC discovery-driven and IdP-neutral; canvases private by default with an owner + grants | Never special-case an IdP's URL shape. Audience pinned by value, scope names neutral, keyed on `sub`. |
 | Browser launch | `link` (print-only, cannot launch) split from `open` (opt-in `--browser`) | The agent-safe path must be structurally incapable of the unsafe thing. |
 | Discovery | mDNS `scrim.local` advertised only when bound beyond loopback | Zero broadcast footprint in the default case. |
-| Distribution | `go install`, signed release binaries (5 platforms), GHCR multi-arch image | The binary is the source of truth; the plugin is a thin skill wrapper. |
+| Distribution | `go install`, signed release binaries (4 platforms: linux and darwin, amd64 and arm64), GHCR multi-arch image | The binary is the source of truth; the plugin is a thin skill wrapper. |
 | Plugin home | The scrim repo hosts its own marketplace (`jedwards1230-scrim`) | Version the skill with the tool it documents, not with an unrelated plugin fleet. |
 | Versioning | Pre-1.0; on-disk layout may change between minors; migrations forward-only | Honest about the surface still settling. |
 | Permission hardening failure | Hard-fail, unless `--allow-weak-permissions` **(not built)** is passed explicitly | Fail closed by default; never silently downgrade to a world-readable directory, but never strand a user with no recourse either. |
@@ -776,10 +777,8 @@ scrim add report ──(state ~/.scrim/daemon.json: pid, host, port, token, vers
   favicon and the SSE stream use `no-cache`; SSE's headers are specified in §7.4.)
 - **Serving safety**: symlink-aware path resolution confines every request to the canvas root;
   escapes are rejected, not followed.
-- **Permission hardening** runs on every daemon start: `0700`/`0600` on Unix; on Windows, a
-  protected DACL blocking inherited access, granting full control to exactly the owner, the
-  process user, Administrators, and SYSTEM. Filesystems without ACL support degrade to a
-  one-time warning rather than a hard failure.
+- **Permission hardening** runs on every daemon start: `0700` on the data directory, `0600`
+  on the state and log files.
 - **Logging never records a path, canvas ID, or token** — category and error only.
 - **Shared primitives, not parallel implementations.** `internal/fileedit`, `internal/snapshot`,
   and `internal/gzipx` back the CLI, the HTTP handlers, and the MCP tools alike, so the three
@@ -825,7 +824,7 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 - **Install:** `go install github.com/jedwards1230/scrim@latest`, or a signed release binary.
 - **Releases:** an explicit `semver:patch|minor|major` label releases that bump and `semver:none` never releases; with no label, a merged PR releases as patch unless every changed file is dev-only (CI, tests, docs, linter config).
   Each release publishes an immutable tag, cross-built binaries for linux/amd64, linux/arm64,
-  darwin/amd64, darwin/arm64, windows/amd64, a `SHA256SUMS` manifest keyless-signed with cosign
+  darwin/amd64, darwin/arm64, a `SHA256SUMS` manifest keyless-signed with cosign
   (Sigstore/Fulcio, logged to Rekor), a multi-arch GHCR image, and the Helm chart at
   `oci://ghcr.io/jedwards1230/charts/scrim` — its `version`/`appVersion` stamped from the tag, so
   the chart is never versioned by hand.
@@ -862,12 +861,12 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 
 A change is complete when all of the following hold. CI enforces every row, aggregated by a `ci`
 gate job — though the mapping is not one row to one job: the nine rows below run as seven jobs
-(`test`, `e2e`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet and the
-Windows cross-targets as steps of `test` and module hygiene as a step of `lint`.
+(`test`, `e2e`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet as a
+step of `test` and module hygiene as a step of `lint`.
 
 | Gate | Command |
 |---|---|
-| Vet, incl. Windows cross-target | `go vet ./...`; `GOOS=windows GOARCH=amd64\|arm64 go vet`/`build` |
+| Vet | `go vet ./...` |
 | Tests, race-detected, cross-package coverage | `go test -race -coverprofile -covermode=atomic -coverpkg=./internal/...` |
 | End-to-end | `./scripts/e2e.sh` (own parallel job, port-isolated, loud skips) |
 | Lint | `golangci-lint` (standard set + `gosec`) |
@@ -951,8 +950,6 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 | Test coverage of load-bearing seams | Cover the five functions still at 0%: `server.hub.broadcast` (SSE fan-out), `daemon.spawnAndWait` + `daemon.detach` (self-start), and the `handleShareCanvas`/`handleListGrants` MCP handlers. Their surrounding code is well covered — `handleSSE` 84%, `withSpawnLock` 86%, the grant backends 86-89%, 79% overall — so this is five specific holes, not an untested subsystem (§12) | not started | `jedwards1230/scrim#78`, `#79`, `#80` |
 | Merge protection | `ci` aggregate required as the sole status check on `main` (§13.3). The ruleset is **active** and requires exactly the `CI` context; the residual hole is that a `skipped` need still passes the aggregate (§10) | shipped, less `#113` | `jedwards1230/scrim#92`, `#113` |
 | `ci` gate fails open on a skipped job | The aggregate must treat any non-`success` need as a failure; today a `skipped` need passes it. Latent while no job is conditional, load-bearing the moment `#92` makes `ci` the only gate | **bug** | `jedwards1230/scrim#113` |
-| Windows verification | ACL code actually executes in CI | **gap** | `jedwards1230/scrim#89` |
-| Windows ACL escape hatch | `--allow-weak-permissions` opt-out of the hard-fail (§13.1) | not started | `jedwards1230/scrim#90` |
 | Spawn-lock race | `spawnLockTimeout` (15s) below worst-case hold (~15.4s) | **bug** | `jedwards1230/scrim#8` |
 | e2e tempfile hygiene | Two stderr temp files escape `$WORKDIR` | **bug** | `jedwards1230/scrim#93` |
 | Gateway-neutral naming | ContextForge-era identifiers remain post-de-federation | not started | `jedwards1230/scrim#72` |
@@ -1019,13 +1016,6 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 
 **Accepted operational limits.**
 
-- **Permission hardening can refuse to start, and today there is no way around it.** On Windows,
-  `ERROR_ACCESS_DENIED` while applying the owner-only DACL is fatal by design — roaming and
-  redirected profiles can trigger it. `internal/config/harden_windows.go` hard-fails on it
-  unconditionally: only a filesystem that cannot do ACLs at all degrades to a warning. **An
-  affected user currently has no recourse.** The `--allow-weak-permissions` escape hatch decided
-  in §13.1 is **(not built)** — `jedwards1230/scrim#90`. Until it lands, the honest workaround is
-  `--dir` pointed at a local (non-redirected) path.
 - **Pre-1.0 layout churn.** On-disk metadata layout may change between minors; downgrade after
   a migration is unsupported. Not every change gets a migration — the v0.1 `.scrim.json` sidecar
   was replaced, not migrated, so upgraded canvases kept content but silently lost title/desc/icon.
@@ -1116,7 +1106,7 @@ reflected in the sections it touches.
 
 | # | Question | Choice | Consequence |
 |---|---|---|---|
-| 1 | Windows ACL failure posture (`jedwards1230/scrim#90`) — hardening hard-fails on `ERROR_ACCESS_DENIED`, which roaming/redirected profiles can trigger | **Hard-fail, unless an explicit `--allow-weak-permissions` flag is passed** | The fail-closed default is preserved; an affected user gets a documented, deliberate escape hatch rather than a silent downgrade. Rejected: keeping the unconditional hard-fail (locks out legitimate corporate profiles with no recourse) and degrading to a warning (may serve from a world-readable directory without the operator ever choosing that). |
+| 1 | Windows ACL failure posture (`jedwards1230/scrim#90`) | **Moot: scrim no longer targets Windows** (revised 2026-12-22; the 2026-08-22 choice was a hard-fail with an `--allow-weak-permissions` opt-out) | The Windows build, its ACL hardening, and its release binary were removed (`#221`): CI compiled that code but never ran it, and there was no Windows host to test on. The opt-out flag was never built and is not planned. |
 | 2 | Write-sharing model (`#105`) — extending grants past view-only | **Defer until optimistic concurrency (`#109`) lands, then add a per-grant `view`/`edit` permission field** — not a fifth grant kind | Multi-editor without `If-Match` is silent data loss, so ordering is load-bearing, not preference. A permission field composes with all four existing kinds; an `edit` kind cannot compose with `link`. |
 | 3 | Merge protection (`#92`) — the `ci` aggregate is advisory, so a red PR can merge | **Require the `ci` aggregate as the sole required status check** | The aggregate job exists precisely to be the single required check. Requiring each job individually would make adding a CI job a two-place change and drift silently. |
 | 4 | Scope of the lifecycle trio (`#102`–`#104`) | **Ship `#102` (query/filter/paginate) alone; archive and TTL stay unbuilt** | List filtering pays off at any canvas count. Archive and TTL only earn their complexity once the collection is genuinely large, which it is not. Revisit when it is. |
@@ -1125,7 +1115,7 @@ reflected in the sections it touches.
 | 7 | Where does human-facing chrome live? (`#126`) | **A scrim-owned wrapper page at `/c/<id>/` with the canvas in a sandboxed iframe** | §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the agent's document would be readable, tamperable, and hideable by that document — a canvas could misreport its own owner. The iframe protects *scrim's statements*, not the viewer. Rejected: injecting a toolbar like the reload script (untrustworthy for exactly that reason) and gallery-only controls (invisible to a recipient arriving from a link, who has never seen the gallery). |
 | 8 | Should there be an anonymous `public` grant? (§5) | **No — `link` is the widest anonymous reach** | A canvas readable with no credential makes the hub a publishing platform, with a threat model scrim has not written. It is also unbuildable behind an IdP reachable only on a private network, since widening the grant without widening the login yields a canvas people can be pointed at but not admitted to (§12). The §5 non-goal is reaffirmed rather than reversed. |
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
-| 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a seven-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
+| 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a six-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
 | 11 | Fate of the Authentik grantee directory (`#132`) | **Delete it, with no replacement** (revised 2026-12-22; the 2026-09-05 choice was an IdP-neutral replacement) | It named the IdP scrim migrated off and nothing configured it, so it was removed (`#221`). Autocomplete stays on the observed-principal registry, and a first share to someone the hub has never seen takes a full email address. That cost, the reason deletion was first rejected, is accepted: no IdP-neutral source was ever built. One can still be proposed, display-only and never read by enforcement. |
 | 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **One thread per canvas, each comment stamped with the version it was written against; agents read and resolve them over MCP** | The version stamp keeps "this looks wrong" interpretable after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case rather than the exception — an anchor that survives that is a research project. Agent-readability is the half that makes this scrim's own loop: comments a machine cannot see push the round trip back out to a chat window, which is the failure §2 describes. Rejected: DOM-pinned comments, and a human-only thread. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
@@ -1141,6 +1131,6 @@ Recorded deliberately: the built product wins, but the reversals should be visib
 | "Raw HTML/CSS/JS only. No markdown" | `index.md` renders via goldmark | **Narrow reversal.** Only as a directory-index fallback; a direct `.md` request still returns raw source. Broader rendering is proposed (`#101`), not assumed. |
 | "Plugin is a thin skill wrapper. No MCP" | A 17-tool MCP server ships in the binary; the skill tells agents to prefer it | **Reversal, and the most consequential one.** MCP turned out to be the better agent transport than shelling out. The plugin stayed thin — the MCP server lives in the tool, not the plugin. |
 | Plugin home: `repos/claude-plugins/plugins/scrim/` | The scrim repo hosts its own marketplace `jedwards1230-scrim` | **Changed.** Versioning the skill with the tool it documents beat versioning it with an unrelated plugin fleet. |
-| "deps ≈ fsnotify + mDNS lib only" | 7 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus five that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), goldmark (`index.md`), and `golang.org/x/sys` (the Windows owner-only DACL). The minimalism *policy* held. |
+| "deps ≈ fsnotify + mDNS lib only" | 6 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus four that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), and goldmark (`index.md`). The minimalism *policy* held. |
 | `scrim open` as the URL verb | `link` (print-only) split from `open` (opt-in `--browser`) | **Refined.** The agent-safe path became structurally incapable of launching a browser rather than merely discouraged from it. |
 | No identity model | OIDC login, ownership, grants, user tokens, two-plane attribution, OAuth resource mode | **Additive.** Entirely absent from the plan; the largest single body of work in the repo. |

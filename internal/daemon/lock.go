@@ -16,7 +16,7 @@ const staleLockAge = 60 * time.Second
 // withSpawnLock runs fn while holding an exclusive filesystem lock at
 // lockPath, so that concurrent CLI invocations racing to spawn a daemon
 // converge on exactly one spawn. It uses O_CREATE|O_EXCL for the lock
-// itself (portable across darwin/linux/windows), records the holder's pid
+// itself (portable across darwin/linux), records the holder's pid
 // in the file for stale-lock detection, and polls with a short sleep while
 // waiting for a lock held by another process.
 func withSpawnLock(lockPath string, timeout time.Duration, fn func() error) error {

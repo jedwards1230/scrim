@@ -36,7 +36,7 @@ Three things are true and worth stating plainly before any plan:
 2. **Three load-bearing paths sit at 0% coverage.** `server/hub.go:74 broadcast`
    (the SSE fan-out — SSE is tested for *shutdown* and for the connection *cap*,
    never for actually delivering a reload to a live client), `daemon.go:49 Ensure`
-   / `:206 spawnAndWait` / `spawn_unix.go:13 detach` (the entire self-start path,
+   / `:206 spawnAndWait` / `spawn.go:11 detach` (the entire self-start path,
    which the PRD itself calls "the main defect surface"), and
    `mcpserver.go:813 handleShareCanvas` / `:861 handleListGrants`.
 3. **There are zero benchmarks, zero fuzz targets, and no `t.Parallel()` anywhere.**
@@ -279,12 +279,6 @@ signal. `requireUnprivileged` now `t.Fatal`s when `CI` is set and euid is 0, and
 prints to stderr otherwise. `scripts/e2e.sh` got the same treatment: it records
 skips and fails when `CI` is set and anything was skipped.
 
-That one uid-dependent test now carries **two** guards, not one: an
-unconditional `runtime.GOOS == "windows"` skip
-(`handlers_push_swap_test.go:119-124`, because `os.Chmod` there only toggles the
-read-only attribute and can't make a directory rename fail) *and*
-`requireUnprivileged` (`:126`).
-
 ## CI budget and cadence
 
 Today's per-PR wall clock is ~3m45s, and **tests are not the critical path** —
@@ -301,19 +295,12 @@ That headroom makes the most important item on this list free:
 | **Per-PR** | Allocation + complexity assertions (ordinary `Test` funcs) | negligible |
 | **Nightly** | `-bench=. -benchmem -count=6` + `benchstat` vs. previous | ~5m, advisory |
 | **Nightly** | `scripts/e2e.sh` ×20, reporting a flake rate | ~30m, characterizes #8 |
-| **Nightly** | `macos-latest` + `windows-latest` test matrix | ~3m |
+| **Nightly** | `macos-latest` test run | ~3m |
 | **Manual** | Nothing. If a case is worth writing, it is worth scheduling. |  |
 
-Two adjacent notes. First, caching the `vacuum` binary (or pinning
+One adjacent note: caching the `vacuum` binary (or pinning
 `GOTOOLCHAIN`) would cut ~3 minutes off every PR — the single largest CI win
-available, and it costs one workflow edit. Second, **no test has ever executed
-on Windows**, though CI no longer ignores the platform: the `test` job
-cross-compiles `go vet` *and* `go build` for `GOOS=windows` on both arches
-(`.github/workflows/ci.yml:33-52`), so all **three** Windows source files
-(`config/harden_windows.go`, `daemon/pid_windows.go`, `daemon/spawn_windows.go`)
-and **both** `//go:build windows` test files are type-checked on every PR. What
-is still missing is a run — a Windows-only assertion has never fired. The
-nightly matrix is how that gets honest without taxing every PR.
+available, and it costs one workflow edit.
 
 ## Phasing
 
@@ -347,7 +334,7 @@ complexity assertions, the nightly workflow, and the watcher `-race` stress test
 Deliberately last: it is the least valuable per hour, and doing it before Phase 1
 means benchmarking paths that aren't yet correctness-tested.
 
-**Deferred.** The macOS/Windows nightly matrix (do it when a platform bug is
+**Deferred.** The macOS nightly run (do it when a platform bug is
 actually reported, or when #19 lands). The snapshot growth assertion (write it
 with #45, not before). Load generation (probably never).
 

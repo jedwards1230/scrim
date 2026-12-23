@@ -97,9 +97,6 @@ func TestMissingFileIsEmpty(t *testing.T) {
 // whose mode has grown looser is refused for reads AND writes (a write would
 // otherwise read it first and carry its secrets forward).
 func TestFileModeEnforced(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("Windows has no mode bits; the store applies the owner-only DACL instead")
-	}
 	s := newStore(t)
 	if err := s.Put("https://a.example", Credential{Token: "tok-a"}); err != nil {
 		t.Fatal(err)
@@ -257,7 +254,7 @@ func TestCheckWritable(t *testing.T) {
 	if len(entries) != 0 {
 		t.Errorf("CheckWritable left %d entries behind", len(entries))
 	}
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("mode-bit refusals need a non-root Unix user")
 	}
 	if err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {

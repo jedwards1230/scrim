@@ -706,12 +706,12 @@ type FileMeta struct {
 
 // Files walks canvas id's directory and returns every regular file within it
 // as a FileMeta, sorted by path. Paths are canvas-relative and always
-// slash-separated (so a hub on Linux and a client on Windows agree). Only
-// regular files are reported: directories, symlinks, and other irregular
-// entries are skipped -- the same "regular files only" stance push extraction
-// and the file GET/PUT routes take, so a listing never exposes a symlink as
-// if it were content. A missing canvas directory is an error (the caller
-// distinguishes it from an empty canvas); an empty canvas is an empty slice.
+// slash-separated. Only regular files are reported: directories, symlinks,
+// and other irregular entries are skipped -- the same "regular files only"
+// stance push extraction and the file GET/PUT routes take, so a listing never
+// exposes a symlink as if it were content. A missing canvas directory is an
+// error (the caller distinguishes it from an empty canvas); an empty canvas
+// is an empty slice.
 func Files(canvasesDir, id string) ([]FileMeta, error) {
 	if err := ValidateID(id); err != nil {
 		return nil, err

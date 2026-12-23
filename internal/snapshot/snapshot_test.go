@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 	"time"
 
@@ -106,9 +105,6 @@ func TestCreateRejectsInvalidLabel(t *testing.T) {
 // written destination snapshot directory must not be left behind under
 // versionsDir.
 func TestCreateCleansUpPartialSnapshotOnCopyFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("permission-based copy-failure simulation is not reliable on windows")
-	}
 	requireUnprivileged(t)
 
 	canvasDir := filepath.Join(t.TempDir(), "canvas")
@@ -308,7 +304,7 @@ func TestValidateNameRejectsUnsafeComponents(t *testing.T) {
 		{"traversal smuggled in label suffix", "20260703-120000.000000000-../../../etc/passwd", true},
 		{"absolute path payload", "/etc/passwd", true},
 		{"embedded separator", "20260703-120000.000000000-sub/dir", true},
-		{"windows-style separator", "20260703-120000.000000000-sub\\dir", runtime.GOOS == "windows"},
+		{"backslash is not a separator", "20260703-120000.000000000-sub\\dir", false},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -361,10 +357,6 @@ func TestRevertRejectsExactVulnerabilityPayload(t *testing.T) {
 // server/staticpath.go's resolveStaticPath) catches it -- and it does so
 // before Revert removes or writes anything under canvasDir.
 func TestRevertRejectsSymlinkEscapeInVersionsDir(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("creating symlinks requires elevated privileges on windows")
-	}
-
 	canvasDir := filepath.Join(t.TempDir(), "canvas")
 	versionsDir := t.TempDir()
 	writeCanvasFile(t, canvasDir, "index.html", "v1")
@@ -430,9 +422,6 @@ func TestRevertLegitimateLabeledSnapshotStillWorks(t *testing.T) {
 // live canvasDir must be left completely untouched (not emptied, not
 // half-restored), and no ".revert-tmp"/".revert-old" directory left behind.
 func TestRevertLeavesCanvasUntouchedOnCopyFailure(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("permission-based copy-failure simulation is not reliable on windows")
-	}
 	requireUnprivileged(t)
 
 	canvasDir := filepath.Join(t.TempDir(), "canvas")

@@ -271,12 +271,11 @@ it.
   confirmation form needs a same-origin top-level navigation (so neither a
   script nor another site's auto-submitted form can skip the confirmation
   page) and the IdP asks for a fresh sign-in.
-- **The stored device token.** The CLI keeps it in a `0600` file (an owner-only
-  ACL on Windows) under the user config dir and refuses a file whose
-  permissions were loosened. Anything running as that user can read it, as with
-  any CLI credential file; there is no OS keyring integration. The token's own
-  lifetime (90 days idle, a year at most) and `scrim logout` or the Devices page
-  bound the exposure.
+- **The stored device token.** The CLI keeps it in a `0600` file under the
+  user config dir and refuses a file whose permissions were loosened. Anything
+  running as that user can read it, as with any CLI credential file; there is
+  no OS keyring integration. The token's own lifetime (90 days idle, a year at
+  most) and `scrim logout` or the Devices page bound the exposure.
 - **Unreachable hub on logout.** `scrim logout` removes the local copy even
   when it cannot reach the hub, and says the device is still active there; it
   stays valid until revoked from the Devices page or it expires.

@@ -168,9 +168,7 @@ func (c Config) BaseURL() string {
 // hand, e.g. `mkdir ~/.scrim`) with looser permissions -- those don't get
 // silently grandfathered in.
 //
-// "Owner-only" is enforced with each platform's native primitive: Unix mode
-// bits (0700/0600) in harden_unix.go, an inheritance-protected owner-only
-// DACL in harden_windows.go.
+// "Owner-only" is enforced with mode bits (0700/0600); see harden.go.
 func (c Config) HardenPermissions() error {
 	if err := hardenDir(c.Dir); err != nil {
 		return err
@@ -182,15 +180,13 @@ func (c Config) HardenPermissions() error {
 }
 
 // HardenDir creates dir if missing and makes it owner-only, with the same
-// per-platform primitive HardenPermissions uses for the daemon's own dir. It
-// is exported for the CLI's credential store (internal/credstore), whose
-// directory sits under the user config dir rather than under c.Dir.
+// mode bits HardenPermissions uses for the daemon's own dir. It is exported
+// for the CLI's credential store (internal/credstore), whose directory sits
+// under the user config dir rather than under c.Dir.
 func HardenDir(dir string) error { return hardenDir(dir) }
 
 // RequireOwnerOnly decides whether the existing file at path may be trusted
-// to hold a secret. On Unix it refuses a file any other user can read or
-// write (mode bits outside 0600) rather than silently repairing it: a looser
-// mode means the secret may already have been read, which the person should
-// hear about. On Windows, where there are no mode bits to read, it applies the
-// same owner-only DACL HardenPermissions applies and accepts the file.
+// to hold a secret. It refuses a file any other user can read or write (mode
+// bits outside 0600) rather than silently repairing it: a looser mode means
+// the secret may already have been read, which the person should hear about.
 func RequireOwnerOnly(path string) error { return requireOwnerOnly(path) }
