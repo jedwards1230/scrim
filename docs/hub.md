@@ -56,21 +56,22 @@ Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-o
 
 A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes
 the network gate (the CIDR allowlist, plus the read token if you set one) can
-read every canvas, and the admin push token is the root write credential.
-An **Accounts** hub has people: they sign in through OIDC, each canvas belongs to
+read every canvas, and the admin push token is the root write credential. An
+**Accounts** hub has people: they sign in through OIDC, each canvas belongs to
 the person who made it and is private until shared, and writes come from a
-person's own user tokens and browser session, with the admin push token kept
-for recovery. You pick the mode by whether you
-configure OIDC: set `--oidc-issuer` and the hub runs Accounts, leave it unset and
-the hub runs Open.
+person's own devices, agents and browser sessions, with the admin push token
+kept for recovery. You pick the mode by whether you configure OIDC: set
+`--oidc-issuer` and the hub runs Accounts, leave it unset and the hub runs Open.
 
 |                    | Open                                         | Accounts                                     |
 |--------------------|----------------------------------------------|----------------------------------------------|
 | Selected by        | No `--oidc-issuer`                           | `--oidc-issuer` (plus client id/secret, redirect URL) |
 | Who reads          | Anyone inside `--allow`, plus `--read-token` if set | Signed-in people, each seeing their own canvases and those shared with them |
-| Who writes         | The admin push token, and any user tokens minted with it | User tokens and browser sessions; the admin push token fixes existing canvases but creates none |
+| Who writes         | The admin push token, any devices minted with it, and a shared `scrim mcp` for its callers | People, through their devices, agents and browser sessions; the admin push token fixes existing canvases but creates none |
 | Canvas ownership   | Recorded, but not enforced on reads          | Enforced: private to the owner until shared  |
-| Credentials        | Admin push token (can mint user tokens for a named owner), optional read token, optional attestor | Admin push token (recovery-only), OIDC browser sessions, user tokens, optional attestor |
+
+Which credentials each mode accepts is in the
+[credential table](identity.md#credentials).
 
 `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and only pins the mode
 you expect. The hub refuses to start when it contradicts the config: `open` with
@@ -81,10 +82,10 @@ Open hub. The hub prints its mode at startup and reports it as `hub_mode` in
 
 On an Open hub the admin push token is the root write credential, so it always
 keeps create there. An Open hub has no sign-in, so the self-service path for
-minting user tokens (the Devices & access page, which needs a browser session)
-is unavailable. The admin push token can still mint them for a named owner with
-`POST /api/tokens`. User tokens minted while the hub ran Accounts keep working
-if it later runs Open, so revoke any that should stop working before you switch.
+making a device (`scrim login`, or the Devices & access page) is unavailable.
+The admin push token can still mint a device token for a named owner with
+`POST /api/tokens`. Device tokens minted while the hub ran Accounts keep working if it
+later runs Open, so revoke any that should stop working before you switch.
 
 On an Accounts hub the admin push token is **recovery-only**: it reads, fixes,
 transfers and migrates, and creates nothing. A canvas create, a push or copy to
@@ -150,7 +151,7 @@ it cannot create a canvas at all; on an Open hub, everything it creates is owned
 by the pseudo-principal `admin` (see
 [Which token should an agent use](#which-token-should-an-agent-use)).
 
-For OIDC login, per-user tokens, ownership, and sharing, see
+For the device model, every credential, OIDC login, ownership and sharing, see
 [identity.md](identity.md).
 
 ## Push
@@ -254,9 +255,8 @@ admin push token gets a `403` saying the same.
 
 ### Which token should an agent use
 
-A **device token** (the API calls it a user token) of the person the canvas is
-for: from [`scrim login`](#signing-in-scrim-login) on their machine, or minted
-on the hub's Devices & access page (`<hub>/tokens`) while signed in. The agent is then a [device of that person](identity.md#devices-device-tokens):
+A **device token** of the person the canvas is for: from
+[`scrim login`](#signing-in-scrim-login) on their machine, or minted on the hub's Devices & access page (`<hub>/tokens`) while signed in. The agent is then a [device of that person](identity.md#devices-device-tokens):
 canvases it creates are theirs and owner-only until shared, so they can open
 them, and the agent can share them exactly as the person could. A device stops
 working after 90 days unused and a year after it was minted; revoke it from the
@@ -669,7 +669,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `versions/<id>/` | Snapshots | That canvas's snapshots only |
 | `meta/<id>.json` | A canvas's title, icon, owner and grants | That canvas is refused (`500` or a denial), never read as unowned |
 | `meta/accounts.json` | Accounts: disable flags, email bindings | **Store failure**, see below |
-| `meta/tokens.json` | Devices (user tokens) | **Store failure** |
+| `meta/tokens.json` | Devices | **Store failure** |
 | `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
 | `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
@@ -684,8 +684,8 @@ The four store files fail closed. If one exists but can't be read or parsed,
 the hub never reads it as empty and never writes over it. It still starts,
 but refuses every request that needs that store with `503`:
 
-- `accounts.json`: every session, user token and agent connection. Logins fail too.
-- `tokens.json`: every user token.
+- `accounts.json`: every session, device and agent connection. Logins fail too.
+- `tokens.json`: every device.
 - `sessions.json`: every browser session, and every new login.
 - `agent-connections.json`: every forwarded agent call (`scrim mcp` on behalf of a person).
 
@@ -751,13 +751,15 @@ backup. What a reset loses depends on the file:
 > good ([identity.md](identity.md#agent-connections)).
 
 > **Do not reset `accounts.json` unless it is unavoidable.** An empty file
-> means nobody is disabled, so every disabled person's sessions, tokens and
-> agents work again, and you can't re-disable an account until its owner signs
-> in again (`PATCH /api/accounts/{sub}` is `404` until then). If you must:
+> means nobody is disabled and nobody has an account: every session turns
+> anonymous, and every device and agent is refused, until its person signs in
+> again. That sign-in creates a fresh, enabled account, so a disabled person who
+> signs in is let back in, and you can't re-disable them before it
+> (`PATCH /api/accounts/{sub}` is `404` until then). If you must:
 >
 > 1. Disable each disabled person at the identity provider first, so they can't
 >    sign in or get new agent tokens.
-> 2. Revoke what they already hold: their tokens (`DELETE /api/tokens/{id}`
+> 2. Revoke what they already hold: their devices (`DELETE /api/tokens/{id}`
 >    with the admin token; the ids are in `tokens.json`), their sessions (reset
 >    `sessions.json` too, which signs everyone out), and their agent
 >    connections (revoke scrim's grant for their clients at the identity
@@ -765,9 +767,10 @@ backup. What a reset loses depends on the file:
 > 3. Start the hub, and disable each account again as it reappears in
 >    `GET /api/accounts`.
 > 4. Check `bound_emails` in `GET /api/accounts`. The next person to sign in
->    with a verified address takes its binding, and owner and grant checks
->    still compare email strings, so a binding in the wrong account gives that
->    person the other's canvases.
+>    with a verified address takes its binding, and with it every canvas, grant
+>    and device that records only that address. One that records an account's
+>    `sub` (the [identity migration](#identity-migration) adds it) stays that
+>    account's.
 >
 > See [identity.md](identity.md#account-records).
 
@@ -793,12 +796,12 @@ The machine API is gated by a bearer token on **every** call, reads included,
 separate from the browser read gate (CIDR/read-token or OIDC). The admin push
 token is the credential that always gets past the gate: it authorizes any
 method on any hub, except that on an Accounts hub it creates no canvas or device
-(the [recovery-only rule](#hub-modes)). A [user token](identity.md#ownership-sharing--tokens) authorizes writes
+(the [recovery-only rule](#hub-modes)). A [device token](identity.md#devices-device-tokens) authorizes writes
 the same way, but only authorizes *reads* on a hub configured with OIDC — with
 no OIDC, every non-admin GET falls through to the browser read gate, which
-inspects the client IP and the read token and never the bearer, so a user token
+inspects the client IP and the read token and never the bearer, so a device token
 buys nothing there. Under OIDC, per-canvas machine-API reads are additionally
-visibility-filtered: a user token only sees canvases its owner may view.
+visibility-filtered: a device token only sees canvases its owner may view.
 
 File PUTs may carry a
 `Content-Encoding: gzip` body and GETs an `Accept-Encoding: gzip` request; the
