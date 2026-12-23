@@ -23,6 +23,13 @@ func TestToolCanvasVersionRoundTrip(t *testing.T) {
 	if err != nil || res.IsError || mustText(t, res) != "first" || res.Meta["version"] != listing.Version {
 		t.Fatalf("read_file: %+v, %v", res, err)
 	}
+	if _, err := b.ShareCanvas(ctx, "report", "user", "bob@example.com", "editor"); err != nil {
+		t.Fatal(err)
+	}
+	res, _, err = s.handleWriteFile(ctx, nil, writeFileInput{ID: "report", Path: "index.html", Content: "must not replace"})
+	if err != nil || !res.IsError || !strings.Contains(mustText(t, res), "expected_version") {
+		t.Fatalf("unversioned replacement: %+v %v", res, err)
+	}
 	res, _, err = s.handleWriteFile(ctx, nil, writeFileInput{ID: "report", Path: "other.txt", Content: "other", ExpectedVersion: listing.Version})
 	if err != nil || res.IsError {
 		t.Fatalf("write_file: %+v, %v", res, err)

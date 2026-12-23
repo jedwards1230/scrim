@@ -258,7 +258,7 @@ fully usable as a standalone binary, chart or no chart.
 | Plugin home | The scrim repo hosts its own marketplace (`jedwards1230-scrim`) | Version the skill with the tool it documents, not with an unrelated plugin fleet. |
 | Versioning | Pre-1.0; on-disk layout may change between minors; migrations forward-only | Honest about the surface still settling. |
 | Permission hardening failure | Hard-fail, unless `--allow-weak-permissions` **(not built)** is passed explicitly | Fail closed by default; never silently downgrade to a world-readable directory, but never strand a user with no recourse either. |
-| Write-level sharing | Per-canvas Viewer, Commenter and Editor grants alongside optional `If-Match` | Independent of IdP tiers. Links are always read-only; callers can guard against stale writes. |
+| Write-level sharing | Per-canvas Viewer, Commenter and Editor grants; an Editor grant requires `If-Match` for everyone | Independent of IdP tiers. Links are always read-only; callers can guard against stale writes. |
 | Canvas chrome | A scrim-owned wrapper page at `/c/<id>/`, the canvas shell, holding the canvas in an iframe sandboxed onto an opaque origin (§7.9) | Share, history, and comment controls must not run inside agent-authored JS. §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the document would be readable, tamperable, and hideable by the very content it describes. |
 | Roles **(not built)** | Three principal roles — `admin`, `member`, `guest` — derived from an IdP claim, never a user list scrim stores itself | Ownership plus a shared admin *token* is an ACL, not a user model: no principal can see everything, reassign an orphaned canvas, or be de-privileged. Deriving from a claim preserves "any user the IdP authenticates is accepted, no list to pre-seed". |
 | Public sharing | No anonymous `public` grant; `link` is the widest anonymous reach | See §5 and §13.8. Reversing it would put canvas bytes on the open internet, which the threat model does not cover and a private-network IdP cannot serve (§12). |
@@ -317,7 +317,7 @@ The complete intended contract. This is the lookup section.
 | `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove role grants (`share --role viewer|commenter|editor`). `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
 | `login --hub URL [--name N] [--no-browser] [--token-stdin]` | Sign this machine in to a hub as a device of yours (§7.6) | no |
 | `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
-| `push <id> --to URL [--token T] [--watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
+| `push <id> --to URL [--token T] [--expected-version VERSION \| --watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
 | `mcp [--http ADDR]` | Run the MCP server (§7.5) | lazily, in local mode |
 
 ### 7.2 Flags & environment
@@ -410,6 +410,11 @@ spec, `/healthz` and the `/auth/*` trio included.
 
 Documented caps: push archive ≤50 MiB uncompressed / ≤1000 entries / regular files and
 directories only; per-file write ≤2 MiB decoded; PATCH body ≤6 MiB; edit conflicts return `409`.
+
+An Editor grant on a destination requires the revision actually reviewed for every content
+or snapshot write (`428` missing, `409` stale). The opaque ETag is a live content revision,
+not a snapshot name or a promise that earlier bytes are retrievable. A future history store
+(#237) must preserve these anchors or map them to its manifests, including across rollback.
 
 **Intended and (not built)** — the collaboration surface of §7.9. The path *shapes* below are
 illustrative; what is decided is that each capability needs an addressable route, not the spelling:
@@ -954,7 +959,7 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | Local daemon, SSE reload, auth, mDNS, snapshots | Complete | shipped | — |
 | Hub, push, ownership, grants, devices, agent connections, OIDC, MCP + OAuth | Complete | shipped | — |
 | Write-level sharing (multi-editor) | Per-grant roles; self-removal remains separate | partial | `jedwards1230/scrim#105` |
-| Concurrent-write safety | Canvas version + optional `If-Match` optimistic concurrency | shipped | `jedwards1230/scrim#109` |
+| Concurrent-write safety | Canvas-wide version + `If-Match` (required with any Editor grant, optional otherwise) | shipped | `jedwards1230/scrim#109` |
 | Efficient versioning | Content-addressed blobs; debounced auto-snapshot | not started | `jedwards1230/scrim#106`, `#107`, `#108` |
 | Snapshot retention | `--prune keep=N`, `snap diff` — today snapshots grow unbounded | not started | `jedwards1230/scrim#45` |
 | Canvas discovery | Query/filter/paginate on `list` and `GET /api/canvases` | not started | `jedwards1230/scrim#102` |

@@ -52,7 +52,7 @@ Verbs:
                           dir + port, with a push/read-token + CIDR gate in
                           place of the local daemon's auth (see "scrim hub
                           --help"). Foreground only, like serve.
-  push <id> --to URL [--token TOKEN] [--watch]
+  push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]
                           Tar a LOCAL canvas and POST it to a hub's push
                           endpoint (see "scrim push --help"). The token
                           decides who owns the canvas: --token, else

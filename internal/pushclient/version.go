@@ -2,6 +2,7 @@ package pushclient
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"strings"
@@ -30,8 +31,15 @@ func Version(resp *http.Response) string {
 	return tag[1 : len(tag)-1]
 }
 
-// VersionConflict distinguishes stale writes from ordinary edit conflicts.
+// ErrVersionRequired also tells a running watch to stop publishing: the
+// destination was shared for editing while this client was watching.
+var ErrVersionRequired = errors.New("canvas version required (428): review the destination with list_files or read_file and use its version as expected_version (scrim push --expected-version); watch cannot overwrite a shared editing session")
+
+// VersionConflict distinguishes stale or unguarded writes from ordinary edit conflicts.
 func VersionConflict(resp *http.Response, body []byte) error {
+	if resp.StatusCode == http.StatusPreconditionRequired {
+		return ErrVersionRequired
+	}
 	if resp.StatusCode != http.StatusConflict {
 		return nil
 	}

@@ -2,7 +2,10 @@ package cli
 
 import (
 	"bytes"
+	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -161,5 +164,64 @@ func TestCmdPushAdminCreateRefusedOnAccountsHub(t *testing.T) {
 	}
 	if stdout.Len() != 0 {
 		t.Errorf("stdout = %q, want nothing on a refused push", stdout.String())
+	}
+}
+
+func TestCmdPushRequiresReviewedVersionWithEditors(t *testing.T) {
+	const token = "cli-push-token"
+	hubCfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", NoAuth: true}
+	hub, err := server.NewHub(hubCfg, server.HubOptions{PushToken: token})
+	if err != nil {
+		t.Fatal(err)
+	}
+	ts := httptest.NewServer(hub.Handler())
+	defer ts.Close()
+	src := config.Config{Dir: t.TempDir()}
+	dir, err := canvas.Create(src.CanvasesDir(), src.MetaDir(), "report", "", "", "", canvas.Ref{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	store := func(body string) {
+		t.Helper()
+		if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte(body), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	push := func(want int, msg string, extra ...string) {
+		t.Helper()
+		var stdout, stderr bytes.Buffer
+		args := append([]string{"report", "--dir", src.Dir, "--to", ts.URL, "--token", token}, extra...)
+		if code := cmdPush(args, &stdout, &stderr); code != want || !strings.Contains(stderr.String(), msg) || (want != 0 && stdout.Len() != 0) {
+			t.Fatalf("push %v: %d %q %q", extra, code, stdout.String(), stderr.String())
+		}
+	}
+	store("initial")
+	push(0, "")
+	if err := canvas.AddGrant(hubCfg.MetaDir(), "report", canvas.Grant{Kind: canvas.GrantEveryone, Role: canvas.RoleEditor}); err != nil {
+		t.Fatal(err)
+	}
+	req, err := http.NewRequestWithContext(t.Context(), http.MethodGet, ts.URL+"/api/canvases/report/files/index.html", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.Header.Set("Authorization", "Bearer "+token)
+	response, err := ts.Client().Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = response.Body.Close() }()
+	v := pushclient.Version(response)
+	if v == "" {
+		t.Fatal("no read version")
+	}
+	store("reviewed")
+	push(1, "--expected-version")
+	push(1, "--expected-version", "--watch")
+	push(0, "", "--expected-version", v)
+	store("late")
+	push(1, "409", "--expected-version", v)
+	got, err := os.ReadFile(filepath.Join(hubCfg.CanvasesDir(), "report", "index.html"))
+	if err != nil || string(got) != "reviewed" {
+		t.Fatalf("stale CLI push changed canvas: %q, %v", got, err)
 	}
 }

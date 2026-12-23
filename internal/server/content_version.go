@@ -119,10 +119,37 @@ func (s *Server) advanceCanvasVersion(w http.ResponseWriter, id string) bool {
 	return ok
 }
 
+// The explicit grant, not the caller's own role, opts a canvas into guarded
+// writes. Count pending grants too: eligibility can change without a grant
+// write. Owners and recovery credentials must not race a collaborator either.
+func hasEditorGrant(grants []canvas.Grant) bool {
+	for _, g := range grants {
+		if g.EffectiveRole() == canvas.RoleEditor {
+			return true
+		}
+	}
+	return false
+}
+
 // checkCanvasVersion runs after reauthorization and before any side effects,
 // including prerevert/precopy snapshots. For a copy id is the DESTINATION.
 // A conditional push or copy must not recreate a deleted canvas.
 func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id string, exists bool) (string, bool) {
+	match := r.Header.Values("If-Match")
+	if exists && len(match) == 0 {
+		// Decide under the same lock as grant changes, after any staged upload.
+		// Never obtain a new version here on behalf of an unversioned writer.
+		_, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err != nil {
+			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
+			return "", false
+		}
+		if hasEditorGrant(grants) {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSONError(w, http.StatusPreconditionRequired, "canvas has Editor access: review the destination files and send the ETag you read in If-Match")
+			return "", false
+		}
+	}
 	var current string
 	if exists {
 		var err error
@@ -132,7 +159,6 @@ func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id s
 			return "", false
 		}
 	}
-	match := r.Header.Values("If-Match")
 	if len(match) == 0 || (exists && len(match) == 1 && match[0] == `"`+current+`"`) {
 		return current, true
 	}
@@ -140,7 +166,7 @@ func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id s
 	if path == "" {
 		path = id
 	}
-	msg := "canvas version changed; re-read the canvas and retry with the current version"
+	msg := "canvas version changed; re-read and reconcile the destination before submitting a new change"
 	if exists {
 		setVersionHeader(w, current)
 	} else {
