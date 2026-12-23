@@ -426,13 +426,15 @@ jobs:
             --username "${{ github.actor }}" --password-stdin
 
       - name: Package & push
+        timeout-minutes: 5
         env:
           VERSION: ${{ needs.prepare.outputs.version }}
         run: |
           set -euo pipefail
           helm package deploy/charts/scrim --destination dist
-          helm push "dist/scrim-${VERSION}.tgz" oci://ghcr.io/${{ github.repository_owner }}/charts
-          echo "::notice::pushed oci://ghcr.io/${{ github.repository_owner }}/charts/scrim:${VERSION}"
+          # Retries the GHCR read-after-write race and verifies the published tag.
+          ./scripts/push-chart.sh "dist/scrim-${VERSION}.tgz" \
+            "oci://ghcr.io/${{ github.repository_owner }}/charts/scrim" "$VERSION"
 
   release:
     name: Create GitHub Release
