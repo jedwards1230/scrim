@@ -227,7 +227,8 @@ func (s *Server) boundSubject(kind, target string) string {
 // handleDeleteGrant serves DELETE /api/canvases/{id}/grants/{grantRef} (hub
 // only): it removes matching grants. grantRef matches a link grant by its public
 // link id, a user/group grant by its target, and the everyone grant by the
-// literal "everyone".
+// literal "everyone". A ref can name grants of several kinds (a group may be
+// called "everyone"), so ?kind= limits the removal to one.
 func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -243,6 +244,11 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "grant reference is required")
 		return
 	}
+	kind := r.URL.Query().Get("kind")
+	if kind != "" && !canvas.ValidGrantKind(kind) {
+		writeJSONError(w, http.StatusBadRequest, "invalid grant kind: "+kind)
+		return
+	}
 	// Same under-lock re-check as handleCreateGrant: only whoever may write the
 	// canvas now may unshare it.
 	unlock, ok := s.lockForWrite(w, r, id)
@@ -251,7 +257,7 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 	removed, err := canvas.RemoveGrant(s.metaDir, id, func(g canvas.Grant) bool {
-		return grantMatchesRef(g, ref)
+		return g.MatchesRef(kind, ref)
 	})
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("delete grant: writing canvas metadata failed"))
@@ -271,19 +277,6 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// grantMatchesRef reports whether grant g is addressed by ref (see
-// handleDeleteGrant): its link id, its target, or "everyone".
-func grantMatchesRef(g canvas.Grant, ref string) bool {
-	switch g.Kind {
-	case canvas.GrantLink:
-		return g.LinkID != "" && g.LinkID == ref
-	case canvas.GrantEveryone:
-		return ref == canvas.GrantEveryone
-	default:
-		return g.Target == ref
-	}
 }
 
 // grantCreator names the principal a new grant is attributed to: the actor's

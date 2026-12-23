@@ -238,7 +238,8 @@ labeled as such, and exits 1. `scrim logout` revokes the device on the hub
 (`POST /api/logout`, which a device can call only on itself) and removes the
 local entry. If the hub can't be reached it still removes the entry and says the
 device is still active there, so you can revoke it from the Devices page.
-`whoami` and `logout` pick the hub automatically when only one login is stored.
+`whoami`, `logout` and the [sharing verbs](#sharing-from-the-terminal) pick the
+hub automatically when only one login is stored.
 
 **Which credential wins.** Every client verb that talks to a hub resolves its
 token the same way: an explicit flag (`scrim push --token`, `scrim mcp
@@ -246,12 +247,36 @@ token the same way: an explicit flag (`scrim push --token`, `scrim mcp
 beats ambient beats remembered, so a CI job or a Kubernetes Secret that sets the
 env keeps working on a machine that also has a login. When a flag or the env
 shadows a different stored login for the same hub, the CLI says so on stderr.
-`scrim push` and `scrim mcp --hub` on stdio read the stored login; `scrim mcp
+`scrim push`, the sharing verbs and `scrim mcp --hub` on stdio read the stored login; `scrim mcp
 --http` does not (it is a shared server and takes only an explicit credential).
 
 An older client that pushes with no token gets a `401` whose message says to
 run `scrim login`, and one that pushes a new canvas to an Accounts hub with the
 admin push token gets a `403` saying the same.
+
+### Sharing from the terminal
+
+```bash
+scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
+scrim grants <id> [--hub URL]
+scrim unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]
+```
+
+These manage a canvas's view-only
+[grants](identity.md#ownership-sharing--tokens), as the share dialog does. They
+use `SCRIM_PUSH_TOKEN` if set, else the stored login, and may change any canvas
+that token may write. `share --link` prints only the share URL on stdout, so a
+script can capture it, and the link's id on stderr. The hub keeps only a hash of
+the link, so the URL can't be shown again. Links only open on an Accounts hub.
+
+To rotate a share link, make the new one first so nothing goes dark, move
+whatever uses it, then revoke the old one by id:
+
+```bash
+scrim grants desk                      # note the old link's id
+scrim share desk --link                # the new URL, printed once
+scrim unshare desk --link-id OLD_ID    # after everything uses the new URL
+```
 
 ### Which token should an agent use
 

@@ -330,6 +330,17 @@ func (b *localBackend) ListGrants(_ context.Context, id string) (GrantsResult, e
 	return out, nil
 }
 
+func (b *localBackend) UnshareCanvas(_ context.Context, id, kind, ref string) error {
+	removed, err := canvas.RemoveGrant(b.cfg.MetaDir(), id, func(g canvas.Grant) bool { return g.MatchesRef(kind, ref) })
+	if err != nil {
+		return err
+	}
+	if removed == 0 {
+		return fmt.Errorf("no matching grant on canvas %q", id)
+	}
+	return nil
+}
+
 func (b *localBackend) CopyCanvas(_ context.Context, from, to string, overwrite bool) (CopyInfo, error) {
 	if err := canvas.ValidateID(from); err != nil {
 		return CopyInfo{}, err

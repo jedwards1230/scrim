@@ -203,7 +203,7 @@ func loginWithStdinToken(ctx context.Context, hub string) (credstore.Credential,
 	return cred, nil
 }
 
-// pickStoredHub resolves the hub a logout/whoami acts on: --hub when given,
+// pickStoredHub resolves the hub a verb with an optional --hub acts on: --hub when given,
 // otherwise the only hub with a stored login.
 func pickStoredHub(store *credstore.Store, flagVal string) (string, error) {
 	if flagVal != "" {
@@ -221,6 +221,31 @@ func pickStoredHub(store *credstore.Store, flagVal string) (string, error) {
 	default:
 		return "", fmt.Errorf("logged in to %d hubs (%s); pick one with --hub", len(hubs), strings.Join(hubs, ", "))
 	}
+}
+
+// pickHubToken resolves the hub a verb acts on (pickStoredHub) and the token
+// this machine sends there: SCRIM_PUSH_TOKEN if set, else the stored login.
+func pickHubToken(store *credstore.Store, hubFlag string, stderr io.Writer) (string, hubToken, error) {
+	hub, err := pickStoredHub(store, hubFlag)
+	if err != nil {
+		return "", hubToken{}, err
+	}
+	tok, err := resolveHubToken(hub, "", false, os.Getenv(hubTokenEnv), stderr)
+	if err != nil {
+		return "", hubToken{}, err
+	}
+	if tok.token == "" {
+		return "", hubToken{}, fmt.Errorf("not logged in to %s; run scrim login --hub %s", hub, hub)
+	}
+	return hub, tok, nil
+}
+
+// tokenRefused says what to do about a token the hub answered 401 to.
+func tokenRefused(hub string, source tokenSource) error {
+	if source == sourceStore {
+		return fmt.Errorf("the hub no longer accepts this machine's login (revoked or expired); run scrim login --hub %s", hub)
+	}
+	return fmt.Errorf("the hub does not accept the %s token", hubTokenEnv)
 }
 
 // cmdLogout implements `scrim logout [--hub URL]`: revoke this machine's
@@ -294,18 +319,9 @@ func cmdWhoami(args []string, stdout, stderr io.Writer) int {
 		errOut(stderr, err)
 		return 1
 	}
-	hub, err := pickStoredHub(store, *hubURL)
+	hub, tok, err := pickHubToken(store, *hubURL, stderr)
 	if err != nil {
 		errOut(stderr, err)
-		return 1
-	}
-	tok, err := resolveHubToken(hub, "", false, os.Getenv(hubTokenEnv), stderr)
-	if err != nil {
-		errOut(stderr, err)
-		return 1
-	}
-	if tok.token == "" {
-		errOut(stderr, fmt.Errorf("not logged in to %s; run scrim login --hub %s", hub, hub))
 		return 1
 	}
 
@@ -313,11 +329,7 @@ func cmdWhoami(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	id, err := loginclient.Whoami(ctx, hub, tok.token)
 	if errors.Is(err, loginclient.ErrUnauthorized) {
-		if tok.source == sourceStore {
-			errOut(stderr, fmt.Errorf("the hub no longer accepts this machine's login (revoked or expired); run scrim login --hub %s", hub))
-		} else {
-			errOut(stderr, fmt.Errorf("the hub does not accept the %s token", hubTokenEnv))
-		}
+		errOut(stderr, tokenRefused(hub, tok.source))
 		return 1
 	}
 	if err != nil {

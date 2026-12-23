@@ -1,6 +1,6 @@
 // Package cli implements scrim's verb parsing and dispatch: add, path, list,
 // link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, mcp,
-// login, logout, and whoami. Each verb is a thin wrapper that either talks to a running daemon over
+// share, grants, unshare, login, logout, and whoami. Each verb is a thin wrapper that either talks to a running daemon over
 // its local HTTP API (self-starting it first if needed) or, for path/rm's
 // fallback/snap/snaps/revert/status/stop, works directly against the
 // filesystem/daemon state. hub and push are the two exceptions: hub runs
@@ -10,8 +10,9 @@
 // talks to a local daemon at all. mcp runs the MCP server (see
 // internal/mcpserver), which drives either the local daemon or a remote hub.
 // login/logout/whoami manage this machine's per-hub device credentials
-// (internal/credstore, internal/loginclient); like push they talk only to a
-// hub, never to a local daemon.
+// (internal/credstore, internal/loginclient), and share/grants/unshare manage
+// who can see a canvas on a hub (internal/grantclient); like push they talk
+// only to a hub, never to a local daemon.
 package cli
 
 import (
@@ -60,6 +61,15 @@ Verbs:
                           stdout, then the owner and who can see it on
                           stderr. Never self-starts or talks to a local
                           daemon.
+  share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
+                          Let someone view a canvas on a hub. --link mints a
+                          share URL and prints it once on stdout, with its
+                          link id on stderr
+  grants <id> [--hub URL] Show a canvas's owner and who it is shared with
+                          (link ids, never the links themselves)
+  unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]
+                          Remove one of those grants. To rotate a share link,
+                          share a new one, then unshare the old link id
   login --hub URL [--name NAME] [--no-browser] [--token-stdin]
                           Sign this machine in to a hub as you: a browser
                           sign-in makes it one of your devices and stores
@@ -77,8 +87,8 @@ Verbs:
                           Run an MCP server exposing scrim as tools (add, list,
                           link, rm, snap, snaps, revert, copy_canvas, status,
                           list_files, read_file, write_file, edit_file,
-                          share_canvas, list_grants, push, plus path in local
-                          mode); stdio by default, --http ADDR for streamable
+                          share_canvas, list_grants, unshare_canvas, push, plus
+                          path in local mode); stdio by default, --http ADDR for streamable
                           HTTP, --hub URL to drive a remote hub instead of
                           the local daemon, --hub-public-url URL for the
                           browser-reachable base the returned links are built
@@ -88,7 +98,7 @@ Verbs:
                           overriding the advertised resource URL (see "scrim
                           mcp --help").
 
-Flags (all verbs except hub/push/mcp/login/logout/whoami, which have their own -- see their --help):
+Flags (all verbs except hub/push/share/grants/unshare/mcp/login/logout/whoami, which have their own -- see their --help):
   --dir DIR              Directory for canvases + daemon state (env SCRIM_DIR, default ~/.scrim)
   --host HOST            Host the daemon binds to (env SCRIM_HOST, default 127.0.0.1)
   --port PORT            Port the daemon listens on (env SCRIM_PORT, default 7777)
@@ -143,6 +153,12 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdHub(rest, stdout, stderr)
 	case "push":
 		return cmdPush(rest, stdout, stderr)
+	case "share":
+		return cmdShare(rest, stdout, stderr)
+	case "grants":
+		return cmdGrants(rest, stdout, stderr)
+	case "unshare":
+		return cmdUnshare(rest, stdout, stderr)
 	case "mcp":
 		return cmdMcp(rest, stdout, stderr)
 	case "login":
