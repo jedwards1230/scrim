@@ -1,5 +1,5 @@
 // Package principal maintains the hub's lazily-populated registry of the
-// principals it has seen -- from logins, verified forwarded-identity headers,
+// principals it has seen -- from logins, forwarded actors,
 // and grant targets. It exists purely for display and autocomplete -- it backs
 // GET /api/principals, the share dialog's grantee suggestions -- and
 // enforcement NEVER reads it. The registry is a single whole-file JSON
@@ -33,8 +33,11 @@ type Principal struct {
 // Sources for Observe's source argument.
 const (
 	SourceLogin       = "login"
-	SourceCFHeader    = "cf-header"
 	SourceGrantTarget = "grant-target"
+	// SourceForwardedHeader marks a forwarded actor (X-Scrim-Actor-*). The
+	// value is historical: principals.json files already hold it, so it stays
+	// as it is rather than needing a migration.
+	SourceForwardedHeader = "cf-header"
 )
 
 // fileName is the registry's single JSON document under the meta directory.

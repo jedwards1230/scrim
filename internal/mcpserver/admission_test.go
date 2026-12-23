@@ -536,7 +536,7 @@ func TestSubjectLimiter(t *testing.T) {
 	h := lim.wrap(hold)
 	as := func(sub string) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader("{}"))
-		return r.WithContext(ctxWithOAuthActor(r.Context(), actor{ID: sub, Email: sub + "@example.com"}))
+		return r.WithContext(ctxWithActor(r.Context(), actor{ID: sub, Email: sub + "@example.com"}))
 	}
 	serve := func(r *http.Request) <-chan *httptest.ResponseRecorder {
 		ch := make(chan *httptest.ResponseRecorder, 1)
@@ -788,7 +788,7 @@ func TestHeavyPerSubject(t *testing.T) {
 	wrapped := h.wrap(hold)
 	as := func(sub string) *http.Request {
 		r := httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, strings.NewReader(heavyBody))
-		return r.WithContext(ctxWithOAuthActor(r.Context(), actor{ID: sub, Email: sub + "@example.com"}))
+		return r.WithContext(ctxWithActor(r.Context(), actor{ID: sub, Email: sub + "@example.com"}))
 	}
 	serve := func(r *http.Request) <-chan *httptest.ResponseRecorder {
 		ch := make(chan *httptest.ResponseRecorder, 1)
@@ -837,7 +837,7 @@ func TestHeavyBatchPerSubject(t *testing.T) {
 	ok := func(context.Context, string, mcp.Request) (mcp.Result, error) { return &mcp.CallToolResult{}, nil }
 	mw := a.heavyToolMiddleware(ok)
 	hold := &heavyHold{sem: a.heavy}
-	ctx := ctxWithOAuthActor(context.WithValue(context.Background(), heavyHoldKey{}, hold), actor{ID: "alice", Email: "a@example.com"})
+	ctx := ctxWithActor(context.WithValue(context.Background(), heavyHoldKey{}, hold), actor{ID: "alice", Email: "a@example.com"})
 
 	if res, _ := mw(ctx, "tools/call", heavyCall("read_file")); res.(*mcp.CallToolResult).IsError {
 		t.Fatal("first file call refused")
@@ -918,7 +918,7 @@ func TestHeavyMiddlewareWithHoldDoesNotWait(t *testing.T) {
 	// Same for the per-subject slot, held elsewhere by the same account,
 	// with a heavy slot free.
 	<-a.heavy
-	sctx := ctxWithOAuthActor(context.Background(), actor{ID: "alice", Email: "alice@example.com"})
+	sctx := ctxWithActor(context.Background(), actor{ID: "alice", Email: "alice@example.com"})
 	release, got := a.heavySubjects.acquire(sctx, "alice")
 	if !got {
 		t.Fatal("setup: alice's subject slot")
@@ -1035,7 +1035,7 @@ func TestHeavySubjectReleasedWithoutHold(t *testing.T) {
 	mw := a.heavyToolMiddleware(func(context.Context, string, mcp.Request) (mcp.Result, error) {
 		return &mcp.CallToolResult{}, nil
 	})
-	sctx := ctxWithOAuthActor(context.Background(), actor{ID: "alice", Email: "alice@example.com"})
+	sctx := ctxWithActor(context.Background(), actor{ID: "alice", Email: "alice@example.com"})
 	released := &heavyHold{sem: a.heavy}
 	released.release()
 	for name, ctx := range map[string]context.Context{
@@ -1196,7 +1196,7 @@ func TestHeavyWaitersBounded(t *testing.T) {
 		}
 		defer release()
 		r := heavyReq()
-		r = r.WithContext(ctxWithOAuthActor(r.Context(), actor{ID: "alice", Email: "alice@example.com"}))
+		r = r.WithContext(ctxWithActor(r.Context(), actor{ID: "alice", Email: "alice@example.com"}))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, r)
 		if rec.Code != http.StatusTooManyRequests {

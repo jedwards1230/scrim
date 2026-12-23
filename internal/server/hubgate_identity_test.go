@@ -210,14 +210,14 @@ func TestShareGrantsHonored(t *testing.T) {
 }
 
 // TestSpoofedActorHeaderIgnored proves the #51 trust rule holds already: an
-// X-Scrim-Actor-* header on a request WITHOUT the admin push token is ignored,
+// X-Scrim-Actor-* header on a request WITHOUT the attestor credential is ignored,
 // so it can never impersonate an owner or elevate a session.
 func TestSpoofedActorHeaderIgnored(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	ownedCanvas(t, s, "alices", "alice@example.com")
 	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
 
-	// Anonymous caller spoofing alice via actor headers, no admin bearer → still
+	// Anonymous caller spoofing alice via actor headers, no attestor bearer → still
 	// anonymous → 401 on the API (the header buys nothing).
 	req := httptest.NewRequest(http.MethodGet, "/api/canvases", nil)
 	req.Header.Set("X-Scrim-Actor-Email", "alice@example.com")

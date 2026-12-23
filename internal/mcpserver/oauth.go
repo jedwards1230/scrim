@@ -13,22 +13,15 @@ import (
 )
 
 // OAuth 2.0 protected-resource support for the streamable-HTTP transport
-// (scrim#33). This is a SECOND, orthogonal identity layer to identity.go's
-// forwarded-identity header-trust plane:
-//
-//   - OAuth (here) authenticates the CLIENT CONNECTION: a remote MCP host
-//     (claude.ai, another agent runtime) presents an OAuth bearer JWT minted by
-//     an OIDC/OAuth authorization server (Authentik is the reference AS); scrim
-//     validates its signature/issuer/audience/expiry against the AS's JWKS and
-//     enforces per-tool read/write scopes.
-//   - Forwarded-identity header-trust (identity.go) attributes the END USER
-//     behind a trusted gateway via HMAC-signed X-Forwarded-User-* headers.
-//
-// The two compose: a deployment may sit behind a trusted gateway (that plane)
-// AND require an OAuth bearer (this plane), or either alone. When OAuth is
-// unconfigured the transport behaves exactly as before -- no metadata endpoint,
-// no bearer requirement. The stdio transport carries no HTTP request and is
-// never touched by this layer (local trust).
+// (scrim#33). A remote MCP host (claude.ai, another agent runtime) presents an
+// OAuth bearer JWT minted by an OIDC/OAuth authorization server (Authentik is
+// the reference AS); scrim validates its signature/issuer/audience/expiry
+// against the AS's JWKS, enforces per-tool read/write scopes, and acts on the
+// hub as the token's person (actor.go). This is the only way scrim mcp learns
+// who a caller is: without OAuth there is no metadata endpoint, no bearer
+// requirement and no actor, and every call acts as the hub token's owner. The
+// stdio transport carries no HTTP request and is never touched by this layer
+// (local trust).
 
 const (
 	// scopeRead / scopeWrite are the two OAuth scopes the resource advertises
@@ -265,24 +258,17 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 		}
 
 		// Derive per-user attribution from the now-validated token and stash it in
-		// the request context. Because the token has been independently verified
-		// (signature/issuer/audience/expiry), this actor is AUTHORITATIVE over the
-		// separate HMAC X-Forwarded-User-* header plane -- actorContext promotes it
-		// to the final actor the hub is attributed to.
+		// the request context, where hubBackend reads it.
 		a := actorFromToken(idt)
 
 		// A token that cannot be attributed -- no subject or no email -- is
-		// refused here, at authentication, before any other identity source is
-		// consulted. The hub keys ownership and grants on email and agent
+		// refused here, at authentication. The hub keys ownership and grants on email and agent
 		// connections on the subject, and a token missing either used to end up
 		// as the admin superuser: an emailless actor fell through the hub's gate
 		// to Admin, and a subjectless one was never stashed, so the call went out
 		// on the bare admin bearer. Being validly signed does not make such a
 		// token usable. coreoidc verifies sig/iss/aud/exp but enforces neither
-		// claim, so this check is the only thing that does. It holds even when
-		// the request also carries a valid HMAC X-Forwarded-User-* identity: the
-		// bearer is what authenticates the connection, and a bearer that cannot
-		// be attributed is not one this endpoint accepts.
+		// claim, so this check is the only thing that does.
 		// The subject is an opaque identifier, so it is checked for blankness
 		// rather than rewritten: a whitespace-only `sub` is as unattributable as
 		// a missing one.
@@ -303,7 +289,7 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 			http.Error(w, "forbidden: the identity provider has not verified this account's email address (email_verified is not true); scrim acts as a person by their email and refuses an unverified one", http.StatusForbidden)
 			return
 		}
-		r = r.WithContext(ctxWithOAuthActor(r.Context(), a))
+		r = r.WithContext(ctxWithActor(r.Context(), a))
 		// Register the connection at CONNECT time (this runs on every request,
 		// `initialize` included) so a client that has authorized but not yet
 		// called a tool is already listed -- and revocable -- on the hub's
@@ -460,9 +446,9 @@ func tokenEmailVerified(idt *coreoidc.IDToken) bool {
 // `azp` (authorized party) is the standard OIDC claim naming it and is
 // preferred; `client_id` is the fallback for authorization servers that emit
 // only that (it is the JWT-access-token profile's spelling, RFC 9068). A
-// claims-decode failure or neither claim present yields "" -- attribution
-// degrades to an unnamed connection rather than failing the request, keyed on
-// the principal's client-less row at the hub.
+// claims-decode failure or neither claim present yields "", and the hub decides:
+// an Accounts hub refuses an actor with no client, an Open hub keys it on the
+// person's client-less connection.
 func tokenClientIDClaim(idt *coreoidc.IDToken) string {
 	var c struct {
 		AZP      string `json:"azp"`
@@ -554,4 +540,23 @@ func satisfiesScope(scopes []string, need string) bool {
 		}
 	}
 	return false
+}
+
+// parseGroups splits a comma-separated groups claim into a trimmed,
+// empty-free slice (nil when there are none).
+func parseGroups(raw string) []string {
+	if strings.TrimSpace(raw) == "" {
+		return nil
+	}
+	parts := strings.Split(raw, ",")
+	out := make([]string, 0, len(parts))
+	for _, p := range parts {
+		if g := strings.TrimSpace(p); g != "" {
+			out = append(out, g)
+		}
+	}
+	if len(out) == 0 {
+		return nil
+	}
+	return out
 }

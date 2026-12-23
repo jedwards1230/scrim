@@ -216,8 +216,8 @@ func TestOverwriteCopyAcrossOwnersKeepsTargetGrants(t *testing.T) {
 // TestForwardedActorIDIsTrimmed: the forwarded actor's id is taken for an
 // account as the gate resolved it, trimmed. A padded id names the same
 // account: " sub-mallory " is mallory, who owns nothing of alice's whatever
-// address she asserts, and " sub-alice " is alice. The admin-bearer plane is
-// refused on an Accounts hub (#208).
+// address she asserts, and " sub-alice " is alice. The admin
+// bearer is refused with any actor (#215).
 func TestForwardedActorIDIsTrimmed(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
@@ -228,9 +228,9 @@ func TestForwardedActorIDIsTrimmed(t *testing.T) {
 	if rec.Code == http.StatusOK {
 		t.Errorf("attestor: an actor whose padded id is another account, asserting alice's address, read her canvas (200); want refused")
 	}
-	legacy := apiCreds{bearer: "test-push-token", actorSub: " sub-mallory ", actorEmail: "alice@example.com"}
-	if rec := apiRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", legacy, ""); rec.Code == http.StatusOK {
-		t.Errorf("admin bearer: an actor whose padded id is another account, asserting alice's address, read her canvas (200); want refused")
+	adminActor := apiCreds{bearer: "test-push-token", actorSub: " sub-mallory ", actorEmail: "alice@example.com"}
+	if rec := apiRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", adminActor, ""); rec.Code != http.StatusForbidden {
+		t.Errorf("admin bearer + actor reading alice's canvas = %d, want 403", rec.Code)
 	}
 	if rec := attestorRequest(t, s, http.MethodGet, "/api/canvases/alices/files/index.html", attestedActor(s, " sub-alice ", "alice@example.com"), ""); rec.Code != http.StatusOK {
 		t.Errorf("alice's own padded actor id reading her canvas = %d, want 200", rec.Code)

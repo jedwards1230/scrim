@@ -543,11 +543,9 @@ func TestCanvasDataScopeGate(t *testing.T) {
 // hub whose issuer is the OAuth server's (so each caller is an account, #208),
 // alice's canvas is closed to bob -- holding scrim:write -- on every tool.
 //
-// Against a push-token HubTarget (the legacy forwarding bearer, which alone
-// would be the admin) every one of bob's calls must still be refused: the hub
-// refuses that plane with an actor, so a handler that stopped calling
-// actorContext would send bob's calls as the bare admin token, and they would
-// succeed. Against the attestor, alice's own calls succeed.
+// Against a push-token HubTarget (which alone would be the admin) every one of
+// bob's calls is refused before it is sent (#215): a call that went out without
+// its actor would run as the admin, and succeed.
 func TestCanvasDataActsForTheOAuthCaller(t *testing.T) {
 	as := newFakeAS(t)
 	h := startAccountsHub(t, as.server.URL, map[string]string{"alice": "alice@example.com", "bob": "bob@example.com"})
@@ -585,11 +583,11 @@ func TestCanvasDataActsForTheOAuthCaller(t *testing.T) {
 	wantToolError(t, callToolRaw(t, bob, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}), "404")
 	wantToolError(t, callToolRaw(t, bob, "list_canvas_data", map[string]any{"id": "alices"}), "404")
 
-	legacyBob := connectVia(&HubTarget{BaseURL: h.url, Token: h.push})("bob")
-	wantToolError(t, callToolRaw(t, legacyBob, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `0`}), "403")
-	wantToolError(t, callToolRaw(t, legacyBob, "delete_canvas_data", map[string]any{"id": "alices", "key": "score"}), "403")
-	wantToolError(t, callToolRaw(t, legacyBob, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}), "403")
-	wantToolError(t, callToolRaw(t, legacyBob, "list_canvas_data", map[string]any{"id": "alices"}), "403")
+	bobOnPush := connectVia(&HubTarget{BaseURL: h.url, Token: h.push})("bob")
+	wantToolError(t, callToolRaw(t, bobOnPush, "set_canvas_data", map[string]any{"id": "alices", "key": "score", "value": `0`}), "--hub-attestor-file")
+	wantToolError(t, callToolRaw(t, bobOnPush, "delete_canvas_data", map[string]any{"id": "alices", "key": "score"}), "--hub-attestor-file")
+	wantToolError(t, callToolRaw(t, bobOnPush, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}), "--hub-attestor-file")
+	wantToolError(t, callToolRaw(t, bobOnPush, "list_canvas_data", map[string]any{"id": "alices"}), "--hub-attestor-file")
 
 	// Bob's refused writes changed nothing.
 	if text, _ := callTool(t, alice, "get_canvas_data", map[string]any{"id": "alices", "key": "score"}); text != "42" {

@@ -57,17 +57,17 @@ spec:
           {{- end }}
           env:
             {{- if eq (include "scrim.mcpHubCredential" .) "attestor" }}
-            # The attestor (#190): it can only speak for the OAuth- or
-            # gateway-authenticated user of each call, never act as admin. The
-            # admin push token is deliberately NOT given to this workload.
+            # The attestor (#190): it can only speak for the OAuth-authenticated
+            # user of each call, never act as admin. The admin push token is
+            # deliberately NOT given to this workload.
             - name: SCRIM_ATTESTOR_TOKEN
               valueFrom:
                 secretKeyRef:
                   name: {{ include "scrim.attestorSecret" . }}
                   key: {{ .Values.secrets.keys.attestorToken }}
             {{- else }}
-            # Legacy: the hub's admin push token. Chosen explicitly with
-            # mcp.hubCredential=pushToken, or implied by an unauthenticated /mcp.
+            # The hub's admin push token: an unauthenticated /mcp has no user
+            # to act for, so every caller acts as the admin.
             - name: {{ .Values.secrets.keys.pushToken }}
               valueFrom:
                 secretKeyRef:

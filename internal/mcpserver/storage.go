@@ -78,8 +78,7 @@ type listCanvasDataOutput struct {
 	Keys []canvasdata.KeyInfo `json:"keys"`
 }
 
-func (s *server) handleListCanvasData(ctx context.Context, req *mcp.CallToolRequest, in listCanvasDataInput) (*mcp.CallToolResult, listCanvasDataOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleListCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in listCanvasDataInput) (*mcp.CallToolResult, listCanvasDataOutput, error) {
 	if canvas.ValidateID(in.ID) != nil {
 		return errorResult(errInvalidCanvasID.Error()), listCanvasDataOutput{}, nil
 	}
@@ -108,8 +107,7 @@ type getCanvasDataOutput struct {
 	Value string `json:"value"`
 }
 
-func (s *server) handleGetCanvasData(ctx context.Context, req *mcp.CallToolRequest, in canvasDataKeyInput) (*mcp.CallToolResult, getCanvasDataOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleGetCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in canvasDataKeyInput) (*mcp.CallToolResult, getCanvasDataOutput, error) {
 	if msg := validateDataKey(in.ID, in.Key); msg != "" {
 		return errorResult(msg), getCanvasDataOutput{}, nil
 	}
@@ -133,8 +131,7 @@ type canvasDataKeyOutput struct {
 	Key string `json:"key"`
 }
 
-func (s *server) handleSetCanvasData(ctx context.Context, req *mcp.CallToolRequest, in setCanvasDataInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleSetCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in setCanvasDataInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
 	if msg := validateDataKey(in.ID, in.Key); msg != "" {
 		return errorResult(msg), canvasDataKeyOutput{}, nil
 	}
@@ -150,8 +147,7 @@ func (s *server) handleSetCanvasData(ctx context.Context, req *mcp.CallToolReque
 
 // ── tool: delete_canvas_data ────────────────────────────────────────────────
 
-func (s *server) handleDeleteCanvasData(ctx context.Context, req *mcp.CallToolRequest, in canvasDataKeyInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleDeleteCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in canvasDataKeyInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
 	if msg := validateDataKey(in.ID, in.Key); msg != "" {
 		return errorResult(msg), canvasDataKeyOutput{}, nil
 	}

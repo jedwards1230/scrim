@@ -14,7 +14,7 @@ import (
 )
 
 // takeoverCaller is one non-admin credential a canvas-takeover attempt can ride:
-// a user token, or a forwarded actor (admin bearer + verified actor headers).
+// a user token, or a forwarded actor (the attestor credential + actor headers).
 type takeoverCaller struct {
 	name string
 	req  func(method, path string, body []byte) *http.Request
@@ -23,6 +23,7 @@ type takeoverCaller struct {
 // takeoverCallers returns bob as a user token and as a forwarded actor.
 func takeoverCallers(t *testing.T, s *Server) []takeoverCaller {
 	t.Helper()
+	withAttestor(t, s)
 	bobTok, _, err := s.devices.Mint("bob", "bob@example.com", "")
 	if err != nil {
 		t.Fatal(err)
@@ -36,6 +37,7 @@ func takeoverCallers(t *testing.T, s *Server) []takeoverCaller {
 		}},
 		{"forwarded actor", func(method, path string, body []byte) *http.Request {
 			r := adminReq(method, path, body)
+			r.Header.Set("Authorization", "Bearer "+testAttestorToken)
 			r.Header.Set(actorHeaderID, "sub-bob")
 			r.Header.Set(actorHeaderEmail, "bob@example.com")
 			return r

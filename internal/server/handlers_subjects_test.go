@@ -195,8 +195,8 @@ func TestOpenHubWritesNoSubjects(t *testing.T) {
 // TestClaimsCarryTheAccount: on an Accounts hub a session, a subject-pinned
 // device, an attestor-forwarded actor from the hub's issuer, and a
 // subject-less device minted for a bound address (#208 decision 3) resolve to
-// claims carrying their account and its bound addresses; the legacy
-// admin-token actor, an actor from another issuer or the HMAC plane, and a
+// claims carrying their account and its bound addresses; the refused
+// admin-token actor, an actor from another issuer or with no client id, and a
 // subject-less device for an unbound address carry none; EmailMatch is never
 // set there. On an Open hub every person's claims set EmailMatch and carry no
 // account.
@@ -249,10 +249,10 @@ func TestClaimsCarryTheAccount(t *testing.T) {
 		{"attestor actor from the hub's issuer", req(testAttestorToken, nil, attestedActor(s, "sub-alice", "alice@example.com")), "sub-alice"},
 		{"attestor actor from another issuer", req(testAttestorToken, nil, withIssuer(actorOf("sub-alice", "alice@example.com"), "https://other.example/")), ""},
 		{"attestor actor with no issuer", req(testAttestorToken, nil, actorOf("sub-alice", "alice@example.com")), ""},
-		{"attestor actor on the HMAC plane", req(testAttestorToken, nil, hmacActor(s, "sub-alice", "alice@example.com")), ""},
+		{"attestor actor with no client id", req(testAttestorToken, nil, clientlessActor(s, "sub-alice", "alice@example.com")), ""},
 		{"subject-less device for a bound address", req(adminMinted, nil, nil), "sub-alice"},
 		{"subject-less device for an unbound address", req(unbound, nil, nil), ""},
-		{"legacy admin-token actor", req("test-push-token", nil, attestedActor(s, "sub-alice", "alice@example.com")), ""},
+		{"refused admin-token actor", req("test-push-token", nil, attestedActor(s, "sub-alice", "alice@example.com")), ""},
 	} {
 		t.Run(c.name, func(t *testing.T) {
 			claims, _, _ := s.resolveClaims(c.r)
@@ -300,9 +300,9 @@ func attestedActor(s *Server, sub, email string) map[string]string {
 	return withIssuer(actorOf(sub, email), s.hubCfg.oidcIssuer)
 }
 
-// hmacActor is an actor as the HMAC forwarded-identity plane sends it: no
-// client id, even with the hub's issuer named.
-func hmacActor(s *Server, sub, email string) map[string]string {
+// clientlessActor is an actor with no client id, even with the hub's issuer
+// named: its token identified no OAuth client.
+func clientlessActor(s *Server, sub, email string) map[string]string {
 	a := attestedActor(s, sub, email)
 	delete(a, actorHeaderClientID)
 	return a
@@ -310,8 +310,8 @@ func hmacActor(s *Server, sub, email string) map[string]string {
 
 // TestAttestorWritesNeedTheHubsIssuer: on an Accounts hub the attestor writes
 // for a forwarded actor only when the actor's token came from the hub's own
-// issuer on the OAuth plane, and the canvas records the actor's account. From
-// another issuer, with none, or on the HMAC plane the actor is refused (#208)
+// issuer and names its client, and the canvas records the actor's account. From
+// another issuer, with none, or with no client id the actor is refused (#208)
 // with a 403 that says why, and nothing is created.
 func TestAttestorWritesNeedTheHubsIssuer(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
@@ -326,7 +326,7 @@ func TestAttestorWritesNeedTheHubsIssuer(t *testing.T) {
 		{"foreign-issuer", withIssuer(actorOf("sub-alice", "alice@example.com"), "https://other.example/"), issuerActorRefusal},
 		{"trailing-slash-issuer", withIssuer(actorOf("sub-alice", "alice@example.com"), s.hubCfg.oidcIssuer+"/"), issuerActorRefusal},
 		{"no-issuer", actorOf("sub-alice", "alice@example.com"), issuerActorRefusal},
-		{"hmac-plane", hmacActor(s, "sub-alice", "alice@example.com"), hmacActorRefusal},
+		{"no-client-id", clientlessActor(s, "sub-alice", "alice@example.com"), clientlessActorRefusal},
 	} {
 		t.Run(c.id, func(t *testing.T) {
 			rec := attestorRequest(t, s, http.MethodPost, "/api/canvases", c.actor, `{"id":"`+c.id+`"}`)
@@ -385,8 +385,8 @@ func TestAttestedAccountWantsExactlyOneIssuer(t *testing.T) {
 
 // TestActorEmailIsDisplayOnly: on an Accounts hub an actor's asserted email
 // matches nothing (#208). An attested actor asserting an address bound to
-// another account is its own account and owns none of theirs; on any other
-// plane it acts as no account at all (and the gate refuses it).
+// another account is its own account and owns none of theirs; any other
+// actor acts as no account at all (and the gate refuses it).
 func TestActorEmailIsDisplayOnly(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
@@ -400,7 +400,7 @@ func TestActorEmailIsDisplayOnly(t *testing.T) {
 		"hub's issuer":     {attestedActor(s, "sub-mallory", "alice@example.com"), "sub-mallory"},
 		"no issuer header": {actorOf("sub-mallory", "alice@example.com"), ""},
 		"foreign issuer":   {withIssuer(actorOf("sub-mallory", "alice@example.com"), "https://other.example"), ""},
-		"hmac plane":       {hmacActor(s, "sub-mallory", "alice@example.com"), ""},
+		"no client id":     {clientlessActor(s, "sub-mallory", "alice@example.com"), ""},
 	} {
 		r := httptest.NewRequest(http.MethodGet, "/api/status", nil)
 		r.Header.Set("Authorization", "Bearer "+testAttestorToken)

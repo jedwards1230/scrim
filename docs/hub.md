@@ -583,10 +583,9 @@ browser, or with the bare admin push token; not with a device token or a
 forwarded agent). Requests are rate-limited twice. Each caller gets a burst of
 120 requests per canvas, refilling at 20 a second, and a caller is a PERSON:
 their browser, their devices and agents acting for them share one allowance,
-so more devices buy no more requests. An agent is matched to the person by the
-account its email is bound to, since a gateway's forwarded user id need not be
-the IdP subject; a person whose email is bound to no account (only unverified
-logins) can hold two allowances, their browser's and their agent's. Every anonymous caller of a canvas (a
+so more devices buy no more requests. On an Open hub, which has
+no accounts, a device counts by its owner's email and an agent by its actor's
+subject. Every anonymous caller of a canvas (a
 share-link visitor, a visitor to an Open hub) counts as one caller, so it can't
 be dodged by varying the client address. Signed-in callers also share a
 canvas-wide burst of 600, refilling at 100 a second. Anonymous callers don't

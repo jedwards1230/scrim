@@ -23,11 +23,9 @@ import (
 // Devices & access page. Open hubs have no people, so the admin token stays
 // their root write credential there, unchanged.
 //
-// "The admin push token" means the bearer, whatever it carries: an actor in
-// X-Scrim-Actor-* headers on it is asserted by whoever holds the token, so it
-// creates nothing either (an Accounts hub refuses that actor outright, see
-// admitAccountless; the attestor is the plane that speaks for a person). Any
-// other credential creates a canvas as the account it acts as; the one that
+// The admin push token speaks for no person either: with X-Scrim-Actor-*
+// headers every hub refuses it outright (withHubGate); the attestor is the
+// plane that speaks for a person. Any other credential creates a canvas as the account it acts as; the one that
 // has no owner label to record (see ownerLabel) is held to the same rule.
 
 // The 403s an Accounts hub gives a recovery-only credential for a create or a
@@ -45,8 +43,8 @@ const (
 )
 
 // recoveryOnly reports whether r's credential is held to the recovery-only
-// rule on this hub: an Accounts hub, and either the admin push token (bare or
-// carrying an actor) or a credential with no owner label to record
+// rule on this hub: an Accounts hub, and either the admin push token or a
+// credential with no owner label to record
 // (ownerLabel). c is r's resolved claims and dev the device it presented, if
 // any. Anonymous callers are not covered: the write rules answer them 401.
 func (s *Server) recoveryOnly(r *http.Request, c identity.Claims, dev *device.Device) bool {
