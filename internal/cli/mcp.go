@@ -35,8 +35,8 @@ const (
 )
 
 // cmdMcp implements `scrim mcp [--http ADDR] [--allow-lan] [--hub URL]
-// [--hub-public-url URL] [--hub-token-file PATH] [--oauth-issuer URL]
-// [--oauth-audience AUD] [--oauth-resource URL]`. It runs an MCP server
+// [--hub-public-url URL] [--hub-token-file PATH | --hub-attestor-file PATH]
+// [--oauth-issuer URL] [--oauth-audience AUD] [--oauth-resource URL]`. It runs an MCP server
 // exposing scrim's verbs as tools. The default transport is stdio (stdout is
 // the MCP protocol channel); --http switches to streamable HTTP. The default
 // mode is local (drive the local daemon + on-disk canvases); --hub drives a
@@ -50,12 +50,12 @@ const (
 // configured (--oauth-issuer / SCRIM_MCP_OAUTH_ISSUER): OAuth turns /mcp into
 // an RFC 9728 protected resource that validates a bearer JWT per request, so a
 // non-loopback bind no longer needs --allow-lan (the endpoint is authenticated).
-// Hub mode requires a push token (from --hub-token-file, else SCRIM_PUSH_TOKEN,
-// else -- on stdio only -- the login `scrim login` stored for that hub) and
-// fails closed without one. OAuth (client connection) and the
-// forwarded-identity header-trust plane (SCRIM_MCP_IDENTITY_HMAC_SECRET,
-// end-user attribution) are orthogonal layers that may be configured together
-// or independently.
+// Hub mode requires a hub credential and fails closed without one. Which one
+// follows from whether the server knows its callers (checkHubCredential): with
+// OAuth it acts for each call's user through the hub's attestor credential
+// (--hub-attestor-file, else SCRIM_ATTESTOR_TOKEN); without OAuth every call
+// acts as the owner of one hub token (--hub-token-file, else SCRIM_PUSH_TOKEN,
+// else -- on stdio only -- the login `scrim login` stored for that hub).
 func cmdMcp(args []string, _, stderr io.Writer) int {
 	fs := newFlagSet("mcp", stderr)
 	cf := registerCommonFlags(fs)
@@ -64,11 +64,11 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	hubURL := fs.String("hub", "", "drive a remote scrim hub's machine API over HTTP instead of the local daemon (e.g. https://scrim-hub.example); default empty = local mode. "+
 		"The hub token (--hub-token-file, else SCRIM_PUSH_TOKEN, else on stdio the stored `scrim login` for that hub) decides who OWNS every canvas this server creates")
 	hubPublicURL := fs.String("hub-public-url", "", "browser-reachable base URL used to build the canvas links returned to callers, when --hub is not itself reachable from a browser (e.g. an in-cluster address); only meaningful with --hub (or set "+hubPublicURLEnv+")")
-	hubTokenFile := fs.String("hub-token-file", "", "read the hub bearer token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub. "+
+	hubTokenFile := fs.String("hub-token-file", "", "read the hub bearer token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub, and refused with --http plus OAuth (use --hub-attestor-file there). "+
 		"The token decides who owns the canvases this server creates: a user token minted on the hub's Devices & access page (<hub>/tokens) makes them that person's; "+
 		"the hub's admin push token makes them owned by \"admin\", which on a hub with sign-in no signed-in person can see")
 	hubAttestorFile := fs.String("hub-attestor-file", "", "read the hub's ATTESTOR credential from this file (overrides "+attestorTokenEnv+"); only meaningful with --hub, and exclusive with --hub-token-file. "+
-		"The attestor can only act for the OAuth- or gateway-authenticated user of each call, never as admin, so it needs --http with OAuth or the forwarded-identity HMAC secret")
+		"The attestor can only act for the OAuth-authenticated user of each call, never as admin, so it needs --http with OAuth, and that combination needs it")
 	oauthIssuer := fs.String("oauth-issuer", "", "OIDC/OAuth authorization server issuer URL; setting it makes --http an RFC 9728 protected resource (or set "+oauthIssuerEnv+")")
 	oauthAudience := fs.String("oauth-audience", "", "expected token audience (the scrim MCP resource id); required with --oauth-issuer (or set "+oauthAudienceEnv+")")
 	oauthResource := fs.String("oauth-resource", "", "canonical resource URL advertised in protected-resource metadata; default derived from the request (or set "+oauthResourceEnv+")")
@@ -112,16 +112,12 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	}
 	var hub *mcpserver.HubTarget
 	warnTokenFileNoHub := false
-	if attestor != "" {
-		// The attestor speaks only for the user a call authenticated as. With
-		// no way to authenticate one -- stdio, or HTTP with neither OAuth nor
-		// the HMAC identity plane -- every call would be refused, so refuse to
-		// start instead.
-		if !plan.http || (!oauthCfg.Enabled() && os.Getenv(mcpserver.IdentitySecretEnv) == "") {
-			return usageError(stderr, "scrim mcp: the hub attestor credential acts only for an authenticated user, "+
-				"so it needs --http with OAuth (--oauth-issuer) or the forwarded-identity secret (%s); "+
-				"use a device token (--hub-token-file, or on stdio your stored `scrim login`) otherwise", mcpserver.IdentitySecretEnv)
+	if *hubURL != "" {
+		if err := checkHubCredential(attestor != "", plan.http && oauthCfg.Enabled()); err != nil {
+			return usageError(stderr, "scrim mcp: %s", err.Error())
 		}
+	}
+	if attestor != "" {
 		hub = &mcpserver.HubTarget{BaseURL: *hubURL, PublicBaseURL: orEnv(*hubPublicURL, hubPublicURLEnv), Token: attestor, Attestor: true}
 	} else {
 		envToken := os.Getenv(hubTokenEnv)
@@ -159,14 +155,10 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	if hub != nil && hubBearerInsecure(hub.BaseURL) {
 		outf(stderr, "scrim mcp: warning: --hub uses plain http to a non-loopback host — the hub credential is sent unencrypted; prefer https\n")
 	}
-	// The forwarded-identity plane only reaches this server over the
-	// streamable-HTTP transport (stdio carries no inbound headers). When that
-	// transport is used
-	// in hub mode WITHOUT the shared HMAC secret set, X-Forwarded-User-* identity
-	// is not verified and every call is attributed to the hub's admin push token
-	// alone -- a deliberately fail-closed default worth a one-line diagnostic.
-	if plan.http && hub != nil && !hub.Attestor && os.Getenv(mcpserver.IdentitySecretEnv) == "" {
-		outf(stderr, "scrim mcp: note: %s is unset — forwarded-user identity headers are not verified; a call with no OAuth-validated user is attributed to whoever the hub token belongs to (\"admin\" for the hub admin push token)\n", mcpserver.IdentitySecretEnv)
+	// Without OAuth an HTTP server cannot tell its callers apart, so everyone
+	// who can reach it acts as the hub token's owner: worth a one-line note.
+	if plan.http && hub != nil && !hub.Attestor {
+		outf(stderr, "scrim mcp: note: OAuth is off, so every caller acts as whoever the hub token belongs to (\"admin\" for the hub admin push token)\n")
 	}
 
 	cfg := cf.toConfig()
@@ -180,6 +172,31 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		return serveResult(mcpserver.ServeHTTP(ctx, *httpAddr, cfg, version.Short(), hub, oauthCfg, stderr), stderr)
 	}
 	return serveResult(mcpserver.Serve(ctx, cfg, version.Short(), hub, stderr), stderr)
+}
+
+// checkHubCredential refuses a hub-mode credential that cannot work with how
+// this server learns who is calling. authenticates is whether it does at all:
+// --http with OAuth.
+//
+//   - The attestor speaks only for a call's authenticated user, so a server
+//     that authenticates nobody could never use it.
+//   - A push or device token speaks for its own owner, and the hub takes no
+//     other person's name beside it (#215). A server that authenticates its
+//     users needs the attestor, whatever other token it was given.
+//
+// Either way every call would fail, so the server does not start.
+func checkHubCredential(attestor, authenticates bool) error {
+	switch {
+	case attestor && !authenticates:
+		return errors.New("the hub attestor credential acts only for an authenticated user, " +
+			"so it needs --http with OAuth (--oauth-issuer); " +
+			"use a device token (--hub-token-file, or on stdio your stored `scrim login`) otherwise")
+	case !attestor && authenticates:
+		return errors.New("with OAuth, scrim mcp acts for each authenticated user, which takes the hub's attestor credential: " +
+			"set --hub-attestor-file (or " + attestorTokenEnv + ") and drop --hub-token-file and " + hubTokenEnv + ", " +
+			"whose token speaks only for its own owner")
+	}
+	return nil
 }
 
 // orEnv returns the flag value when non-empty, else the named env var. It is

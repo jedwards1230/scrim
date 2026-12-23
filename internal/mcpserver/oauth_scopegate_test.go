@@ -45,7 +45,7 @@ func newScopeGateRig(t *testing.T, v *oauthValidator) *scopeGateRig {
 	t.Cleanup(hub.Close)
 
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
-	ts := httptest.NewServer(newHTTPHandler(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, v))
+	ts := httptest.NewServer(newHTTPHandler(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "attestor-secret", Attestor: true}, v))
 	t.Cleanup(ts.Close)
 	rig.url = ts.URL + mcpPath
 	return rig

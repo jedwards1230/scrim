@@ -20,7 +20,7 @@ linters:
         # G705 XSS) are experimental and their findings shift between
         # gosec/golangci-lint patch releases. Every hit here is a false positive
         # on a path already guarded elsewhere (safeJoin / resolveServablePath
-        # traversal checks, HMAC-validated identity, server-authored SVG,
+        # traversal checks, token-validated identity, server-authored SVG,
         # operator-supplied push URLs). Disabling them keeps the lint result
         # stable across golangci-lint versions rather than chasing
         # version-variable inline directives.

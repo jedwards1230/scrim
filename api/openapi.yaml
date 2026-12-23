@@ -58,9 +58,9 @@ info:
     nobody while it is bound to none. A credential that acts as no account is refused `403`
     (`text/plain`), reads included, each with a message that says why: a device owned by `admin`
     or minted for an address no account is bound to (the body says to run `scrim login`; the
-    device can still call `GET /api/whoami` and `POST /api/logout`), and a forwarded actor riding
-    the admin push token, on the HMAC gateway plane (no `X-Scrim-Actor-Client-Id`), carrying an
-    `X-Scrim-Actor-Issuer` other than the hub's own OIDC issuer, or whose subject has never signed
+    device can still call `GET /api/whoami` and `POST /api/logout`), and a forwarded actor that
+    names no OAuth client (no `X-Scrim-Actor-Client-Id`), carries an
+    `X-Scrim-Actor-Issuer` other than the hub's own OIDC issuer, or names a subject that has never signed
     in to the hub. A browser session whose subject has no account record is anonymous. An account
     holding no verified address that asserts an address bound to another account has no owner
     label to record, so its create is refused `403`. Moving ownership is the admin
@@ -754,8 +754,8 @@ paths:
       description: >-
         Returns the canvas's owner and its current view-only grants, secret-free — a share-link
         grant appears only by its public `link_id`, never its secret or hash. The ACL is more
-        privileged than the canvas view: only the owner, the admin push token, a verified
-        gateway-forwarded actor that owns the canvas, or a principal that is itself an explicit
+        privileged than the canvas view: only the owner, the admin push token, a
+        forwarded actor that owns the canvas, or a principal that is itself an explicit
         `user`/`group` grantee may read it. A caller who can see the canvas only via a share link or
         an `everyone` grant is refused (`403`), so a link holder cannot enumerate the owner's email
         or the other grantees. When the canvas's metadata cannot be read the answer is `500`, for the
@@ -787,8 +787,8 @@ paths:
       operationId: createGrant
       summary: Add a sharing grant to a canvas.
       description: >-
-        Adds a view-only grant. Only the canvas owner, the admin push token, or a verified
-        gateway-forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
+        Adds a view-only grant. Only the canvas owner, the admin push token, or a
+        forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
         as its owner could, with no allowance of its own. For a `link`
         grant the hub mints a fresh link id + secret and returns the raw secret ONCE — append it to
         the canvas URL as `?k=<secret>`. Adding an already-present user/group/everyone grant is a
@@ -1585,8 +1585,8 @@ paths:
       operationId: listPrincipals
       summary: Autocomplete observed principals for the share dialog.
       description: >-
-        Returns the principals the hub has lazily observed (from logins, verified forwarded-identity
-        headers, and grant targets) whose email or display name case-insensitively starts with `q`,
+        Returns the principals the hub has lazily observed (from logins, verified forwarded
+        actors, and grant targets) whose email or display name case-insensitively starts with `q`,
         capped at 20 and sorted by email. With `q` omitted or empty it returns the first 20
         principals. This is a display-only, best-effort convenience feeding the browser share
         dialog's grantee field — it is NOT an authorization source, and a principal absent here can
@@ -2160,8 +2160,9 @@ components:
         that person, and is never admin; without a complete actor it is `403`. On an Accounts hub the
         actor must also carry `X-Scrim-Actor-Client-Id` and the hub's own OIDC issuer in
         `X-Scrim-Actor-Issuer`, and name a subject that has signed in to the hub (`403`
-        otherwise); there the admin push token with actor headers is `403`. The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
-        writes and reads alike, and it is the only credential `POST /api/stop` accepts. A USER
+        otherwise). The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
+        writes and reads alike, and it is the only credential `POST /api/stop` accepts. It speaks
+        for no person: with any `X-Scrim-Actor-*` header it is `403` on every hub. A USER
         TOKEN, minted by a logged-in principal, authorizes the same machine API bounded to canvases
         its owner may write (`403` otherwise) and, under OIDC, may read only what its owner may
         view. A user token grants NO read privilege on a hub without OIDC: that read is decided by
@@ -2930,8 +2931,8 @@ components:
           type: string
           description: >-
             The OAuth client the connection is named by (the token's `azp`, falling back to
-            `client_id`). Absent for a connection that reached the hub without one — the
-            gateway-forwarded HMAC identity plane, which carries no JWT.
+            `client_id`). Absent for a connection that reached the hub without one: a token
+            that names no client, which only an Open hub accepts.
         first_seen:
           type: string
           format: date-time

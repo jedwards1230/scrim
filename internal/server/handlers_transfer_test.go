@@ -557,7 +557,7 @@ func TestOperatorMigrationListsAdminDevices(t *testing.T) {
 // email_verified=false) is not matched by that address (#208) -- not by its
 // session, not by a device pinned to it, not as a forwarded actor naming its
 // subject -- and a forwarded actor whose id is no account here at all (an IdP
-// user who has never signed in to the hub, or an HMAC gateway's user id) is
+// user who has never signed in to the hub) is
 // refused outright. The operator's migrated canvas, and a grant to the
 // operator's address, stay the operator's.
 func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
@@ -601,7 +601,7 @@ func TestForeignEmailClaimantIsNotTheOwner(t *testing.T) {
 		"device pinned to the claimant":                            via(apiCreds{bearer: claimantDevice}),
 		"forwarded actor naming the claimant":                      attestor("sub-mallory"),
 		"forwarded actor whose id is no account here":              attestor("sub-never-signed-in"),
-		"admin-bearer forwarded actor whose id is no account here": via(apiCreds{bearer: "test-push-token", actorSub: "gw-op", actorEmail: "op@example.com"}),
+		"admin-bearer forwarded actor whose id is no account here": via(apiCreds{bearer: "test-push-token", actorSub: "sub-never-signed-in", actorEmail: "op@example.com"}),
 	}
 	for name, do := range claimants {
 		for _, id := range []string{"migrated", "bobs"} {

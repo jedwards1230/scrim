@@ -71,7 +71,7 @@ type Server struct {
 	oidcAuth *oidc.Authenticator
 
 	// principals is the hub's lazily-populated principal registry, fed on
-	// login, from verified forwarded-identity actors, and from grant targets.
+	// login, from verified forwarded actors, and from grant targets.
 	// Display/autocomplete only -- enforcement NEVER reads it. Non-nil only for
 	// a hub (set in NewHub); the default daemon leaves it nil.
 	principals *principal.Registry

@@ -67,7 +67,7 @@ func claimsFrom(ctx context.Context) identity.Claims {
 
 // ownerFromClaims derives the owner id to stamp on a canvas created/pushed by
 // the given claims: the principal's email when it has one (an OIDC session, a
-// user token, or a gateway-forwarded actor), otherwise "admin" -- the id
+// user token, or a forwarded actor), otherwise "admin" -- the id
 // legacy/bootstrap canvases and the global push token own.
 func ownerFromClaims(c identity.Claims) string {
 	if c.Email != "" {
@@ -99,18 +99,12 @@ func isAdminOwner(owner string) bool {
 	return strings.EqualFold(strings.TrimSpace(owner), adminLabel)
 }
 
-// actorHeaderIssuer carries the issuer (`iss`) of the token scrim mcp
-// validated for a forwarded actor (OAuth plane only). It is deliberately not
-// in actorHeaders: it never makes a request a forwarded one, and on its own it
-// changes nothing.
-const actorHeaderIssuer = "X-Scrim-Actor-Issuer"
-
 // attestedAccount returns subject when an attestor-forwarded actor may be
-// taken for that account (#208): only on the OAuth plane -- a client id is
-// present -- and only when the token's issuer is this hub's own OIDC issuer,
-// compared exactly, as OIDC compares issuers, and named once. Any other actor (an HMAC-plane
-// one, a token from another issuer, or one with no issuer) is no account, so
-// nothing records a subject for it.
+// taken for that account (#208): only when the token names its OAuth client,
+// and only when its issuer is this hub's own OIDC issuer, compared exactly, as
+// OIDC compares issuers, and named once. Any other actor (a token with no
+// client, from another issuer, or with no issuer) is no account, so nothing
+// records a subject for it.
 func (s *Server) attestedAccount(r *http.Request, subject string) string {
 	if s.hubCfg == nil || s.hubCfg.oidcIssuer == "" {
 		return ""

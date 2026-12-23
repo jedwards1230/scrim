@@ -5,7 +5,7 @@
 #         session cookie).
 #   mcp : STATELESS. Holds no canvas data. Runs the same image with the `mcp`
 #         verb and drives the hub's machine API with the attestor credential
-#         (or, legacy, the push token - see mcp.hubCredential). An OAuth
+#         (or, without OAuth, the push token - see mcp.hubCredential). An OAuth
 #         *resource server* - it validates a bearer JWT someone else minted
 #         (audience + JWKS) and never logs anyone in.
 #
@@ -169,25 +169,27 @@ mcp:
   #   attestor  - the hub's attestor (secrets.keys.attestorToken). Its only
   #               power is "this call is on behalf of the user in these actor
   #               headers": the hub honors it only with a complete actor
-  #               (subject + email) and never as admin. Needs an identity plane
-  #               - mcp.oauth.issuer, or SCRIM_MCP_IDENTITY_HMAC_SECRET through
-  #               envFrom - or the render fails. The admin token is then not in
-  #               this workload at all: an envFrom naming the tokens Secret, or
+  #               (subject + email) and never as admin. Needs OAuth
+  #               - mcp.oauth.issuer, or SCRIM_MCP_OAUTH_* through envFrom - or
+  #               the render fails. The admin token is then not in this
+  #               workload at all: an envFrom naming the tokens Secret, or
   #               an extraEnv entry for the push token, also fails the render.
-  #   pushToken - legacy: the hub's admin push token. Whoever reaches /mcp
-  #               without a user identity acts as admin. Open hubs only: an
-  #               Accounts hub refuses agent calls that ride it.
+  #   pushToken - the hub's admin push token, for an mcp without OAuth:
+  #               whoever reaches /mcp acts as admin. The render fails with
+  #               mcp.oauth.issuer set, since this token speaks for no user
+  #               (and scrim mcp would refuse to start).
   #   ""        - derive it: pushToken when mcp.oauth.issuer is unset (an
   #               unauthenticated /mcp has no user to attest for). With the
-  #               issuer set the render FAILS until you choose, so an upgrade
-  #               can't silently keep the admin token here or silently need a
-  #               Secret key that doesn't exist yet.
+  #               issuer set the render FAILS until you choose the attestor,
+  #               so an upgrade can't silently need a Secret key that doesn't
+  #               exist yet.
   hubCredential: ""
 
   # Extra environment for the mcp container, as a NAME: value map.
   extraEnv: {}
   # Extra envFrom sources for the mcp container (same shape as hub.envFrom, and
-  # equally trusted: it can set SCRIM_MCP_OAUTH_* when mcp.oauth.issuer is unset).
+  # equally trusted: it can set SCRIM_MCP_OAUTH_* when mcp.oauth.issuer is unset;
+  # set hubCredential: attestor with it).
   envFrom: []
 
   service:

@@ -212,7 +212,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	description := r.URL.Query().Get("description")
 	icon := r.URL.Query().Get("icon")
 	// Attribute ownership to the pushing principal (admin for the bare push
-	// token, or the gateway-forwarded actor riding it), but never clobber an
+	// token, or the forwarded actor), but never clobber an
 	// existing owner -- a later transfer must win over a re-push. Passing
 	// owner "" to canvas.Create leaves any existing owner in place and preserves
 	// grants, so this also records metadata even when no title/description/icon

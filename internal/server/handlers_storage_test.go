@@ -1973,36 +1973,45 @@ func TestStorageRevokedCredentials(t *testing.T) {
 	}
 }
 
-// TestStorageAttestorActorMatchesAdminActor proves a forwarded actor riding
-// the attestor credential (#203) gets exactly the storage a forwarded actor
-// riding the admin push token does: shared by their own access, no viewer
-// scope, no purge.
-func TestStorageAttestorActorMatchesAdminActor(t *testing.T) {
-	f := newStorageFixture(t)
-	withAttestor(t, f.s)
-	mustStatus(t, "seed", f.admin.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/shared/k", `1`), 204)
-	for _, email := range []string{"alice@example.com", "bob@example.com"} {
-		hdr := map[string]string{actorHeaderID: "sub-" + strings.TrimSuffix(email, "@example.com"), actorHeaderEmail: email}
-		viaAdmin := storageCaller{name: "admin+actor " + email, bearer: "test-push-token", headers: hdr}
-		viaAttestor := storageCaller{name: "attestor+actor " + email, bearer: testAttestorToken, headers: hdr}
-		for _, c := range []struct{ method, path, body string }{
-			{http.MethodGet, "/api/canvases/notes/data/shared/k", ""},
-			{http.MethodGet, "/api/canvases/notes/data/shared", ""},
-			{http.MethodPut, "/api/canvases/notes/data/shared/k", `2`},
-			{http.MethodDelete, "/api/canvases/notes/data/shared/gone", ""},
-			{http.MethodGet, "/api/canvases/notes/data/viewer/k", ""},
-			{http.MethodPut, "/api/canvases/notes/data/viewer/k", `2`},
-			{http.MethodDelete, "/api/canvases/notes/data/viewers", ""},
-		} {
-			a := viaAdmin.do(t, f.s, c.method, c.path, c.body)
-			b := viaAttestor.do(t, f.s, c.method, c.path, c.body)
-			if a.Code != b.Code || storageCode(a) != storageCode(b) {
-				t.Errorf("%s %s %s: admin+actor = %d %s, attestor+actor = %d %s", email, c.method, c.path, a.Code, a.Body, b.Code, b.Body)
-			}
-			if strings.Contains(c.path, "/viewer") && b.Code < 400 {
-				t.Errorf("attestor+actor %s %s = %d, want refused", c.method, c.path, b.Code)
-			}
-		}
+// TestStorageForwardedActorOnAnOpenHub: on an Open hub, which has no accounts,
+// a forwarded actor on the attestor credential reaches shared data by its own
+// access (the Accounts side is TestStorageAuthzMatrix's actor rows), has no
+// viewer scope and no purge, and is rate-limited by its subject. The admin
+// push token with the same actor gets nothing (#215).
+func TestStorageForwardedActorOnAnOpenHub(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"0.0.0.0/0"}, "")
+	withAttestor(t, s)
+	ownedCanvas(t, s, "notes", "alice@example.com")
+	const shared = "/api/canvases/notes/data/shared/k"
+	mustStatus(t, "seed", (storageCaller{name: "admin", bearer: "test-push-token"}).do(t, s, http.MethodPut, shared, `1`), 204)
+	alice := actorOf("sub-alice", "alice@example.com")
+	bob := actorOf("sub-bob", "bob@example.com")
+	for _, c := range []struct {
+		name               string
+		actor              map[string]string
+		method, path, body string
+		want               int
+	}{
+		{"owner reads shared", alice, http.MethodGet, shared, "", 200},
+		{"owner writes shared", alice, http.MethodPut, shared, `2`, 204},
+		{"another person's shared write", bob, http.MethodPut, shared, `3`, 403},
+		{"owner reads viewer", alice, http.MethodGet, "/api/canvases/notes/data/viewer/k", "", 403},
+		{"owner writes viewer", alice, http.MethodPut, "/api/canvases/notes/data/viewer/k", `2`, 403},
+		{"owner purges viewers", alice, http.MethodDelete, "/api/canvases/notes/data/viewers", "", 403},
+	} {
+		viaAttestor := storageCaller{name: c.name, bearer: testAttestorToken, headers: c.actor}
+		mustStatus(t, c.name, viaAttestor.do(t, s, c.method, c.path, c.body), c.want)
+		viaAdmin := storageCaller{name: c.name, bearer: "test-push-token", headers: c.actor}
+		mustStatus(t, c.name+", on the admin token", viaAdmin.do(t, s, c.method, c.path, c.body), 403)
+	}
+	r := httptest.NewRequest(http.MethodGet, shared, nil)
+	r.Header.Set("Authorization", "Bearer "+testAttestorToken)
+	for k, v := range alice {
+		r.Header.Set(k, v)
+	}
+	claims, _, _ := s.resolveClaims(r)
+	if got := s.storagePrincipal(r.WithContext(withClaims(r.Context(), claims))); got != "sub:sub-alice" {
+		t.Errorf("rate-limit key = %q, want sub:sub-alice", got)
 	}
 }
 

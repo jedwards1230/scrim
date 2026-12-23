@@ -143,59 +143,10 @@ func TestActorFromTokenWithoutIat(t *testing.T) {
 	}
 }
 
-// TestActorContextOAuthPrecedence proves the JWT-derived OAuth actor is
-// authoritative over the HMAC header plane, that the HMAC plane still works when
-// no OAuth actor is present (OAuth-off behaviour), and that neither present
-// leaves the request anonymous.
-func TestActorContextOAuthPrecedence(t *testing.T) {
-	const secret = "s3cr3t"
-	s := &server{identitySecret: secret}
-
-	// A request carrying validly-signed HMAC X-Forwarded-User-* headers for a
-	// DIFFERENT principal than the OAuth actor, so precedence is observable.
-	hmacReq := func() *mcp.CallToolRequest {
-		return &mcp.CallToolRequest{Extra: &mcp.RequestExtra{
-			Header: signedHeaders("hmac-user", "hmac@example.com", "hmac-group", secret),
-		}}
-	}
-
-	t.Run("OAuth actor wins over a valid HMAC actor", func(t *testing.T) {
-		ctx := ctxWithOAuthActor(context.Background(), actor{ID: "jwt-user", Email: "jwt@example.com", Groups: []string{"jwt-group"}})
-		ctx = s.actorContext(ctx, hmacReq())
-		a, ok := actorFromContext(ctx)
-		if !ok {
-			t.Fatal("expected an actor in context")
-		}
-		want := actor{ID: "jwt-user", Email: "jwt@example.com", Groups: []string{"jwt-group"}}
-		if !reflect.DeepEqual(a, want) {
-			t.Errorf("actor = %+v, want the JWT actor %+v (HMAC must be ignored)", a, want)
-		}
-	})
-
-	t.Run("no OAuth actor falls back to the HMAC plane", func(t *testing.T) {
-		ctx := s.actorContext(context.Background(), hmacReq())
-		a, ok := actorFromContext(ctx)
-		if !ok {
-			t.Fatal("expected the HMAC actor in context")
-		}
-		if a.ID != "hmac-user" || a.Email != "hmac@example.com" {
-			t.Errorf("actor = %+v, want the HMAC-derived actor", a)
-		}
-	})
-
-	t.Run("neither OAuth nor HMAC leaves ctx anonymous", func(t *testing.T) {
-		req := &mcp.CallToolRequest{Extra: &mcp.RequestExtra{Header: http.Header{}}}
-		ctx := s.actorContext(context.Background(), req)
-		if _, ok := actorFromContext(ctx); ok {
-			t.Error("no identity at all must stay anonymous")
-		}
-	})
-}
-
 // bearerRoundTripper adds an Authorization bearer (and any extra headers) to
 // every outbound request, so the MCP streamable-HTTP client presents the
-// minted OAuth token (and optionally spoofed HMAC identity headers) the way a
-// real client would.
+// minted OAuth token (and optionally spoofed actor headers) the way a real
+// client would.
 type bearerRoundTripper struct {
 	base   http.RoundTripper
 	bearer string
@@ -216,9 +167,8 @@ func (rt bearerRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) 
 // on a hubBackend request, plus the bearer it rode.
 type capturedActor struct {
 	auth, id, email, groups string
-	// The OAuth client the token was minted for, as the hub receives it (empty
-	// on the HMAC plane), and any token issued-at header -- which scrim mcp no
-	// longer sends.
+	// The OAuth client the token was minted for, as the hub receives it, and any
+	// token issued-at header -- which scrim mcp no longer sends.
 	clientID, issuedAt string
 	// issuer is X-Scrim-Actor-Issuer: the validated token's iss (#208).
 	issuer string
@@ -227,14 +177,11 @@ type capturedActor struct {
 // runListOverHTTP stands up the full streamable-HTTP stack (newHTTPHandler with
 // a real oauthValidator, hub mode pointed at a recording fake hub), drives a
 // real MCP `list` tools/call over HTTP presenting the given bearer token and
-// extra headers (e.g. spoofed HMAC identity), and returns the attribution the
-// hub recorded. The HMAC plane is armed with hmacSecret so precedence is
-// exercised end-to-end. This proves empirically that the go-sdk's
-// StreamableHTTPHandler derives the tool-call handler ctx from the inbound HTTP
-// r.Context() -- the whole design hinges on it.
-func runListOverHTTP(t *testing.T, as *fakeAS, v *oauthValidator, hmacSecret, token string, extra http.Header) capturedActor {
+// extra headers, and returns the attribution the hub recorded. This proves
+// empirically that the go-sdk's StreamableHTTPHandler derives the tool-call
+// handler ctx from the inbound HTTP r.Context() -- the whole design hinges on it.
+func runListOverHTTP(t *testing.T, target *HubTarget, v *oauthValidator, token string, extra http.Header) capturedActor {
 	t.Helper()
-	t.Setenv(IdentitySecretEnv, hmacSecret) // arm the HMAC plane so precedence is meaningful
 
 	var mu sync.Mutex
 	var got capturedActor
@@ -257,7 +204,8 @@ func runListOverHTTP(t *testing.T, as *fakeAS, v *oauthValidator, hmacSecret, to
 	defer hub.Close()
 
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
-	handler := newHTTPHandler(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, v)
+	target.BaseURL = hub.URL
+	handler := newHTTPHandler(cfg, "test", target, v)
 	ts := httptest.NewServer(handler)
 	defer ts.Close()
 
@@ -290,10 +238,9 @@ func runListOverHTTP(t *testing.T, as *fakeAS, v *oauthValidator, hmacSecret, to
 // TestOAuthAttributionEndToEnd is the LOAD-BEARING integration test: it drives a
 // real MCP `list` tools/call over the full streamable-HTTP stack and asserts the
 // JWT-derived actor propagated all the way to the hub's X-Scrim-Actor-* headers.
-// The client additionally presents valid HMAC X-Forwarded-User-* headers for a
-// different principal, so precedence (JWT wins) is exercised end-to-end.
+// The client additionally presents actor headers of its own for a different
+// person: they are never taken for who the caller is.
 func TestOAuthAttributionEndToEnd(t *testing.T) {
-	const hmacSecret = "integration-hmac-secret"
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 
@@ -302,13 +249,10 @@ func TestOAuthAttributionEndToEnd(t *testing.T) {
 		"groups": []string{"eng", "sre"},
 		"azp":    "claude-desktop",
 	}})
-	// Validly-signed HMAC headers for a DIFFERENT principal; the JWT actor must win.
-	spoof := signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret)
+	got := runListOverHTTP(t, &HubTarget{Token: "attestor-secret", Attestor: true}, v, token, spoofedActor())
 
-	got := runListOverHTTP(t, as, v, hmacSecret, token, spoof)
-
-	if got.auth != "Bearer admin-token" {
-		t.Errorf("hub Authorization = %q, want Bearer admin-token", got.auth)
+	if got.auth != "Bearer attestor-secret" {
+		t.Errorf("hub Authorization = %q, want the attestor bearer", got.auth)
 	}
 	// If this fails with an empty actor id, the SDK did NOT propagate r.Context()
 	// into the handler ctx -- the design's core assumption is broken.
@@ -316,7 +260,7 @@ func TestOAuthAttributionEndToEnd(t *testing.T) {
 		t.Fatalf("X-Scrim-Actor-Id = %q, want jwt-user (SDK must propagate r.Context() into the tool-call ctx)", got.id)
 	}
 	if got.email != "jwt@example.com" {
-		t.Errorf("X-Scrim-Actor-Email = %q, want jwt@example.com (JWT actor must win over HMAC)", got.email)
+		t.Errorf("X-Scrim-Actor-Email = %q, want jwt@example.com (the token's, not the client's own header)", got.email)
 	}
 	if got.groups != "eng,sre" {
 		t.Errorf("X-Scrim-Actor-Groups = %q, want eng,sre", got.groups)
@@ -336,30 +280,49 @@ func TestOAuthAttributionEndToEnd(t *testing.T) {
 	}
 }
 
+// spoofedActor is a set of actor headers a client made up.
+func spoofedActor() http.Header {
+	h := http.Header{}
+	h.Set(hdrActorID, "spoofed-user")
+	h.Set(hdrActorEmail, "spoofed@example.com")
+	h.Set(hdrActorGroups, "spoofed-group")
+	h.Set(hdrActorClientID, "spoofed-client")
+	h.Set(hdrActorIssuer, "https://spoofed.example")
+	return h
+}
+
+// TestWithoutOAuthTheHubTokenGoesAlone: with OAuth off scrim mcp knows no
+// caller, so a call reaches the hub on the hub token alone (it acts as that
+// token's owner), and actor headers the client sent are not passed on.
+func TestWithoutOAuthTheHubTokenGoesAlone(t *testing.T) {
+	got := runListOverHTTP(t, &HubTarget{Token: "device-token"}, nil, "client-bearer", spoofedActor())
+	if want := (capturedActor{auth: "Bearer device-token"}); got != want {
+		t.Errorf("hub saw %+v, want only the hub token", got)
+	}
+}
+
 // TestOAuthUnattributableTokenIsRefused pins that a validated token missing its
 // subject or its email is refused at the bearer gate (401 invalid_token, no
-// handler reached), with or without a validly signed HMAC X-Forwarded-User-*
-// identity alongside it. Either gap used to end in the admin superuser: an
-// emailless actor fell through the hub's gate to Admin, and a subjectless token
-// was never stashed, so the call went out on the bare admin bearer (or, with
-// HMAC headers present, as the HMAC identity instead of the bearer's owner).
+// handler reached), whatever actor headers the client adds itself. Either gap
+// used to end in the admin superuser: an emailless actor fell through the hub's
+// gate to Admin, and a subjectless token was never stashed, so the call went out
+// on the bare admin bearer.
 func TestOAuthUnattributableTokenIsRefused(t *testing.T) {
-	const hmacSecret = "integration-hmac-secret"
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 
 	cases := []struct {
-		name     string
-		sub      string
-		email    string
-		withHMAC bool
+		name    string
+		sub     string
+		email   string
+		spoofed bool
 	}{
-		{"no sub, email, no HMAC", "", "jwt@example.com", false},
-		{"whitespace sub, email, no HMAC", "  ", "jwt@example.com", false},
-		{"no sub, email, HMAC present", "", "jwt@example.com", true},
-		{"no sub, no email, HMAC present", "", "", true},
-		{"sub, no email, no HMAC", "u-1", "", false},
-		{"sub, no email, HMAC present", "u-1", "", true},
+		{"no sub, email", "", "jwt@example.com", false},
+		{"whitespace sub, email", "  ", "jwt@example.com", false},
+		{"no sub, email, client sends actor headers", "", "jwt@example.com", true},
+		{"no sub, no email, client sends actor headers", "", "", true},
+		{"sub, no email", "u-1", "", false},
+		{"sub, no email, client sends actor headers", "u-1", "", true},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
@@ -375,8 +338,8 @@ func TestOAuthUnattributableTokenIsRefused(t *testing.T) {
 			}))
 			req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, strings.NewReader(rpcBody("list")))
 			req.Header.Set("Authorization", "Bearer "+token)
-			if tc.withHMAC {
-				for k, vs := range signedHeaders("hmac-user", "hmac@example.com", "hmac-group", hmacSecret) {
+			if tc.spoofed {
+				for k, vs := range spoofedActor() {
 					req.Header[k] = vs
 				}
 			}

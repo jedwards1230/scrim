@@ -59,10 +59,11 @@ import (
 // built from BaseURL.
 //
 // Attestor marks Token as the hub's attestor credential (#190) rather than a
-// push or user token: a bearer whose only power is to speak for the person in
-// the X-Scrim-Actor-* headers. The backend then refuses, locally, any call
-// that carries no verified actor -- there is nobody for it to speak for, and
-// the hub would refuse it anyway.
+// push or device token: a bearer whose only power is to speak for the person
+// in the X-Scrim-Actor-* headers. It pairs with OAuth: the backend refuses,
+// locally, an attestor call that carries no verified actor (there is nobody
+// for it to speak for) and an actor on any other token (which speaks for its
+// own owner).
 type HubTarget struct {
 	BaseURL       string
 	PublicBaseURL string
@@ -79,11 +80,6 @@ type server struct {
 	cfg     config.Config
 	ver     string
 	local   bool
-	// identitySecret is the shared HMAC secret verifying inbound
-	// X-Forwarded-User-* identity headers (env SCRIM_MCP_IDENTITY_HMAC_SECRET).
-	// Empty disables identity trust: every call is anonymous and the hub
-	// attributes it to the admin push token alone.
-	identitySecret string
 	// hubLinkBase is the browser-facing hub base (hub mode only; empty in
 	// local mode), used to point an ownership warning at the hub's /tokens
 	// page. hubAPIBase is the --hub API base it corresponds to, so the push
@@ -177,7 +173,7 @@ func toolAnnotations(name, title string, destructive, idempotent bool) *mcp.Tool
 // meaningless to a remote client, so the tool is simply absent and the surface
 // is self-describing.
 func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server {
-	s := &server{backend: b, cfg: cfg, ver: ver, local: local, identitySecret: identitySecretFromEnv()}
+	s := &server{backend: b, cfg: cfg, ver: ver, local: local}
 	if hb, ok := b.(*hubBackend); ok {
 		s.hubLinkBase = hb.linkBase()
 		s.hubAPIBase = hb.baseURL
@@ -348,8 +344,7 @@ func ownership(owner string, v *apiclient.Visibility, base string) (ownershipOut
 	return out, text
 }
 
-func (s *server) handleAdd(ctx context.Context, req *mcp.CallToolRequest, in addInput) (*mcp.CallToolResult, addOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleAdd(ctx context.Context, _ *mcp.CallToolRequest, in addInput) (*mcp.CallToolResult, addOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), addOutput{}, nil
 	}
@@ -384,8 +379,7 @@ type listOutput struct {
 	Canvases []canvasSummary `json:"canvases"`
 }
 
-func (s *server) handleList(ctx context.Context, req *mcp.CallToolRequest, _ listInput) (*mcp.CallToolResult, listOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleList(ctx context.Context, _ *mcp.CallToolRequest, _ listInput) (*mcp.CallToolResult, listOutput, error) {
 	canvases, err := s.backend.List(ctx)
 	if err != nil {
 		return errorResult(err.Error()), listOutput{}, nil
@@ -409,8 +403,7 @@ type linkOutput struct {
 	URLs []string `json:"urls"`
 }
 
-func (s *server) handleLink(ctx context.Context, req *mcp.CallToolRequest, in linkInput) (*mcp.CallToolResult, linkOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleLink(ctx context.Context, _ *mcp.CallToolRequest, in linkInput) (*mcp.CallToolResult, linkOutput, error) {
 	// Validate before anything else so a bad id never reaches the backend.
 	if in.ID != "" {
 		if err := canvas.ValidateID(in.ID); err != nil {
@@ -468,8 +461,7 @@ type rmOutput struct {
 	Removed string `json:"removed"`
 }
 
-func (s *server) handleRm(ctx context.Context, req *mcp.CallToolRequest, in rmInput) (*mcp.CallToolResult, rmOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleRm(ctx context.Context, _ *mcp.CallToolRequest, in rmInput) (*mcp.CallToolResult, rmOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), rmOutput{}, nil
 	}
@@ -491,8 +483,7 @@ type snapOutput struct {
 	Dir  string `json:"dir"`
 }
 
-func (s *server) handleSnap(ctx context.Context, req *mcp.CallToolRequest, in snapInput) (*mcp.CallToolResult, snapOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleSnap(ctx context.Context, _ *mcp.CallToolRequest, in snapInput) (*mcp.CallToolResult, snapOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), snapOutput{}, nil
 	}
@@ -520,8 +511,7 @@ type snapsOutput struct {
 	Snapshots []snapshotSummary `json:"snapshots"`
 }
 
-func (s *server) handleSnaps(ctx context.Context, req *mcp.CallToolRequest, in snapsInput) (*mcp.CallToolResult, snapsOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleSnaps(ctx context.Context, _ *mcp.CallToolRequest, in snapsInput) (*mcp.CallToolResult, snapsOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), snapsOutput{}, nil
 	}
@@ -548,8 +538,7 @@ type revertOutput struct {
 	Snapshot string `json:"snapshot"`
 }
 
-func (s *server) handleRevert(ctx context.Context, req *mcp.CallToolRequest, in revertInput) (*mcp.CallToolResult, revertOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleRevert(ctx context.Context, _ *mcp.CallToolRequest, in revertInput) (*mcp.CallToolResult, revertOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), revertOutput{}, nil
 	}
@@ -576,8 +565,7 @@ type copyCanvasOutput struct {
 	ownershipOutput
 }
 
-func (s *server) handleCopyCanvas(ctx context.Context, req *mcp.CallToolRequest, in copyCanvasInput) (*mcp.CallToolResult, copyCanvasOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleCopyCanvas(ctx context.Context, _ *mcp.CallToolRequest, in copyCanvasInput) (*mcp.CallToolResult, copyCanvasOutput, error) {
 	if err := canvas.ValidateID(in.From); err != nil {
 		return errorResult(err.Error()), copyCanvasOutput{}, nil
 	}
@@ -612,8 +600,7 @@ type statusOutput struct {
 	IdleTimeoutSeconds float64 `json:"idle_timeout_seconds,omitempty"`
 }
 
-func (s *server) handleStatus(ctx context.Context, req *mcp.CallToolRequest, _ statusInput) (*mcp.CallToolResult, statusOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleStatus(ctx context.Context, _ *mcp.CallToolRequest, _ statusInput) (*mcp.CallToolResult, statusOutput, error) {
 	info, err := s.backend.Status(ctx)
 	if err != nil {
 		return errorResult(err.Error()), statusOutput{}, nil
@@ -646,8 +633,7 @@ type listFilesOutput struct {
 	Files []FileEntry `json:"files"`
 }
 
-func (s *server) handleListFiles(ctx context.Context, req *mcp.CallToolRequest, in listFilesInput) (*mcp.CallToolResult, listFilesOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleListFiles(ctx context.Context, _ *mcp.CallToolRequest, in listFilesInput) (*mcp.CallToolResult, listFilesOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), listFilesOutput{}, nil
 	}
@@ -677,8 +663,7 @@ type readFileInput struct {
 // as well doubled every response. Its handler's Out is therefore `any`, and
 // it always returns nil for it.
 
-func (s *server) handleReadFile(ctx context.Context, req *mcp.CallToolRequest, in readFileInput) (*mcp.CallToolResult, any, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleReadFile(ctx context.Context, _ *mcp.CallToolRequest, in readFileInput) (*mcp.CallToolResult, any, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), nil, nil
 	}
@@ -768,8 +753,7 @@ type writeFileOutput struct {
 	BytesWritten int    `json:"bytes_written"`
 }
 
-func (s *server) handleWriteFile(ctx context.Context, req *mcp.CallToolRequest, in writeFileInput) (*mcp.CallToolResult, writeFileOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleWriteFile(ctx context.Context, _ *mcp.CallToolRequest, in writeFileInput) (*mcp.CallToolResult, writeFileOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), writeFileOutput{}, nil
 	}
@@ -817,8 +801,7 @@ type editFileOutput struct {
 	Replacements int    `json:"replacements"`
 }
 
-func (s *server) handleEditFile(ctx context.Context, req *mcp.CallToolRequest, in editFileInput) (*mcp.CallToolResult, editFileOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleEditFile(ctx context.Context, _ *mcp.CallToolRequest, in editFileInput) (*mcp.CallToolResult, editFileOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), editFileOutput{}, nil
 	}
@@ -905,8 +888,7 @@ type shareCanvasOutput struct {
 const localShareNote = "local mode does not enforce sharing: the grant is recorded, but the local scrim daemon admits viewers by its own capability token and never reads grants, so this shares the canvas with nobody. " +
 	"To share it with someone, push it to a hub that has sign-in and share it there."
 
-func (s *server) handleShareCanvas(ctx context.Context, req *mcp.CallToolRequest, in shareCanvasInput) (*mcp.CallToolResult, shareCanvasOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleShareCanvas(ctx context.Context, _ *mcp.CallToolRequest, in shareCanvasInput) (*mcp.CallToolResult, shareCanvasOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), shareCanvasOutput{}, nil
 	}
@@ -965,8 +947,7 @@ type listGrantsOutput struct {
 	Grants []grantSummary `json:"grants"`
 }
 
-func (s *server) handleListGrants(ctx context.Context, req *mcp.CallToolRequest, in listGrantsInput) (*mcp.CallToolResult, listGrantsOutput, error) {
-	ctx = s.actorContext(ctx, req)
+func (s *server) handleListGrants(ctx context.Context, _ *mcp.CallToolRequest, in listGrantsInput) (*mcp.CallToolResult, listGrantsOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), listGrantsOutput{}, nil
 	}

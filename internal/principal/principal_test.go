@@ -3,6 +3,7 @@ package principal
 import (
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"testing"
 )
@@ -16,7 +17,7 @@ func TestObserveUpsertsAndMergesGroups(t *testing.T) {
 	}
 	// A second sighting merges new groups, updates the display name, and keeps a
 	// single entry (upsert, not append).
-	if err := r.Observe("alice@example.com", "Alice A", []string{"eng", "ops"}, SourceCFHeader); err != nil {
+	if err := r.Observe("alice@example.com", "Alice A", []string{"eng", "ops"}, SourceForwardedHeader); err != nil {
 		t.Fatal(err)
 	}
 	if err := r.Observe("bob@example.com", "", nil, SourceGrantTarget); err != nil {
@@ -62,6 +63,31 @@ func TestRegistryPersistsAcrossInstances(t *testing.T) {
 	list := New(dir).List()
 	if len(list) != 1 || list[0].Email != "alice@example.com" {
 		t.Fatalf("reloaded list = %+v, want the persisted alice", list)
+	}
+}
+
+// TestForwardedSourceKeepsItsPersistedValue: SourceForwardedHeader was renamed
+// in code only (#72). A principals.json written before the rename holds
+// "cf-header", so that stays the value written, and those rows still load.
+func TestForwardedSourceKeepsItsPersistedValue(t *testing.T) {
+	dir := t.TempDir()
+	old := `[{"email":"alice@example.com","groups_seen":["eng"],"first_seen":"2026-07-01T00:00:00Z","last_seen":"2026-07-01T00:00:00Z","source":"cf-header"}]`
+	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(old), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	r := New(dir)
+	if got := r.List(); len(got) != 1 || got[0].Email != "alice@example.com" || got[0].Source != SourceForwardedHeader {
+		t.Fatalf("a pre-rename file loaded as %+v, want alice's %s row", got, SourceForwardedHeader)
+	}
+	if err := r.Observe("bob@example.com", "", nil, SourceForwardedHeader); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(dir, fileName))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if n := strings.Count(string(b), `"cf-header"`); n != 2 {
+		t.Errorf("principals.json holds %d cf-header rows, want 2:\n%s", n, b)
 	}
 }
 

@@ -18,15 +18,19 @@ to any person (a transfer, or the operator migration), and with a transfer it
 drops that canvas's stored data.
 
 - **Narrowed on Accounts hubs:** there it is recovery-only. It creates no canvas
-  and mints no device (`403`), and with `X-Scrim-Actor-*` headers, which its
-  holder can fill with any name, it is refused altogether -- so a leaked push
-  token cannot plant canvases or credentials in anyone's name or act as
-  anyone; it can still read, rewrite, delete and move what exists. A device
+  and mints no device (`403`), so a leaked push token cannot plant canvases or
+  credentials in anyone's name; it can still read, rewrite, delete and move
+  what exists. A device
   owned by `admin` (the admin token's mint before accounts existed), and one it
   minted for an address no account is bound to, act as no account and are
   refused; the operator migration lists those devices for revoking, and drops
   the share links on the canvases it moves. An Open hub has no people, so there it
   stays the root write credential.
+
+- **It speaks for no person, on any hub:** with an `X-Scrim-Actor-*` header,
+  which its holder could fill with any name, it is refused altogether (`403`).
+  scrim mcp refuses to start with OAuth on it, so an authenticated shared
+  server never needs it.
 
 - **Mitigation:** don't distribute it to the MCP workload at all: give
   `scrim mcp` the [attestor](identity.md#the-attestor-credential) instead, which
@@ -56,12 +60,11 @@ connected* peer.
   a later phase. Until then, run the CIDR gate against direct connections, or
   gate reads with OIDC login instead.
 - **Mitigation (actor attribution):** the re-emitted `X-Scrim-Actor-*` identity
-  headers are trusted ONLY when they ride a forwarding credential (the attestor,
-  or legacy the admin push token), and a network policy pins the hub's
+  headers are trusted ONLY when they ride the attestor, and a network policy pins the hub's
   machine-API ingress to scrim-mcp — so a peer that can't reach the hub over the
   allowed path can't present forged actor headers in the first place. Neither
   half suffices alone; together they bound attribution to "scrim-mcp, holding
-  its forwarding credential, on the allowed path."
+  the attestor, on the allowed path."
 - **What a stolen attestor buys:** the ability to act as any person, by naming
   them in the actor headers — but only as that person: never admin, no minting,
   no account switch, no `/api/stop`, and every disabled account still refused.
@@ -84,10 +87,6 @@ connected* peer.
   holder. Pinning with the [identity migration](hub.md#identity-migration)
   takes canvases already recorded under an address out of reach of a later
   binding. See [identity.md](identity.md#account-records).
-- **The HMAC gateway plane** is refused on an Accounts hub (`403`): its actor id
-  is the gateway's own user id, never an account's subject. An Open hub still
-  accepts it. The plane is slated for removal in
-  [#221](https://github.com/jedwards1230/scrim/issues/221).
 
 ## Canvas script never runs on the hub's origin
 

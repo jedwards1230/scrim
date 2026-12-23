@@ -480,7 +480,16 @@ func (b *hubBackend) filesURL(id, path string) string {
 // errAttestorNeedsActor refuses a hub call that carries no verified actor
 // when this server's hub credential is the attestor (HubTarget.Attestor).
 var errAttestorNeedsActor = errors.New("this scrim mcp holds the hub's attestor credential, which acts only for an authenticated user; " +
-	"this call carries none (configure OAuth or the forwarded-identity HMAC secret, or use a push or user token)")
+	"this call carries none (configure OAuth, or use a device token)")
+
+// errActorNeedsAttestor refuses a hub call for a verified actor when this
+// server's hub credential is not the attestor. A push or device token speaks
+// for its own owner, so the hub refuses or ignores an actor beside it, and
+// sending the call without the actor would run it as the wrong person.
+// `scrim mcp` refuses to start in this shape (internal/cli); this holds for
+// any other caller of the package.
+var errActorNeedsAttestor = errors.New("this scrim mcp authenticates its users but holds a hub token that speaks for one owner; " +
+	"give it the hub's attestor credential instead (--hub-attestor-file)")
 
 // newRequest builds an authenticated request with the bearer token attached.
 // A nil body sends no body; a non-nil one is wrapped in a bytes.Reader.
@@ -501,17 +510,18 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 		return nil, fmt.Errorf("building hub request: %w", err)
 	}
 	req.Header.Set("Authorization", "Bearer "+b.token)
-	// When the call carries a verified actor (gateway-forwarded, or derived
-	// from a validated OAuth token), attribute it to the hub via
-	// X-Scrim-Actor-* on top of the bearer. The hub trusts these headers ONLY
-	// because they ride a forwarding credential -- the attestor, or the admin
-	// push token; a call with no verified actor sends the bearer alone and is
-	// attributed to whoever the token belongs to ("admin" for the push token).
-	// An attestor has no such bare form: it speaks for an actor or not at all,
-	// so a call with none is refused here, before anything is sent.
+	// An actor and the attestor credential come together or not at all. A call
+	// with an actor (from a validated OAuth token) names it to the hub in
+	// X-Scrim-Actor-* on top of the attestor, the one credential the hub takes
+	// an actor from. A call with none sends a push or device token alone and
+	// acts as whoever that token belongs to ("admin" for the push token). The
+	// other two pairings are refused here, before anything is sent.
 	// localBackend, having no remote hub, ignores the actor entirely.
 	a, ok := actorFromContext(ctx)
-	if !ok && b.attestor {
+	if ok != b.attestor {
+		if ok {
+			return nil, errActorNeedsAttestor
+		}
 		return nil, errAttestorNeedsActor
 	}
 	if ok {
@@ -519,23 +529,21 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 		// hub refuses an actor-headered request without one. An actor with no
 		// subject is an agent connection the hub cannot revoke (agentconn keys
 		// on it). Refuse either here, before anything is sent, rather than
-		// forward a partial actor. This is the one choke point both identity
-		// planes pass through: the OAuth middleware already rejects such a
-		// token, but a validly HMAC-signed forwarded identity can still carry
-		// an empty id or email.
+		// forward a partial actor. The OAuth middleware already rejects such a
+		// token; this is the one choke point every hub call passes through.
 		if strings.TrimSpace(a.Email) == "" {
-			return nil, errors.New("forwarded identity has no email; refusing to act on the hub without one")
+			return nil, errors.New("this user has no email; refusing to act on the hub without one")
 		}
 		if strings.TrimSpace(a.ID) == "" {
-			return nil, errors.New("forwarded identity has no subject; refusing to act on the hub without one")
+			return nil, errors.New("this user has no subject; refusing to act on the hub without one")
 		}
 		req.Header.Set(hdrActorID, a.ID)
 		req.Header.Set(hdrActorEmail, a.Email)
 		req.Header.Set(hdrActorGroups, strings.Join(a.Groups, ","))
-		// OAuth-only: the client the token was minted for, which lets the hub
-		// list this agent connection and enforce a revocation of it. Set only
-		// when populated -- the HMAC plane has no JWT, and an empty header must
-		// stay absent rather than assert an empty client id.
+		// The client the token was minted for lets the hub list this agent
+		// connection and enforce a revocation of it. Set only when populated: a
+		// token may name no client, and an empty header must stay absent rather
+		// than assert an empty client id.
 		if a.ClientID != "" {
 			req.Header.Set(hdrActorClientID, a.ClientID)
 		}

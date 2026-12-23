@@ -208,7 +208,7 @@ func oauthStack(t *testing.T, as *fakeAS, hubURL string) (*httptest.Server, *oau
 	t.Helper()
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
-	handler := newHTTPHandler(cfg, "test", &HubTarget{BaseURL: hubURL, Token: "admin-token"}, v)
+	handler := newHTTPHandler(cfg, "test", &HubTarget{BaseURL: hubURL, Token: "attestor-secret", Attestor: true}, v)
 	ts := httptest.NewServer(handler)
 	t.Cleanup(ts.Close)
 	return ts, v
@@ -247,7 +247,7 @@ func mintFor(t *testing.T, as *fakeAS, sub, client string, iat time.Time) string
 
 // TestRegisterAtConnect is the load-bearing integration test: a client that
 // authorizes and connects but calls NO tool must already be registered with the
-// hub -- exactly one registration, carrying the admin bearer plus the actor
+// hub -- exactly one registration, carrying the attestor bearer plus the actor
 // headers the hub's admitAgentConn reads.
 func TestRegisterAtConnect(t *testing.T) {
 	as := newFakeAS(t)
@@ -265,8 +265,8 @@ func TestRegisterAtConnect(t *testing.T) {
 		t.Fatalf("hub saw %d registration call(s), want exactly 1 (connect must register, and only once)", len(hits))
 	}
 	h := hits[0]
-	if h.auth != "Bearer admin-token" {
-		t.Errorf("registration Authorization = %q, want Bearer admin-token", h.auth)
+	if h.auth != "Bearer attestor-secret" {
+		t.Errorf("registration Authorization = %q, want Bearer attestor-secret", h.auth)
 	}
 	if h.actorID != "u-1" {
 		t.Errorf("registration %s = %q, want u-1", hdrActorID, h.actorID)
@@ -441,7 +441,7 @@ func TestRegisterAtConnectLogsNothingIdentifying(t *testing.T) {
 	v.registrar.wait()
 
 	got := buf.String()
-	for _, secret := range []string{"secret-subject", "secret-client", token, hub.URL, "admin-token"} {
+	for _, secret := range []string{"secret-subject", "secret-client", token, hub.URL, "attestor-secret"} {
 		if strings.Contains(got, secret) {
 			t.Errorf("log output leaked %q:\n%s", secret, got)
 		}
