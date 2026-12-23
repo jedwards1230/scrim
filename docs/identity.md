@@ -583,7 +583,8 @@ the root write credential.
   once at creation, redeemed as `?k=<secret>`). The browser's share dialog drives
   these natively for a session that owns the canvas — safe against CSRF because
   the session cookie is HttpOnly + SameSite=Lax. The `share_canvas`/`list_grants`
-  MCP tools do the same over the machine API. Grantee autocomplete comes from
+  MCP tools do the same over the machine API. See [The share dialog](#the-share-dialog)
+  for what it tells the person sharing. Grantee autocomplete comes from
   `GET /api/principals?q=` — principals the hub has *observed* (logins, verified
   forwarded actors, grant targets), display-only, never an
   authorization source. For anyone the hub has not seen yet, type the full email
@@ -610,6 +611,40 @@ any canvas, and on an Accounts hub creates none. That decision is made twice: on
 and again by the handler while it holds the canvas's lock, so a canvas that
 changes hands mid-request is refused rather than written (see
 [threat-model.md](threat-model.md#writes-are-re-authorized-under-the-canvas-lock)).
+
+### The share dialog
+
+The gallery and the canvas shell carry the same dialog, on an Accounts hub only
+(an Open hub has no accounts to share with, and every canvas is readable by
+whoever passes its network gate). It is offered to the canvas's owner, and to
+the admin push token.
+
+Its first line says who can see the canvas right now, and is rewritten from the
+hub's own grant list each time access is added or revoked:
+
+| The canvas | The line reads |
+|---|---|
+| Has no grants, and you own it | Only you can see this until you share it. |
+| Has grants | Shared with 2 people, 1 group and anyone with the link. |
+| Is shared with everyone | Shared with everyone who can sign in to this hub. |
+| Has no grants, and an admin is looking at it | Not shared. Only its owner, `<address>`, and the hub admin can see this. |
+| Is one whose grants couldn't be read | Couldn't check who can see this, so it may be shared. |
+
+"Only you" is about people: whoever holds the admin push token can read every
+canvas on the hub.
+
+Every kind of access is view-only. Only the owner can edit a canvas.
+
+| Kind | Reaches |
+|---|---|
+| A person (`user`) | Whoever signs in to this hub with that email. If they haven't yet, access starts once they do and the email is verified; until then the entry says so. |
+| A group (`group`) | Everyone the sign-in provider puts in the group of exactly that name. |
+| Everyone signed in (`everyone`) | Everyone who can sign in to this hub. It lets in nobody who isn't signed in. |
+| Anyone with a link (`link`) | Anyone who has the link, without signing in. Treat it like a password: it works until it is revoked, or until the canvas is transferred to a new owner, which drops it. It is shown once. |
+
+A person's own agents and devices don't need a grant: they act as that person,
+so they already have the canvases that person owns. If one can't open them, look
+at its entry on the "Devices & access" page (`/tokens`).
 
 ### The admin push token is recovery-only on an Accounts hub
 

@@ -220,45 +220,60 @@ needs per-page data stays in the page template.
   dialog section { margin-top: 1rem; }
   dialog h3 { font-size: 0.85rem; margin: 0 0 0.5rem; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
   #grant-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
+  .share-summary { margin: 0; font-size: 0.95rem; overflow-wrap: anywhere; }
   #grant-list li { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
+  #grant-list li span { min-width: 0; overflow-wrap: anywhere; }
   .add-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
   .add-row select, .add-row input { font-size: 0.85rem; padding: 0.35rem 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
   .add-row input { flex: 1; min-width: 8rem; }
   .link-output { margin-top: 0.6rem; }
   .link-output input { width: 100%; font-size: 0.8rem; padding: 0.4rem 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); margin-bottom: 0.4rem; }
   .muted { color: var(--muted); font-size: 0.82rem; }
+  .muted a { color: inherit; white-space: nowrap; }
+  .grant-help p { margin: 0.5rem 0 0; }
+  .link-output p { margin: 0 0 0.4rem; }
+  .share-agents { margin: 1rem 0 0; padding-top: 0.75rem; border-top: 1px solid var(--border); }
   .share-error { color: #dc2626; font-size: 0.82rem; margin-top: 0.5rem; }
+  @media (max-width: 30rem) { .add-row select { flex: 1 1 100%; } }
 {{end}}
 
-{{define "share-dialog"}}<dialog id="share-dialog">
+{{define "share-dialog"}}<dialog id="share-dialog" aria-labelledby="share-title">
   <form class="dialog-head" method="dialog">
     <h2 id="share-title">Share</h2>
     <button class="btn" value="close">Close</button>
   </form>
-  <div id="share-error" class="share-error" hidden></div>
-  <section>
-    <h3>Current sharing</h3>
-    <ul id="grant-list"><li class="muted">Loading&hellip;</li></ul>
+  <p id="share-summary" class="share-summary" role="status">Checking who can see this&hellip;</p>
+  <div id="share-error" class="share-error" role="alert" hidden></div>
+  <section id="grant-section" hidden>
+    <h3>Shared with</h3>
+    <ul id="grant-list"></ul>
   </section>
   <section>
     <h3>Add access</h3>
     <div class="add-row">
-      <select id="grant-kind">
-        <option value="user">User (email)</option>
-        <option value="group">Group</option>
-        <option value="everyone">Everyone (logged-in)</option>
-        <option value="link">Share link</option>
+      <select id="grant-kind" aria-label="Who to share with" aria-describedby="grant-help">
+        <option value="user">A person</option>
+        <option value="group">A group</option>
+        <option value="everyone">Everyone signed in</option>
+        <option value="link">Anyone with a link</option>
       </select>
-      <input id="grant-target" list="principal-list" placeholder="email or group" autocomplete="off">
+      <input id="grant-target" list="principal-list" aria-label="Email address" aria-describedby="grant-help" placeholder="Email address" autocomplete="off">
       <datalist id="principal-list"></datalist>
       <button id="grant-add" class="btn" type="button">Add</button>
     </div>
+    <div id="grant-help" class="grant-help muted" aria-live="polite">
+      <p data-help="user">The person who signs in to this hub with this email. They can view, not edit. If they haven&rsquo;t signed in here yet, access starts once they do and the email is verified.</p>
+      <p data-help="group" hidden>Everyone your sign-in provider puts in this group. They can view, not edit. Enter the group&rsquo;s exact name.</p>
+      <p data-help="everyone" hidden>Everyone who can sign in to this hub. They can view, not edit. It doesn&rsquo;t let in anyone who isn&rsquo;t signed in.</p>
+      <p data-help="link" hidden>Anyone who has the link, without signing in. They can view, not edit. Treat it like a password: it works until you revoke it, or until the canvas is transferred to a new owner.</p>
+    </div>
     <div id="link-output" class="link-output" hidden>
-      <p class="muted">Copy this link now &mdash; the secret is shown only once:</p>
-      <input id="link-url" readonly>
+      <p id="link-note" class="muted">Copy this link now. It won&rsquo;t be shown again, and anyone who has it can view this canvas.</p>
+      <input id="link-url" aria-label="Share link" aria-describedby="link-note" readonly>
       <button id="link-copy" class="btn" type="button">Copy link</button>
     </div>
   </section>
+  <p class="share-agents muted">Your own agents and devices don&rsquo;t need sharing. They act as you, so they already have your canvases. If one can&rsquo;t open them, check <a href="/tokens">Devices &amp; access</a>.</p>
 </dialog>
 {{end}}
 
@@ -270,20 +285,28 @@ needs per-page data stays in the page template.
   //
   // Shared by the gallery (a Share button per card) and the canvas shell (one
   // Share menu item): both render the same #share-dialog markup and tag their
-  // trigger with data-share/data-title, so this needs no per-page variant.
+  // trigger with data-share/data-title, so this needs no per-page variant. The
+  // trigger also carries data-owned when the viewer owns the canvas: an admin
+  // can open this dialog on somebody else's, where "you" would be wrong.
   var dialog = document.getElementById("share-dialog");
   if (!dialog || typeof dialog.showModal !== "function") return;
   var titleEl = document.getElementById("share-title");
+  var summaryEl = document.getElementById("share-summary");
   var errEl = document.getElementById("share-error");
+  var sectionEl = document.getElementById("grant-section");
   var listEl = document.getElementById("grant-list");
   var kindEl = document.getElementById("grant-kind");
   var targetEl = document.getElementById("grant-target");
   var datalistEl = document.getElementById("principal-list");
   var addBtn = document.getElementById("grant-add");
+  var helpEls = document.querySelectorAll("#grant-help [data-help]");
   var linkBox = document.getElementById("link-output");
   var linkUrl = document.getElementById("link-url");
   var linkCopy = document.getElementById("link-copy");
   var currentId = null;
+  var currentOwned = false;
+  var shownLink = null; // id of the link the "Copy this link" box holds
+  var loadSeq = 0;
 
   function showError(msg) { errEl.textContent = msg; errEl.hidden = false; }
   function clearError() { errEl.textContent = ""; errEl.hidden = true; }
@@ -299,20 +322,50 @@ needs per-page data stays in the page template.
   }
 
   function grantLabel(g) {
-    if (g.kind === "everyone") return "Everyone (logged-in)";
-    if (g.kind === "link") return "Share link";
+    if (g.kind === "everyone") return "Everyone signed in";
+    if (g.kind === "link") return "Anyone with the link";
+    if (g.kind === "user") return g.target + (g.pending ? " (no access until they sign in)" : "");
+    if (g.kind === "group") return "Group: " + g.target;
     return g.kind + ": " + g.target;
+  }
+
+  // busy holds the announcement back until the answer replaces it.
+  function setSummary(text, busy) {
+    summaryEl.setAttribute("aria-busy", busy ? "true" : "false");
+    summaryEl.textContent = text;
+  }
+
+  function count(n, one, many) { return n === 1 ? "1 " + one : n + " " + many; }
+
+  // The one line that says who can see the canvas. It must never understate:
+  // "Only you" needs both an owner looking and a list that was read and is
+  // empty, and a grant of a kind this page doesn't know still counts.
+  function summarize(owner, grants, owned) {
+    if (grants.length === 0) {
+      if (owned) return "Only you can see this until you share it.";
+      if (owner === "admin") return "Not shared. Only the hub admin can see this.";
+      return "Not shared. Only its owner, " + owner + ", and the hub admin can see this.";
+    }
+    var n = { user: 0, group: 0, everyone: 0, link: 0, other: 0 };
+    grants.forEach(function (g) {
+      n[Object.prototype.hasOwnProperty.call(n, g.kind) ? g.kind : "other"]++;
+    });
+    var who = [];
+    if (n.everyone) {
+      who.push("everyone who can sign in to this hub"); // takes in people and groups
+    } else {
+      if (n.user) who.push(count(n.user, "person", "people"));
+      if (n.group) who.push(count(n.group, "group", "groups"));
+    }
+    if (n.other) who.push("others listed below");
+    if (n.link) who.push(n.link === 1 ? "anyone with the link" : "anyone with one of " + n.link + " links");
+    var last = who.pop();
+    return "Shared with " + (who.length ? who.join(", ") + " and " : "") + last + ".";
   }
 
   function renderGrants(grants) {
     listEl.replaceChildren();
-    if (!grants || grants.length === 0) {
-      var li = document.createElement("li");
-      li.className = "muted";
-      li.textContent = "Not shared with anyone yet.";
-      listEl.appendChild(li);
-      return;
-    }
+    sectionEl.hidden = grants.length === 0;
     grants.forEach(function (g) {
       var li = document.createElement("li");
       var label = document.createElement("span");
@@ -321,6 +374,7 @@ needs per-page data stays in the page template.
       revoke.className = "card-btn";
       revoke.type = "button";
       revoke.textContent = "Revoke";
+      revoke.setAttribute("aria-label", "Revoke: " + grantLabel(g));
       revoke.addEventListener("click", function () { revokeGrant(grantRef(g)); });
       li.appendChild(label);
       li.appendChild(revoke);
@@ -328,66 +382,108 @@ needs per-page data stays in the page template.
     });
   }
 
+  // Reads the grants and rewrites the summary and list from them. Only the
+  // latest load may write: an answer for a canvas opened earlier, or from
+  // before a change, would describe the wrong thing.
   function loadGrants(id) {
+    if (id !== currentId) return;
+    var seq = ++loadSeq;
+    setSummary("Checking who can see this…", true);
     fetch("/api/canvases/" + encodeURIComponent(id) + "/grants", { credentials: "same-origin" })
       .then(function (resp) {
-        if (resp.status === 403) {
-          listEl.replaceChildren();
-          var li = document.createElement("li");
-          li.className = "muted";
-          li.textContent = "You can't view this canvas's sharing list.";
-          listEl.appendChild(li);
-          return null;
-        }
+        if (resp.status === 403) return null;
         return resp.ok ? resp.json() : Promise.reject(new Error("HTTP " + resp.status));
       })
-      .then(function (data) { if (data) renderGrants(data.grants); })
-      .catch(function () { showError("Couldn't load the current sharing list."); });
+      .then(function (data) {
+        if (seq !== loadSeq) return;
+        if (!data) {
+          renderGrants([]);
+          setSummary("You don't have permission to see who can see this.", false);
+          return;
+        }
+        if (!Array.isArray(data.grants)) throw new Error("no grants in the response");
+        renderGrants(data.grants);
+        setSummary(summarize(data.owner, data.grants, currentOwned), false);
+      })
+      .catch(function () {
+        if (seq !== loadSeq) return;
+        renderGrants([]);
+        setSummary("Couldn't check who can see this, so it may be shared. Close this and try again.", false);
+      });
   }
 
+  // Shows the picked kind's helper line, and the target box only for the kinds
+  // that name somebody.
+  function showKind() {
+    var kind = kindEl.value;
+    helpEls.forEach(function (p) { p.hidden = p.getAttribute("data-help") !== kind; });
+    targetEl.hidden = kind !== "user" && kind !== "group";
+    var label = kind === "group" ? "Group name" : "Email address";
+    targetEl.placeholder = label;
+    targetEl.setAttribute("aria-label", label);
+  }
+
+  // Both changes reload the grants even when they fail: a request that errored
+  // here may still have landed on the hub.
   function addGrant() {
     clearError();
+    var id = currentId;
     var kind = kindEl.value;
     var target = targetEl.value.trim();
     if ((kind === "user" || kind === "group") && target === "") {
-      showError("A " + kind + " grant needs a target.");
+      showError(kind === "group" ? "Enter a group name." : "Enter an email address.");
       return;
     }
     var body = { kind: kind };
     if (kind === "user" || kind === "group") body.target = target;
-    fetch("/api/canvases/" + encodeURIComponent(currentId) + "/grants", {
+    fetch("/api/canvases/" + encodeURIComponent(id) + "/grants", {
       method: "POST",
       credentials: "same-origin",
       headers: { "Content-Type": "application/json" },
       body: JSON.stringify(body)
     })
       .then(function (resp) {
-        if (!resp.ok) return resp.json().then(function (e) { throw new Error(e.error || ("HTTP " + resp.status)); });
+        if (!resp.ok) {
+          return resp.json().catch(function () { return {}; }) // the gate answers in plain text
+            .then(function (e) { throw new Error(e.error || "Couldn't share this (HTTP " + resp.status + ")."); });
+        }
         return resp.json();
       })
       .then(function (g) {
+        if (id !== currentId) return;
         targetEl.value = "";
         if (g.kind === "link" && g.link_secret) {
-          linkUrl.value = canvasBase(currentId) + "?k=" + encodeURIComponent(g.link_secret);
+          linkUrl.value = canvasBase(id) + "?k=" + encodeURIComponent(g.link_secret);
           linkBox.hidden = false;
+          shownLink = g.link_id;
         }
-        loadGrants(currentId);
+        loadGrants(id);
       })
-      .catch(function (e) { showError(e.message || "Couldn't add that grant."); });
+      .catch(function (e) {
+        if (id !== currentId) return;
+        showError(e.message || "Couldn't share this.");
+        loadGrants(id);
+      });
   }
 
   function revokeGrant(ref) {
     clearError();
     if (!ref) return;
-    fetch("/api/canvases/" + encodeURIComponent(currentId) + "/grants/" + encodeURIComponent(ref), {
+    var id = currentId;
+    fetch("/api/canvases/" + encodeURIComponent(id) + "/grants/" + encodeURIComponent(ref), {
       method: "DELETE",
       credentials: "same-origin"
     })
       .then(function (resp) {
         if (!resp.ok && resp.status !== 404) throw new Error("HTTP " + resp.status);
-        loadGrants(currentId);
+        if (id === currentId && ref === shownLink) linkBox.hidden = true;
+        loadGrants(id);
       })
-      .catch(function () { showError("Couldn't revoke that grant."); });
+      .catch(function () {
+        if (id !== currentId) return;
+        showError("Couldn't finish revoking that. Try again.");
+        loadGrants(id);
+      });
   }
 
   // Debounced principal autocomplete: fill the datalist from GET /api/principals.
@@ -411,24 +507,24 @@ needs per-page data stays in the page template.
     }, 150);
   }
 
-  function openShare(id, title) {
+  function openShare(id, title, owned) {
     currentId = id;
+    currentOwned = owned;
     clearError();
     linkBox.hidden = true;
     linkUrl.value = "";
+    shownLink = null;
     targetEl.value = "";
     datalistEl.replaceChildren();
     titleEl.textContent = "Share “" + title + "”";
-    listEl.replaceChildren();
-    var li = document.createElement("li");
-    li.className = "muted";
-    li.textContent = "Loading…";
-    listEl.appendChild(li);
+    renderGrants([]);
+    showKind();
     dialog.showModal();
     loadGrants(id);
   }
 
   addBtn.addEventListener("click", addGrant);
+  kindEl.addEventListener("change", showKind);
   targetEl.addEventListener("input", autocomplete);
   linkCopy.addEventListener("click", function () {
     linkUrl.select();
@@ -438,7 +534,7 @@ needs per-page data stays in the page template.
 
   document.querySelectorAll("[data-share]").forEach(function (btn) {
     btn.addEventListener("click", function () {
-      openShare(btn.getAttribute("data-share"), btn.getAttribute("data-title") || "");
+      openShare(btn.getAttribute("data-share"), btn.getAttribute("data-title") || "", btn.hasAttribute("data-owned"));
     });
   });
 })();
