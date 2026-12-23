@@ -175,9 +175,10 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		// its id.
 		exists = restored
 		if exists {
-			current, err = s.canvasVersion(id)
-			if err != nil {
-				versionFailed(w, err)
+			// Recovery put existing work back. A push without the reviewed
+			// revision cannot now replace a collaborator's recovered files.
+			current, ok = s.checkCanvasVersion(w, r, id, true)
+			if !ok {
 				return
 			}
 		} else if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, id) {

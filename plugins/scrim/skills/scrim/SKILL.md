@@ -89,8 +89,10 @@ or binary files, `read_file`/`write_file` accept `encoding: "gzip+base64"` to
 move content compressed.
 
 For concurrent hub edits, pass the version from `list_files` or `read_file`
-as `expected_version` on writes. On conflict reread and reconcile, never
-blindly overwrite. `share_canvas` accepts `role`: `viewer` (new grant default),
+as `expected_version` on writes. Every writer needs it when there is an
+Editor grant, including the owner. Use the destination for overwrite copy,
+and the live canvas for revert. On 428 (missing) or 409 (stale), reread and
+reconcile, never automatically retry with a fresh token. `share_canvas` accepts `role`: `viewer` (new grant default),
 `commenter` or `editor`. Repeating a grant with an explicit role updates it.
 Links stay Viewer. Editors can change content and snapshots, not sharing or
 ownership. The grant's

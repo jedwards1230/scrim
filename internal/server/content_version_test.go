@@ -88,6 +88,9 @@ func TestConditionalCanvasWrites(t *testing.T) {
 	revert := snaps + "/" + extractJSONField(t, snap.Body.Bytes(), "name") + "/revert"
 	// Even an unrelated file makes a PATCH stale, despite its anchor still matching.
 	current := contentETag(t, versionRequest(t, s, "PUT", "/api/canvases/c/files/style.css", "", []byte("body{}"), 204))
+	if err := canvas.AddGrant(s.metaDir, "c", canvas.Grant{Kind: canvas.GrantEveryone, Role: canvas.RoleEditor}); err != nil {
+		t.Fatal(err)
+	}
 	patch := []byte(`{"old_string":"original","new_string":"edited"}`)
 	archive := buildTar(t, []tarEntry{regFile("index.html", "pushed")})
 	overwrite := []byte(`{"to":"c","overwrite":true}`)
@@ -102,6 +105,10 @@ func TestConditionalCanvasWrites(t *testing.T) {
 		{"POST", "/api/push/c", "c", archive},
 		{"POST", copyPath, "c", overwrite},
 	} {
+		missing := versionRequest(t, s, tc.method, tc.path, "", tc.body, 428)
+		if missing.Header().Get("ETag") != "" || !strings.Contains(missing.Body.String(), "If-Match") {
+			t.Fatal("missing version must direct writer to review the target, not hand back a token to replay")
+		}
 		rec := versionRequest(t, s, tc.method, tc.path, original, tc.body, 409)
 		if contentETag(t, rec) != current || extractJSONField(t, rec.Body.Bytes(), "version") != strings.Trim(current, `"`) ||
 			extractJSONField(t, rec.Body.Bytes(), "path") != tc.conflict {
@@ -135,6 +142,8 @@ func TestConditionalCanvasWrites(t *testing.T) {
 		}
 		seen[current] = true
 	}
+	// A successful same-owner overwrite may not silently end collaboration.
+	versionRequest(t, s, "PUT", file, "", []byte("late"), 428)
 	if got := contentETag(t, versionRequest(t, s, "GET", "/api/canvases/src/files", "", nil, 200)); got != source {
 		t.Fatal("copy changed the source version")
 	}
@@ -241,7 +250,9 @@ func TestEditorPushPreservesImplicitAdmin(t *testing.T) {
 		t.Fatal(err)
 	}
 	archive := buildTar(t, []tarEntry{regFile("index.html", "new")})
-	rec := do(t, s, bearerReq("POST", "/api/push/c", mintDevice(t, s, "bob", email), archive))
+	req := bearerReq("POST", "/api/push/c", mintDevice(t, s, "bob", email), archive)
+	req.Header.Set("If-Match", contentETag(t, versionRequest(t, s, "GET", "/api/canvases/c/files", "", nil, 200)))
+	rec := do(t, s, req)
 	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, "c")
 	if rec.Code != 200 || err != nil || ownerOrAdmin(owner).Address != "admin" {
 		t.Fatalf("editor push = %d %s, owner = %+v, err = %v", rec.Code, rec.Body, owner, err)

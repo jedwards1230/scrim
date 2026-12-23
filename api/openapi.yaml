@@ -432,7 +432,7 @@ paths:
         `scrim login`), refused before the body is read. If the new files cannot land and the
         previous canvas cannot be put back either, the response is `500` saying so; the previous
         files are kept moved aside, the canvas stays its owner's, and its owner's next push puts
-        them back and lands.
+        them back. If shared for editing, review the restored files before pushing again.
       parameters:
         - $ref: '#/components/parameters/ExpectedVersion'
         - $ref: '#/components/parameters/CanvasId'
@@ -492,6 +492,8 @@ paths:
                 required: [id, url]
         '409':
           $ref: '#/components/responses/VersionConflict'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -639,6 +641,8 @@ paths:
           description: File written. No body. An SSE reload is broadcast to viewers.
         '409':
           $ref: '#/components/responses/VersionConflict'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -709,6 +713,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/EditConflict'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -730,7 +736,7 @@ paths:
         records comes across — authored title/description/icon, and the recorded `owner` and
         `grants` along with them (a derived default icon stays derived from the target's own id) —
         except that an overwritten target keeps its own `owner`, and on a hub, when the source's
-        owner is not the target's, the target also keeps its own `grants` (share links included)
+        owner is not the target's or the target has an Editor grant, the target keeps its own `grants`
         and none of the source's come across. An existing target whose metadata cannot be read is
         `500`, left as it is. A source exceeding the copy size or
         file-count limit is `413`. Besides the bearer credentials every machine-API write takes,
@@ -784,6 +790,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           $ref: '#/components/responses/CopyConflict'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -1743,6 +1751,8 @@ paths:
                 required: [name, dir]
         '409':
           $ref: '#/components/responses/VersionConflict'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1793,6 +1803,8 @@ paths:
                 required: [reverted, snapshot]
         '409':
           $ref: '#/components/responses/VersionConflict'
+        '428':
+          $ref: '#/components/responses/VersionRequired'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2276,7 +2288,10 @@ components:
     ExpectedVersion:
       name: If-Match
       in: header
-      description: One quoted canvas ETag (target for copy); omit for unconditional write. Stale returns 409, reread before retry.
+      description: >-
+        One strong, quoted ETag from the destination files reviewed (live version for revert).
+        Required for every writer while the destination has any Editor grant, optional otherwise.
+        Missing required version returns 428; stale returns 409. Re-read and reconcile, never auto-retry.
       schema: {type: string}
     CanvasId:
       name: id
@@ -2323,6 +2338,12 @@ components:
       description: Quoted opaque version of the canvas content, not a snapshot name.
       schema: {type: string}
   responses:
+    VersionRequired:
+      description: An Editor grant requires If-Match from a review of the destination, even for owners and agents.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
     VersionConflict:
       description: Stale If-Match. The current ETag and version are returned if the canvas exists.
       headers:

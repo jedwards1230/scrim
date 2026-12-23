@@ -726,7 +726,9 @@ Copying over a canvas with a **different** owner (the admin token's power)
 replaces its content but not its sharing: the target keeps its own grants,
 share links included, and none of the source's come across, since a grant is
 the sharing decision of the canvas's own owner. A copy between two canvases of
-one owner carries the source's grants, as it always has.
+one owner normally carries the source's grants. A target with any Editor
+grant keeps its own grants even then, so copying cannot turn off [guarded
+writes](hub.md#concurrent-editing).
 
 A canvas whose metadata cannot be read or parsed has no owner anyone can act
 as: on a hub every read, write, share and delete of it by anything but the bare

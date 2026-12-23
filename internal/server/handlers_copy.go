@@ -80,12 +80,12 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	if fi, err := os.Stat(targetDir); err == nil && fi.IsDir() {
 		targetExists = true
 	}
-	current, ok := s.checkCanvasVersion(w, r, to, targetExists)
-	if !ok {
-		return
-	}
 	if targetExists && !body.Overwrite {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
+		return
+	}
+	current, ok := s.checkCanvasVersion(w, r, to, targetExists)
+	if !ok {
 		return
 	}
 	// A new target is a create, which the admin token may not make on an
@@ -304,7 +304,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 	err := s.withStorageHeld(to, func(d heldData) error {
 		// Strict: a target owner that cannot be read must fail the copy, not
 		// read as "" and be recorded as admin.
-		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, to)
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, to)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to read target canvas owner")
 			return errResponded
@@ -363,7 +363,9 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		var keepTargetGrants func(canvas.Ref) bool
 		if s.isHub() {
 			keepTargetGrants = func(sourceOwner canvas.Ref) bool {
-				return ownerOrAdmin(sourceOwner).Address != ownerOrAdmin(owner).Address
+				// A content replacement must not silently turn off the target's
+				// collaboration guard or evict its Editors, even for one owner.
+				return hasEditorGrant(grants) || ownerOrAdmin(sourceOwner).Address != ownerOrAdmin(owner).Address
 			}
 		}
 		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner), keepTargetGrants)

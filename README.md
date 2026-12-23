@@ -87,6 +87,7 @@ scrim stop                    # Stop the daemon
 scrim serve                   # Run the daemon in the foreground
 scrim mcp [--http ADDR]       # Serve scrim's verbs as MCP tools (see docs/mcp.md)
 scrim push <id> --to URL      # Send a local canvas to a hub (see docs/hub.md)
+scrim push <id> --to URL --expected-version VERSION  # Required when shared for editing
 scrim share <id> --link       # Mint a share link for a canvas on a hub (or --user, --group, --everyone)
 scrim share <id> --user EMAIL --role editor  # viewer (default), commenter or editor; links stay read-only
 scrim grants <id>             # List grants and their roles

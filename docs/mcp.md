@@ -26,8 +26,11 @@ daemon has no canvas storage).
 - On a hub, `list_files` returns `version`; `read_file` adds `_meta.version`
   and a version text block after the file. Pass this opaque value as
   `expected_version` to `write_file`, `edit_file`, `snap`, `revert`, `push`
-  or `copy_canvas` (target version). Reread and reconcile a 409; omitting the
-  guard permits overwrites. The version is canvas-wide, not a snapshot.
+  or `copy_canvas` (target version). With any Editor grant on the destination
+  this is mandatory for everyone, including owners and agents. Missing: `428`;
+  stale: `409`. Reread and reconcile; never automatically substitute the newest
+  version. A rollback checks the live version, not the snapshot's. Without
+  Editor grants the guard remains optional.
 - `share_canvas` accepts `role` (`viewer` by default on creation, `commenter`
   or `editor`; links are Viewer only). To change a role, share again with the
   same kind and target. Only the owner or admin can do so.

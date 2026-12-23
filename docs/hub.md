@@ -156,7 +156,7 @@ For the device model, every credential, OIDC login, ownership and sharing, see
 
 ## Push
 
-`scrim push <id> --to URL [--token TOKEN] [--watch]` tars a **local** canvas
+`scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]` tars a **local** canvas
 directory (read straight off disk via `--dir`/`SCRIM_DIR` — it never talks to a
 local daemon) and POSTs it to a hub's push endpoint, printing the hub's canvas
 URL on success. The hub extracts it into a staged temp dir (outside the
@@ -168,7 +168,7 @@ The token is, in order: `--token`, else `SCRIM_PUSH_TOKEN`, else the login
 [device token](identity.md#devices-device-tokens) or the admin push token, and
 **it decides who owns the canvas**: a new canvas is owned by the
 principal the token resolves to (a re-push keeps the existing owner). `--watch`
-re-pushes on every local change (200ms debounce) until interrupted. `push` never
+re-pushes on every local change (200ms debounce) until interrupted or the hub requires a version. `push` never
 launches a browser.
 
 stdout carries exactly the canvas URL, so `url=$(scrim push …)` is safe. The
@@ -256,15 +256,34 @@ admin push token gets a `403` saying the same.
 
 ### Concurrent editing
 
-On a hub, read the quoted `ETag` from the file list or any file GET. Send it
-as `If-Match` on a file PUT/PATCH, push, snapshot, revert or copy (for a copy,
-use the **target** version). A stale request gets `409` without overwriting;
-reread and reconcile instead of retrying blindly. A missing target cannot
-match. Without the header, writes still use last-writer-wins. The version
-covers the whole canvas and survives restarts. A file change, push, overwrite
-or revert invalidates it; taking a snapshot or changing grants does not. It is
-not an addressable backup. With the CLI use `scrim push <id> --to URL
---expected-version VERSION` (unquoted value, one-shot only, not `--watch`).
+**Granting Editor access opts the canvas into guarded writes.** While any
+Editor grant exists (including a pending user or group), everyone must send
+the version they reviewed, including the owner, devices, agents and admin.
+Removing or downgrading the last Editor restores optional guards. New canvases,
+solo work, Viewer/Commenter-only sharing and the local daemon need no new steps.
+
+Read the quoted `ETag` with `GET /api/canvases/{id}/files` or a file GET.
+Keep the version that goes with the content you based the change on. Send it
+as `If-Match` on file PUT/PATCH, push, snapshot, revert or overwrite copy.
+Use the **destination** revision for a copy, and the **current live** revision,
+not the snapshot name, for a rollback. A collaborative target keeps its own
+grants through an overwrite, even between canvases of the same owner.
+
+- Missing required version: `428`. Stale, wildcard or invalid version: `409`.
+  Neither writes content nor creates a safety snapshot. Review the files again
+  and reconcile changes; never just fetch the latest token to resubmit old bytes.
+- With the CLI use `scrim push <id> --to URL --expected-version VERSION`
+  (unquoted value from the reviewed file or MCP `read_file`). `--watch` cannot
+  do that review: an unversioned push stops on `428`, including a running watch.
+- The opaque version covers the whole canvas and survives restarts. Edits,
+  pushes, overwrite copies and reverts issue new versions. Snapshots and grant
+  changes do not. A version identifies content, not an addressable backup.
+  Take a snapshot explicitly to preserve a rollback point. Overwrite copy and
+  revert also snapshot the previous contents before replacing them.
+
+Upgrade the hub before relying on this protection: older hubs can ignore
+`If-Match`. Old writers still work on solo canvases, but must upgrade before
+writing a canvas shared for editing.
 
 ### Sharing from the terminal
 

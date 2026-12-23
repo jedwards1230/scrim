@@ -479,7 +479,7 @@ func (s *server) handleRm(ctx context.Context, _ *mcp.CallToolRequest, in rmInpu
 // ── tool: snap ───────────────────────────────────────────────────────────--
 
 type snapInput struct {
-	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"require this unquoted hub canvas version from list_files or read_file; omit for unconditional writes"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string `json:"id" jsonschema:"canvas id to snapshot (required)"`
 	Label           string `json:"label,omitempty" jsonschema:"optional label appended to the snapshot's timestamp"`
 }
@@ -541,7 +541,7 @@ func (s *server) handleSnaps(ctx context.Context, _ *mcp.CallToolRequest, in sna
 // ── tool: revert ─────────────────────────────────────────────────────────--
 
 type revertInput struct {
-	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"require this unquoted hub canvas version from list_files or read_file; omit for unconditional writes"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string `json:"id" jsonschema:"canvas id to revert (required)"`
 	Snapshot        string `json:"snapshot,omitempty" jsonschema:"snapshot name to restore; defaults to the latest snapshot"`
 }
@@ -572,7 +572,7 @@ func (s *server) handleRevert(ctx context.Context, _ *mcp.CallToolRequest, in re
 // ── tool: copy_canvas ──────────────────────────────────────────────────────
 
 type copyCanvasInput struct {
-	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"require this unquoted destination hub canvas version from list_files or read_file; omit for unconditional writes"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted destination version you reviewed from list_files or read_file; required to overwrite a destination with Editor grants; never automatically retry"`
 	From            string `json:"from" jsonschema:"source canvas id to copy (required)"`
 	To              string `json:"to" jsonschema:"destination canvas id (required); must not already exist unless overwrite is set"`
 	Overwrite       bool   `json:"overwrite,omitempty" jsonschema:"replace an existing destination, snapshotting it first"`
@@ -776,7 +776,7 @@ func unsupportedEncodingMsg(encoding string) string {
 // ── tool: write_file ───────────────────────────────────────────────────────
 
 type writeFileInput struct {
-	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"require this unquoted hub canvas version from list_files or read_file; omit for unconditional writes"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string `json:"id" jsonschema:"canvas id (required); the canvas must already exist"`
 	Path            string `json:"path" jsonschema:"file path within the canvas, e.g. index.html or assets/app.js (required)"`
 	Content         string `json:"content" jsonschema:"file content to write; plain text by default, or base64(gzip(bytes)) when encoding is gzip+base64 (capped at ~2 MiB decoded)"`
@@ -822,7 +822,7 @@ func (s *server) handleWriteFile(ctx context.Context, _ *mcp.CallToolRequest, in
 // ── tool: edit_file ────────────────────────────────────────────────────────
 
 type editFileInput struct {
-	ExpectedVersion string     `json:"expected_version,omitempty" jsonschema:"require this unquoted hub canvas version from list_files or read_file; omit for unconditional writes"`
+	ExpectedVersion string     `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string     `json:"id" jsonschema:"canvas id (required)"`
 	Path            string     `json:"path" jsonschema:"file path within the canvas, e.g. index.html (required); the file must already exist"`
 	OldString       string     `json:"old_string,omitempty" jsonschema:"exact text to replace; must occur exactly once unless replace_all is set. Required for a single edit; omit when using edits"`
@@ -1057,7 +1057,7 @@ func (s *server) handleUnshareCanvas(ctx context.Context, _ *mcp.CallToolRequest
 // ── tool: push (local disk → external hub, both modes) ───────────────────────
 
 type pushInput struct {
-	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"require this unquoted hub canvas version from list_files or read_file; omit for unconditional writes"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string `json:"id" jsonschema:"local canvas id to push (required)"`
 	To              string `json:"to" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788 (required)"`
 	Token           string `json:"token" jsonschema:"hub bearer token (required). It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
