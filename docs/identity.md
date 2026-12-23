@@ -739,7 +739,9 @@ admin's. On an Accounts hub the canvas also drops out of everyone else's
 gallery, list and status count, and a frame already open on it stops loading.
 The bare admin token still sees it, with its owner shown as unknown in the
 gallery and `owner` and `visibility` omitted from the API list, and can read and
-write its files; asking for its sharing list is a `500` for the admin token too.
+write its files. For file and snapshot recovery, use `If-Match` with the ETag
+from the files you reviewed: unreadable grants cannot prove a canvas is solo,
+so an unguarded recovery gets `500`. The sharing list is a `500` for the admin token too.
 Every change to its owner, sharing or existence, `DELETE` included, needs
 `<dir>/meta/<id>.json` repaired or removed by hand first. The hub reads the file
 on every request, so no restart is needed; removing it makes the canvas the
