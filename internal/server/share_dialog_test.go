@@ -50,19 +50,27 @@ type shareState struct {
 	Link         string   `json:"link"`
 }
 
-// runShareDialog runs page's own share script in Node against s, as the person
-// (or admin) auth names, and returns the dialog's state after each op.
-func runShareDialog(t *testing.T, s *Server, page string, auth http.Header, ops ...shareOp) []shareState {
+// requireNode returns the node binary the page-script tests run on, skipping
+// the test without one, except in CI.
+func requireNode(t *testing.T) string {
 	t.Helper()
 	node, err := exec.LookPath("node")
 	if err != nil {
-		const why = "node is not installed, so the share dialog's script can't be run"
+		const why = "node is not installed, so the page's script can't be run"
 		if os.Getenv("CI") != "" {
-			t.Fatalf("%s -- CI must run it, or nothing checks what the dialog says", why)
+			t.Fatalf("%s -- CI must run it, or nothing checks what it does", why)
 		}
 		fmt.Fprintf(os.Stderr, "WARNING: skipping %s: %s\n", t.Name(), why)
 		t.Skip(why)
 	}
+	return node
+}
+
+// runShareDialog runs page's own share script in Node against s, as the person
+// (or admin) auth names, and returns the dialog's state after each op.
+func runShareDialog(t *testing.T, s *Server, page string, auth http.Header, ops ...shareOp) []shareState {
+	t.Helper()
+	node := requireNode(t)
 	ts := httptest.NewServer(s.routes())
 	defer ts.Close()
 
