@@ -344,9 +344,9 @@ already seen, and type a full email address for anyone else. There is no directo
 configure (§13.11).
 
 `scrim mcp` adds `--http ADDR`, `--allow-lan`, `--hub URL`, `--hub-public-url` (`SCRIM_HUB_PUBLIC_URL`),
-`--hub-token-file` (falls back to `SCRIM_PUSH_TOKEN`), and `--oauth-{issuer,audience,resource}`
-(`SCRIM_MCP_OAUTH_ISSUER` / `_AUDIENCE` / `_RESOURCE`), plus `SCRIM_MCP_IDENTITY_HMAC_SECRET` for
-the forwarded-identity plane.
+`--hub-token-file` (falls back to `SCRIM_PUSH_TOKEN`) or `--hub-attestor-file`
+(`SCRIM_ATTESTOR_TOKEN`), and `--oauth-{issuer,audience,resource}`
+(`SCRIM_MCP_OAUTH_ISSUER` / `_AUDIENCE` / `_RESOURCE`).
 
 ### 7.3 HTTP surface
 
@@ -478,14 +478,11 @@ CIDR gate replacing the local capability token.
   canvas script (§12). A device has no allowance of its own; it expires after 90 days unused and
   a year after minting, and revocation from the Devices page is the control.
 - **Two identity planes.** *Direct* — a browser session or a user token — carries identity
-  natively. *Forwarded* — agent → trusted gateway → `scrim mcp` — carries it as HMAC-signed
-  `X-Forwarded-User-*` headers that `scrim mcp` verifies and re-emits as `X-Scrim-Actor-*`. The
-  hub trusts those re-emitted headers only when they ride a forwarding credential: the narrow
-  **attestor** (honored only with a complete actor, never admin — `#190`) or, legacy and on an
-  Open hub only, the admin push token. An
-  OAuth-validated JWT actor is authoritative and takes precedence over the HMAC plane. An
-  Accounts hub accepts only the OAuth plane on the attestor, from its own issuer, for a person
-  who has signed in to it (`#208`).
+  natively. *Forwarded* — agent → `scrim mcp` with OAuth — carries it as `X-Scrim-Actor-*`
+  headers that `scrim mcp` sets from the token it validated. The hub trusts those headers only on
+  the narrow **attestor** (honored only with a complete actor, never admin — `#190`), and refuses
+  the admin push token with them on both hub modes (`#215`). An Accounts hub also requires a named
+  OAuth client, its own issuer, and a person who has signed in to it (`#208`).
 - **Agent connections.** The forwarded plane is also *listed and revocable*, so all three ways
   something reaches a canvas appear on one page. On the OAuth path `scrim mcp` forwards the
   token's client id alongside the actor; the hub keeps one record per (subject, client)
@@ -952,7 +949,7 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 | `ci` gate fails open on a skipped job | The aggregate must treat any non-`success` need as a failure; today a `skipped` need passes it. Latent while no job is conditional, load-bearing the moment `#92` makes `ci` the only gate | **bug** | `jedwards1230/scrim#113` |
 | Spawn-lock race | `spawnLockTimeout` (15s) below worst-case hold (~15.4s) | **bug** | `jedwards1230/scrim#8` |
 | e2e tempfile hygiene | Two stderr temp files escape `$WORKDIR` | **bug** | `jedwards1230/scrim#93` |
-| Gateway-neutral naming | ContextForge-era identifiers remain post-de-federation | not started | `jedwards1230/scrim#72` |
+| Gateway-neutral naming | No identifier names a specific gateway. The one stored value, `cf-header` in `principals.json`, keeps its spelling so existing files load | shipped | `jedwards1230/scrim#72` |
 | MCP spec currency | Adopt MCP `2026-07-28` | not started | `jedwards1230/scrim#71` |
 | **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | not started | `jedwards1230/scrim#124` |
 | Landing page | An identity-free page an unauthenticated visitor can read, instead of an immediate IdP bounce. Today `/logged-out` is the *only* page they can reach | not started | `jedwards1230/scrim#125` |
@@ -1011,7 +1008,7 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
   and is listed as a new connection. The page says so in as many words rather than implying an IdP-side
   kill. The same fail-closed rules
   as the session registry apply (corrupt registry refuses the plane, missing registry is empty),
-  and the bare admin push token — which carries no forwarded actor — is untouched by every
+  and the admin push token — which speaks for no person — is untouched by every
   revocation, keeping it the recovery path here too.
 
 **Accepted operational limits.**
@@ -1057,7 +1054,7 @@ implementation detail.
 | Canvas content | Nobody — **agent-authored HTML is never trusted** | The content itself | Served `no-store` from its own path prefix; scrim renders it, never interprets it |
 | Hub reads | An authenticated principal, or a CIDR-allowed peer | The internet | OIDC session or CIDR + read token (§12: CIDR sees only the directly connected peer) |
 | Hub writes | Admin push token, user token, or browser session | Everything else | `withHubGate`, fail-closed |
-| Forwarded identity | `scrim mcp` holding the attestor (or legacy the admin push token), behind OAuth or a gateway holding the HMAC secret | Any header not carrying both; an attestor without a complete actor | HMAC-signed `X-Forwarded-User-*`, re-emitted as `X-Scrim-Actor-*`; an OAuth JWT actor outranks it |
+| Forwarded identity | `scrim mcp` holding the attestor, behind OAuth | The headers on any other credential; an attestor without a complete actor | `X-Scrim-Actor-*` from a validated OAuth token, honored on the attestor alone |
 | The push token | The operator | Every canvas's bytes | Nothing — it is read-and-write admin by design (§12) |
 | Canvas chrome | scrim's own wrapper page | The canvas it wraps | An iframe sandboxed without `allow-same-origin` (§7.9, `#138`): the shell's claims about owner and access level are not forgeable by the document they describe, and the framed canvas cannot act as the viewer against the hub. **Gap:** a deeper canvas path opened directly is still served unsandboxed on the hub's origin |
 

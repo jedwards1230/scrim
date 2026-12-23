@@ -312,9 +312,11 @@ jobs:
       - name: OAuth without a chosen hub credential fails clearly
         # Upgrading an OAuth install must not silently keep the admin token in
         # the mcp pod, nor silently need a Secret key that doesn't exist yet:
-        # the render fails until mcp.hubCredential is chosen. Likewise an
-        # attestor with nothing to authenticate a user is refused, and so is
-        # an attestor install that hands the mcp pod the admin token anyway.
+        # the render fails until mcp.hubCredential is chosen, and the admin
+        # token is not a choice there (scrim mcp would refuse to start on it).
+        # Likewise an attestor with nothing to authenticate a user is refused,
+        # and so is an attestor install that hands the mcp pod the admin token
+        # anyway.
         run: |
           expect_fail() {
             local want="$1"; shift
@@ -326,6 +328,7 @@ jobs:
             grep -q "$want" <<<"$out" || { echo "FAIL: render failed, but not on the $want guard:"; echo "$out"; exit 1; }
           }
           expect_fail "mcp.hubCredential is unset" --set mcp.oauth.issuer=https://idp.invalid
+          expect_fail "pushToken cannot be used with mcp.oauth.issuer" --set mcp.oauth.issuer=https://idp.invalid --set mcp.hubCredential=pushToken
           expect_fail "nothing authenticates one" --set mcp.hubCredential=attestor
           expect_fail "must be attestor, pushToken or empty" --set mcp.hubCredential=bogus
           # The attestor must not be undone by an escape hatch that puts the

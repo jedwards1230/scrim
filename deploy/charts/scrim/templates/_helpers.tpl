@@ -79,23 +79,24 @@ once OAuth is on:
   - empty, mcp.oauth.issuer unset: "pushToken". An unauthenticated /mcp has no
     user to attest for, so it can only act with a credential of its own.
   - empty, mcp.oauth.issuer set: render FAILS. OAuth gives every call a user,
-    so the mcp workload should hold the attestor, not the admin push token; the
-    operator must add the attestor key to the tokens Secret and say so, or opt
-    back into the admin token on purpose.
-  - "attestor" with neither mcp.oauth.issuer nor any mcp.envFrom (the only way
-    to supply SCRIM_MCP_IDENTITY_HMAC_SECRET): render FAILS, since scrim mcp
-    refuses to start an attestor with no way to authenticate a user.
+    so the mcp workload needs the attestor; the operator must add the attestor
+    key to the tokens Secret and say so.
+  - "pushToken" with mcp.oauth.issuer set: render FAILS. The admin push token
+    speaks for no user, and scrim mcp refuses to start on it with OAuth (#215).
+  - "attestor" with neither mcp.oauth.issuer nor any mcp.envFrom (which can
+    supply SCRIM_MCP_OAUTH_*): render FAILS, since scrim mcp refuses to start an
+    attestor with no way to authenticate a user.
 */}}
 {{- define "scrim.mcpHubCredential" -}}
 {{- $c := .Values.mcp.hubCredential | default "" -}}
 {{- if eq $c "" -}}
 {{- if .Values.mcp.oauth.issuer -}}
-{{- fail (printf "mcp.hubCredential is unset while mcp.oauth.issuer is set. The mcp workload no longer gets the admin push token by default (#190): add key %s to Secret %s (or to a Secret named by secrets.attestorSecret; any random value, distinct from the push token) and set mcp.hubCredential=attestor, or set mcp.hubCredential=pushToken to keep the admin token in the mcp workload (not recommended)" .Values.secrets.keys.attestorToken (include "scrim.attestorSecret" .)) -}}
+{{- fail (printf "mcp.hubCredential is unset while mcp.oauth.issuer is set. With OAuth the mcp workload acts for each user through the hub's attestor (#190): add key %s to Secret %s (or to a Secret named by secrets.attestorSecret; any random value, distinct from the push token) and set mcp.hubCredential=attestor" .Values.secrets.keys.attestorToken (include "scrim.attestorSecret" .)) -}}
 {{- end -}}
 pushToken
 {{- else if eq $c "attestor" -}}
 {{- if and (not .Values.mcp.oauth.issuer) (not .Values.mcp.envFrom) -}}
-{{- fail "mcp.hubCredential=attestor acts only for an authenticated user, but nothing authenticates one: set mcp.oauth.issuer, or supply SCRIM_MCP_IDENTITY_HMAC_SECRET through mcp.envFrom, or use mcp.hubCredential=pushToken" -}}
+{{- fail "mcp.hubCredential=attestor acts only for an authenticated user, but nothing authenticates one: set mcp.oauth.issuer (or supply SCRIM_MCP_OAUTH_* through mcp.envFrom), or use mcp.hubCredential=pushToken" -}}
 {{- end -}}
 {{- /* The point of the attestor is that the admin token is not in this pod.
      envFrom naming the tokens Secret would import every key in it, push token
@@ -126,6 +127,9 @@ pushToken
 {{- end -}}
 attestor
 {{- else if eq $c "pushToken" -}}
+{{- if .Values.mcp.oauth.issuer -}}
+{{- fail (printf "mcp.hubCredential=pushToken cannot be used with mcp.oauth.issuer: the admin push token speaks for no user, and scrim mcp refuses to start on it with OAuth (#215). Add key %s to Secret %s and set mcp.hubCredential=attestor" .Values.secrets.keys.attestorToken (include "scrim.attestorSecret" .)) -}}
+{{- end -}}
 pushToken
 {{- else -}}
 {{- fail (printf "mcp.hubCredential must be attestor, pushToken or empty, got %q" $c) -}}

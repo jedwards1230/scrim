@@ -278,7 +278,7 @@ func TestUnverifiedOwnerOwnsWhatItCreates(t *testing.T) {
 }
 
 // TestActorNeedsOneHubSignIn: an agent whose person has never signed in to
-// the hub, whose token another issuer minted, that arrives on the HMAC plane,
+// the hub, whose token another issuer minted, that arrives with no client id,
 // or that rides the admin push token is refused with a 403 saying why. One
 // browser sign-in makes the same agent work; the other planes stay refused.
 func TestActorNeedsOneHubSignIn(t *testing.T) {
@@ -291,7 +291,7 @@ func TestActorNeedsOneHubSignIn(t *testing.T) {
 		wantMsg string
 	}{
 		{"another issuer", apiCreds{bearer: testAttestorToken, actorSub: "sub-new", actorEmail: "new@example.com", actorClientID: "claude-desktop", actorIssuer: "https://other.example/"}, issuerActorRefusal},
-		{"HMAC plane", apiCreds{bearer: testAttestorToken, actorSub: "sub-new", actorEmail: "new@example.com", actorIssuer: s.hubCfg.oidcIssuer}, hmacActorRefusal},
+		{"no client id", apiCreds{bearer: testAttestorToken, actorSub: "sub-new", actorEmail: "new@example.com", actorIssuer: s.hubCfg.oidcIssuer}, clientlessActorRefusal},
 		{"admin push token", apiCreds{bearer: "test-push-token", actorSub: "sub-new", actorEmail: "new@example.com", actorClientID: "claude-desktop", actorIssuer: s.hubCfg.oidcIssuer}, adminActorRefusal},
 	}
 	refused := func(name string, creds apiCreds, wantMsg string) {

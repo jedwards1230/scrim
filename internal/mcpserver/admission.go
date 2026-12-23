@@ -479,7 +479,7 @@ func toolBusy(msg string) *mcp.CallToolResult {
 
 // oauthSubject is the OAuth subject of a request, if it has one.
 func oauthSubject(ctx context.Context) (string, bool) {
-	a, ok := oauthActorFromContext(ctx)
+	a, ok := actorFromContext(ctx)
 	if !ok || a.ID == "" {
 		return "", false
 	}
@@ -745,7 +745,7 @@ func newSubjectLimiter(per int, wait time.Duration, log *refusalLog) *subjectLim
 // actor in its context (OAuth off) passes through.
 func (l *subjectLimiter) wrap(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		a, ok := oauthActorFromContext(r.Context())
+		a, ok := actorFromContext(r.Context())
 		if !ok || a.ID == "" {
 			next.ServeHTTP(w, r)
 			return

@@ -161,12 +161,12 @@ func (s *Store) Err() error {
 //   - A record with RevokedAt set BLOCKS the request, unconditionally. A token
 //     refresh or a fresh authorization at the IdP happens without the principal
 //     at the devices page, so neither may lift a revocation; only Restore does.
-//     A clientID-less caller (the HMAC forwarded-identity plane, which carries
-//     no JWT) keys on the (subject, "") row, so revoking that row blocks that
-//     whole plane for the principal.
+//     A clientID-less caller (a token that names no client) keys on the
+//     (subject, "") row, so revoking that row blocks every such caller for the
+//     principal.
 //
 // A store in its fail-closed state returns its load error and admits nothing.
-// The bare admin push token never reaches here (it carries no actor), which is
+// The admin push token never reaches here (it carries no actor), which is
 // what keeps it the recovery path when this registry is broken.
 func (s *Store) Admit(subject, clientID, email string) (bool, error) {
 	if subject == "" {

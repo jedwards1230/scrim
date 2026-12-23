@@ -239,7 +239,7 @@ See:
 
 - **[docs/hub.md](docs/hub.md)** — running a hub, `scrim push`, the CIDR/read-token gate, the container image, and the machine API.
 - **[docs/mcp.md](docs/mcp.md)** — the `scrim mcp` server: tools, local vs hub mode, streamable HTTP, OAuth resource mode.
-- **[docs/identity.md](docs/identity.md)** — OIDC login, ownership/sharing/tokens, and the trusted-gateway identity plane.
+- **[docs/identity.md](docs/identity.md)** — OIDC login, ownership/sharing/tokens, and agents acting for a person through scrim mcp.
 - **[docs/threat-model.md](docs/threat-model.md)** — the hub's five documented security trade-offs and their mitigations, plus the write-path invariant.
 - **[docs/stability.md](docs/stability.md)** — the pre-1.0 stability policy and on-disk/`/data` upgrade story.
 

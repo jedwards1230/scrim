@@ -59,10 +59,18 @@ Since the release that moved access onto these fields
 ([#208](https://github.com/jedwards1230/scrim/issues/208)), an Accounts hub
 decides ownership, user grants and devices by account. That is a breaking
 change for credentials that act as no account (a device owned by `admin` or
-minted for an address nobody holds, an agent on the HMAC gateway plane or on
-the admin push token, and a person who has never signed in), which get `403`
+minted for an address nobody holds, an agent whose token names no OAuth client,
+and a person who has never signed in), which get `403`
 where they used to work; run the identity migration before or right after
 upgrading. A rollback to an older binary still reads the files.
+
+Since [#215](https://github.com/jedwards1230/scrim/issues/215) there is one way
+for scrim mcp to act for other people: OAuth plus the attestor. Both hub modes refuse the admin push token with an `X-Scrim-Actor-*` header, and
+`scrim mcp --http` with OAuth refuses to start on any other hub token. The
+signed gateway identity headers and the setting that enabled them are gone. A
+shared server needs `--attestor-token-file` on the hub and `--hub-attestor-file`
+on scrim mcp **before** the upgrade; a server for one person needs no change.
+See [mcp.md](mcp.md#the-attestor-shared-servers).
 
 Not everything that changed layout got a migration. The v0.1 `.scrim.json`
 sidecar was **replaced** by external `meta/<id>.json` files, not migrated: a

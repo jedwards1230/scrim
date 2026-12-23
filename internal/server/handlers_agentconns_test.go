@@ -474,17 +474,17 @@ func TestAgentConnEndpointsAreSessionOnly(t *testing.T) {
 	}
 }
 
-// TestHMACPlaneIsRefusedOnAnAccountsHub covers the credential that carries no
-// JWT: a gateway-forwarded (HMAC) actor presents no client id, and its id is
-// the gateway's own user id, never an account here. An Accounts hub refuses it
-// outright (#208) -- even naming a subject that has signed in -- so it records
+// TestClientlessActorIsRefusedOnAnAccountsHub: an actor whose token names no
+// OAuth client cannot be told from the person's other agents, so revoking one
+// would mean nothing. An Accounts hub refuses it outright (#208) -- even naming
+// a subject that has signed in -- so it records
 // no connection and there is nothing a revocation would have to block.
-func TestHMACPlaneIsRefusedOnAnAccountsHub(t *testing.T) {
+func TestClientlessActorIsRefusedOnAnAccountsHub(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 
 	if code := agentRead(t, s, "sub-alice", ""); code != http.StatusForbidden {
-		t.Fatalf("HMAC-plane actor read = %d, want 403", code)
+		t.Fatalf("client-less actor read = %d, want 403", code)
 	}
 	if got, _ := listAgentConns(t, s, alice); len(got) != 0 {
 		t.Errorf("connections = %+v, want none recorded for a refused actor", got)

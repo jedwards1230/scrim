@@ -342,9 +342,8 @@ func TestAttestorAgentConnectionsAreRecordedAndRevocable(t *testing.T) {
 
 // TestAdminTokenUnchangedByAttestor: configuring an attestor changes nothing
 // about the admin push token -- bare, it is still the superuser; with actor
-// headers it still speaks for the actor, and on an Accounts hub creates
-// nothing even then (#192); partial actor headers are still refused -- and
-// the two credentials never stand in for each other.
+// headers, complete or partial, it is refused (#215) -- and the two
+// credentials never stand in for each other.
 func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
@@ -360,9 +359,9 @@ func TestAdminTokenUnchangedByAttestor(t *testing.T) {
 	}{
 		{"bare admin lists accounts", apiCreds{bearer: "test-push-token"}, http.MethodGet, accountsPath, "", http.StatusOK},
 		{"bare admin does not mint on an Accounts hub", apiCreds{bearer: "test-push-token"}, http.MethodPost, "/api/tokens", `{"name":"x","owner_email":"alice@example.com"}`, http.StatusForbidden},
-		{"admin+actor is not admin", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodGet, accountsPath, "", http.StatusForbidden},
+		{"admin+actor refused", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodGet, accountsPath, "", http.StatusForbidden},
 		{"admin+partial actor refused", apiCreds{bearer: "test-push-token", actorEmail: "alice@example.com"}, http.MethodGet, "/api/status", "", http.StatusForbidden},
-		{"admin+actor does not create on an Accounts hub", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusForbidden},
+		{"admin+actor does not create", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, http.MethodPost, "/api/canvases", `{"id":"via-admin"}`, http.StatusForbidden},
 		{"attestor+actor creates", apiCreds{bearer: testAttestorToken, actorSub: "sub-alice", actorEmail: "alice@example.com", actorClientID: "claude-desktop", actorIssuer: s.hubCfg.oidcIssuer}, http.MethodPost, "/api/canvases", `{"id":"via-attestor"}`, http.StatusCreated},
 		{"attestor-plus-admin-suffix is nothing", apiCreds{bearer: testAttestorToken + "test-push-token"}, http.MethodGet, "/api/status", "", http.StatusUnauthorized},
 	}
@@ -464,8 +463,8 @@ func TestAttestorCannotAssertTheAdminOwner(t *testing.T) {
 
 // TestSessionPlaneReadsAreSessionOnly: listing browser sign-ins, agent
 // connections and tokens is an account action on the browser-session plane,
-// for reads exactly as for writes. The machine plane (attestor or admin bearer
-// with an actor) and a user token are refused; a session and the bare admin
+// for reads exactly as for writes. The machine plane (the attestor with
+// an actor) and a user token are refused; a session and the bare admin
 // token keep their existing answers.
 func TestSessionPlaneReadsAreSessionOnly(t *testing.T) {
 	s, _, idp := newOIDCHub(t)
@@ -528,9 +527,10 @@ func TestAttestorDoesNotConsultTheDeviceStore(t *testing.T) {
 }
 
 // TestForwardedActorClaimsMatchTheCompletenessCheck: resolveClaims must build
-// the same identity the completeness check approved, on its own and on both
-// forwarding credentials -- trimmed, and never an actor the gate would refuse
-// (an "admin" email, or a missing subject), whatever order its callers run in.
+// the same identity the gate approved, on its own and whatever order its
+// callers run in -- trimmed, and never an actor the gate would refuse: an
+// "admin" email, a missing subject, or any actor on the admin push token,
+// which is neither that person nor the admin (#215).
 func TestForwardedActorClaimsMatchTheCompletenessCheck(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	withAttestor(t, s)
@@ -543,19 +543,26 @@ func TestForwardedActorClaimsMatchTheCompletenessCheck(t *testing.T) {
 		return r
 	}
 	padded := map[string]string{actorHeaderID: " sub-alice ", actorHeaderEmail: " alice@example.com "}
-	for _, bearer := range []string{"test-push-token", testAttestorToken} {
-		c, _, _ := s.resolveClaims(req(bearer, padded))
-		if c.Subject != "sub-alice" || c.Email != "alice@example.com" || c.Admin {
-			t.Errorf("%s + padded actor = %+v, want trimmed sub-alice / alice@example.com", bearer, c)
+	c, _, _ := s.resolveClaims(req(testAttestorToken, padded))
+	if c.Subject != "sub-alice" || c.Email != "alice@example.com" || c.Admin {
+		t.Errorf("attestor + padded actor = %+v, want trimmed sub-alice / alice@example.com", c)
+	}
+	for _, r := range []struct {
+		bearer string
+		actor  map[string]string
+	}{
+		{testAttestorToken, map[string]string{actorHeaderID: "x", actorHeaderEmail: "admin"}},
+		{testAttestorToken, map[string]string{actorHeaderEmail: "alice@example.com"}},
+		{"test-push-token", padded},
+		{"test-push-token", map[string]string{actorHeaderEmail: "alice@example.com"}},
+		{"test-push-token", map[string]string{actorHeaderGroups: ""}},
+	} {
+		if c, _, _ := s.resolveClaims(req(r.bearer, r.actor)); c.Authenticated() || c.Admin {
+			t.Errorf("%s + %v resolved to %+v, want anonymous", r.bearer, r.actor, c)
 		}
-		for _, bad := range []map[string]string{
-			{actorHeaderID: "x", actorHeaderEmail: "admin"},
-			{actorHeaderEmail: "alice@example.com"},
-		} {
-			if c, _, _ := s.resolveClaims(req(bearer, bad)); c.Authenticated() || c.Admin {
-				t.Errorf("%s + %v resolved to %+v, want anonymous", bearer, bad, c)
-			}
-		}
+	}
+	if c, _, _ := s.resolveClaims(req("test-push-token", nil)); !c.Admin {
+		t.Errorf("the bare admin token resolved to %+v, want admin", c)
 	}
 }
 
