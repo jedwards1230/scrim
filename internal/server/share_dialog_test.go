@@ -16,6 +16,8 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/oidc"
+	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
 )
 
 const (
@@ -215,7 +217,7 @@ func TestShareDialogSummaryFollowsChanges(t *testing.T) {
 // lost the canvas, the viewer is an admin, or the answer is about another
 // canvas.
 func TestShareDialogNeverClaimsOwnerOnlyWrongly(t *testing.T) {
-	setup := func(t *testing.T) (*Server, string, http.Header) {
+	hub := func(t *testing.T) (*Server, *oidc.Authenticator, *oidctest.IdP) {
 		s, auth, idp := newOIDCHub(t)
 		ownedCanvas(t, s, "alices", "alice@example.com")
 		ownedCanvas(t, s, "legacy", "admin")
@@ -223,6 +225,10 @@ func TestShareDialogNeverClaimsOwnerOnlyWrongly(t *testing.T) {
 		if err := canvas.AddGrant(s.metaDir, "shared", canvas.Grant{Kind: canvas.GrantGroup, Target: "eng"}); err != nil {
 			t.Fatal(err)
 		}
+		return s, auth, idp
+	}
+	setup := func(t *testing.T) (*Server, string, http.Header) {
+		s, auth, idp := hub(t)
 		alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
 		page, _ := getIndexHTML(t, s, alice)
 		return s, page, cookieHeader(alice)
@@ -258,7 +264,7 @@ func TestShareDialogNeverClaimsOwnerOnlyWrongly(t *testing.T) {
 		}
 	})
 	t.Run("admin", func(t *testing.T) {
-		s, _, _ := setup(t)
+		s, _, _ := hub(t)
 		for id, want := range map[string]string{
 			"alices": "Not shared. Only its owner, alice@example.com, and the hub admin can see this.",
 			"legacy": "Not shared. Only the hub admin can see this.",

@@ -31,9 +31,9 @@ class El {
 
 function parse(page) {
   const els = [];
-  for (const tag of page.matchAll(/<[a-z][a-z0-9]*((?:\s+[a-z-]+(?:="[^"]*")?)*)\s*>/g)) {
+  for (const tag of page.matchAll(/<[a-z][a-z0-9]*((?:\s+[a-z0-9-]+(?:="[^"]*")?)*)\s*>/g)) {
     const attrs = {};
-    for (const a of tag[1].matchAll(/([a-z-]+)(?:="([^"]*)")?/g)) attrs[a[1]] = a[2] || "";
+    for (const a of tag[1].matchAll(/([a-z0-9-]+)(?:="([^"]*)")?/g)) attrs[a[1]] = a[2] || "";
     if ("id" in attrs || "data-share" in attrs || "data-help" in attrs) els.push(new El(attrs));
   }
   return els;
@@ -47,9 +47,10 @@ async function main() {
   const byID = (id) => els.find((e) => e.attrs.id === id) || null;
 
   // html/template drops comments, so find the script by its first statement.
-  const start = input.page.lastIndexOf("(function () {", input.page.indexOf('document.getElementById("share-dialog")'));
-  const script = input.page.slice(start, input.page.indexOf("</script>", start));
-  if (start < 0 || !script) throw new Error("no share script in the page");
+  const marker = input.page.indexOf('document.getElementById("share-dialog")');
+  if (marker < 0) throw new Error("no share script in the page");
+  const start = input.page.lastIndexOf("(function () {", marker);
+  const script = input.page.slice(start, input.page.indexOf("</script>", marker));
 
   let pending = 0;
   let next = {}; // how the next fetch misbehaves
