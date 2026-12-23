@@ -27,10 +27,10 @@ const (
 // and Lose (the hub handles the request, its answer never arrives) apply to
 // the step's first request.
 type shareOp struct {
-	Open   string `json:"open,omitempty"`   // click this canvas's Share button
-	Kind   string `json:"kind,omitempty"`   // pick a grant kind
-	Add    bool   `json:"add,omitempty"`    // click Add, with Target typed in
-	Target string `json:"target,omitempty"` //
+	Open   string `json:"open,omitempty"` // click this canvas's Share button
+	Kind   string `json:"kind,omitempty"` // pick a grant kind
+	Add    bool   `json:"add,omitempty"`  // click Add, with Target typed in
+	Target string `json:"target,omitempty"`
 	Revoke string `json:"revoke,omitempty"` // click Revoke on the row with this label
 	Delay  int    `json:"delay,omitempty"`
 	Lose   bool   `json:"lose,omitempty"`
@@ -287,8 +287,8 @@ func TestShareDialogNeverClaimsOwnerOnlyWrongly(t *testing.T) {
 }
 
 // TestShareDialogHelpText: every grant kind on offer has its own helper line
-// that names who it reaches and says it is view-only, tied to the control, and
-// shown while that kind is picked.
+// that names who it reaches and says it is view-only, tied to the control. Read
+// from the markup, so it runs without Node.
 func TestShareDialogHelpText(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	ownedCanvas(t, s, "alices", "alice@example.com")
@@ -327,13 +327,6 @@ func TestShareDialogHelpText(t *testing.T) {
 		if want := reaches[k[1]] + " They can view, not edit."; !strings.HasPrefix(help[k[1]], want) {
 			t.Errorf("%s helper = %q, want it to start %q", k[1], help[k[1]], want)
 		}
-		got := runShareDialog(t, s, shell, cookieHeader(alice), shareOp{Open: "alices"}, shareOp{Kind: k[1]})[1]
-		if !slices.Equal(got.Help, []string{k[1]}) {
-			t.Errorf("with %s picked the dialog shows the helpers for %q", k[1], got.Help)
-		}
-		if named := k[1] == "user" || k[1] == "group"; got.TargetHidden == named {
-			t.Errorf("with %s picked the target box hidden = %v", k[1], got.TargetHidden)
-		}
 	}
 	for _, want := range []string{"like a password", "until you revoke it", "transferred to a new owner"} {
 		if !strings.Contains(help["link"], want) {
@@ -349,6 +342,29 @@ func TestShareDialogHelpText(t *testing.T) {
 	} {
 		if !strings.Contains(dialog, want) {
 			t.Errorf("share dialog missing %q", want)
+		}
+	}
+}
+
+// TestShareDialogFollowsPickedKind: picking a kind shows that kind's helper line
+// alone, and the target box only for the kinds that name somebody.
+func TestShareDialogFollowsPickedKind(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "alices", "alice@example.com")
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	shell, _ := shellGET(t, s, "alices", alice)
+
+	kinds := []string{canvas.GrantGroup, canvas.GrantEveryone, canvas.GrantLink, canvas.GrantUser}
+	ops := []shareOp{{Open: "alices"}}
+	for _, k := range kinds {
+		ops = append(ops, shareOp{Kind: k})
+	}
+	for i, got := range runShareDialog(t, s, shell, cookieHeader(alice), ops...)[1:] {
+		if !slices.Equal(got.Help, []string{kinds[i]}) {
+			t.Errorf("with %s picked the dialog shows the helpers for %q", kinds[i], got.Help)
+		}
+		if named := kinds[i] == canvas.GrantUser || kinds[i] == canvas.GrantGroup; got.TargetHidden == named {
+			t.Errorf("with %s picked the target box hidden = %v", kinds[i], got.TargetHidden)
 		}
 	}
 }
