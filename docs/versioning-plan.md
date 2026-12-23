@@ -130,7 +130,7 @@ The cost is duplicated blobs after a copy, which is negligible at these sizes.
 
 The account subject, which is what ownership already uses. The auth work that could have confused
 this has landed: actor headers are refused on the admin token (#215), and the HMAC identity plane is
-gone (#221). Every request now carries exactly one of a browser session, a device, a verified agent
+gone (#221). Every write now carries exactly one of a browser session, a device, a verified agent
 connection or the bare admin credential, so nothing here has to wait for the rest of #219.
 
 - #213 (client registration) may change what an OAuth client ID looks like. The log treats it as an
