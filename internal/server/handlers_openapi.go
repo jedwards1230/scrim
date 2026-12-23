@@ -4,6 +4,7 @@ import (
 	"net/http"
 
 	"github.com/jedwards1230/scrim/api"
+	"github.com/jedwards1230/scrim/internal/version"
 )
 
 // openAPISpecPath is the single source of truth for the spec route: the mux
@@ -19,11 +20,10 @@ const openAPISpecPath = "/api/openapi.yaml"
 // a non-browser tool with no session or token. It discloses only the API
 // contract, which is already public in the repo, so exempting it adds no
 // exposure the repo doesn't already have.
-// Served verbatim from the embedded bytes; a single Write lets net/http set
-// Content-Length.
+// A single Write lets net/http set Content-Length.
 func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 	// application/yaml is the registered media type for YAML (RFC 9512).
 	w.Header().Set("Content-Type", "application/yaml")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
-	_, _ = w.Write(api.OpenAPISpecYAML)
+	_, _ = w.Write(api.OpenAPISpecForRelease(version.Version))
 }
