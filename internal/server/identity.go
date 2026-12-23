@@ -288,6 +288,15 @@ func (s *Server) visibleTo(infos []canvas.Info, r *http.Request) []canvas.Info {
 	key := linkSecretFrom(r)
 	out := make([]canvas.Info, 0, len(infos))
 	for _, info := range infos {
+		if info.MetaErr != nil {
+			// Unreadable metadata is not the admin's canvas: only the bare
+			// admin token, which needs no owner, still sees it (and can so
+			// find what to repair).
+			if c.Admin {
+				out = append(out, info)
+			}
+			continue
+		}
 		if identity.CanView(ownerOrAdmin(info.Owner), info.Grants, c, key) {
 			out = append(out, info)
 		}

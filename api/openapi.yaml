@@ -266,7 +266,8 @@ paths:
         Lists canvases. On an OIDC hub the list is private by default — only canvases the caller
         owns or has been granted (or, with a `?k=` share-link secret, that link's canvas) are
         returned; the admin push token sees all. On a non-OIDC hub / the local daemon every canvas
-        is returned.
+        is returned. On an OIDC hub a canvas whose metadata cannot be read is returned to the admin
+        push token only.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -757,7 +758,8 @@ paths:
         gateway-forwarded actor that owns the canvas, or a principal that is itself an explicit
         `user`/`group` grantee may read it. A caller who can see the canvas only via a share link or
         an `everyone` grant is refused (`403`), so a link holder cannot enumerate the owner's email
-        or the other grantees.
+        or the other grantees. When the canvas's metadata cannot be read the answer is `500`, for the
+        admin push token too.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -2713,7 +2715,8 @@ components:
           type: string
           description: >-
             The canvas's owning principal id (an email; "admin" for legacy/bootstrap canvases).
-            Present on a hub; the local daemon omits it. Additive.
+            Present on a hub, except for a canvas whose metadata cannot be read; the local daemon
+            omits it. Additive.
         grants:
           type: array
           description: >-
@@ -2736,7 +2739,8 @@ components:
       type: object
       description: >-
         Who can see a canvas, summarized for the client that just created, pushed, or copied it
-        (hub only; the local daemon omits it). Descriptive only — no authorization decision reads
+        (hub only; the local daemon omits it, and a hub omits it for a canvas whose metadata cannot
+        be read). Descriptive only — no authorization decision reads
         it. The case worth acting on is `enforced && admin_owned && owner_only`: a canvas owned by
         the admin push token's pseudo-principal, on a hub that enforces visibility, shared with
         nobody, which no signed-in person can see. `scrim push` and the MCP tools warn on it.

@@ -376,7 +376,8 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		writeAccountOwnerError(w, ownerErr)
 		return
 	}
-	info, err := canvas.Get(s.canvasesDir, s.metaDir, id)
+	// Strict: the response names the owner just recorded.
+	info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas")
 		return

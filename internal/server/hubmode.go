@@ -448,7 +448,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 
 // migrateLegacyOwners assigns owner="admin" to every canvas that has no owner
 // recorded yet, creating an admin-owned meta file for a legacy canvas that has
-// none. Idempotent and best-effort (see NewHub).
+// none. One whose metadata cannot be read is skipped. Idempotent and best-effort (see NewHub).
 func (s *Server) migrateLegacyOwners() {
 	infos, err := canvas.List(s.canvasesDir, s.metaDir)
 	if err != nil {
@@ -456,6 +456,12 @@ func (s *Server) migrateLegacyOwners() {
 		return
 	}
 	for _, info := range infos {
+		if info.MetaErr != nil {
+			// Not ownerless: its owner cannot be read, so it is not the
+			// admin's to stamp (and SetOwner would refuse).
+			logging.Error(logging.CategoryConfig, errors.New("legacy owner sweep: a canvas's metadata cannot be read; left as it is"))
+			continue
+		}
 		if info.Owner.Address != "" {
 			continue
 		}

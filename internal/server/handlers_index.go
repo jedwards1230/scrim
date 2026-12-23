@@ -90,7 +90,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			SSEClients:  s.hub.canvasClientCount(info.ID),
 		}
 		if oidcActive {
-			decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner), info.Grants, c)
+			decorateCanvasIdentity(&ic, info, c)
 		}
 		data.Canvases = append(data.Canvases, ic)
 	}
@@ -102,7 +102,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 }
 
 // decorateCanvasIdentity fills a gallery card's OIDC-only identity fields from
-// the canvas's normalized owner + grants relative to the viewing claims. The
+// the canvas's owner + grants relative to the viewing claims. The
 // card is already known visible to the viewer (visibleTo filtered the list), so
 // this only labels HOW: owned, shared-with-you, or (for admin) whose it is.
 //
@@ -110,7 +110,16 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // Private/Shared qualifier is computed only for a canvas the viewer may share
 // (its owner, or admin) -- the same principals the share dialog already shows
 // the full grant list to -- and it never names another grantee.
-func decorateCanvasIdentity(ic *indexCanvas, ownerRef canvas.Ref, grants []canvas.Grant, c identity.Claims) {
+//
+// A canvas whose metadata cannot be read, which only the bare admin token is
+// still shown, gets an unknown owner and no Share control: its sharing can be
+// neither read nor changed until the metadata is repaired.
+func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims) {
+	if info.MetaErr != nil {
+		ic.OwnerLabel = unknownOwnerLabel
+		return
+	}
+	ownerRef := ownerOrAdmin(info.Owner)
 	// Owned is a person's own canvas, decided as CanWrite decides it; the
 	// admin push token is labelled with each canvas's owner instead.
 	owned := !c.Admin && c.Is(ownerRef)
@@ -134,13 +143,18 @@ func decorateCanvasIdentity(ic *indexCanvas, ownerRef canvas.Ref, grants []canva
 	// Private = owner + explicit user/group grantees only; Shared = it also
 	// carries a broad (everyone/link) grant. Only surfaced to owner/admin.
 	if ic.CanShare {
-		if hasBroadGrant(grants) {
+		if hasBroadGrant(info.Grants) {
 			ic.Visibility = "Shared"
 		} else {
 			ic.Visibility = "Private"
 		}
 	}
 }
+
+// unknownOwnerLabel stands in for the owner of a canvas whose metadata cannot
+// be read (canvas.Info.MetaErr), on the pages the bare admin token still sees
+// it on.
+const unknownOwnerLabel = "unknown"
 
 // hasBroadGrant reports whether grants include an everyone or link grant -- the
 // two kinds that widen a canvas beyond named user/group grantees.

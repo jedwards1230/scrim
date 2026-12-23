@@ -111,6 +111,8 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to create canvas")
 		return
 	}
+	// Lenient on both: canvasResponse claims no owner or visibility for
+	// metadata it could not read.
 	info, err := canvas.Get(s.canvasesDir, s.metaDir, body.ID)
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: reading canvas back failed"))
@@ -399,8 +401,10 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 		Grants:      s.publicGrants(info.Grants),
 	}
 	// Visibility is a hub concept: the default daemon's response stays
-	// byte-for-byte what it was (hub_test.go invariant).
-	if s.isHub() {
+	// byte-for-byte what it was (hub_test.go invariant). A canvas whose
+	// metadata cannot be read has no owner to summarize, and is not the
+	// admin's, so owner, grants and visibility are all omitted for it.
+	if s.isHub() && info.MetaErr == nil {
 		v := s.canvasVisibility(info.Owner, info.Grants)
 		resp.Visibility = &v
 	}
@@ -431,9 +435,10 @@ type ownershipResponse struct {
 }
 
 // ownershipOf reads canvas id's stored owner and grants back and summarizes
-// them for the caller holding claims c. Best-effort: a metadata read failure
-// yields ok=false and the caller simply omits the fields, since the write it is
-// reporting on already succeeded.
+// them for the caller holding claims c. Best-effort: metadata that cannot be
+// read yields ok=false for every caller -- there is no owner to report, and it
+// is not the admin's -- and the caller simply omits the fields, since the write
+// it is reporting on already succeeded.
 //
 // The fields are also withheld (ok=false) unless c may WRITE the canvas as it
 // now stands. The gate authorized this request before the handler took its
@@ -442,7 +447,7 @@ type ownershipResponse struct {
 // grant targets it could not otherwise read. This only narrows what the
 // response says -- the authorization decision itself is untouched.
 func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, bool) {
-	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil || !identity.CanWrite(ownerOrAdmin(owner), c) {
 		return ownershipResponse{}, false
 	}

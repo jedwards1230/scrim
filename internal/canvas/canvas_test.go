@@ -1091,3 +1091,56 @@ func TestNewestTombstoneIsTheLastMovedAside(t *testing.T) {
 		t.Errorf("NewestTombstone = %q, %v; want the last one moved aside, %q", got, err, last)
 	}
 }
+
+// TestInfoMetaErr: Get and List tell a canvas whose metadata cannot be read
+// (MetaErr set, defaults everywhere else) from one with no metadata record at
+// all (genuinely ownerless, nil MetaErr), and GetStrict refuses the first.
+func TestInfoMetaErr(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		damage func(path string) error // nil leaves the canvas with no record
+	}{
+		{"no record", nil},
+		{"corrupt", func(p string) error { return os.WriteFile(p, []byte("{corrupt"), 0o644) }},
+		{"empty file", func(p string) error { return os.WriteFile(p, nil, 0o644) }},
+		{"unreadable", func(p string) error { return os.Mkdir(p, 0o755) }},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			canvasesDir, metaDir := t.TempDir(), t.TempDir()
+			if _, err := Create(canvasesDir, metaDir, "c", "", "", "", Ref{}); err != nil {
+				t.Fatal(err)
+			}
+			if tc.damage != nil {
+				if err := tc.damage(metaPath(metaDir, "c")); err != nil {
+					t.Fatal(err)
+				}
+			}
+			got, err := Get(canvasesDir, metaDir, "c")
+			if err != nil {
+				t.Fatalf("Get: %v", err)
+			}
+			list, err := List(canvasesDir, metaDir)
+			if err != nil || len(list) != 1 {
+				t.Fatalf("List = %+v, %v; want the one canvas", list, err)
+			}
+			for from, info := range map[string]Info{"Get": got, "List": list[0]} {
+				if unreadable := errors.Is(info.MetaErr, ErrMetaUnreadable); unreadable != (tc.damage != nil) {
+					t.Errorf("%s: MetaErr = %v, want unreadable = %v", from, info.MetaErr, tc.damage != nil)
+				}
+				if !info.Owner.IsZero() || info.Icon != DefaultIcon("c") {
+					t.Errorf("%s: owner %+v icon %q, want defaults", from, info.Owner, info.Icon)
+				}
+			}
+			info, err := GetStrict(canvasesDir, metaDir, "c")
+			switch {
+			case tc.damage == nil && (err != nil || info.ID != "c"):
+				t.Errorf("GetStrict = %+v, %v; want the canvas", info, err)
+			case tc.damage != nil && !errors.Is(err, ErrMetaUnreadable):
+				t.Errorf("GetStrict error = %v, want ErrMetaUnreadable", err)
+			}
+			if _, err := GetStrict(canvasesDir, metaDir, "missing"); err == nil || errors.Is(err, ErrMetaUnreadable) {
+				t.Errorf("GetStrict of a missing canvas = %v, want a plain not-found error", err)
+			}
+		})
+	}
+}
