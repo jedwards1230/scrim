@@ -44,6 +44,11 @@ info:
     the optional read token and the bearer is not consulted at all, so a user token buys no read
     privilege there.
 
+    **Canvas roles.** Viewer reads; Commenter participates in feedback; Editor also writes files,
+    pushes, snapshots and reverts through the machine API. Strongest matching role wins. Sharing,
+    copy and deletion require owner/admin; transfer is admin-only. Links never grant more than view.
+    Devices use the account's groups as of its latest verified sign-in on Accounts hubs.
+
     **Hub modes.** On an **Accounts** hub (OIDC configured) the admin push token is a recovery
     credential: it reads, fixes, transfers and migrates, but it creates nothing. A create, a push of
     an id that does not exist, a copy to an id that does not exist, and `POST /api/tokens` are
@@ -134,7 +139,7 @@ tags:
       disable switch. Admin push token only. Hub-only.
   - name: grants
     description: >-
-      Per-canvas view-only sharing grants (list, add, remove) — user/group/everyone/link. Hub-only.
+      Per-canvas role grants (list, add, remove) — user/group/everyone/link. Hub-only.
   - name: principals
     description: >-
       Display-only autocomplete of observed principals, feeding the browser share dialog's grantee
@@ -429,6 +434,7 @@ paths:
         files are kept moved aside, the canvas stays its owner's, and its owner's next push puts
         them back and lands.
       parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
         - $ref: '#/components/parameters/CanvasId'
         - name: title
           in: query
@@ -458,6 +464,9 @@ paths:
               description: Uncompressed tar archive of the canvas's files.
       responses:
         '200':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: Canvas pushed and swapped into place.
           content:
             application/json:
@@ -481,6 +490,8 @@ paths:
                   visibility:
                     $ref: '#/components/schemas/Visibility'
                 required: [id, url]
+        '409':
+          $ref: '#/components/responses/VersionConflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -509,6 +520,9 @@ paths:
         - $ref: '#/components/parameters/LinkSecret'
       responses:
         '200':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: File listing.
           content:
             application/json:
@@ -558,6 +572,8 @@ paths:
         '200':
           description: The file's bytes.
           headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
             Content-Encoding:
               schema:
                 type: string
@@ -600,6 +616,7 @@ paths:
         per-file cap is then applied to the DECODED size (the gzip-bomb guard), so a compressed body
         under 2 MiB that inflates past it is `413`. Parent directories are created as needed.
       parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
         - name: Content-Encoding
           in: header
           required: false
@@ -616,7 +633,12 @@ paths:
               description: The file's raw (or, with Content-Encoding gzip, compressed) bytes. Decoded size capped at 2 MiB.
       responses:
         '204':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: File written. No body. An SSE reload is broadcast to viewers.
+        '409':
+          $ref: '#/components/responses/VersionConflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -651,6 +673,8 @@ paths:
         partial write). An edited result exceeding the 2 MiB per-file cap is `413`; an oversize edit
         REQUEST body (over 6 MiB) is also `413` with a distinct message. `old_string == new_string`
         or an empty `old_string` is `400`.
+      parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
       requestBody:
         required: true
         content:
@@ -659,6 +683,9 @@ paths:
               $ref: '#/components/schemas/EditRequest'
       responses:
         '200':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: Edit applied; the file was rewritten atomically.
           content:
             application/json:
@@ -712,6 +739,7 @@ paths:
         Accounts hub the admin push token may copy over an existing target but not to a new one: a
         copy to an id that does not exist is `403` (`text/plain`, pointing at `scrim login`).
       parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
         - $ref: '#/components/parameters/CanvasId'
       requestBody:
         required: true
@@ -721,6 +749,9 @@ paths:
               $ref: '#/components/schemas/CopyRequest'
       responses:
         '200':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: Canvas copied.
           content:
             application/json:
@@ -766,7 +797,7 @@ paths:
       operationId: listGrants
       summary: List a canvas's owner and sharing grants.
       description: >-
-        Returns the canvas's owner and its current view-only grants, secret-free — a share-link
+        Returns the canvas's owner and its current role grants, secret-free — a share-link
         grant appears only by its public `link_id`, never its secret or hash. The ACL is more
         privileged than the canvas view: only the owner, the admin push token, a
         forwarded actor that owns the canvas, or a principal that is itself an explicit
@@ -801,12 +832,11 @@ paths:
       operationId: createGrant
       summary: Add a sharing grant to a canvas.
       description: >-
-        Adds a view-only grant. Only the canvas owner, the admin push token, or a
+        Adds a grant or updates the role for a matching kind and target. Only the canvas owner, the admin push token, or a
         forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
         as its owner could, with no allowance of its own. For a `link`
         grant the hub mints a fresh link id + secret and returns the raw secret ONCE — append it to
-        the canvas URL as `?k=<secret>`. Adding an already-present user/group/everyone grant is a
-        no-op (`200`). A browser session that OWNS the canvas may call this directly (the share
+        the canvas URL as `?k=<secret>`. Repeating an existing grant without a role keeps its role (`200`). A browser session that OWNS the canvas may call this directly (the share
         dialog does), unrestricted over its own canvas; `SameSite=Lax` is what makes that CSRF-safe.
       security:
         - pushToken: []
@@ -819,7 +849,7 @@ paths:
               $ref: '#/components/schemas/CreateGrantRequest'
       responses:
         '200':
-          description: The grant already existed (idempotent add).
+          description: Existing grant updated or unchanged.
           content:
             application/json:
               schema:
@@ -1681,6 +1711,8 @@ paths:
       operationId: createSnapshot
       summary: Snapshot a canvas.
       description: Snapshots the canvas's current contents, with an optional label. An empty body is valid (no label).
+      parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
       requestBody:
         required: false
         content:
@@ -1693,6 +1725,9 @@ paths:
                   description: Optional human-readable label appended to the snapshot name.
       responses:
         '201':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: Snapshot created.
           content:
             application/json:
@@ -1706,6 +1741,8 @@ paths:
                     type: string
                     description: The snapshot's directory name.
                 required: [name, dir]
+        '409':
+          $ref: '#/components/responses/VersionConflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -1728,6 +1765,7 @@ paths:
         so the revert is itself undoable. An id with no canvas directory returns `404`; the recorded
         owner of a canvas whose directory went missing creates the canvas again first.
       parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
         - $ref: '#/components/parameters/CanvasId'
         - name: name
           in: path
@@ -1737,6 +1775,9 @@ paths:
           description: The snapshot name, exactly as returned by the list/create snapshot routes.
       responses:
         '200':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
           description: Canvas reverted.
           content:
             application/json:
@@ -1750,6 +1791,8 @@ paths:
                     type: string
                     description: The snapshot name reverted to.
                 required: [reverted, snapshot]
+        '409':
+          $ref: '#/components/responses/VersionConflict'
         '400':
           $ref: '#/components/responses/BadRequest'
         '401':
@@ -2230,6 +2273,11 @@ components:
         non-OIDC hub and by the local daemon, where visibility is not enforced.
       schema:
         type: string
+    ExpectedVersion:
+      name: If-Match
+      in: header
+      description: One quoted canvas ETag (target for copy); omit for unconditional write. Stale returns 409, reread before retry.
+      schema: {type: string}
     CanvasId:
       name: id
       in: path
@@ -2270,7 +2318,24 @@ components:
       schema:
         type: string
 
+  headers:
+    CanvasVersion:
+      description: Quoted opaque version of the canvas content, not a snapshot name.
+      schema: {type: string}
   responses:
+    VersionConflict:
+      description: Stale If-Match. The current ETag and version are returned if the canvas exists.
+      headers:
+        ETag:
+          $ref: '#/components/headers/CanvasVersion'
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error: {type: string}
+              version: {type: string}
+              path: {type: string}
     BadRequest:
       description: >-
         Invalid request (bad canvas id, malformed body, invalid file path, or bad tar entry).
@@ -2321,7 +2386,11 @@ components:
           schema:
             type: string
     EditConflict:
+      headers:
+        ETag:
+          $ref: '#/components/headers/CanvasVersion'
       description: >-
+        A stale If-Match (reread the canvas version), or a conflict as follows.
         The edit could not be applied cleanly — `old_string` matched nothing, or matched more than
         once without `replace_all`. In a batch the message names the failing edit's index and the
         whole batch is aborted.
@@ -2330,7 +2399,11 @@ components:
           schema:
             $ref: '#/components/schemas/Error'
     CopyConflict:
+      headers:
+        ETag:
+          $ref: '#/components/headers/CanvasVersion'
       description: >-
+        A stale If-Match (reread the canvas version), or a conflict as follows.
         The target canvas already exists and `overwrite` was not set, or (on a hub) the target's
         files, kept moved aside after an interrupted change, were just put back; retry with
         `overwrite` to replace them.
@@ -2791,12 +2864,18 @@ components:
           description: A one-line, human-readable "visible to" description.
       required: [enforced, owner_only, admin_owned, summary]
 
+    CanvasRole:
+      type: string
+      enum: [viewer, commenter, editor]
+      description: Legacy or new grants without a role are viewer. Links can only be viewer.
     Grant:
       type: object
       description: >-
         One sharing entry on a canvas, so a UI can render who it is shared with. Carries no
         secret.
       properties:
+        role:
+          $ref: '#/components/schemas/CanvasRole'
         kind:
           type: string
           enum: [user, group, everyone, link]
@@ -2832,6 +2911,8 @@ components:
     CreateGrantRequest:
       type: object
       properties:
+        role:
+          $ref: '#/components/schemas/CanvasRole'
         kind:
           type: string
           enum: [user, group, everyone, link]
@@ -2847,6 +2928,8 @@ components:
         The added grant. link_secret is present ONLY for a link grant, carrying the raw secret shown
         once (only its hash is stored).
       properties:
+        role:
+          $ref: '#/components/schemas/CanvasRole'
         kind:
           type: string
           enum: [user, group, everyone, link]

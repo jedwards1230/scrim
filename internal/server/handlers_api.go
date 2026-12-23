@@ -98,6 +98,11 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, body.ID) {
 			return
 		}
+		if s.isHub() && !s.advanceCanvasVersion(w, body.ID) {
+			return
+		}
+	} else if s.isHub() && !s.setCanvasETag(w, body.ID) {
+		return
 	}
 	// A hub reads the existing record strictly (CreateStrict): a corrupt one
 	// fails the create rather than reading as "no owner yet". The default
@@ -253,6 +258,9 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		return
 	}
 	var left []string
+	if err := s.removeCanvasVersion(id); err != nil {
+		left = append(left, "content version")
+	}
 	if err := canvas.RemoveTombstones(s.canvasesDir, id); err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("delete canvas: removing the files: %w", fsCause(err)))
 		left = append(left, "files")
@@ -464,7 +472,7 @@ func (s *Server) publicGrants(grants []canvas.Grant) []apiclient.CanvasGrant {
 	}
 	out := make([]apiclient.CanvasGrant, 0, len(grants))
 	for _, g := range grants {
-		out = append(out, apiclient.CanvasGrant{Kind: g.Kind, Target: g.Target, LinkID: g.LinkID, Pending: s.grantPending(g)})
+		out = append(out, apiclient.CanvasGrant{Kind: g.Kind, Role: g.Role, Target: g.Target, LinkID: g.LinkID, Pending: s.grantPending(g)})
 	}
 	return out
 }

@@ -85,6 +85,7 @@ func TestCmdPushUsageErrors(t *testing.T) {
 		want int
 	}{
 		{name: "no positional id", args: []string{"--to", "http://127.0.0.1:1"}, want: 2},
+		{name: "guarded watch", args: []string{"report", "--to", "http://127.0.0.1:1", "--expected-version", "v1", "--watch"}, want: 2},
 		{name: "invalid id", args: []string{"--to", "http://127.0.0.1:1", "bad/id"}, want: 2},
 		{name: "valid id but no --to", args: []string{"report"}, want: 2},
 	}

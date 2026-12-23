@@ -293,7 +293,7 @@ var copySwapRename = os.Rename
 var errLocalLinkGrant = errors.New("link grants are not available in local mode: the local scrim daemon never reads share links, so one would open for nobody else. " +
 	"Nothing was recorded. To share by link, push the canvas to a hub that has sign-in and share it there")
 
-func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target string) (GrantResult, error) {
+func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target, role string) (GrantResult, error) {
 	// Local mode is single-user: there is no owner enforcement, and the local
 	// daemon never consults grants.
 	// user/group/everyone grants are still recorded -- they are a readable
@@ -310,12 +310,12 @@ func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target string) (
 	if fi, err := os.Stat(canvas.Dir(b.cfg.CanvasesDir(), id)); err != nil || !fi.IsDir() {
 		return GrantResult{}, fmt.Errorf("canvas %q not found", id)
 	}
-	g := canvas.Grant{Kind: kind, Target: target, CreatedAt: time.Now()}
-	res := GrantResult{Kind: kind, Target: target}
-	if err := canvas.AddGrant(b.cfg.MetaDir(), id, g); err != nil {
+	g := canvas.Grant{Role: role, Kind: kind, Target: target, CreatedAt: time.Now()}
+	role, _, err := canvas.SetGrant(b.cfg.MetaDir(), id, g)
+	if err != nil {
 		return GrantResult{}, err
 	}
-	return res, nil
+	return GrantResult{Role: role, Kind: kind, Target: target}, nil
 }
 
 func (b *localBackend) ListGrants(_ context.Context, id string) (GrantsResult, error) {
@@ -325,7 +325,7 @@ func (b *localBackend) ListGrants(_ context.Context, id string) (GrantsResult, e
 	}
 	out := GrantsResult{Owner: owner.Address, Grants: make([]GrantEntry, 0, len(grants))}
 	for _, g := range grants {
-		out.Grants = append(out.Grants, GrantEntry{Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
+		out.Grants = append(out.Grants, GrantEntry{Role: g.Role, Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
 	}
 	return out, nil
 }

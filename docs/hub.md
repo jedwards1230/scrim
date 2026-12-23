@@ -254,18 +254,31 @@ An older client that pushes with no token gets a `401` whose message says to
 run `scrim login`, and one that pushes a new canvas to an Accounts hub with the
 admin push token gets a `403` saying the same.
 
+### Concurrent editing
+
+On a hub, read the quoted `ETag` from the file list or any file GET. Send it
+as `If-Match` on a file PUT/PATCH, push, snapshot, revert or copy (for a copy,
+use the **target** version). A stale request gets `409` without overwriting;
+reread and reconcile instead of retrying blindly. A missing target cannot
+match. Without the header, writes still use last-writer-wins. The version
+covers the whole canvas and survives restarts. A file change, push, overwrite
+or revert invalidates it; taking a snapshot or changing grants does not. It is
+not an addressable backup. With the CLI use `scrim push <id> --to URL
+--expected-version VERSION` (unquoted value, one-shot only, not `--watch`).
+
 ### Sharing from the terminal
 
 ```bash
-scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
+scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--role viewer|commenter|editor] [--hub URL]
 scrim grants <id> [--hub URL]
 scrim unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]
 ```
 
-These manage a canvas's view-only
+These manage a canvas's per-role
 [grants](identity.md#ownership-sharing--tokens), as the share dialog does. They
-use `SCRIM_PUSH_TOKEN` if set, else the stored login, and may change any canvas
-that token may write. `share --link` prints only the share URL on stdout, so a
+use `SCRIM_PUSH_TOKEN` if set, else the stored login, and require ownership or admin
+to make changes. An explicit role updates an existing grant. Omitting it leaves
+an existing role unchanged and creates new grants as Viewer. `share --link` prints only the share URL on stdout, so a
 script can capture it, and the link's id on stderr. The hub keeps only a hash of
 the link, so the URL can't be shown again. Links only open on an Accounts hub.
 

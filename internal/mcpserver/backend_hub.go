@@ -22,6 +22,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/fileedit"
 	"github.com/jedwards1230/scrim/internal/gzipx"
+	"github.com/jedwards1230/scrim/internal/pushclient"
 )
 
 // gzipWireMinBytes is the file-size floor below which the hub backend sends a
@@ -293,14 +294,18 @@ func (b *hubBackend) CopyCanvas(ctx context.Context, from, to string, overwrite 
 	}, nil
 }
 
-func (b *hubBackend) ShareCanvas(ctx context.Context, id, kind, target string) (GrantResult, error) {
+func (b *hubBackend) ShareCanvas(ctx context.Context, id, kind, target, role string) (GrantResult, error) {
 	// The hub is the enforcement point: it checks the caller owns the canvas
 	// (a device token shares exactly as its owner could), minting a link secret
 	// server-side for a link grant. A rejection (403/404/409)
 	// surfaces via doJSON's hubStatusError with the hub's actionable message.
 	body := map[string]string{"kind": kind, "target": target}
+	if role != "" {
+		body["role"] = role
+	}
 	var resp struct {
 		Kind       string `json:"kind"`
+		Role       string `json:"role"`
 		Target     string `json:"target"`
 		LinkID     string `json:"link_id"`
 		LinkSecret string `json:"link_secret"`
@@ -308,7 +313,7 @@ func (b *hubBackend) ShareCanvas(ctx context.Context, id, kind, target string) (
 	if err := b.doJSON(ctx, http.MethodPost, "/api/canvases/"+url.PathEscape(id)+"/grants", body, &resp); err != nil {
 		return GrantResult{}, err
 	}
-	return GrantResult{Kind: resp.Kind, Target: resp.Target, LinkID: resp.LinkID, LinkSecret: resp.LinkSecret}, nil
+	return GrantResult{Role: grantRole(resp.Role), Kind: resp.Kind, Target: resp.Target, LinkID: resp.LinkID, LinkSecret: resp.LinkSecret}, nil
 }
 
 func (b *hubBackend) ListGrants(ctx context.Context, id string) (GrantsResult, error) {
@@ -316,6 +321,7 @@ func (b *hubBackend) ListGrants(ctx context.Context, id string) (GrantsResult, e
 		Owner  string `json:"owner"`
 		Grants []struct {
 			Kind   string `json:"kind"`
+			Role   string `json:"role"`
 			Target string `json:"target"`
 			LinkID string `json:"link_id"`
 		} `json:"grants"`
@@ -325,7 +331,7 @@ func (b *hubBackend) ListGrants(ctx context.Context, id string) (GrantsResult, e
 	}
 	out := GrantsResult{Owner: resp.Owner, Grants: make([]GrantEntry, 0, len(resp.Grants))}
 	for _, g := range resp.Grants {
-		out.Grants = append(out.Grants, GrantEntry{Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
+		out.Grants = append(out.Grants, GrantEntry{Role: grantRole(g.Role), Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
 	}
 	return out, nil
 }
@@ -356,6 +362,7 @@ func (b *hubBackend) ReadFile(ctx context.Context, id, path string) ([]byte, err
 		return nil, fmt.Errorf("reading file from hub: %w", transportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	captureVersion(ctx, resp)
 	// Cap the response so a misbehaving hub can't stream unbounded bytes. For a
 	// gzip response this bounds the COMPRESSED bytes (Inflate then bounds the
 	// decoded size), so the cap must allow gzip's worst-case EXPANSION of an
@@ -421,6 +428,9 @@ func (b *hubBackend) WriteFile(ctx context.Context, id, path string, content []b
 	defer func() { _ = resp.Body.Close() }()
 	respBody, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if err := pushclient.VersionConflict(resp, respBody); err != nil {
+			return err
+		}
 		return hubStatusError(resp.StatusCode, respBody)
 	}
 	return nil
@@ -517,6 +527,11 @@ func (b *hubBackend) newRequest(ctx context.Context, method, rawURL string, body
 		}
 		return nil, fmt.Errorf("building hub request: %w", err)
 	}
+	if expected, ok := ctx.Value(expectedVersionKey{}).(string); ok {
+		if err := pushclient.SetExpectedVersion(req, expected); err != nil {
+			return nil, err
+		}
+	}
 	req.Header.Set("Authorization", "Bearer "+b.token)
 	// An actor and the attestor credential come together or not at all. A call
 	// with an actor (from a validated OAuth token) names it to the hub in
@@ -588,11 +603,15 @@ func (b *hubBackend) doJSON(ctx context.Context, method, path string, body, out 
 	}
 	defer func() { _ = resp.Body.Close() }()
 
+	captureVersion(ctx, resp)
 	data, err := readHubBody(resp)
 	if err != nil {
 		return err
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if err := pushclient.VersionConflict(resp, data); err != nil {
+			return err
+		}
 		return hubStatusError(resp.StatusCode, data)
 	}
 	if out == nil || len(data) == 0 {
@@ -739,6 +758,7 @@ func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []
 		return fmt.Errorf("calling hub canvas storage (%s): %w", method, transportError(err))
 	}
 	defer func() { _ = resp.Body.Close() }()
+	captureVersion(ctx, resp)
 	data, err := readHubBody(resp)
 	if err != nil {
 		return err

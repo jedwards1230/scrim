@@ -178,8 +178,7 @@ Three things this role needs that the 2026-08 design did not provide:
 - **A way to respond in place.** See §7.9. Without it the round trip leaves the product.
 
 A fourth need is a *property* rather than a feature: **their lower privilege must be legible.**
-Grants are view-only. The shell offers Share, Duplicate and Delete only to someone who can use
-them, but nothing yet *says* that access is view-only.
+The gallery and shell show Viewer, Commenter or Editor. Share, Duplicate and Delete stay with the owner.
 
 ### The operator (hub only)
 
@@ -259,7 +258,7 @@ fully usable as a standalone binary, chart or no chart.
 | Plugin home | The scrim repo hosts its own marketplace (`jedwards1230-scrim`) | Version the skill with the tool it documents, not with an unrelated plugin fleet. |
 | Versioning | Pre-1.0; on-disk layout may change between minors; migrations forward-only | Honest about the surface still settling. |
 | Permission hardening failure | Hard-fail, unless `--allow-weak-permissions` **(not built)** is passed explicitly | Fail closed by default; never silently downgrade to a world-readable directory, but never strand a user with no recourse either. |
-| Write-level sharing | A per-grant `view`/`edit` permission field, gated behind optimistic concurrency landing first | A permission field composes with all four grant kinds; an `edit` kind cannot compose with `link`. Multi-editor without `If-Match` is silent data loss. |
+| Write-level sharing | Per-canvas Viewer, Commenter and Editor grants alongside optional `If-Match` | Independent of IdP tiers. Links are always read-only; callers can guard against stale writes. |
 | Canvas chrome | A scrim-owned wrapper page at `/c/<id>/`, the canvas shell, holding the canvas in an iframe sandboxed onto an opaque origin (§7.9) | Share, history, and comment controls must not run inside agent-authored JS. §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the document would be readable, tamperable, and hideable by the very content it describes. |
 | Roles **(not built)** | Three principal roles — `admin`, `member`, `guest` — derived from an IdP claim, never a user list scrim stores itself | Ownership plus a shared admin *token* is an ACL, not a user model: no principal can see everything, reassign an orphaned canvas, or be de-privileged. Deriving from a claim preserves "any user the IdP authenticates is accepted, no list to pre-seed". |
 | Public sharing | No anonymous `public` grant; `link` is the widest anonymous reach | See §5 and §13.8. Reversing it would put canvas bytes on the open internet, which the threat model does not cover and a private-network IdP cannot serve (§12). |
@@ -315,7 +314,7 @@ The complete intended contract. This is the lookup section.
 | `stop` | Stop the daemon (waits ≤5s for exit); canvases persist | no |
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
-| `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove a hub canvas's view-only grants. `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
+| `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove role grants (`share --role viewer|commenter|editor`). `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
 | `login --hub URL [--name N] [--no-browser] [--token-stdin]` | Sign this machine in to a hub as a device of yours (§7.6) | no |
 | `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
 | `push <id> --to URL [--token T] [--watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
@@ -497,14 +496,13 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   `--watch` re-pushes on change with a 200ms debounce.
 - **Ownership:** every canvas has an owner (on an Accounts hub the account that created it, keyed
   on the IdP `sub` with an address as its label; on an Open hub an email; `admin` for
-  bootstrap/legacy canvases). Private by default. Writes are owner-or-admin. On an Accounts hub the admin push token
+  bootstrap/legacy canvases). Private by default. Governance stays owner-or-admin. Editors may push, write files and manage snapshots. On an Accounts hub the admin push token
   is recovery-only: it reads, fixes, transfers and migrates, and creates no canvas or device.
   Ownership moves only by the operator's transfer or the one-time operator migration of
   admin-owned canvases; there is no self-service claim.
 - **Grants:** `user` (one email; on an Accounts hub it matches the account the address is bound
   to by a verified sign-in, and nobody while it is bound to none), `group`, `everyone` (any authenticated viewer), `link` (an
-  unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). Grants widen
-  *visibility* only.
+  unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). The strongest matching role wins; links are always Viewer.
 - **Devices:** a CLI, agent or MCP client holding a token of a person's, acting as them on the
   machine API. `scrim login` makes one from the terminal, `scrim whoami` says who it acts as, and
   `scrim logout` revokes it; the Devices & access page makes one in the browser, after a fresh
@@ -538,15 +536,13 @@ without the owner thinking about mechanism, *and the person receiving it can act
 second clause is the 2026-09-05 amendment: the 2026-08 text treated delivery as the whole problem,
 so it called sharing nearly done while the recipient still had no way to respond.
 
-Two properties already hold and must keep holding: `group` membership comes only from the credential
-the request presents (the groups a session was signed in with, or those in an agent's verified
-token; a device carries none), never from a directory — any grantee directory is display-only
+Two properties must hold: `group` membership comes only from verified identity (the groups a session was signed in with, or those in an agent's verified
+token; devices use the groups from their account’s last sign-in), never from a directory — any grantee directory is display-only
 autocomplete and must stay that way; and an `everyone` grant requires a genuinely authenticated
 principal, so a link secret never escalates into one.
 
 What is still missing, all **(not built)** and indexed in §11:
 
-- Grants carrying a `view`/`edit` permission (§6, gated on `#109`, tracked by `#105`).
 - The collaborator-facing surface of §7.9 beyond the canvas shell — landing page, viewable history,
   shared-version pinning, comments.
 - Roles, and with them a principal who can act on the canvases of others.
@@ -610,8 +606,7 @@ an earlier version, and no way to reply.
 `/c/<id>/` is a scrim-owned wrapper page carrying the canvas in a **sandboxed iframe**, on a hub and
 on the local daemon alike. It holds the title and a menu with a read-only list of versions; on an
 Accounts hub also the owner, the last update, the viewer's account menu, and Share, Duplicate and
-Delete for someone who may write the canvas. Still **(not built)**: stating the viewer's access
-level in words, and entry points to viewable history and comments.
+Delete for owners, and the viewer’s access level. Opening historical versions is **(not built)**.
 
 The iframe is the security argument, not a layout preference. §12.1 commits to never protecting
 the viewer from the canvas, so any chrome injected into the agent's document would be readable and
@@ -968,8 +963,8 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 |---|---|---|---|
 | Local daemon, SSE reload, auth, mDNS, snapshots | Complete | shipped | — |
 | Hub, push, ownership, grants, devices, agent connections, OIDC, MCP + OAuth | Complete | shipped | — |
-| Write-level sharing (multi-editor) | Per-grant `view`/`edit` permission field; per-grantee removal. **Blocked on `#109` by decision** (§13.2) | not started | `jedwards1230/scrim#105` |
-| Concurrent-write safety | Canvas version + `If-Match` optimistic concurrency | not started | `jedwards1230/scrim#109` |
+| Write-level sharing (multi-editor) | Per-grant roles; self-removal remains separate | partial | `jedwards1230/scrim#105` |
+| Concurrent-write safety | Canvas version + optional `If-Match` optimistic concurrency | shipped | `jedwards1230/scrim#109` |
 | Efficient versioning | Content-addressed blobs; debounced auto-snapshot | not started | `jedwards1230/scrim#106`, `#107`, `#108` |
 | Snapshot retention | `--prune keep=N`, `snap diff` — today snapshots grow unbounded | not started | `jedwards1230/scrim#45` |
 | Canvas discovery | Query/filter/paginate on `list` and `GET /api/canvases` | not started | `jedwards1230/scrim#102` |
@@ -986,7 +981,7 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | MCP spec currency | Serve MCP `2026-07-28` | shipped | `jedwards1230/scrim#71` |
 | **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | partial: shell only | `jedwards1230/scrim#124` |
 | Landing page | An identity-free page an unauthenticated visitor can read, instead of an immediate IdP bounce. Today `/logged-out` is the *only* page they can reach | not started | `jedwards1230/scrim#125` |
-| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | shipped, less the access level | `jedwards1230/scrim#126` |
+| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | shipped | `jedwards1230/scrim#126` |
 | Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP; the shell lists versions but cannot open one; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
 | Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — pushes create no snapshots today, so there is nothing to pin to | not started | `jedwards1230/scrim#134` |
 | Comments | Canvas-threaded, stamped with the version written against, rendered as text | not started | `jedwards1230/scrim#128` |
@@ -1137,7 +1132,7 @@ reflected in the sections it touches.
 | # | Question | Choice | Consequence |
 |---|---|---|---|
 | 1 | Windows ACL failure posture (`jedwards1230/scrim#90`) | **Moot: scrim no longer targets Windows** (revised 2026-12-22; the 2026-08-22 choice was a hard-fail with an `--allow-weak-permissions` opt-out) | The Windows build, its ACL hardening, and its release binary were removed (`#221`): CI compiled that code but never ran it, and there was no Windows host to test on. The opt-out flag was never built and is not planned. |
-| 2 | Write-sharing model (`#105`) — extending grants past view-only | **Defer until optimistic concurrency (`#109`) lands, then add a per-grant `view`/`edit` permission field** — not a fifth grant kind | Multi-editor without `If-Match` is silent data loss, so ordering is load-bearing, not preference. A permission field composes with all four existing kinds; an `edit` kind cannot compose with `link`. |
+| 2 | Write-sharing model (`#105`) — extending grants past view-only | **Per-grant Viewer, Commenter or Editor alongside optimistic concurrency (`#109`)** — not a fifth grant kind | Multi-editor without `If-Match` is silent data loss, so ordering is load-bearing, not preference. Link grants are always Viewer. |
 | 3 | Merge protection (`#92`) — the `ci` aggregate is advisory, so a red PR can merge | **Require the `ci` aggregate as the sole required status check** | The aggregate job exists precisely to be the single required check. Requiring each job individually would make adding a CI job a two-place change and drift silently. |
 | 4 | Scope of the lifecycle trio (`#102`–`#104`) | **Ship `#102` (query/filter/paginate) alone; archive and TTL stay unbuilt** | List filtering pays off at any canvas count. Archive and TTL only earn their complexity once the collection is genuinely large, which it is not. Revisit when it is. |
 | 5 | Fate of the private pre-build PRD | **Delete it** | This document supersedes it as the product contract — the top of scrim's doc tree, above the six reference docs mapped in the header, not a replacement for them. Its irreplaceable content — the 2026-07 alternatives survey and the relay rejection — is absorbed into §2.1 and §8.1, so the deletion loses nothing. |

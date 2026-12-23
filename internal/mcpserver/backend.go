@@ -70,13 +70,13 @@ type backend interface {
 	// error unless overwrite is set, in which case the target is snapshotted
 	// first (see #43).
 	CopyCanvas(ctx context.Context, from, to string, overwrite bool) (CopyInfo, error)
-	// ShareCanvas adds a view-only grant to canvas id (see #52). kind is one of
+	// ShareCanvas sets a sharing grant to canvas id (see #52). kind is one of
 	// canvas.Grant{User,Group,Everyone,Link}; target is the email/group for
 	// user/group kinds and empty otherwise. In hub mode the hub enforces
 	// ownership (a device token shares as its owner could) and returns an
 	// actionable rejection; in local mode the grant is applied directly. A link grant mints
 	// a fresh secret returned ONCE in GrantResult.LinkSecret.
-	ShareCanvas(ctx context.Context, id, kind, target string) (GrantResult, error)
+	ShareCanvas(ctx context.Context, id, kind, target, role string) (GrantResult, error)
 	// ListGrants returns canvas id's owner and current grants, never any
 	// share-link secret or hash.
 	ListGrants(ctx context.Context, id string) (GrantsResult, error)
@@ -90,6 +90,7 @@ type backend interface {
 // plus -- for a link grant only -- the raw secret, returned ONCE (only its hash
 // is stored). LinkSecret is empty for every non-link kind.
 type GrantResult struct {
+	Role       string
 	Kind       string
 	Target     string
 	LinkID     string
@@ -98,6 +99,7 @@ type GrantResult struct {
 
 // GrantEntry is one secret-free grant in a ListGrants result.
 type GrantEntry struct {
+	Role   string
 	Kind   string
 	Target string
 	LinkID string

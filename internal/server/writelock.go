@@ -11,34 +11,22 @@ import (
 	"github.com/jedwards1230/scrim/internal/identity"
 )
 
-// lockForWrite takes the per-canvas write lock on every id and re-authorizes the
-// request against those canvases while holding them. It is the ONLY way a
-// handler takes hubConfig.pushLocks (through lockAuthorized;
-// TestPushLocksOnlyThroughLockForWrite pins that), so no mutating handler can
-// serialize a write without also re-checking who may make it.
-//
-// The hub gate authorizes a write before the handler runs, and the handler
-// takes the lock some time later -- after reading and staging the body. In that
-// window the canvas can change hands: another principal can create the id the
-// gate saw as free, or an ownership change can move the canvas away from the
-// caller. Re-deciding under the lock closes that time-of-check/time-of-use gap:
-// whatever the caller writes next, it writes to a canvas it may write right now,
-// and every other writer and ownership change that takes the same lock waits.
-//
-// The decision is the gate's own (canWriteIfExists): a missing id is allowed
-// (the handler creates it, or answers 404), an existing one needs
-// identity.CanWrite against its stored owner. With unchanged state it therefore
-// admits exactly what the gate admitted -- it only ever narrows on a change.
-// Ids are locked in sorted order, so two handlers locking the same pair (a copy
-// in each direction) cannot deadlock; duplicates are collapsed.
-//
-// On refusal it has already written the response -- the same 403 the gate gives
-// that credential for a forbidden write (denyWrite), or a 500 when the owner
-// cannot be read -- released every lock, and returns ok=false. On success the
-// caller must call unlock, typically deferred.
-func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...string) (unlock func(), ok bool) {
+// Governance is the default. Only content and snapshot handlers may use
+// lockForEdit. Both repeat the gate decision after staging the request, while
+// holding the same locks as changes to ownership and grants.
+func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...string) (func(), bool) {
+	return s.lockMutation(w, r, s.canWriteIfExists, ids...)
+}
+
+func (s *Server) lockForEdit(w http.ResponseWriter, r *http.Request, id string) (func(), bool) {
+	return s.lockMutation(w, r, s.canEditIfExists, id)
+}
+
+type canvasPermission func(string, identity.Claims) (bool, error)
+
+func (s *Server) lockMutation(w http.ResponseWriter, r *http.Request, check canvasPermission, ids ...string) (func(), bool) {
 	c := claimsFrom(r.Context())
-	unlock, err := s.lockAuthorized(c, ids...)
+	unlock, err := s.lockAuthorized(c, check, ids...)
 	switch {
 	case errors.Is(err, errWriteDenied):
 		s.denyWrite(w, r, c, deviceFrom(r.Context()))
@@ -53,13 +41,10 @@ func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...str
 // errWriteDenied is lockAuthorized's refusal: c may not write one of the ids.
 var errWriteDenied = errors.New("write denied")
 
-// lockAuthorized is lockForWrite without the response, for a caller that is
-// not answering one request per canvas (the operator migration walks every
-// canvas in one request). It takes the locks, re-decides canWriteIfExists for
-// c under them, and returns the unlock -- or, having released every lock,
-// errWriteDenied or the error reading an owner. It is the only function
-// allowed to take pushLocks (TestPushLocksOnlyThroughLockForWrite).
-func (s *Server) lockAuthorized(c identity.Claims, ids ...string) (unlock func(), err error) {
+// lockCanvas serializes reads and writes in sorted order so concurrent copies
+// in opposite directions cannot deadlock. A lock is NOT authorization: callers
+// must check the current metadata while holding it.
+func (s *Server) lockCanvas(ids ...string) func() {
 	keys := slices.Clone(ids)
 	slices.Sort(keys)
 	keys = slices.Compact(keys)
@@ -78,8 +63,13 @@ func (s *Server) lockAuthorized(c identity.Claims, ids ...string) (unlock func()
 		unlocks = append(unlocks, s.hubCfg.pushLocks.lock(k))
 	}
 
-	for _, id := range keys {
-		allowed, err := s.canWriteIfExists(id, c)
+	return release
+}
+
+func (s *Server) lockAuthorized(c identity.Claims, check canvasPermission, ids ...string) (func(), error) {
+	release := s.lockCanvas(ids...)
+	for _, id := range ids {
+		allowed, err := check(id, c)
 		if err != nil {
 			release()
 			return nil, err
@@ -90,6 +80,10 @@ func (s *Server) lockAuthorized(c identity.Claims, ids ...string) (unlock func()
 		}
 	}
 	return release, nil
+}
+
+func (s *Server) canEditIfExists(id string, c identity.Claims) (bool, error) {
+	return s.authorizeExisting(id, c, true)
 }
 
 // canWriteIfExists is the write decision shared by the gate (mayWriteIfExists)
@@ -106,6 +100,10 @@ func (s *Server) lockAuthorized(c identity.Claims, ids ...string) (unlock func()
 // and so as admin's -- which would hand the canvas to any credential that acts
 // as admin. The bare admin token may write anything and needs no owner.
 func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
+	return s.authorizeExisting(id, c, false)
+}
+
+func (s *Server) authorizeExisting(id string, c identity.Claims, edit bool) (bool, error) {
 	if c.Admin {
 		return true, nil
 	}
@@ -120,6 +118,8 @@ func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
 		return false, err
 	}
 	if err != nil || !fi.IsDir() {
+		// Only an owner can recover a stranded canvas or finish a delete.
+		edit = false
 		rec, err := canvas.HasRecord(s.metaDir, id)
 		if err != nil {
 			return false, err
@@ -138,9 +138,12 @@ func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
 			}
 		}
 	}
-	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		return false, err
+	}
+	if edit {
+		return identity.Role(ownerOrAdmin(owner), grants, c) == canvas.RoleEditor, nil
 	}
 	return identity.CanWrite(ownerOrAdmin(owner), c), nil
 }

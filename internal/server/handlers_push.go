@@ -124,10 +124,10 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// sequences can't interleave (two clients racing on the aside/rename/
 	// delete steps would otherwise silently discard one's content). Pushes
 	// to DIFFERENT ids proceed in parallel. The gate authorized this push
-	// before the body was extracted; lockForWrite re-decides it under the lock,
+	// before the body was extracted; lockForEdit re-decides it under the lock,
 	// so a canvas another principal created, or one that changed hands, in the
 	// meantime is refused rather than swapped out.
-	unlock, ok := s.lockForWrite(w, r, id)
+	unlock, ok := s.lockForEdit(w, r, id)
 	if !ok {
 		return
 	}
@@ -156,7 +156,15 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	var tomb string
 	_, statErr := os.Stat(canvasDir)
 	exists := statErr == nil
-	if errors.Is(statErr, os.ErrNotExist) {
+	if statErr != nil && !errors.Is(statErr, os.ErrNotExist) {
+		pushFailed(w, "checking existing canvas", statErr)
+		return
+	}
+	current, ok := s.checkCanvasVersion(w, r, id, exists)
+	if !ok {
+		return
+	}
+	if !exists {
 		restored, ok := s.putBackSetAside(w, id)
 		if !ok {
 			return
@@ -166,21 +174,30 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		// hub, and it must not inherit stored data or snapshots left under
 		// its id.
 		exists = restored
-		if !exists && (s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, id)) {
+		if exists {
+			current, err = s.canvasVersion(id)
+			if err != nil {
+				versionFailed(w, err)
+				return
+			}
+		} else if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, id) {
 			return
 		}
-	} else if statErr != nil {
-		pushFailed(w, "checking existing canvas", statErr)
+	}
+	version, ok := s.beginCanvasChange(w, id)
+	if !ok {
 		return
 	}
 	if exists {
 		if tomb, err = canvas.MoveAside(s.canvasesDir, id); err != nil {
+			s.restoreCanvasVersion(id, current)
 			pushFailed(w, "moving previous canvas aside", err)
 			return
 		}
 	}
 
 	if err := renameStagedSwap(staging, canvasDir); err != nil {
+		s.restoreCanvasVersion(id, current)
 		// Roll back: put the previous canvas back where it was so this failed
 		// push leaves the canvas exactly as it found it rather than missing.
 		if tomb != "" {
@@ -198,6 +215,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// contents now live at canvasDir, so there is nothing left for the
 	// deferred cleanup above to remove.
 	stagingOwned = false
+	setVersionHeader(w, version)
 	// The new canvas is in place; drop the previous copy, and any a stopped
 	// swap left (they are older than the canvas now in place). A failure
 	// here leaves a tombstone, but the served canvas is unaffected and the
@@ -212,14 +230,11 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	description := r.URL.Query().Get("description")
 	icon := r.URL.Query().Get("icon")
 	// Attribute ownership to the pushing principal (admin for the bare push
-	// token, or the forwarded actor), but never clobber an
-	// existing owner -- a later transfer must win over a re-push. Passing
-	// owner "" to canvas.Create leaves any existing owner in place and preserves
-	// grants, so this also records metadata even when no title/description/icon
-	// is given.
-	owner := s.ownerRef(claimsFrom(r.Context()))
-	if existingOwner.Address != "" {
-		owner = existingOwner
+	// token, or the forwarded actor) only for a new canvas. A legacy canvas
+	// with no recorded owner is the admin's, not the editor pushing it.
+	owner := ownerOrAdmin(existingOwner)
+	if !exists && existingOwner.Address == "" {
+		owner = s.ownerRef(claimsFrom(r.Context()))
 	}
 	if _, err := canvas.CreateStrict(s.canvasesDir, s.metaDir, id, title, description, icon, owner); err != nil {
 		pushFailed(w, "writing canvas metadata", err)
@@ -229,7 +244,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// Report who now owns the canvas and who can see it, so the pusher learns
 	// at once when (say) an admin-token push landed somewhere no signed-in
 	// person can read. Additive: id/url are unchanged.
-	resp := pushResponse{ID: id, URL: "/c/" + id + "/"}
+	resp := pushResponse{ID: id, URL: "/c/" + id + "/", Version: version}
 	if o, ok := s.ownershipOf(id, claimsFrom(r.Context())); ok {
 		resp.Owner = o.Owner
 		resp.Visibility = &o.Visibility
@@ -250,6 +265,7 @@ func pushFailed(w http.ResponseWriter, step string, err error) {
 type pushResponse struct {
 	ID         string                `json:"id"`
 	URL        string                `json:"url"`
+	Version    string                `json:"version"`
 	Owner      string                `json:"owner,omitempty"`
 	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
 }

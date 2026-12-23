@@ -110,7 +110,7 @@ func TestRotateShareLink(t *testing.T) {
 	}
 
 	out, _ := mustRun(t, "grants", "desk", "--hub", hub)
-	for _, want := range []string{"owner     admin\n", "link      " + oldID + "\n", "link      " + newID + "\n"} {
+	for _, want := range []string{"owner     admin\n", oldID + "  [viewer]", newID + "  [viewer]"} {
 		if !strings.Contains(out, want) {
 			t.Errorf("grants output %q missing %q", out, want)
 		}
@@ -130,6 +130,20 @@ func TestRotateShareLink(t *testing.T) {
 	}
 }
 
+func TestShareChangesRoleWithoutDuplicatingGrant(t *testing.T) {
+	hub := newAccountsHubWithCanvas(t)
+	for _, role := range []string{"editor", "commenter", "viewer"} {
+		mustRun(t, "share", "desk", "--group", "team", "--role", role, "--hub", hub)
+		out, _ := mustRun(t, "grants", "desk", "--hub", hub)
+		if strings.Count(out, "team") != 1 || !strings.Contains(out, "["+role+"]") {
+			t.Fatalf("after --role %s: %s", role, out)
+		}
+	}
+	if code, _, _ := runCLI("share", "desk", "--link", "--role", "editor", "--hub", hub); code == 0 {
+		t.Fatal("minted an editor link")
+	}
+}
+
 // TestShareUnshareAddressableGrants covers the grants named by who they are for.
 func TestShareUnshareAddressableGrants(t *testing.T) {
 	hub := newAccountsHubWithCanvas(t)
@@ -139,8 +153,8 @@ func TestShareUnshareAddressableGrants(t *testing.T) {
 		listed string
 	}{
 		{name: "user", flags: []string{"--user", "bob@example.com"}, listed: "user      bob@example.com (pending"},
-		{name: "group", flags: []string{"--group", "team/a b"}, listed: "group     team/a b\n"},
-		{name: "everyone", flags: []string{"--everyone"}, listed: "everyone\n"},
+		{name: "group", flags: []string{"--group", "team/a b"}, listed: "group     team/a b  [viewer]"},
+		{name: "everyone", flags: []string{"--everyone"}, listed: "everyone  [viewer]"},
 	} {
 		t.Run(tt.name, func(t *testing.T) {
 			tail := append(tt.flags, "--hub", hub)
@@ -172,7 +186,7 @@ func TestUnshareKeepsOtherKinds(t *testing.T) {
 
 	mustRun(t, "unshare", "desk", "--everyone", "--hub", hub)
 	mustRun(t, "unshare", "desk", "--link-id", linkID, "--hub", hub)
-	want := "owner     admin\ngroup     " + linkID + "\ngroup     everyone\n"
+	want := "owner     admin\ngroup     " + linkID + "  [viewer]\ngroup     everyone  [viewer]\n"
 	if out, _ := mustRun(t, "grants", "desk", "--hub", hub); out != want {
 		t.Errorf("grants = %q, want both groups kept: %q", out, want)
 	}
@@ -197,7 +211,7 @@ func TestShareUsesTheStoredLogin(t *testing.T) {
 	putCred(t, hub, alice, "alice@example.com")
 
 	mustRun(t, "share", "mine", "--everyone")
-	if out, _ := mustRun(t, "grants", "mine"); out != "owner     alice@example.com\neveryone\n" {
+	if out, _ := mustRun(t, "grants", "mine"); out != "owner     alice@example.com\neveryone  [viewer]\n" {
 		t.Errorf("grants = %q", out)
 	}
 	if code, _, _ := runCLI("share", "theirs", "--link"); code != 1 {

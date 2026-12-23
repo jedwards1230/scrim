@@ -929,8 +929,10 @@ func TestStorageOverwriteCopyPurgesEvenWhenMetadataFails(t *testing.T) {
 	f := newStorageFixture(t)
 	mustStatus(t, "shared PUT", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
 	mustStatus(t, "viewer PUT", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/viewer/k", `1`), 204)
-	// Writing <meta>/other.json needs write on the meta dir; the data file
-	// lives one level down and stays removable.
+	// Initialize the version directory first so the copy reaches the swap.
+	// Only the final write of <meta>/other.json should fail, not the
+	// earlier version change in <meta>/content-versions/.
+	mustStatus(t, "read target", f.owner.do(t, f.s, http.MethodGet, "/api/canvases/other/files", ""), 200)
 	if err := os.Chmod(f.s.metaDir, 0o500); err != nil {
 		t.Fatal(err)
 	}

@@ -305,6 +305,7 @@ func TestCanvasShellIdentityChromeUnderOIDC(t *testing.T) {
 	for _, want := range []string{
 		"Artifact by you",
 		"Updated ",
+		`title="Your access">Editor<`,
 		`class="chip"`,
 		`data-share="alices"`,
 		`data-duplicate="alices"`,
@@ -395,6 +396,28 @@ func TestCanvasShellEscapesTitle(t *testing.T) {
 	if !strings.Contains(body, "&#34; onload=&#34;alert(1)") {
 		t.Errorf("the title is not rendered in its escaped form:\n%s", body)
 	}
+}
+
+func TestShellLinkDoesNotReplaceIndependentRole(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "linked", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "linked", canvas.Grant{Kind: canvas.GrantLink, LinkID: "l1", LinkSecretHash: canvas.HashLinkSecret("test")}); err != nil {
+		t.Fatal(err)
+	}
+	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
+	check := func(cookie *http.Cookie, role string) {
+		t.Helper()
+		rec := getAs(t, s, "/c/linked/?k=test", cookie, "text/html")
+		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `title="Your access">`+role+`<`) {
+			t.Errorf("GET via link = %d, want 200 and %s badge", rec.Code, role)
+		}
+	}
+	check(nil, "Viewer")
+	check(bob, "Viewer")
+	if err := canvas.AddGrant(s.metaDir, "linked", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com", Role: canvas.RoleCommenter}); err != nil {
+		t.Fatal(err)
+	}
+	check(bob, "Commenter")
 }
 
 // TestCanvasShellForwardsLinkSecretToTheFrame proves a link-grant viewer's

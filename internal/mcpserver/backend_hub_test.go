@@ -628,10 +628,10 @@ func TestHubBackendGrantsRoundTrip(t *testing.T) {
 	}
 
 	// Share to a user and to everyone (admin bearer is unrestricted).
-	if _, err := b.ShareCanvas(ctx, "g1", "user", "bob@example.com"); err != nil {
+	if _, err := b.ShareCanvas(ctx, "g1", "user", "bob@example.com", ""); err != nil {
 		t.Fatalf("ShareCanvas user: %v", err)
 	}
-	link, err := b.ShareCanvas(ctx, "g1", "link", "")
+	link, err := b.ShareCanvas(ctx, "g1", "link", "", "")
 	if err != nil {
 		t.Fatalf("ShareCanvas link: %v", err)
 	}

@@ -15,7 +15,7 @@ import (
 )
 
 // grantsResponse is the secret-free view GET /api/canvases/{id}/grants returns:
-// the canvas's owner plus its grants (kind/target/public link id only). A
+// the canvas's owner plus its grants, including each grant's role. A
 // share-link grant's secret hash is NEVER serialized here.
 type grantsResponse struct {
 	Owner  string                  `json:"owner"`
@@ -27,6 +27,7 @@ type grantsResponse struct {
 // shown ONCE (only its hash is stored). Every other kind omits it.
 type createGrantResponse struct {
 	Kind       string `json:"kind"`
+	Role       string `json:"role"`
 	Target     string `json:"target,omitempty"`
 	LinkID     string `json:"link_id,omitempty"`
 	LinkSecret string `json:"link_secret,omitempty"`
@@ -78,53 +79,30 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 // "everyone" grant, may view the canvas but may not learn who else it is
 // shared with.
 func canSeeACL(owner canvas.Ref, grants []canvas.Grant, c identity.Claims) bool {
-	if c.Admin || c.Is(owner) {
+	if identity.CanWrite(owner, c) {
 		return true
 	}
 	for _, g := range grants {
-		switch g.Kind {
-		case canvas.GrantUser:
-			if c.Is(canvas.Ref{Subject: g.TargetSubject, Address: g.Target}) {
-				return true
-			}
-		case canvas.GrantGroup:
-			if g.Target != "" && containsGroup(c.Groups, g.Target) {
-				return true
-			}
-		}
-	}
-	return false
-}
-
-// containsGroup reports whether target is one of groups.
-func containsGroup(groups []string, target string) bool {
-	for _, g := range groups {
-		if g == target {
+		if (g.Kind == canvas.GrantUser || g.Kind == canvas.GrantGroup) && c.MatchesGrant(g) {
 			return true
 		}
 	}
 	return false
 }
 
-// handleCreateGrant serves POST /api/canvases/{id}/grants (hub only): it adds a
-// view-only grant to the canvas. The gate already proved the caller may write
-// the canvas (owner/admin/forwarded actor/owning session or device); a device
-// shares exactly as its owner could, with no allowance of its own. For a link grant it mints a fresh link id +
-// secret, stores only the secret's hash, and returns the raw secret ONCE.
+// handleCreateGrant serves POST /api/canvases/{id}/grants (hub only): the
+// owner or admin may create a grant or change its role. A link always gets a
+// fresh id and secret; only its hash is stored and the secret returned ONCE.
 func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !canvas.Exists(s.canvasesDir, id) {
-		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
-		return
-	}
-
 	r.Body = http.MaxBytesReader(w, r.Body, 8*1024)
 	var body struct {
 		Kind   string `json:"kind"`
+		Role   string `json:"role"`
 		Target string `json:"target"`
 	}
 	if err := json.NewDecoder(r.Body).Decode(&body); err != nil {
@@ -155,25 +133,16 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 
-	// De-duplicate the addressable kinds so repeated shares don't bloat the list;
-	// every link grant is unique (fresh secret) and always added.
-	if body.Kind != canvas.GrantLink {
-		_, existing, err := canvas.LoadOwnerGrants(s.metaDir, id)
-		if err != nil {
-			logging.Error(logging.CategoryHTTP, fmt.Errorf("create grant: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
-			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
-			return
-		}
-		for _, g := range existing {
-			if g.Kind == body.Kind && g.Target == body.Target {
-				writeJSON(w, http.StatusOK, createGrantResponse{Kind: g.Kind, Target: g.Target})
-				return
-			}
-		}
+	// A concurrent delete can free the id while the request is in flight.
+	// Never leave a grant behind for the next canvas to use it.
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return
 	}
 
 	g := canvas.Grant{
 		Kind:          body.Kind,
+		Role:          body.Role,
 		Target:        body.Target,
 		TargetSubject: s.boundSubject(body.Kind, body.Target),
 		CreatedBy:     grantCreator(c),
@@ -191,7 +160,15 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		resp.LinkID = linkID
 		resp.LinkSecret = secret
 	}
-	if err := canvas.AddGrant(s.metaDir, id, g); errors.Is(err, canvas.ErrTooManyLinks) {
+	role, created, err := canvas.SetGrant(s.metaDir, id, g)
+	if errors.Is(err, canvas.ErrInvalidGrantRole) {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	} else if errors.Is(err, canvas.ErrMetaUnreadable) {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("create grant: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
+		return
+	} else if errors.Is(err, canvas.ErrTooManyLinks) {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	} else if err != nil {
@@ -199,7 +176,12 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to record grant")
 		return
 	}
-	// Record a user/group grant target in the display-only registry (best-effort).
+	resp.Role = role
+	if !created {
+		writeJSON(w, http.StatusOK, resp)
+		return
+	}
+	// Record a new user grant target in the display-only registry (best-effort).
 	if s.principals != nil && body.Kind == canvas.GrantUser && body.Target != "" {
 		_ = s.principals.Observe(body.Target, "", nil, principal.SourceGrantTarget)
 	}
@@ -235,10 +217,6 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	if !canvas.Exists(s.canvasesDir, id) {
-		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
-		return
-	}
 	ref := r.PathValue("grantRef")
 	if ref == "" {
 		writeJSONError(w, http.StatusBadRequest, "grant reference is required")
@@ -249,13 +227,16 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid grant kind: "+kind)
 		return
 	}
-	// Same under-lock re-check as handleCreateGrant: only whoever may write the
-	// canvas now may unshare it.
+	// Same under-lock owner/admin check as handleCreateGrant.
 	unlock, ok := s.lockForWrite(w, r, id)
 	if !ok {
 		return
 	}
 	defer unlock()
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return
+	}
 	removed, err := canvas.RemoveGrant(s.metaDir, id, func(g canvas.Grant) bool {
 		return g.MatchesRef(kind, ref)
 	})

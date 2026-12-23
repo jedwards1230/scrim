@@ -47,8 +47,8 @@ Every credential scrim accepts. The other docs link here rather than restating i
 | Credential | Who holds it | Acts as | Can and can't | Lifetime | How to revoke | Modes |
 |---|---|---|---|---|---|---|
 | **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
-| **Device token** (`scrim_dev_…`; older ones have no prefix) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, writes and shares the person's own, and reads what they own or were granted, except through a `group` grant (a device carries no groups). Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | `scrim logout` (itself only) or the admin's `DELETE /api/tokens/{id}`; on Accounts, also the Devices & access page | Both; on Open it adds no read access |
-| **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | What that person's device could do, plus reads through `group` grants. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client, on Accounts only: revoke its agent connection | Both; on Open it adds no read access |
+| **Device token** (`scrim_dev_…`; older ones have no prefix) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, manages the person's own, and exercises their canvas roles. On Accounts, groups come from the last sign-in. Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | `scrim logout` (itself only) or the admin's `DELETE /api/tokens/{id}`; on Accounts, also the Devices & access page | Both; on Open it adds no read access |
+| **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | Acts with the groups in the verified token. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client, on Accounts only: revoke its agent connection | Both; on Open it adds no read access |
 | **Admin push token** | The operator, CI | No person: `admin` | Open: everything except moving ownership. Accounts: reads, fixes, transfers and migrates, but creates nothing. Refused with any `X-Scrim-Actor-*` header. Never a viewer's private storage | Until rotated | Rotate it and restart | Both |
 | **Share link** (`?k=…`) | Anyone with the URL | Nobody | Views one canvas and reads its shared storage. Never writes | Until deleted | Delete the grant; a transfer or the operator migration drops it too | Accounts; on Open every canvas is already readable |
 | **Read token** (`?t=…`, then a cookie) | People browsing an Open hub | Nobody | Reads, once the CIDR check passes | Until rotated; the cookie lasts 24 hours | Rotate it and restart | Open; ignored with OIDC |
@@ -253,7 +253,7 @@ and metadata take its per-canvas lock through `lockForWrite`, which re-checks
 files nor metadata, and the lock would queue every `scrim.storage.set` behind a
 whole push or copy of the canvas. Each storage write instead re-checks under the
 canvas's own **data** lock, against the canvas's current existence, owner and
-grants: write access for `shared`, view access for `viewer`. Deleting the
+grants: ownership for writing `shared`, view access for `viewer`. Deleting the
 canvas and removing a grant commit their change first and then purge under
 that data lock, so a write racing them either lands before the purge and is
 purged, or re-checks after the change and is refused. A new author (a transfer,
@@ -613,9 +613,9 @@ the root write credential.
   address.
 - **Duplicate & delete from the canvas shell** — `POST /api/canvases/{id}/copy`
   and `DELETE /api/canvases/{id}`. Both accept a browser session that may
-  *write* the canvas named in the path (CSRF-safe for the same reason sharing
+  *own* the canvas named in the path (CSRF-safe for the same reason sharing
   is: HttpOnly + SameSite=Lax), and the shell renders each menu item only for a
-  viewer that same decision admits — so a view-only grantee is offered neither
+  viewer that same decision admits — so even an Editor is offered neither
   and would be `403` if they forged the call anyway. Delete always confirms in
   the browser first, naming the canvas.
 
@@ -650,7 +650,21 @@ hub's own grant list each time access is added or revoked:
 "Only you" is about people: whoever holds the admin push token can read every
 canvas on the hub.
 
-Every kind of access is view-only. Only the owner can edit a canvas.
+Choose **Viewer**, **Commenter** or **Editor** per canvas. Viewer can read;
+Commenter is the feedback level; Editor also writes files, pushes, takes
+snapshots and reverts. Use a device or agent for authoring, not browser
+cookies. **Trust editors as authors**: they can replace the entire page and
+its script, including code that reads the current viewer's canvas storage.
+The storage API itself has not changed. Only the owner or admin manages
+grants, duplicates or deletes; transfer stays admin-only.
+
+Old grants and new grants without a role are Viewer. Links are always Viewer.
+If several grants match, the strongest applies; removing one immediately
+leaves only the others. Send `role` (`viewer`, `commenter`, `editor`) on
+POST to change the matching kind and target, or omit it to keep their role.
+These are not IdP tiers. A device uses the account's last signed-in groups:
+IdP group removal takes effect for devices at the next sign-in. Revoke a
+canvas grant, device or account for immediate cutoff.
 
 | Kind | Reaches |
 |---|---|
