@@ -7,6 +7,7 @@ live reload, viewed by a human in a browser.
 
 - [Go](https://go.dev/) (version from `go.mod`)
 - [golangci-lint](https://golangci-lint.run/)
+- [Node.js](https://nodejs.org/) 18+ (optional: only the share dialog's tests use it; they are skipped without it, except in CI)
 - [pre-commit](https://pre-commit.com/) (`pip install pre-commit` or `brew install pre-commit`)
 
 ## Build, test & lint

@@ -120,7 +120,7 @@
   <div class="bar-actions">
     {{if .OIDC}}{{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}{{end}}
     <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>
-    {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}" data-title="{{.Title}}">Share</button>{{end}}
+    {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}
   </div>
 </header>
 <!-- Sandboxed WITHOUT allow-same-origin: the canvas runs on an opaque origin
