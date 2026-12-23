@@ -114,7 +114,7 @@ The cost is duplicated blobs after a copy, which is negligible at these sizes.
 |---|---|
 | `actor.account` | The account subject is the author. The email is a label captured at the time |
 | `actor.via` | `session`, `device`, `agent`, `admin`, `system` or `unknown` |
-| `action` | `create`, `push`, `file.write`, `file.edit`, `copy`, `copy.source`, `snap`, `revert`, `revert.file`, `share.add`, `share.remove`, `transfer`, `version.delete`, `history.forget`, `delete`, `restore`, `recovered` |
+| `action` | `create`, `push`, `file.write`, `file.edit`, `copy`, `copy.source`, `snap`, `revert`, `revert.file`, `share.add`, `share.remove`, `transfer`, `migrate`, `version.delete`, `history.forget`, `delete`, `restore`, `recovered` |
 | `client` | Sent by the CLI and MCP server. **Self-reported, so it is a hint**; `actor` and `route` are what the hub verified |
 | Never recorded | File contents, edit strings, tokens, share-link secrets, IP addresses |
 
@@ -126,12 +126,17 @@ The cost is duplicated blobs after a copy, which is negligible at these sizes.
 - This is a separate store. The process log still never carries canvas IDs or paths.
 - **It is not tamper-proof.** Anyone who can write the data directory can edit it.
 
-### Overlap with the auth work (#219, #221)
+### Who counts as the author
 
-#215 and the first part of #221 remove two older ways to assert an author: actor headers on the
-admin token, and HMAC-signed headers. The audit phase should land **after** them, so that neither
-is baked into a permanent record. The author is always the account subject, which is what ownership
-already uses. Phase 1 has no such dependency and can start now.
+The account subject, which is what ownership already uses. The auth work that could have confused
+this has landed: actor headers are refused on the admin token (#215), and the HMAC identity plane is
+gone (#221). Every request now carries exactly one of a browser session, a device, a verified agent
+connection or the bare admin credential, so nothing here has to wait for the rest of #219.
+
+- #213 (client registration) may change what an OAuth client ID looks like. The log treats it as an
+  opaque label.
+- #249 (canvases shared through a group are invisible to devices) affects viewing only. History
+  needs edit access.
 
 ## Recording a version
 
@@ -148,8 +153,8 @@ Each writing handler already holds the canvas's write lock. Under that lock:
   logs an error and `status` shows it. The next write's step 1 picks the content up, but the
   author of the missed change is lost.
 - `lockForWrite` can't do this itself: it doesn't know whether the change succeeded. Each handler
-  makes an explicit call, and a test fails if a `lockForWrite` caller neither records nor is on a
-  short exempt list.
+  makes an explicit call. A test fails if any caller of it, or of the `lockAuthorized` beneath it
+  (which the two migrations use), neither records nor is on a short exempt list.
 - A revert needs no separate `prerevert` snapshot on the hub, because the state before it is
   already a version. The local daemon keeps taking one.
 
@@ -441,7 +446,7 @@ One PR each. Each leaves the hub working and useful if the work stops there.
 | # | PR | Depends on |
 |---|---|---|
 | 1 | **Blob store and manifests** behind `snap`, `snaps` and `revert`; old snapshots still work (#107) | |
-| 2 | **A version per write**, with author and route, baselines, thinning, size limit, grouping; listing moves to edit access (#108, #45) | 1, and #215 with the first part of #221 |
+| 2 | **A version per write**, with author and route, baselines, thinning, size limit, grouping; listing moves to edit access (#108, #45) | 1 |
 | 3 | **Audit log**, including sharing, transfer and delete; `scrim history`; MCP `canvas_history` | 2 |
 | 4 | **Compare and one-file revert** in the API, CLI and MCP; `forget` and prune | 2 |
 | 5 | **History in the web UI** (#127) | 4 |
@@ -473,16 +478,19 @@ Every step changes live systems, so it needs its own approval.
 
 To undo it, remove the backup values. The hub returns to local-only with no data change.
 
-### Moving a locally served canvas to the hub
+### The display canvas
 
-A canvas served by a local daemon, such as one driving a wall or desk display, gets authors,
-versions and backup only on the hub. This needs no new code for editing: push it once, then edit
-through MCP `edit_file` or `scrim push`. Do it after phase 2, and copy the files off any temporary
-directory before then.
+A canvas that drives a wall or desk display, edited many times in a few minutes, is the case this
+plan is sized for. Once it is on the hub it needs no phase of its own:
 
-Check one thing first: the display would open a view-only share link, and the shell adds a title
-bar around the page. A bar-free view for displays may need a small separate PR. The display would
-also depend on the hub being reachable.
+- After phase 2, every publish is a version. A `scrim push` of the whole canvas stores only the
+  files that changed.
+- After phase 4, one scene can be reverted without touching the others.
+- A display opening a view-only share link keeps working, and can't list or read old versions.
+- Values that steer the display through page data aren't versioned, so a revert never changes which
+  scene is showing.
+- `push` replaces the whole canvas, so publishing from a stale copy still removes someone else's
+  newer file. Versions make that recoverable; #109 is what would prevent it.
 
 ## Rejected
 
