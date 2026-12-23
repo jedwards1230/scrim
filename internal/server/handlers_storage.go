@@ -748,9 +748,10 @@ func logTombstoneError(err error) {
 }
 
 // fsCause reduces an error from reading or removing a canvas's files to its
-// cause (permission denied, read-only file system, a JSON syntax error),
-// dropping the path and canvas id the wrapping messages carry: logging never
-// records either, so the line says what failed and why, not where.
+// cause (permission denied, read-only file system, not valid JSON), dropping
+// the path and canvas id the wrapping messages carry, and the byte of content
+// a JSON syntax error quotes: logging never records any of them, so the line
+// says what failed and why, not where.
 func fsCause(err error) error {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
@@ -762,7 +763,7 @@ func fsCause(err error) error {
 	}
 	var se *json.SyntaxError
 	if errors.As(err, &se) {
-		return se
+		return errors.New("not valid JSON")
 	}
 	return errors.New("cause withheld")
 }

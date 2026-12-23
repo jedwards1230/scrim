@@ -241,6 +241,9 @@ func TestUnreadableMetadataLogNamesNoCanvas(t *testing.T) {
 			if strings.Contains(got, id) || strings.Contains(got, s.metaDir) {
 				t.Errorf("log names the canvas: %q", got)
 			}
+			if strings.Contains(got, "invalid character") {
+				t.Errorf("log quotes the file's contents: %q", got)
+			}
 		})
 	}
 }
@@ -426,6 +429,54 @@ func TestAdminTokenReachesCorruptCanvas(t *testing.T) {
 				t.Errorf("owner after the repair = %q, want alice@example.com", got)
 			}
 		})
+	}
+}
+
+// TestTransferReadsOwnerStrictly: a transfer decides on the owner it reads, so
+// metadata it cannot read is a 500 that changes nothing -- also when the
+// request names the owner it expects, which must not be compared with a made-up
+// "admin". Every other credential is refused before the read.
+func TestTransferReadsOwnerStrictly(t *testing.T) {
+	for _, st := range metaStates {
+		for _, tc := range []struct {
+			name, body string
+			readable   int // the answer when the canvas is the admin's
+		}{
+			{"no expected owner", `{"to":"bob@example.com"}`, http.StatusOK},
+			{"another expected owner", `{"to":"bob@example.com","from":"carol@example.com"}`, http.StatusConflict},
+		} {
+			t.Run(st.name+"/"+tc.name, func(t *testing.T) {
+				s, _, _ := newOIDCHub(t)
+				bindAccount(t, s, "sub-alice", "alice@example.com", true)
+				bindAccount(t, s, "sub-bob", "bob@example.com", true)
+				alice, _, err := s.devices.Mint("laptop", "alice@example.com", "sub-alice")
+				if err != nil {
+					t.Fatal(err)
+				}
+				ownedCanvas(t, s, "c", "alice@example.com")
+				st.set(t, s, "c")
+				record := filepath.Join(s.metaDir, "c.json")
+				before, beforeErr := os.ReadFile(record)
+
+				if rec := transferReq(t, s, "c", apiCreds{bearer: alice}, tc.body); rec.Code != http.StatusForbidden {
+					t.Errorf("a device: transfer = %d (%s), want 403", rec.Code, rec.Body)
+				}
+				want := tc.readable
+				if st.denied {
+					want = http.StatusInternalServerError
+				}
+				if rec := transferReq(t, s, "c", adminCreds, tc.body); rec.Code != want {
+					t.Errorf("bare admin token: transfer = %d (%s), want %d", rec.Code, rec.Body, want)
+				}
+				if !st.denied {
+					return
+				}
+				after, afterErr := os.ReadFile(record)
+				if !bytes.Equal(before, after) || (beforeErr == nil) != (afterErr == nil) {
+					t.Errorf("record = %q (err %v), want it untouched: %q (err %v)", after, afterErr, before, beforeErr)
+				}
+			})
+		}
 	}
 }
 

@@ -1161,6 +1161,22 @@ func TestNullMetadataIsUnreadable(t *testing.T) {
 			_, err := UpdateSubjects(metaDir, "c", func(*Subjects) bool { return true })
 			return err
 		},
+		"SetOwnerIf": func() error {
+			_, _, err := SetOwnerIf(metaDir, "c", Ref{Address: "admin"}, func(Ref) bool { return true })
+			return err
+		},
+		"TransferOwnerIf": func() error {
+			_, _, err := TransferOwnerIf(metaDir, "c", Ref{Address: "admin"}, func(Ref) bool { return true })
+			return err
+		},
+		"AddGrant":     func() error { return AddGrant(metaDir, "c", Grant{Kind: GrantEveryone}) },
+		"RemoveGrant":  func() error { _, err := RemoveGrant(metaDir, "c", func(Grant) bool { return true }); return err },
+		"MarkDeleting": func() error { return MarkDeleting(metaDir, "c") },
+		"CreateStrict": func() error {
+			_, err := CreateStrict(t.TempDir(), metaDir, "c", "", "", "", Ref{Address: "admin"})
+			return err
+		},
+		"CopyMetaKeepOwner onto it": func() error { return CopyMetaKeepOwner(metaDir, "missing", "c", Ref{Address: "admin"}, nil) },
 		"CopyMetaKeepOwner from it": func() error { return CopyMetaKeepOwner(metaDir, "c", "to", Ref{Address: "admin"}, nil) },
 	} {
 		if err := run(); err == nil {

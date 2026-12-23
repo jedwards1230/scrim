@@ -401,9 +401,9 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 		Grants:      s.publicGrants(info.Grants),
 	}
 	// Visibility is a hub concept: the default daemon's response stays
-	// byte-for-byte what it was (hub_test.go invariant). A canvas whose
-	// metadata cannot be read has no owner to summarize, and is not the
-	// admin's, so owner, grants and visibility are all omitted for it.
+	// byte-for-byte what it was (hub_test.go invariant). It is omitted for a
+	// canvas whose metadata cannot be read, which has no owner to summarize and
+	// is not the admin's; Owner and Grants above are already empty for one.
 	if s.isHub() && info.MetaErr == nil {
 		v := s.canvasVisibility(info.Owner, info.Grants)
 		resp.Visibility = &v
