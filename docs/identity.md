@@ -1,7 +1,8 @@
 # Identity: login, ownership & sharing
 
 Who can reach a scrim hub, who they count as, and how to cut them off. All of it
-is hub-only and opt-in: the local daemon uses none of it.
+is hub-only and opt-in: the local daemon uses none of it, apart from the
+rows of the [credential table](#credentials) that name it.
 
 ## The model
 
@@ -15,10 +16,13 @@ three kinds of thing act for them:
   `scrim mcp` (see [Agent connections](#agent-connections)).
 
 A device or agent acts as its person, with no allowance of its own. What it
-creates is theirs and, on an Accounts hub, private until shared. The control is **revocation**.
-The person sees all three on the hub's Devices & access page (`/tokens`) and can
-cut off any one of them; the operator can
-[disable the whole account](#account-records).
+creates is theirs and, on an Accounts hub, private until shared.
+
+The control is **revocation**. On an Accounts hub the person sees all three on
+the Devices & access page (`/tokens`) and can cut off any one of them, and the
+operator can [disable the whole account](#account-records). An Open hub has no
+sign-in and so no such page: there, the operator or the device itself revokes a
+device, and a single agent connection can't be cut off at the hub.
 
 The **admin push token** is not a person. It is the operator's credential, for
 running and recovering the hub.
@@ -30,7 +34,7 @@ Whether a hub has people at all is its [mode](hub.md#hub-modes):
 | Selected by | No OIDC configured (the default) | `--oidc-issuer` |
 | People | None. An owner is an email string or `admin` | Accounts, keyed on the IdP's `sub` |
 | Who reads | Whoever passes the network gate reads every canvas | The owner and the people it is shared with |
-| Who writes | The admin push token, plus devices and agents within what their owner's email owns | People, through their sessions, devices and agents |
+| Who writes | The admin push token, plus devices and agents within what their owner's email owns | People, through their sessions, devices and agents; the admin push token can fix existing canvases |
 | Admin push token | Root write credential; mints devices | [Recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub): creates no canvas or device |
 
 Design rationale: [#48](https://github.com/jedwards1230/scrim/issues/48) and the
@@ -42,15 +46,15 @@ Every credential scrim accepts. The other docs link here rather than restating i
 
 | Credential | Who holds it | Acts as | Can and can't | Lifetime | How to revoke | Modes |
 |---|---|---|---|---|---|---|
-| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, and revoking the person's own sessions, devices and agents. Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret | Accounts |
-| **Device token** (`scrim_dev_…`) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, writes and shares the person's own, and reads what they own or were granted, except through a `group` grant (a device carries no groups). Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | The Devices & access page, `scrim logout` (itself only), or the admin's `DELETE /api/tokens/{id}` | Both; on Open it adds no read access |
-| **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | What that person's device could do, plus reads through `group` grants. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client: revoke its agent connection | Both; on Open it adds no read access |
-| **Admin push token** | The operator, CI | No person: `admin` | Open: everything. Accounts: reads, fixes, transfers and migrates, but creates nothing. Refused with any `X-Scrim-Actor-*` header. Never a viewer's private storage | Until rotated | Rotate it and restart | Both |
+| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
+| **Device token** (`scrim_dev_…`; older ones have no prefix) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, writes and shares the person's own, and reads what they own or were granted, except through a `group` grant (a device carries no groups). Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | `scrim logout` (itself only) or the admin's `DELETE /api/tokens/{id}`; on Accounts, also the Devices & access page | Both; on Open it adds no read access |
+| **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | What that person's device could do, plus reads through `group` grants. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client, on Accounts only: revoke its agent connection | Both; on Open it adds no read access |
+| **Admin push token** | The operator, CI | No person: `admin` | Open: everything except moving ownership. Accounts: reads, fixes, transfers and migrates, but creates nothing. Refused with any `X-Scrim-Actor-*` header. Never a viewer's private storage | Until rotated | Rotate it and restart | Both |
 | **Share link** (`?k=…`) | Anyone with the URL | Nobody | Views one canvas and reads its shared storage. Never writes | Until deleted | Delete the grant; a transfer or the operator migration drops it too | Accounts; on Open every canvas is already readable |
 | **Read token** (`?t=…`, then a cookie) | People browsing an Open hub | Nobody | Reads, once the CIDR check passes | Until rotated; the cookie lasts 24 hours | Rotate it and restart | Open; ignored with OIDC |
-| **Frame token** (in the frame's URL) | The [canvas frame](#the-canvas-frame-sandboxed-and-token-authorized) | Read-only stand-in for whatever loaded the page | Reads one canvas's files | 12 hours idle, 7 days at most; gone on restart | Follows the credential that loaded the page, and the canvas's grants | Both, and the local daemon |
+| **Frame token** (in the frame's URL) | The [canvas frame](#the-canvas-frame-sandboxed-and-token-authorized) | Read-only stand-in for whatever loaded the page | Reads one canvas's files | 12 hours idle, 7 days at most; gone on restart | Follows the credential that loaded the page and, on Accounts, the canvas's grants | Both, and the local daemon |
 | **`scrim login` code** | The CLI, for one exchange | The person who just signed in | Buys one device token, with the matching PKCE verifier | About 60 seconds, one use | Expires | Accounts |
-| **MCP OAuth token** | An MCP client | The person who authorized it | Presented to `scrim mcp`, never to the hub: `scrim mcp` verifies it, checks its `scrim:read`/`scrim:write` scope, and calls the hub with the attestor (see [mcp.md](mcp.md#oauth-20-resource-mode---http-only)) | Set by the IdP | Revoke the agent connection; end the grant at the IdP | Both, through `scrim mcp` |
+| **MCP OAuth token** | An MCP client | The person who authorized it | Presented to `scrim mcp`, never to the hub: `scrim mcp` verifies it, checks its `scrim:read`/`scrim:write` scope, and calls the hub with the attestor. Without `--hub` it drives the local daemon instead (see [mcp.md](mcp.md#oauth-20-resource-mode---http-only)) | Set by the IdP | End the grant at the IdP; on Accounts, also revoke the agent connection | Both, and the local daemon, through `scrim mcp --http` |
 | **Local capability token** (`?t=…`, then a cookie) | The person at that machine | n/a | Everything on that local daemon | Until the daemon restarts; the cookie lasts 24 hours | Restart the daemon | Local daemon only |
 
 On an Accounts hub, [disabling an account](#account-records) refuses every
@@ -879,7 +883,7 @@ the person starts again.
 - **A canvas can still trigger the prompt.** By navigating a window to the
   mint flow, a canvas can make the IdP ask the person to sign in again. If they
   do, a token is minted, but it is shown only to them, on the shielded page
-  above. That page names the token, says what it may share, and links to revoke
+  above. That page names the token, says it acts as you, and links to revoke
   it. A canvas that then asks the person to paste the token somewhere is
   social engineering this change cannot stop.
 - **The shield relies on current browser features.** Fetch Metadata and COOP

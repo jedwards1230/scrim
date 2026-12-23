@@ -251,8 +251,8 @@ fully usable as a standalone binary, chart or no chart.
 | Device credential | One opaque token, `scrim_dev_…`, stored as a hash, ending after 90 days unused and 365 days regardless | The prefix lets secret scanners catch a leak, and the two expiries bound one nobody notices. Rejected: short-lived access tokens with a rotating refresh secret, which break a static token in a plugin config or a Kubernetes Secret, and make parallel `scrim mcp` processes race on rotation. |
 | CLI sign-in | `scrim login`: a loopback redirect with PKCE, after which the hub issues its own device token. `--token-stdin` covers headless machines. The token is stored in a `0600` file | The hub lists and revokes every device itself, and the IdP's token never reaches the device. Rejected: a device-code flow run by the hub (device-code phishing: a person can be talked into approving someone else's code), the IdP's own device grant (revocation split across two systems), and an OS keyring (the dependency rule). |
 | Shared `scrim mcp` → hub | A narrow **attestor** credential, good only for "on behalf of this person" and never admin | A compromised MCP server is then not an admin compromise. Rejected: passing the client's own token through (forbidden by the MCP spec), and, for now, OAuth token exchange (`#214`), which is heavy and IdP-specific. It replaced the admin push token in that role. |
-| Admin push token | Recovery-only on an Accounts hub: it reads, fixes, transfers and migrates, and creates no canvas or device. Root write credential on an Open hub. Refused with a forwarded actor on both | A canvas belongs to the person who made it, so a credential that is nobody makes none. It consults no identity store, so it still works when one is broken. Rejected: recovery-only everywhere, because on an Open hub it is the only root write credential. |
-| Admin-owned canvases | A one-time operator migration moves them to one configured account; after that only the operator's transfer moves a canvas | Ownership moves only by a deliberate operator act. Rejected, and removed: **Claim**, a stopgap that let a signed-in viewer take over an admin-owned canvas. |
+| Admin push token | Recovery-only on an Accounts hub: it reads, fixes, transfers and migrates, and creates no canvas or device. Root write credential on an Open hub. Refused with a forwarded actor on both | A canvas belongs to the person who made it, so a credential that is nobody makes none. It consults no identity store to get in, so reading and fixing still work when one is broken. Rejected: recovery-only everywhere, because on an Open hub it is the only root write credential. |
+| Admin-owned canvases | An operator migration moves them all to one configured account; any other move is the operator's transfer | Ownership moves only by a deliberate operator act. Rejected, and removed: **Claim**, a stopgap that let a signed-in viewer take over an admin-owned canvas. |
 | Browser launch | `link` (print-only, cannot launch) split from `open` (opt-in `--browser`) | The agent-safe path must be structurally incapable of the unsafe thing. |
 | Discovery | mDNS `scrim.local` advertised only when bound beyond loopback | Zero broadcast footprint in the default case. |
 | Distribution | `go install`, signed release binaries (4 platforms: linux and darwin, amd64 and arm64), GHCR multi-arch image | The binary is the source of truth; the plugin is a thin skill wrapper. |
@@ -316,7 +316,7 @@ The complete intended contract. This is the lookup section.
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
 | `login --hub URL [--name N] [--no-browser] [--token-stdin]` | Sign this machine in to a hub as a device of yours (§7.6) | no |
-| `logout`, `whoami` | Revoke this machine's own device; show who its token acts as | no |
+| `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
 | `push <id> --to URL [--token T] [--watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
 | `mcp [--http ADDR]` | Run the MCP server (§7.5) | lazily, in local mode |
 
@@ -511,10 +511,10 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   the narrow **attestor** credential, never on the admin push token. An Accounts hub also requires a
   named OAuth client, its own issuer, and a person who has signed in to it. `scrim mcp` stays
   stateless: the hub owns the records and the enforcement.
-- **Revocation:** the Devices & access page lists a person's sessions, devices and agent
-  connections together, and revoking one takes effect on its next request. Revoking an agent
-  connection blocks that OAuth client at scrim until the owner restores it; it does not end the
-  grant at the IdP, and the page says so. Disabling the account cuts a person off entirely.
+- **Revocation:** on an Accounts hub the Devices & access page lists a person's sessions, devices
+  and agent connections together, and revoking one takes effect on its next request. Revoking an
+  agent connection blocks that OAuth client at scrim until the owner restores it; it does not end
+  the grant at the IdP, and the page says so. Disabling the account cuts a person off entirely.
 - **Roles (not built).** Three roles — `admin`, `member`, `guest` — derived from an IdP claim on
   each request, never stored as a scrim-side user list (§6). `member` is today's behavior and the
   default for anyone the IdP authenticates. `admin` is a *principal* who can see every canvas,
@@ -525,7 +525,7 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   ceiling rather than a second ACL.
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json`, `meta/tokens.json`
   (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json`
-  (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`,
+  (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`. Comments would add
   `meta/comments/<id>.json` (§7.9).
 
