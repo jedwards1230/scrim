@@ -666,8 +666,17 @@ A canvas whose metadata cannot be read or parsed has no owner anyone can act
 as: on a hub every read, write, share and delete of it by anything but the bare
 admin push token is refused, and a grant, owner or overwrite-copy write over it
 fails (`500`) and leaves the file as it is. It is never read as ownerless (which
-would make it admin-owned). The admin token can still fix the files or delete
-the canvas.
+would make it admin-owned); a canvas with *no* metadata file is, and is the
+admin's. On an Accounts hub the canvas also drops out of everyone else's
+gallery, list and status count, and a frame already open on it stops loading.
+The bare admin token still sees it, with its owner shown as unknown in the
+gallery and `owner` and `visibility` omitted from the API list, and can read and
+write its files; asking for its sharing list is a `500` for the admin token too.
+Every change to its owner, sharing or existence, `DELETE` included, needs
+`<dir>/meta/<id>.json` repaired or removed by hand first. The hub reads the file
+on every request, so no restart is needed; removing it makes the canvas the
+admin's.
+
 Ownership moves in exactly two ways, both the bare admin push token's alone (a
 device, a session, the attestor and a forwarded actor are refused, the canvas's
 own owner included), and both only on an Accounts hub (`409` on an Open one):

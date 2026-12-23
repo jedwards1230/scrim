@@ -205,6 +205,12 @@ type Info struct {
 	PreviousOwner Ref
 	// Grants is the canvas's sharing list. Nil/empty means owner-only.
 	Grants []Grant
+	// MetaErr is non-nil, wrapping ErrMetaUnreadable, when the canvas's
+	// metadata file exists but cannot be read or parsed. Every field above
+	// that comes from it is then its default, so Owner and Grants say nothing
+	// about whose canvas this is or who may see it. A canvas with no metadata
+	// file has a nil MetaErr: it is genuinely ownerless.
+	MetaErr error
 }
 
 // Dir returns the on-disk directory for the given canvas ID under
@@ -292,8 +298,11 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 }
 
 // GetOwnerGrants returns canvas id's owner and grants straight from its
-// metadata, tolerating a missing/empty metadata file as owner-only ("" owner,
-// no grants). It validates id itself, so callers need not.
+// metadata, tolerating a missing, unreadable or corrupt metadata file as
+// owner-only ("" owner, no grants). It validates id itself, so callers need
+// not. It is for the single-user local tools, where nobody is refused anything
+// by owner; a hub reads with LoadOwnerGrants, since an empty owner there means
+// the admin's.
 func GetOwnerGrants(metaDir, id string) (owner Ref, grants []Grant, err error) {
 	if err := ValidateID(id); err != nil {
 		return Ref{}, nil, err
@@ -671,8 +680,24 @@ func Get(canvasesDir, metaDir, id string) (Info, error) {
 	return readInfo(canvasesDir, metaDir, id), nil
 }
 
+// GetStrict is Get for a caller that reports or decides on the canvas's owner
+// or grants: metadata that exists but cannot be read or parsed is an error
+// wrapping ErrMetaUnreadable, where Get returns defaults and sets
+// Info.MetaErr.
+func GetStrict(canvasesDir, metaDir, id string) (Info, error) {
+	info, err := Get(canvasesDir, metaDir, id)
+	if err != nil {
+		return Info{}, err
+	}
+	if info.MetaErr != nil {
+		return Info{}, info.MetaErr
+	}
+	return info, nil
+}
+
 // List returns Info for every canvas under canvasesDir, sorted by ID. A
-// missing canvasesDir is treated as "no canvases" rather than an error.
+// missing canvasesDir is treated as "no canvases" rather than an error. A
+// canvas whose metadata cannot be read is still listed, with Info.MetaErr set.
 func List(canvasesDir, metaDir string) ([]Info, error) {
 	entries, err := os.ReadDir(canvasesDir)
 	if err != nil {
@@ -833,7 +858,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 	data, err := os.ReadFile(metaPath(metaDir, from))
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(data, &m); err != nil {
+		if m, err = decodeMeta(data); err != nil {
 			return fmt.Errorf("parsing canvas metadata %s: %w", from, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
@@ -888,8 +913,8 @@ func UpdateSubjects(metaDir, id string, edit func(*Subjects) bool) (bool, error)
 	case err != nil:
 		return false, fmt.Errorf("%w: reading %s: %w", ErrMetaUnreadable, id, err)
 	}
-	var m meta
-	if err := json.Unmarshal(data, &m); err != nil {
+	m, err := decodeMeta(data)
+	if err != nil {
 		return false, fmt.Errorf("%w: parsing %s: %w", ErrMetaUnreadable, id, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -960,7 +985,7 @@ func metaPath(metaDir, id string) string {
 
 // writeMeta writes metadata atomically: it writes to a temp file in metaDir
 // and renames it into place, mirroring state.Save's pattern, so a concurrent
-// reader (readMeta, called from the dashboard/favicon/status handlers) can
+// reader (readInfo, called from the dashboard/favicon/status handlers) can
 // only ever observe the file fully written or not yet renamed -- never a
 // partial write that fails to unmarshal and silently degrades to defaults.
 func writeMeta(metaDir, id string, m meta) error {
@@ -999,7 +1024,6 @@ func writeMeta(metaDir, id string, m meta) error {
 // read: a missing file is the zero meta, but one that exists and cannot be
 // read or parsed is an error wrapping ErrMetaUnreadable.
 func readMetaStrict(metaDir, id string) (meta, error) {
-	var m meta
 	data, err := os.ReadFile(metaPath(metaDir, id)) //nolint:gosec // id is validated by every exported entry point before it reaches here
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -1007,12 +1031,33 @@ func readMetaStrict(metaDir, id string) (meta, error) {
 		}
 		return meta{}, fmt.Errorf("%w: reading %s: %w", ErrMetaUnreadable, id, err)
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	m, err := decodeMeta(data)
+	if err != nil {
 		return meta{}, fmt.Errorf("%w: parsing %s: %w", ErrMetaUnreadable, id, err)
 	}
 	return m, nil
 }
 
+// errMetaNull is decodeMeta's refusal of a JSON null.
+var errMetaNull = errors.New("the document is null, not an object")
+
+// decodeMeta parses a metadata file's bytes. A JSON null is an error:
+// encoding/json takes it for "leave the value as it is", which would turn a
+// damaged file into a record that names no owner. Scrim only writes objects.
+func decodeMeta(data []byte) (meta, error) {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return meta{}, errMetaNull
+	}
+	var m meta
+	if err := json.Unmarshal(data, &m); err != nil {
+		return meta{}, err
+	}
+	return m, nil
+}
+
+// readMeta reads canvas id's metadata, taking a missing, unreadable or corrupt
+// file for the zero meta. Only Create (the local daemon's) and GetOwnerGrants
+// use it.
 func readMeta(metaDir, id string) meta {
 	data, err := os.ReadFile(metaPath(metaDir, id)) //nolint:gosec // id is validated by every exported entry point before it reaches here
 	if err != nil {
@@ -1027,7 +1072,7 @@ func readMeta(metaDir, id string) meta {
 
 func readInfo(canvasesDir, metaDir, id string) Info {
 	dir := Dir(canvasesDir, id)
-	m := readMeta(metaDir, id)
+	m, metaErr := readMetaStrict(metaDir, id) // the zero meta on error
 	icon := m.Icon
 	if icon == "" {
 		icon = DefaultIcon(id)
@@ -1043,6 +1088,7 @@ func readInfo(canvasesDir, metaDir, id string) Info {
 		Owner:         m.owner(),
 		PreviousOwner: Ref{Subject: m.PreviousOwnerSubject, Address: m.PreviousOwner},
 		Grants:        m.Grants,
+		MetaErr:       metaErr,
 	}
 }
 

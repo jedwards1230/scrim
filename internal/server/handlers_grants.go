@@ -3,6 +3,7 @@ package server
 import (
 	"encoding/json"
 	"errors"
+	"fmt"
 	"net/http"
 	"time"
 
@@ -49,9 +50,11 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
-	owner, grants, err := canvas.GetOwnerGrants(s.metaDir, id)
+	// Strict: an ACL that cannot be read is an error for everyone, the bare
+	// admin token included, not "the admin's, shared with nobody".
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
-		logging.Error(logging.CategoryHTTP, errors.New("list grants: reading canvas metadata failed"))
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("list grants: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return
 	}
@@ -155,7 +158,12 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	// De-duplicate the addressable kinds so repeated shares don't bloat the list;
 	// every link grant is unique (fresh secret) and always added.
 	if body.Kind != canvas.GrantLink {
-		_, existing, _ := canvas.GetOwnerGrants(s.metaDir, id)
+		_, existing, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("create grant: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
+			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
+			return
+		}
 		for _, g := range existing {
 			if g.Kind == body.Kind && g.Target == body.Target {
 				writeJSON(w, http.StatusOK, createGrantResponse{Kind: g.Kind, Target: g.Target})

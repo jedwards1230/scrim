@@ -142,6 +142,14 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		http.NotFound(w, r)
 		return
 	}
+	// The gate read this canvas's metadata strictly before letting the request
+	// in, and this is a second read of it. If it has become unreadable since,
+	// answer as the gate would have. Where the hub enforces no visibility, and
+	// on the local daemon, metadata decides nothing and the page is served.
+	if c := claimsFrom(r.Context()); info.MetaErr != nil && s.visibilityEnforced() && !c.Admin {
+		s.denyRead(w, r, c)
+		return
+	}
 	// A canvas directory with nothing servable at its root 404s exactly as it
 	// did before the shell existed -- resolving here (rather than letting the
 	// iframe discover it) keeps the "no index, no page" contract intact instead
@@ -233,7 +241,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		// Reuse the gallery's owner/share decision rather than restating it, so
 		// the two surfaces can't drift on who owns what.
 		var ic indexCanvas
-		decorateCanvasIdentity(&ic, ownerOrAdmin(info.Owner), info.Grants, c)
+		decorateCanvasIdentity(&ic, info, c)
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanShare
 		data.CanDuplicate = ic.CanShare
