@@ -858,7 +858,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 	data, err := os.ReadFile(metaPath(metaDir, from))
 	switch {
 	case err == nil:
-		if err := json.Unmarshal(data, &m); err != nil {
+		if m, err = decodeMeta(data); err != nil {
 			return fmt.Errorf("parsing canvas metadata %s: %w", from, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
@@ -913,8 +913,8 @@ func UpdateSubjects(metaDir, id string, edit func(*Subjects) bool) (bool, error)
 	case err != nil:
 		return false, fmt.Errorf("%w: reading %s: %w", ErrMetaUnreadable, id, err)
 	}
-	var m meta
-	if err := json.Unmarshal(data, &m); err != nil {
+	m, err := decodeMeta(data)
+	if err != nil {
 		return false, fmt.Errorf("%w: parsing %s: %w", ErrMetaUnreadable, id, err)
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
@@ -1024,7 +1024,6 @@ func writeMeta(metaDir, id string, m meta) error {
 // read: a missing file is the zero meta, but one that exists and cannot be
 // read or parsed is an error wrapping ErrMetaUnreadable.
 func readMetaStrict(metaDir, id string) (meta, error) {
-	var m meta
 	data, err := os.ReadFile(metaPath(metaDir, id)) //nolint:gosec // id is validated by every exported entry point before it reaches here
 	if err != nil {
 		if errors.Is(err, fs.ErrNotExist) {
@@ -1032,8 +1031,26 @@ func readMetaStrict(metaDir, id string) (meta, error) {
 		}
 		return meta{}, fmt.Errorf("%w: reading %s: %w", ErrMetaUnreadable, id, err)
 	}
-	if err := json.Unmarshal(data, &m); err != nil {
+	m, err := decodeMeta(data)
+	if err != nil {
 		return meta{}, fmt.Errorf("%w: parsing %s: %w", ErrMetaUnreadable, id, err)
+	}
+	return m, nil
+}
+
+// errMetaNull is decodeMeta's refusal of a JSON null.
+var errMetaNull = errors.New("the document is null, not an object")
+
+// decodeMeta parses a metadata file's bytes. A JSON null is an error:
+// encoding/json takes it for "leave the value as it is", which would turn a
+// damaged file into a record that names no owner. Scrim only writes objects.
+func decodeMeta(data []byte) (meta, error) {
+	if bytes.Equal(bytes.TrimSpace(data), []byte("null")) {
+		return meta{}, errMetaNull
+	}
+	var m meta
+	if err := json.Unmarshal(data, &m); err != nil {
+		return meta{}, err
 	}
 	return m, nil
 }

@@ -1102,6 +1102,7 @@ func TestInfoMetaErr(t *testing.T) {
 	}{
 		{"no record", nil},
 		{"corrupt", func(p string) error { return os.WriteFile(p, []byte("{corrupt"), 0o644) }},
+		{"null", func(p string) error { return os.WriteFile(p, []byte("null\n"), 0o644) }},
 		{"empty file", func(p string) error { return os.WriteFile(p, nil, 0o644) }},
 		{"unreadable", func(p string) error { return os.Mkdir(p, 0o755) }},
 	} {
@@ -1142,5 +1143,31 @@ func TestInfoMetaErr(t *testing.T) {
 				t.Errorf("GetStrict of a missing canvas = %v, want a plain not-found error", err)
 			}
 		})
+	}
+}
+
+// TestNullMetadataIsUnreadable: a JSON null is a damaged record, not one that
+// names no owner, for every strict reader and writer of the file.
+func TestNullMetadataIsUnreadable(t *testing.T) {
+	metaDir := t.TempDir()
+	path := metaPath(metaDir, "c")
+	if err := os.WriteFile(path, []byte("null"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	for name, run := range map[string]func() error{
+		"LoadOwnerGrants": func() error { _, _, err := LoadOwnerGrants(metaDir, "c"); return err },
+		"SetOwner":        func() error { return SetOwner(metaDir, "c", Ref{Address: "admin"}) },
+		"UpdateSubjects": func() error {
+			_, err := UpdateSubjects(metaDir, "c", func(*Subjects) bool { return true })
+			return err
+		},
+		"CopyMetaKeepOwner from it": func() error { return CopyMetaKeepOwner(metaDir, "c", "to", Ref{Address: "admin"}, nil) },
+	} {
+		if err := run(); err == nil {
+			t.Errorf("%s took a null record for an ownerless one", name)
+		}
+	}
+	if got, err := os.ReadFile(path); err != nil || string(got) != "null" {
+		t.Errorf("record = %q (err %v), want it untouched", got, err)
 	}
 }

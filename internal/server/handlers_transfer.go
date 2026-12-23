@@ -306,6 +306,8 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		current     string
+		owner       string // as this request leaves it, for the response
+		previous    string // likewise
 		mismatch    bool
 		transferred bool
 		recorded    bool
@@ -314,12 +316,17 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 	)
 	err := s.withStorageHeld(id, func(d heldData) error {
 		// Strict: an owner that cannot be read must not read as admin-owned.
-		cur, curGrants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		// This is also the only read: the response is built from it and from
+		// what is written below, so a transfer that was made is never answered
+		// with a failure to read it back.
+		info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
 		if err != nil {
 			return err
 		}
-		grants = curGrants
+		cur := info.Owner
+		grants = info.Grants
 		current = ownerOrAdmin(cur).Address
+		owner, previous = current, info.PreviousOwner.Address
 		if body.From != nil && current != *body.From {
 			mismatch = true
 			return nil
@@ -359,6 +366,12 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		grants, transferred, err = canvas.TransferOwnerIf(s.metaDir, id, newOwner, func(c canvas.Ref) bool {
 			return c.Subject == cur.Subject && ownerOrAdmin(c).Address == current
 		})
+		if transferred {
+			owner = newOwner.Address
+			if owner != current { // as TransferOwnerIf records it
+				previous = current
+			}
+		}
 		return err
 	})
 	switch {
@@ -376,20 +389,14 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		writeAccountOwnerError(w, ownerErr)
 		return
 	}
-	// Strict: the response names the owner just recorded.
-	info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas")
-		return
-	}
 	pub := s.publicGrants(grants)
 	if pub == nil {
 		pub = []apiclient.CanvasGrant{}
 	}
 	writeJSON(w, http.StatusOK, transferResponse{
 		ID:              id,
-		Owner:           ownerOrAdmin(info.Owner).Address,
-		PreviousOwner:   info.PreviousOwner.Address,
+		Owner:           owner,
+		PreviousOwner:   previous,
 		Transferred:     transferred,
 		SubjectRecorded: recorded,
 		Grants:          pub,

@@ -36,6 +36,12 @@ type metaState struct {
 var metaStates = []metaState{
 	{name: "no record", set: func(t *testing.T, s *Server, id string) { removeMeta(t, s, id) }},
 	{name: "corrupt record", denied: true, set: func(t *testing.T, s *Server, id string) { corruptMeta(t, s, id) }},
+	{name: "null record", denied: true, set: func(t *testing.T, s *Server, id string) {
+		// Valid JSON, but not a record: scrim never writes it.
+		if err := os.WriteFile(filepath.Join(s.metaDir, id+".json"), []byte("null"), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}},
 	{name: "unreadable record", denied: true, set: func(t *testing.T, s *Server, id string) {
 		// A directory in the file's place fails the read whoever runs the test.
 		removeMeta(t, s, id)
@@ -201,6 +207,37 @@ func TestCreateGrantDedupReadsStrictly(t *testing.T) {
 	}
 }
 
+// TestUnreadableMetadataLogNamesNoCanvas: the line a failed owner read logs
+// gives the cause and neither the canvas id nor its path, which the canvas
+// package's errors carry.
+func TestUnreadableMetadataLogNamesNoCanvas(t *testing.T) {
+	const id = "quarterly-plan"
+	for _, st := range metaStates {
+		if !st.denied {
+			continue
+		}
+		t.Run(st.name, func(t *testing.T) {
+			s, _, _ := newOIDCHub(t)
+			ownedCanvas(t, s, id, "alice@example.com")
+			st.set(t, s, id)
+			var out bytes.Buffer
+			logging.SetOutput(&out)
+			t.Cleanup(func() { logging.SetOutput(nil) })
+			apiRequest(t, s, http.MethodGet, "/api/canvases/"+id+"/grants", adminCreds, "")
+			apiRequest(t, s, http.MethodPost, "/api/canvases/"+id+"/grants", adminCreds, `{"kind":"everyone"}`)
+			got := out.String()
+			for _, want := range []string{"list grants: ", "create grant: "} {
+				if !strings.Contains(got, want) {
+					t.Errorf("log %q has no %q line", got, want)
+				}
+			}
+			if strings.Contains(got, id) || strings.Contains(got, s.metaDir) {
+				t.Errorf("log names the canvas: %q", got)
+			}
+		})
+	}
+}
+
 // TestOwnershipOfReadsOwnerStrictly: a push or copy reports an owner only when
 // it can read one.
 func TestOwnershipOfReadsOwnerStrictly(t *testing.T) {
@@ -325,11 +362,11 @@ func TestShellReadsOwnerStrictly(t *testing.T) {
 	}
 }
 
-// TestAdminTokenRepairsCorruptCanvas: the bare admin token keeps every way it
-// has to find and fix a canvas whose metadata cannot be read, on both hub
-// modes. An Open hub enforces no per-canvas visibility, so there the canvas
+// TestAdminTokenReachesCorruptCanvas: the bare admin token still lists, opens,
+// snapshots and rewrites the files of a canvas whose metadata cannot be read,
+// on both hub modes; the metadata itself is only ever repaired by hand. An Open hub enforces no per-canvas visibility, so there the canvas
 // also stays readable to whoever passes the network gate.
-func TestAdminTokenRepairsCorruptCanvas(t *testing.T) {
+func TestAdminTokenReachesCorruptCanvas(t *testing.T) {
 	for name, newHub := range map[string]func(t *testing.T) *Server{
 		"open hub": func(t *testing.T) *Server {
 			s, _ := newHubTestServer(t, []string{"127.0.0.0/8", "192.0.2.0/24"}, "")
@@ -364,7 +401,7 @@ func TestAdminTokenRepairsCorruptCanvas(t *testing.T) {
 					t.Errorf("the admin's list hides the canvas: %s", rec.Body)
 				}
 			}
-			metaUntouched(t, s, "c", corrupt, "the admin's repairs")
+			metaUntouched(t, s, "c", corrupt, "the admin's requests")
 			if s.HubMode() == HubModeOpen {
 				if rec := apiRequest(t, s, http.MethodGet, "/c/c/", apiCreds{}, ""); rec.Code != http.StatusOK {
 					t.Errorf("anonymous shell on an Open hub = %d, want 200", rec.Code)
