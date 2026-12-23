@@ -14,17 +14,22 @@ import (
 	"strings"
 )
 
-// OpenAPISpecYAML is the raw bytes of openapi.yaml, embedded at build time.
+// OpenAPISpecYAML is the raw bytes of openapi.yaml, embedded at build time. Its
+// info.version is the placeholder 0.0.0-dev, never a real release: only
+// OpenAPISpecForRelease puts one there.
 //
 //go:embed openapi.yaml
 var OpenAPISpecYAML []byte
 
 // Release tags arrive from the same linker flag in binary and image builds.
-// Only numeric release tags are substituted; local builds retain the snapshot.
+// Only numeric release tags are substituted; every other build (unstamped, git
+// describe, prerelease) keeps the placeholder.
 var releaseVersionPattern = regexp.MustCompile(`^v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // OpenAPISpecForRelease returns the specification labeled for the stamped
-// release. It keeps the embedded source unchanged for unversioned builds.
+// release, or the embedded source unchanged when buildVersion is not a release.
+// A stamped result is a fresh copy of the whole document, so call it once and
+// keep it.
 func OpenAPISpecForRelease(buildVersion string) []byte {
 	if !releaseVersionPattern.MatchString(buildVersion) {
 		return OpenAPISpecYAML

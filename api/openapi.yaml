@@ -2,7 +2,7 @@ openapi: 3.1.0
 
 info:
   title: scrim hub machine API
-  version: 0.36.4
+  version: 0.0.0-dev
   summary: HTTP control surface a remote MCP client (scrim mcp --hub) uses to author canvas content on a scrim hub.
   description: |-
     The machine API exposed by `scrim hub` (see the repo `AGENTS.md` "Hub" section). It is the
@@ -155,14 +155,28 @@ paths:
       operationId: getOpenAPISpec
       summary: This OpenAPI document.
       description: >-
-        Returns this spec itself, served verbatim from bytes embedded in the hub binary. Hub-only
+        Returns this spec itself, from bytes embedded in the hub binary. Hub-only
         and gate-exempt (no bearer, OIDC session, or CIDR match required): the document is public
         (committed in the repo), carries no canvas content, and must be fetchable by non-browser
         OpenAPI tooling. Only YAML is served — scrim adds no YAML-to-JSON dependency.
+
+
+        On a release build `info.version` is the hub's release. A hub without OIDC says so only to
+        a request with a valid bearer; anyone else gets the placeholder `0.0.0-dev`, which every
+        non-release build serves too. Nothing else in the document differs.
       security: []
       responses:
         '200':
           description: The OpenAPI 3.1 document.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Vary:
+              schema:
+                type: string
+                const: Authorization
           content:
             application/yaml:
               schema:

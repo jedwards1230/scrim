@@ -98,10 +98,21 @@ process built from last week's code. The check is skipped for an unversioned
 "dev" build (no `-ldflags` version and no VCS revision), so a `go run`/`go test`
 build doesn't restart a real daemon on every invocation.
 
-
-### OpenAPI document version
+## OpenAPI document version
 
 A released hub serves `GET /api/openapi.yaml` with `info.version` set to the
-numeric release version used to build the binary or container (without the
-tag’s leading `v`). An unstamped build serves the checked-in specification
-snapshot; its version does not identify that development build.
+release the binary or container was built from, without the tag's leading `v`.
+
+The checked-in [`api/openapi.yaml`](../api/openapi.yaml) always says
+`0.0.0-dev`, a placeholder that names no release (a test fails if a real version
+is put there). A hub serves that placeholder when:
+
+- the build is not a release: it has no version stamp (`go build`,
+  `go install`), or its stamp is not a plain `vX.Y.Z` (`make build` between tags
+  or with local changes, which stamps `git describe` output; a prerelease tag; a
+  container image built without `VERSION`).
+- the hub has no OIDC and the request carries no valid bearer (the read token is
+  not one). The route needs no sign-in, and such a hub shows its exact release on
+  no other public page, so it isn't given away here. Send the admin push token
+  or a device token to get the release. A hub with OIDC already shows it on
+  `/logged-out`, so it serves the release to everyone.
