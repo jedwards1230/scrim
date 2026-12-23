@@ -108,6 +108,20 @@ type Grant struct {
 	CreatedAt      time.Time `json:"created_at,omitempty"`
 }
 
+// MatchesRef reports whether ref addresses g: a link grant by its public link
+// id, a user or group grant by its target, and the everyone grant by the
+// literal "everyone". It is how a caller names a grant to remove.
+func (g Grant) MatchesRef(ref string) bool {
+	switch g.Kind {
+	case GrantLink:
+		return g.LinkID != "" && g.LinkID == ref
+	case GrantEveryone:
+		return ref == GrantEveryone
+	default:
+		return g.Target == ref
+	}
+}
+
 // NewLink mints a fresh share-link identity: a short public link id (safe to
 // embed in a share URL) and a high-entropy raw secret (256 bits, base64url).
 // Only the secret's hash (see HashLinkSecret) is ever stored on a grant; the

@@ -330,6 +330,10 @@ func (b *hubBackend) ListGrants(ctx context.Context, id string) (GrantsResult, e
 	return out, nil
 }
 
+func (b *hubBackend) UnshareCanvas(ctx context.Context, id, ref string) error {
+	return b.doJSON(ctx, http.MethodDelete, "/api/canvases/"+url.PathEscape(id)+"/grants/"+url.PathEscape(ref), nil, nil)
+}
+
 func (b *hubBackend) ReadFile(ctx context.Context, id, path string) ([]byte, error) {
 	rel, err := cleanRelPath(path)
 	if err != nil {

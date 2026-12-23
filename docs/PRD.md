@@ -315,6 +315,7 @@ The complete intended contract. This is the lookup section.
 | `stop` | Stop the daemon (waits ≤5s for exit); canvases persist | no |
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
+| `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove a hub canvas's view-only grants. `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
 | `login --hub URL [--name N] [--no-browser] [--token-stdin]` | Sign this machine in to a hub as a device of yours (§7.6) | no |
 | `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
 | `push <id> --to URL [--token T] [--watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
@@ -436,7 +437,7 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-17 tools in local mode and 20 in hub mode: `path` is local only, and the four canvas-storage tools
+18 tools in local mode and 21 in hub mode: `path` is local only, and the four canvas-storage tools
 are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
@@ -445,7 +446,7 @@ token), and a `scrim:write` grant satisfies a `scrim:read` requirement, write st
 read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 
 Two comment tools are intended and **(not built)**. They would be hub-only too, taking hub mode
-to 22.
+to 23.
 
 | Tool | Scope | Purpose |
 |---|---|---|
@@ -463,6 +464,7 @@ to 22.
 | `edit_file` | write | Exact-string replacement; single or transactional `edits` batch |
 | `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode a user/group/everyone grant is recorded but not enforced and the result says so; a link grant is refused and nothing is recorded |
 | `list_grants` | read | Owner + current grants, no secrets |
+| `unshare_canvas` | write | Remove one grant by link id, email, group name or `everyone` (destructive) |
 | `list_canvas_data` / `get_canvas_data` | read | Keys, or one value, of a canvas's `shared` storage (hub mode only) |
 | `set_canvas_data` / `delete_canvas_data` | write | Write or remove one `shared` value (hub mode only) |
 | `push` | write | Pack from the MCP process's own disk and push once to a hub |

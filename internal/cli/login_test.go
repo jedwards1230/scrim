@@ -151,7 +151,7 @@ func newOpenHub(t *testing.T) (string, func(owner, name string) string) {
 	t.Helper()
 	const admin = "cli-login-admin-token"
 	hub, err := server.NewHub(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true},
-		server.HubOptions{PushToken: admin})
+		server.HubOptions{PushToken: admin, AllowCIDRs: []string{"127.0.0.0/8"}})
 	if err != nil {
 		t.Fatalf("NewHub: %v", err)
 	}

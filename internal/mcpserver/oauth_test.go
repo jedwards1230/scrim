@@ -484,7 +484,7 @@ func TestResourceBaseDerivation(t *testing.T) {
 func TestRequiredScope(t *testing.T) {
 	cases := map[string]string{
 		"list": scopeRead, "read_file": scopeRead, "list_grants": scopeRead, "path": scopeRead,
-		"add": scopeWrite, "write_file": scopeWrite, "share_canvas": scopeWrite, "push": scopeWrite,
+		"add": scopeWrite, "write_file": scopeWrite, "share_canvas": scopeWrite, "unshare_canvas": scopeWrite, "push": scopeWrite,
 		"list_canvas_data": scopeRead, "get_canvas_data": scopeRead,
 		"set_canvas_data": scopeWrite, "delete_canvas_data": scopeWrite,
 		"some_future_tool": scopeWrite, // unmapped -> fail closed to write

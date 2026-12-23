@@ -87,6 +87,9 @@ scrim stop                    # Stop the daemon
 scrim serve                   # Run the daemon in the foreground
 scrim mcp [--http ADDR]       # Serve scrim's verbs as MCP tools (see docs/mcp.md)
 scrim push <id> --to URL      # Send a local canvas to a hub (see docs/hub.md)
+scrim share <id> --link       # Mint a share link for a canvas on a hub (or --user, --group, --everyone)
+scrim grants <id>             # Show who a hub canvas is shared with
+scrim unshare <id> --link-id ID  # Revoke a share link (or --user, --group, --everyone)
 scrim login --hub URL         # Sign this machine in to a hub as you
 scrim whoami [--hub URL]      # Show who this machine is on a hub
 scrim logout [--hub URL]      # Revoke this machine's device on a hub and forget it

@@ -251,7 +251,7 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 	}
 	defer unlock()
 	removed, err := canvas.RemoveGrant(s.metaDir, id, func(g canvas.Grant) bool {
-		return grantMatchesRef(g, ref)
+		return g.MatchesRef(ref)
 	})
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("delete grant: writing canvas metadata failed"))
@@ -271,19 +271,6 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
-}
-
-// grantMatchesRef reports whether grant g is addressed by ref (see
-// handleDeleteGrant): its link id, its target, or "everyone".
-func grantMatchesRef(g canvas.Grant, ref string) bool {
-	switch g.Kind {
-	case canvas.GrantLink:
-		return g.LinkID != "" && g.LinkID == ref
-	case canvas.GrantEveryone:
-		return ref == canvas.GrantEveryone
-	default:
-		return g.Target == ref
-	}
 }
 
 // grantCreator names the principal a new grant is attributed to: the actor's

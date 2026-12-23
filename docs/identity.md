@@ -602,8 +602,10 @@ the root write credential.
   `everyone` (any authenticated viewer), `link` (an unguessable secret, shown
   once at creation, redeemed as `?k=<secret>`). The browser's share dialog drives
   these natively for a session that owns the canvas — safe against CSRF because
-  the session cookie is HttpOnly + SameSite=Lax. The `share_canvas`/`list_grants`
-  MCP tools do the same over the machine API. See [The share dialog](#the-share-dialog)
+  the session cookie is HttpOnly + SameSite=Lax. The
+  `share_canvas`/`list_grants`/`unshare_canvas` MCP tools and the
+  [`scrim share`/`grants`/`unshare`](hub.md#sharing-from-the-terminal) verbs do
+  the same over the machine API. See [The share dialog](#the-share-dialog)
   for what it tells the person sharing. Grantee autocomplete comes from
   `GET /api/principals?q=` — principals the hub has *observed* (logins, verified
   forwarded actors, grant targets), display-only, never an

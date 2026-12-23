@@ -67,7 +67,7 @@ verified it renders.
 If a `scrim` MCP server is wired into your session, scrim's verbs show up as
 MCP tools (`add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`,
 `revert`, `status`, `list_files`, `read_file`, `write_file`, `edit_file`,
-`share_canvas`, `list_grants`, `push`, plus `path` in local mode only and the
+`share_canvas`, `list_grants`, `unshare_canvas`, `push`, plus `path` in local mode only and the
 canvas-storage tools in hub mode only).
 **Prefer those tools over shelling out to the `scrim` CLI** — they're the same
 code path, return structured results, and don't depend on `scrim` being on
@@ -97,7 +97,12 @@ exactly once**, in that call's result; append it to the canvas URL as
 surface it to the user in the same reply or mint a new link grant.
 `list_grants` reports a canvas's owner plus its current grants (each grant's
 kind, target, and public link id) and deliberately never returns link secrets
-or their hashes. **`?k=` URLs only work against a hub with OIDC configured.**
+or their hashes. `unshare_canvas` removes one grant, named in `grant` by that
+link id, email, group name, or `everyone`. To rotate a share link, mint the new
+one, get it to whoever uses it, then unshare the old link id; confirm with the
+user before revoking a link you did not create. From a shell, `scrim share <id>
+--link`, `scrim grants <id>` and `scrim unshare <id> --link-id ID` do the same.
+**`?k=` URLs only work against a hub with OIDC configured.**
 Such a hub enforces ownership -- a device token shares exactly as the person
 it belongs to could, and nobody else's canvas can be shared -- and honors a
 link secret presented as `?k=`. Nothing else consults the secret. Local mode is

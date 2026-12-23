@@ -5,7 +5,7 @@ tools, so an agent drives scrim natively instead of shelling out.
 
 Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 `status`, `list_files`, `read_file`, `write_file`, `edit_file`, `share_canvas`,
-`list_grants`, `push` (plus `path` in local mode only — a server-local
+`list_grants`, `unshare_canvas`, `push` (plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage).
@@ -23,13 +23,16 @@ daemon has no canvas storage).
   present would otherwise never show it the file. With `gzip+base64` the
   result is two text blocks, a size summary and then the encoded file.
 - `copy_canvas` duplicates a canvas server-side.
-- `share_canvas`/`list_grants` manage a canvas's view-only sharing grants over
+- `share_canvas`/`list_grants`/`unshare_canvas` manage a canvas's view-only sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
   In local mode `user`/`group`/`everyone` grants are recorded but **not
   enforced** (the local daemon never reads them), so `share_canvas` there says
   so outright — `not_enforced: true` and a note. A `link` grant is refused with
   an error and nothing is recorded, since a `?k=` URL against the local daemon
   opens for nobody else and its stored hash could never be redeemed.
+  `unshare_canvas` removes one grant, named as `list_grants` reports it (a link
+  id, an email, a group name or `everyone`). To rotate a share link, mint a new
+  one, hand it over, then remove the old link id.
 - `list_canvas_data`/`get_canvas_data`/`set_canvas_data`/`delete_canvas_data`
   read and write a canvas's **shared** [stored data](hub.md#canvas-storage),
   the data its script keeps with `scrim.storage` (scope `"shared"`), e.g. to
