@@ -43,10 +43,24 @@ func (s *Server) handleOpenAPISpec(w http.ResponseWriter, r *http.Request) {
 // takes a credential that names someone: the admin push token, a device token,
 // or the attestor with an actor. The read token and the CIDR allowlist name
 // nobody and do not count; those readers see the release in the gallery footer.
+//
+// The route skips the gate, so the gate's off switches are asked here: a
+// disabled account, a revoked agent connection, or a store that cannot say is a
+// no. As at the gate, asking records the use of a device or agent connection.
 func (s *Server) mayKnowRelease(r *http.Request) bool {
 	if s.oidcAuth != nil {
 		return true
 	}
-	c, _, _ := s.resolveClaims(r)
-	return c.Authenticated()
+	c, tok, _ := s.resolveClaims(r)
+	if !c.Authenticated() {
+		return false
+	}
+	if off, err := s.accountDisabled(c, tok, false, s.hasValidAttestor(r)); err != nil || off {
+		return false
+	}
+	if a := s.agentActorOf(r, c, tok); a != nil {
+		ok, err := s.admitAgent(*a)
+		return err == nil && ok
+	}
+	return true
 }
