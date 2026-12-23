@@ -196,19 +196,35 @@
   (function () {
     var url = document.body.getAttribute("data-events-url");
     if (!url || typeof EventSource === "undefined") return;
-    var es = new EventSource(url);
+    var RETRY_MIN_MS = 2000, RETRY_MAX_MS = 30000;
     var lost = false;
-    // The server emits a named "reload" event (see handlers_sse.go).
-    es.addEventListener("reload", reloadFrame);
-    es.addEventListener("error", function () { lost = true; });
-    es.addEventListener("open", function () {
-      // A reconnect may have missed edits, and may be to a restarted daemon
-      // that no longer knows the frame's token: reload the frame either way.
-      if (lost) {
-        lost = false;
-        reloadFrame();
-      }
-    });
+    var retryMs = RETRY_MIN_MS;
+    function connect() {
+      var es = new EventSource(url);
+      // The server emits a named "reload" event (see handlers_sse.go).
+      es.addEventListener("reload", reloadFrame);
+      es.addEventListener("error", function () {
+        lost = true;
+        // A dropped connection is the browser's to retry, but any answer that
+        // is not an event stream (a proxy's 502 while the hub restarts, the
+        // connection cap's 503) closes the EventSource for good, so open a new
+        // one. The wait doubles, and is random so that every open tab doesn't
+        // come back at once.
+        if (es.readyState !== EventSource.CLOSED) return;
+        setTimeout(connect, retryMs / 2 + Math.random() * retryMs / 2);
+        retryMs = Math.min(retryMs * 2, RETRY_MAX_MS);
+      });
+      es.addEventListener("open", function () {
+        retryMs = RETRY_MIN_MS;
+        // A reconnect may have missed edits, and may be to a restarted daemon
+        // that no longer knows the frame's token: reload the frame either way.
+        if (lost) {
+          lost = false;
+          reloadFrame();
+        }
+      });
+    }
+    connect();
   })();
 
   // Refresh is purely client-side: the same reload a live edit triggers.

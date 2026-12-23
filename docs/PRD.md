@@ -429,7 +429,9 @@ and on the gallery's own render context.
 
 - **Reload:** `event: reload\ndata: reload\n\n`, emitted after the per-canvas 200ms debounce fires.
 - **Heartbeat:** comment-only `: heartbeat` every 15s.
-- **Reconnect:** client-driven; browser `EventSource` handles it. The server holds no reconnect state.
+- **Reconnect:** client-driven. The browser's `EventSource` retries a dropped connection; the canvas
+  shell also reopens one that an error answer closed (a proxy's `502` during a hub restart, a cap
+  `503`), waiting 1–2s at first and at most 30s. The server holds no reconnect state.
 - **Caps (hub only):** 256 connections global, 32 per canvas; over-cap returns `503` before any
   200 header is written. The local daemon is uncapped.
 - The connection is registered with the hub *before* response headers are written, so a
