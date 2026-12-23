@@ -538,6 +538,50 @@ For Kubernetes, use the Helm chart at
 (`helm install scrim oci://ghcr.io/jedwards1230/charts/scrim`). The hub itself
 stays fully usable standalone, chart or no chart.
 
+## Canvas feedback
+
+On an Accounts hub, open **Comments** beside the canvas. Start a thread, or
+choose **Reply** under an open thread. Each message keeps its author, time
+and the canvas version reviewed. **Stale** means the canvas changed since
+then, not that the thread is resolved. A stale draft stays in the browser:
+review the new canvas before confirming that the draft still applies. These
+versions identify content, not archived copies of it.
+
+- A **Viewer** can read. A share link alone, even when signed in, gives no
+  access to discussion. The panel belongs to scrim, not the canvas iframe.
+- A **Commenter** can also post, delete their own messages and resolve or reopen
+  threads they started. Deleting a root leaves a marker while replies remain.
+- An **Editor** or owner can moderate any thread. Select a device or OAuth
+  connection and choose **Send to agent** on an open thread. The picker lists
+  your active agents and those other Editors have explicitly offered on this
+  canvas. If empty, sign in a device or connect an OAuth client first. To let
+  a collaborator send to your agent, have it post with `offer_assignment: true`.
+  Deleting that post withdraws the offer unless another post also offers it.
+  Selection uses the account’s last sign-in groups. The agent still needs
+  Editor access with its actual credential to receive or acknowledge anything.
+- Sending creates an unread item in **one** [agent inbox](mcp.md#reviewing-feedback).
+  Reassigning replaces the old delivery. Reading never acknowledges it;
+  acknowledgement and resolution are separate. Another participant’s reply or
+  reopening makes it unread again. Refresh the panel to see responses now,
+  or leave it open for automatic refresh. Sending does not run the agent.
+
+The [machine API](../api/openapi.yaml) uses `GET`/`POST /api/canvases/{id}/comments`.
+Send `body`, the reviewed `version`, and optionally `thread_id` for a reply.
+A stale version or closed thread returns `409`. Use the thread ID for
+`POST .../comments/{commentID}/resolve`, `/reopen`, `/assign` (same-origin
+browser only, `agent_id` from the picker), or `/ack` (`delivery_id` from
+`GET /api/comment-inbox`). Delete a message by its own ID with
+`DELETE .../comments/{commentID}`. An Open hub has no browser identity or
+assignment; the API still requires an authenticated owner, admin or role grant.
+
+Each message is plain text up to 8 KiB UTF-8. The discussion and delivery
+state share 512 KiB per canvas including JSON and attribution. They live in
+`meta/comments/<id>.json`, outside the servable files, snapshots and canvas
+storage. Copies never import source discussion. Replacing content or reverting
+keeps the target’s discussion. Transfer keeps it for the new owner and retained
+grantees. Deleting the canvas removes it, including inbox items; an ID cannot
+be reused until leftovers have been cleared. Treat backups as private.
+
 ## Canvas storage
 
 A canvas framed by the shell runs on an opaque origin, so `localStorage`,

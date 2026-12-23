@@ -690,6 +690,10 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 		writeJSONError(w, http.StatusInternalServerError, "clearing snapshots left under this canvas id failed")
 		return false
 	}
+	if err := s.removeComments(id); err != nil {
+		writeJSONError(w, http.StatusInternalServerError, "clearing comments left under this canvas id failed")
+		return false
+	}
 	if err := canvas.Delete(s.canvasesDir, s.metaDir, id); err != nil {
 		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: removing the record left under the id: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "clearing the record left under this canvas id failed")

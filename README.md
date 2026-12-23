@@ -221,6 +221,11 @@ machine creates canvases as a person after `scrim login`). Configuring
 created canvases before that? See the
 [operator migration](docs/hub.md#operator-migration).
 
+Open **Comments** in the Accounts hub’s canvas bar to [review a canvas](docs/hub.md#canvas-feedback).
+Viewers can read discussion, Commenters can join it, and Editors can also
+send a thread to an authorized agent. A share link alone never shows feedback.
+Sending queues a review; it does not run the agent.
+
 Signing a machine in to an Accounts hub, then pushing as yourself:
 
 ```bash

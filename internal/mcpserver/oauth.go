@@ -501,8 +501,15 @@ var toolScopes = map[string]string{
 	"list_grants": scopeRead,
 	"path":        scopeRead,
 	// canvas storage (#201, hub mode only)
-	"list_canvas_data": scopeRead,
-	"get_canvas_data":  scopeRead,
+	"list_comments":       scopeRead,
+	"comment_inbox":       scopeRead,
+	"post_comment":        scopeWrite,
+	"resolve_comment":     scopeWrite,
+	"reopen_comment":      scopeWrite,
+	"delete_comment":      scopeWrite,
+	"acknowledge_comment": scopeWrite,
+	"list_canvas_data":    scopeRead,
+	"get_canvas_data":     scopeRead,
 	// write
 	"add":            scopeWrite,
 	"rm":             scopeWrite,

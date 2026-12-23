@@ -651,7 +651,9 @@ hub's own grant list each time access is added or revoked:
 canvas on the hub.
 
 Choose **Viewer**, **Commenter** or **Editor** per canvas. Viewer can read;
-Commenter is the feedback level; Editor also writes files, pushes, takes
+Commenter can also post and reply, delete their own messages and resolve or
+reopen their own threads. A link alone never admits anyone to [feedback](hub.md#canvas-feedback).
+Editor also moderates feedback, sends threads to agents, writes files, pushes, takes
 snapshots and reverts. Use a device or agent for authoring, not browser
 cookies. **Trust editors as authors**: they can replace the entire page and
 its script, including code that reads the current viewer's canvas storage.

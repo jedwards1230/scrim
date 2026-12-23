@@ -19,7 +19,10 @@ import (
 //go:embed templates/shell.html.tmpl
 var shellTemplateSrc string
 
-var shellTemplate = mustPageTemplate("shell", shellTemplateSrc)
+//go:embed templates/comments.html.tmpl
+var commentsTemplateSrc string
+
+var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc)
 
 // shellData is the canvas shell's render context. Everything identity-flavored
 // (the ownership line, the account menu, Share, Duplicate, Delete) is populated only
@@ -64,7 +67,8 @@ type shellData struct {
 	Owned      bool
 	OwnerLabel string
 	// Role is empty for link-only access, even with a signed-in session.
-	Role string
+	Role     string
+	Comments bool
 	// CanShare is the owner-or-admin decision reused verbatim from the
 	// gallery's decorateCanvasIdentity.
 	CanShare bool
@@ -238,6 +242,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		var ic indexCanvas
 		decorateCanvasIdentity(&ic, info, claims)
 		data.Role = ic.Role
+		data.Comments = ic.Role != "" && sessionIDFrom(r.Context()) != ""
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanShare
 		data.CanDuplicate = ic.CanShare

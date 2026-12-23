@@ -60,6 +60,9 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 	for _, mr := range []struct {
 		method, path string
 	}{
+		{http.MethodGet, "/api/comment-inbox"},
+		{http.MethodGet, "/api/canvases/foo/comments"},
+		{http.MethodPost, "/api/canvases/foo/comments"},
 		{http.MethodGet, "/api/canvases/foo/files"},
 		{http.MethodGet, "/api/canvases/foo/files/index.html"},
 		{http.MethodPost, "/api/canvases/foo/copy"},

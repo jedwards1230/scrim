@@ -80,6 +80,7 @@
   .menu-note a { color: inherit; }
   .frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--card-bg); }
 {{if .CanShare}}{{template "share-css" .}}{{end}}
+{{if .Comments}}{{template "comments-css" .}}{{end}}
 {{if .OIDC}}
   .bar-title { display: flex; align-items: center; gap: 0.4rem; }
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
@@ -129,6 +130,7 @@
   <div class="bar-actions">
     {{if .OIDC}}{{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}{{end}}
     <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>
+    {{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
     {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}
   </div>
 </header>
@@ -136,10 +138,12 @@
      and cannot act as the viewer against this hub (#138). See
      handleCanvasShell for the tokens granted and why. -->
 <iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
+{{if .Comments}}{{template "comments-panel" .}}{{end}}
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
 {{template "menu-js" .}}
+{{if .Comments}}{{template "comments-js" .}}{{end}}
 (function () {
   // The canvas menu (#126). Its open/close/Escape/outside-click behavior is
   // the shared "menu-js" popover above, which the account menu uses too; this
@@ -189,6 +193,7 @@
   });
 
   function reloadFrame() {
+    {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}
     if (pendingReload !== null) {
       reloadAgain = true;
       return;

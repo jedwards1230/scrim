@@ -264,6 +264,9 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	// The canvas-storage tools exist only where there is a store: a backend
 	// implementing canvasDataBackend (hubBackend). The local daemon has none,
 	// so in local mode they are simply absent, like `path` in hub mode.
+	if remote, ok := b.(*hubBackend); ok {
+		registerCommentTools(srv, remote)
+	}
 	if db, ok := b.(canvasDataBackend); ok {
 		s.data = db
 		registerDataTools(srv, s)

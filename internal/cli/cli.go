@@ -89,7 +89,8 @@ Verbs:
                           link, rm, snap, snaps, revert, copy_canvas, status,
                           list_files, read_file, write_file, edit_file,
                           share_canvas, list_grants, unshare_canvas, push, plus
-                          path in local mode); stdio by default, --http ADDR for streamable
+                          path in local mode, canvas storage and comment tools
+                          including comment_inbox in hub mode); stdio by default, --http ADDR for streamable
                           HTTP, --hub URL to drive a remote hub instead of
                           the local daemon, --hub-public-url URL for the
                           browser-reachable base the returned links are built
