@@ -12,7 +12,6 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/agentconn"
-	"github.com/jedwards1230/scrim/internal/authentik"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
@@ -80,16 +79,6 @@ type HubOptions struct {
 	// canvas, so one canvas can't consume the whole global budget. 0 ⇒ the
 	// sensible default (32).
 	MaxSSEClientsPerCanvas int
-	// Authentik, when non-nil, turns on the OPTIONAL read-only Authentik
-	// directory feeder behind GET /api/principals: NewHub builds the client
-	// (validating the URL as a startup error, like a bad CIDR) and composes it
-	// with the lazy registry, so autocomplete gains display names and groups
-	// for people who haven't shown up yet. Nil (the default) leaves the lazy
-	// registry as the sole autocomplete source, byte-for-byte as before. The
-	// pulled data is cached in memory only, NEVER persisted, and NEVER consulted
-	// by enforcement -- a fetch failure silently degrades autocomplete and
-	// never fails a request or the hub.
-	Authentik *authentik.Config
 	// Mode optionally pins the hub's mode (see HubMode). Empty derives it from
 	// the config: OIDC set means Accounts, otherwise Open. A value that
 	// contradicts the config makes NewHub refuse to start.
@@ -242,14 +231,10 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// keeps maxGlobal/maxPerCanvas at 0 (unlimited) -- byte-identical to before.
 	s.hub.maxGlobal = defaultInt(opts.MaxSSEClients, defaultMaxSSEClients)
 	s.hub.maxPerCanvas = defaultInt(opts.MaxSSEClientsPerCanvas, defaultMaxSSEClientsPerCanvas)
-	// The principal registry is a lazily-populated, display-only feeder (never
-	// read by enforcement). It lives under the hub's meta dir alongside the
+	// The principal registry is lazily populated and display-only (never
+	// read by enforcement): GET /api/principals serves it. It lives under the hub's meta dir alongside the
 	// canvas sidecars.
 	s.principals = principal.New(s.metaDir)
-	// The share dialog's autocomplete reads through this seam; it defaults to
-	// the display-only registry. When Authentik is configured it is composed
-	// with a read-only directory driver just below (see directory.go).
-	s.directory = s.principals
 	// The device store backs the direct (machine) plane's per-person
 	// credentials: a bearer that isn't the admin push token is resolved here.
 	// Like the registries below, a corrupt file is reported ONCE; the hub still
@@ -299,26 +284,6 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	s.accounts = account.New(s.metaDir)
 	if err := s.accounts.Err(); err != nil {
 		logging.Error(logging.CategoryAuth, err)
-	}
-
-	// Optional read-only Authentik directory feeder (#54). Built only when
-	// configured; a malformed URL fails startup here (like a bad CIDR), but at
-	// runtime an unreachable Authentik just degrades autocomplete -- the driver
-	// never persists and enforcement never reads it. Composed BEHIND the same
-	// principalLister seam so the handler and the enforcement path are untouched.
-	if opts.Authentik != nil {
-		ac := *opts.Authentik
-		if ac.Log == nil {
-			// Route the driver's constant, PII-free refresh-failure notices
-			// through the daemon's scrubbed logging surface (the server package
-			// owns its own logging), greppable under CategoryDirectory.
-			ac.Log = func(err error) { logging.Error(logging.CategoryDirectory, err) }
-		}
-		driver, err := authentik.New(ac)
-		if err != nil {
-			return nil, err
-		}
-		s.directory = compositeLister{sources: []principalLister{s.principals, driver}}
 	}
 
 	// OIDC discovery happens here so NewHub fails closed: a hub with OIDC

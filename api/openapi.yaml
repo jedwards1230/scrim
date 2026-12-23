@@ -1583,16 +1583,14 @@ paths:
       operationId: listPrincipals
       summary: Autocomplete observed principals for the share dialog.
       description: >-
-        Returns the principals the hub knows about — those it has lazily observed (from logins,
-        verified forwarded-identity headers, and grant targets) and, when the hub is started with
-        the OPTIONAL read-only Authentik directory feeder configured, the users and groups pulled
-        from it (merged, de-duplicated by email, cached in memory only and never persisted) —
-        whose email or display name case-insensitively starts with `q`, capped at 20
-        and sorted by email. With `q` omitted or empty it returns the first 20 principals. This is a
-        display-only, best-effort convenience feeding the browser share dialog's grantee field — it
-        is NOT an authorization source, and a principal absent here can still be granted access by
-        typing its email. A session-gated read like the gallery: under OIDC an authenticated session
-        is required; otherwise the CIDR/read-token browser gate applies.
+        Returns the principals the hub has lazily observed (from logins, verified forwarded-identity
+        headers, and grant targets) whose email or display name case-insensitively starts with `q`,
+        capped at 20 and sorted by email. With `q` omitted or empty it returns the first 20
+        principals. This is a display-only, best-effort convenience feeding the browser share
+        dialog's grantee field — it is NOT an authorization source, and a principal absent here can
+        still be granted access by typing its email. A session-gated read like the gallery: under
+        OIDC an authenticated session is required; otherwise the CIDR/read-token browser gate
+        applies.
       security:
         - pushToken: []
         - sessionCookie: []
