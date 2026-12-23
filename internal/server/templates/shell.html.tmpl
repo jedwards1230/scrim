@@ -143,7 +143,6 @@
 <script>
 {{template "theme-js" .}}
 {{template "menu-js" .}}
-{{if .Comments}}{{template "comments-js" .}}{{end}}
 (function () {
   // The canvas menu (#126). Its open/close/Escape/outside-click behavior is
   // the shared "menu-js" popover above, which the account menu uses too; this
@@ -263,6 +262,7 @@
   var CANVAS_ID = document.body.getAttribute("data-canvas-id") || "";
 
 {{template "timefmt-js" .}}
+{{if .Comments}}{{template "comments-js" .}}{{end}}
   function renderVersions(entries) {
     versionsBox.replaceChildren();
     var list = document.createElement("ul");
