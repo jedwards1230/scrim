@@ -7,10 +7,9 @@
 // file's protection is its permissions: it is written 0600 inside a 0700
 // directory, and a file whose mode has grown looser is REFUSED rather than
 // read, because a secret that other users could read may already have been
-// read (config.RequireOwnerOnly; on Windows the file is given the owner-only
-// DACL the daemon's own files get instead). Writes are atomic: a temp file in
-// the same directory, fsynced, then renamed over the old one, so a reader sees
-// the old file or the new one, never a torn one.
+// read (config.RequireOwnerOnly). Writes are atomic: a temp file in the same
+// directory, fsynced, then renamed over the old one, so a reader sees the old
+// file or the new one, never a torn one.
 //
 // Concurrent writers (two `scrim login`s racing) can lose one update; the last
 // rename wins and the file is never corrupt. That is accepted: logins are rare
@@ -58,7 +57,7 @@ type file struct {
 
 // DefaultPath is the store's location: <user config dir>/scrim/credentials.json
 // (os.UserConfigDir: $XDG_CONFIG_HOME or ~/.config on Linux, ~/Library/Application
-// Support on macOS, %AppData% on Windows).
+// Support on macOS).
 func DefaultPath() (string, error) {
 	dir, err := os.UserConfigDir()
 	if err != nil {
@@ -292,8 +291,9 @@ func (s *Store) save(f file) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("credential store: closing: %w", err)
 	}
-	// Windows: give the temp file the owner-only DACL before it becomes the
-	// store (a no-op check on Unix, where CreateTemp already made it 0600).
+	// CreateTemp made the file 0600, so this normally passes. It fails the write
+	// on a filesystem that does not honor mode bits, before the file becomes the
+	// store.
 	if err := config.RequireOwnerOnly(tmpName); err != nil {
 		return fmt.Errorf("credential store: %w", err)
 	}
@@ -305,9 +305,8 @@ func (s *Store) save(f file) error {
 	return nil
 }
 
-// syncDir fsyncs dir so a rename into it is durable. Best-effort: some
-// platforms (Windows) cannot open a directory for syncing, and the rename has
-// already happened either way.
+// syncDir fsyncs dir so a rename into it is durable. Best-effort: the
+// rename has already happened either way.
 func syncDir(dir string) {
 	d, err := os.Open(dir) //nolint:gosec // G304: the store's own directory
 	if err != nil {

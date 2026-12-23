@@ -162,7 +162,7 @@ func TestSecretFlagsNeverPrintTheirValue(t *testing.T) {
 	const sentinel = "s3cr3t-sentinel-value"
 	for _, env := range []string{
 		"SCRIM_PUSH_TOKEN", attestorTokenEnv, "SCRIM_READ_TOKEN",
-		"SCRIM_OIDC_CLIENT_SECRET", "SCRIM_OIDC_SESSION_SECRET", "SCRIM_AUTHENTIK_TOKEN",
+		"SCRIM_OIDC_CLIENT_SECRET", "SCRIM_OIDC_SESSION_SECRET",
 	} {
 		t.Setenv(env, sentinel+"-"+env)
 	}

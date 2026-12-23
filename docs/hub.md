@@ -224,13 +224,12 @@ not stored.
 
 Logins live in one file, `<user config dir>/scrim/credentials.json`
 (`$XDG_CONFIG_HOME` or `~/.config` on Linux, `~/Library/Application Support` on
-macOS, `%AppData%` on Windows), one entry per hub keyed by its normalized URL,
-so you can be logged in to several hubs at once. The file is written atomically
-and owner-only (`0600`; on Windows an owner-only ACL), and scrim refuses to read
-it if its permissions have been loosened. `SCRIM_CREDENTIALS_FILE` points
-elsewhere; a directory you name that way is created `0700` if missing but never
-re-permissioned. `scrim login` checks it can write the file before you sign
-in. There is no OS keyring integration.
+macOS), one entry per hub keyed by its normalized URL, so you can be logged in
+to several hubs at once. The file is written atomically and owner-only
+(`0600`), and scrim refuses to read it if its permissions have been loosened.
+`SCRIM_CREDENTIALS_FILE` points elsewhere; a directory you name that way is
+created `0700` if missing but never re-permissioned. `scrim login` checks it
+can write the file before you sign in. There is no OS keyring integration.
 
 `scrim whoami` asks the hub who the token is: account (email and IdP `sub`),
 device name and id, and expiry. With the hub down it prints the stored login,

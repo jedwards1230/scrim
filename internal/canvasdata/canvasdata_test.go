@@ -6,7 +6,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"strings"
 	"testing"
@@ -206,7 +205,7 @@ func TestLoadRevalidates(t *testing.T) {
 // TestUnreadableFileIsTransient proves a read error fails the request without
 // sticking: once the file is readable again, so is the canvas's data.
 func TestUnreadableFileIsTransient(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
 	}
 	meta := t.TempDir()
@@ -495,9 +494,6 @@ func TestLastKeyRemovesFile(t *testing.T) {
 }
 
 func TestFileIsOwnerOnly(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("POSIX mode bits")
-	}
 	meta := t.TempDir()
 	mustSet(t, New(meta), "demo", alice, "k", `1`)
 	fi, err := os.Stat(dataFile(meta, "demo"))
@@ -631,7 +627,7 @@ func TestPurgeFallsBackToMovingAside(t *testing.T) {
 // aside, nor truncated is not left readable, and that a later create of the
 // id is refused until it can be cleared.
 func TestPurgeFailureFailsClosed(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
 	}
 	meta := t.TempDir()
@@ -677,7 +673,7 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 // fresh Store on the same directory (a restart) honours: no data, no error,
 // and the id can be created again (#202 review, N3).
 func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
 	}
 	meta := t.TempDir()
@@ -729,7 +725,7 @@ func TestHold(t *testing.T) {
 		t.Error("data survived a purge")
 	}
 
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
 	}
 	meta := t.TempDir()
@@ -760,7 +756,7 @@ func TestHold(t *testing.T) {
 // report the purge as failed -- a caller would abort a change believing the
 // data intact when it is not (#202 review).
 func TestPurgeTruncateSurvivesFailedSync(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs POSIX permissions and a non-root user")
 	}
 	meta := t.TempDir()

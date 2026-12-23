@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -53,9 +52,6 @@ func TestCopyIntoExistingEmptyDir(t *testing.T) {
 }
 
 func TestCopyRefusesSymlink(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation is privileged on Windows")
-	}
 	src := t.TempDir()
 	mustWrite(t, filepath.Join(src, "real.txt"), "x")
 	if err := os.Symlink("real.txt", filepath.Join(src, "link.txt")); err != nil {

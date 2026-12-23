@@ -3,22 +3,7 @@ package server
 import (
 	"net/http"
 	"strings"
-
-	"github.com/jedwards1230/scrim/internal/principal"
 )
-
-// principalLister is the formal feeder seam GET /api/principals reads its
-// autocomplete suggestions from. It resolves to the hub's lazily-populated,
-// display-only principal registry (*principal.Registry) when Authentik is
-// unconfigured, or to a compositeLister merging that registry with the
-// read-only Authentik directory driver (#54) when it is -- see directory.go for
-// the three feeder slots (lazy / Authentik / documented-only SCIM) and the
-// merge rules. Kept deliberately minimal -- a single List() -- so any driver
-// has the smallest possible contract to satisfy, and so enforcement (which
-// reads verified claims, never this seam) can never accidentally depend on it.
-type principalLister interface {
-	List() []principal.Principal
-}
 
 // principalSuggestion is one autocomplete row returned by GET /api/principals:
 // just enough for the share dialog to show and pick a grantee. It carries no
@@ -29,7 +14,7 @@ type principalSuggestion struct {
 	GroupsSeen  []string `json:"groups_seen,omitempty"`
 }
 
-// maxPrincipalSuggestions caps the response so a large directory can't return
+// maxPrincipalSuggestions caps the response so a large registry can't return
 // an unbounded list into the share dialog's datalist.
 const maxPrincipalSuggestions = 20
 
@@ -42,16 +27,15 @@ const maxPrincipalSuggestions = 20
 // It adds no auth of its own: the read is gated exactly like any other
 // non-canvas read -- an OIDC session when OIDC is configured, the CIDR
 // allowlist otherwise -- so by the time it runs the caller is already
-// permitted. The body stays thin, which is why the Authentik directory driver
-// (#54) plugs in behind principalLister with no handler change at all.
+// permitted.
 func (s *Server) handlePrincipals(w http.ResponseWriter, r *http.Request) {
-	if s.directory == nil {
+	if s.principals == nil {
 		writeJSON(w, http.StatusOK, []principalSuggestion{})
 		return
 	}
 	q := strings.ToLower(strings.TrimSpace(r.URL.Query().Get("q")))
 	out := make([]principalSuggestion, 0, maxPrincipalSuggestions)
-	for _, p := range s.directory.List() {
+	for _, p := range s.principals.List() {
 		if q != "" &&
 			!strings.HasPrefix(strings.ToLower(p.Email), q) &&
 			!strings.HasPrefix(strings.ToLower(p.DisplayName), q) {

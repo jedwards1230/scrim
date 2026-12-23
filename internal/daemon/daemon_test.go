@@ -110,12 +110,8 @@ func TestStopUsesStateHostPortNotConfig(t *testing.T) {
 	pid := cmd.Process.Pid
 	// Reap it as soon as it exits -- until Wait runs, pidAlive still reports
 	// the exited child as live, which would make finalizeStop's poll for its
-	// exit time out. On Unix the unreaped child lingers as a zombie that
-	// pidAlive's signal-0 check still answers for. This file carries no build
-	// tag and runs on Windows too, where pidAlive goes through
-	// os.FindProcess/OpenProcess (see pid_windows.go) and os/exec keeps the
-	// process handle open until Wait -- so the reap is load-bearing on both
-	// platforms, not just a Unix nicety.
+	// exit time out: the unreaped child lingers as a zombie that pidAlive's
+	// signal-0 check still answers for.
 	waitDone := make(chan struct{})
 	go func() {
 		_ = cmd.Wait()

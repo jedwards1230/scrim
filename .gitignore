@@ -1,5 +1,4 @@
 /scrim
-*.exe
 dist/
 coverage.out
 .claude/settings.json.tmp

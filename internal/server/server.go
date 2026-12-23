@@ -76,12 +76,6 @@ type Server struct {
 	// a hub (set in NewHub); the default daemon leaves it nil.
 	principals *principal.Registry
 
-	// directory is the source GET /api/principals autocompletes from. It
-	// defaults to the lazy principals registry above (set in NewHub) but is an
-	// interface seam, so the Authentik directory driver (#54) layers behind the
-	// same handler without touching it. Nil for the default daemon.
-	directory principalLister
-
 	// devices is the hub's device store (internal/device): a bearer that isn't
 	// the admin push token is authenticated here and, when it names a live
 	// device, acts AS that device's owner (owner attribution + owner-only

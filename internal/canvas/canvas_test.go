@@ -251,9 +251,9 @@ func TestWriteMetaLeavesExistingFileUntouchedOnFailure(t *testing.T) {
 	const id = "report"
 
 	// Force the final os.Rename to fail: a directory can never be replaced
-	// by renaming a regular file over it (POSIX and Windows both refuse
-	// this), so this deterministically exercises the rename-failure path
-	// without needing permission tricks.
+	// by renaming a regular file over it (POSIX refuses this), so this
+	// deterministically exercises the rename-failure path without needing
+	// permission tricks.
 	if err := os.Mkdir(metaPath(metaDir, id), 0o755); err != nil {
 		t.Fatal(err)
 	}
