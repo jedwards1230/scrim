@@ -726,7 +726,8 @@ func TestCallToolEditFileEndToEnd(t *testing.T) {
 	if !ok {
 		t.Fatalf("StructuredContent type = %T, want map", res.StructuredContent)
 	}
-	if sc["path"] != "index.html" || sc["replacements"] != float64(1) {
+	// The SDK client decodes structured numbers as json.Number, their exact text.
+	if sc["path"] != "index.html" || sc["replacements"] != json.Number("1") {
 		t.Errorf("structured content = %v, want path index.html, replacements 1", sc)
 	}
 	got, err := os.ReadFile(filepath.Join(dir, "index.html"))
