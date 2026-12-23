@@ -4,7 +4,7 @@ import (
 	"bytes"
 	"net/http"
 	"net/http/httptest"
-	"regexp"
+	"strings"
 	"testing"
 
 	"github.com/jedwards1230/scrim/api"
@@ -63,20 +63,91 @@ func TestOpenAPISpecExemptionIsExactMatch(t *testing.T) {
 	}
 }
 
-func TestOpenAPISpecUsesStampedReleaseVersion(t *testing.T) {
+// stampRelease makes this test binary report v as its version, as the release
+// linker flag would, until the test ends.
+func stampRelease(t *testing.T, v string) {
+	t.Helper()
 	previous := version.Version
 	t.Cleanup(func() { version.Version = previous })
-	version.Version = "v9.9.9"
+	version.Version = v
+}
 
-	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
-	rec := httptest.NewRecorder()
-	s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, openAPISpecPath, nil))
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("GET %s status = %d, want 200", openAPISpecPath, rec.Code)
+// specLabeled is the embedded spec with only info.version changed to v.
+func specLabeled(t *testing.T, v string) string {
+	t.Helper()
+	const placeholder = "\n  version: 0.0.0-dev\n"
+	src := string(api.OpenAPISpecYAML)
+	if !strings.Contains(src, placeholder) {
+		t.Fatal("the embedded spec does not carry the placeholder version")
 	}
-	want := regexp.MustCompile(`(?m)^  version: [0-9]+\.[0-9]+\.[0-9]+$`).ReplaceAllLiteral(api.OpenAPISpecYAML, []byte("  version: 9.9.9"))
-	if bytes.Equal(want, api.OpenAPISpecYAML) || !bytes.Equal(rec.Body.Bytes(), want) {
-		t.Fatal("expected only info.version in the served spec to change to the build version")
+	return strings.Replace(src, placeholder, "\n  version: "+v+"\n", 1)
+}
+
+// TestOpenAPISpecReleaseVersionByCaller: a hub without OIDC tells its exact
+// release only to a credential that names someone. The route is gate-exempt, so
+// everyone else still gets the document, with the placeholder version.
+func TestOpenAPISpecReleaseVersionByCaller(t *testing.T) {
+	stampRelease(t, "v9.9.9")
+	s, _ := newHubTestServer(t, []string{"192.0.2.0/24"}, "test-read-token")
+	withAttestor(t, s)
+	stamped, placeholder := specLabeled(t, "9.9.9"), string(api.OpenAPISpecYAML)
+
+	for _, tc := range []struct {
+		name  string
+		creds apiCreds
+		want  string
+	}{
+		{"signed out", apiCreds{}, placeholder},
+		{"wrong bearer", apiCreds{bearer: "nope"}, placeholder},
+		{"read token cookie", apiCreds{cookie: &http.Cookie{Name: authCookieName, Value: "test-read-token"}}, placeholder},
+		{"admin push token naming an actor", apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, placeholder},
+		{"bare attestor", apiCreds{bearer: testAttestorToken}, placeholder},
+		{"admin push token", apiCreds{bearer: "test-push-token"}, stamped},
+		{"device token", apiCreds{bearer: mintDevice(t, s, "laptop", "alice@example.com")}, stamped},
+		{"attestor with an actor", apiCreds{bearer: testAttestorToken, actorSub: "sub-alice", actorEmail: "alice@example.com"}, stamped},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			rec := apiRequest(t, s, http.MethodGet, openAPISpecPath, tc.creds, "")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200", rec.Code)
+			}
+			if rec.Body.String() != tc.want {
+				t.Errorf("served the wrong document: stamped = %v, want stamped = %v", rec.Body.String() == stamped, tc.want == stamped)
+			}
+			// One URL, two bodies: no cache may mix them up.
+			if cc := rec.Header().Get("Cache-Control"); cc != "no-store" {
+				t.Errorf("Cache-Control = %q, want no-store", cc)
+			}
+			if v := rec.Header().Get("Vary"); v != "Authorization" {
+				t.Errorf("Vary = %q, want Authorization", v)
+			}
+		})
+	}
+}
+
+// TestOpenAPISpecReleaseVersionOnOIDCHub: an OIDC hub shows its release to
+// everyone on /logged-out, so the spec does not withhold it from anyone.
+func TestOpenAPISpecReleaseVersionOnOIDCHub(t *testing.T) {
+	stampRelease(t, "v9.9.9")
+	s, _, _ := newOIDCHub(t)
+
+	if rec := apiRequest(t, s, http.MethodGet, loggedOutPath, apiCreds{}, ""); !strings.Contains(rec.Body.String(), "v9.9.9") {
+		t.Error("/logged-out no longer shows the release: withhold it from signed-out callers of the spec too (mayKnowRelease)")
+	}
+	if rec := apiRequest(t, s, http.MethodGet, openAPISpecPath, apiCreds{}, ""); rec.Body.String() != specLabeled(t, "9.9.9") {
+		t.Error("signed-out caller on an OIDC hub did not get the spec labeled with the release")
+	}
+}
+
+// TestOpenAPISpecStampedOnce: the labeled spec is built when the hub is, not on
+// each request, so a version changed afterwards is never picked up.
+func TestOpenAPISpecStampedOnce(t *testing.T) {
+	stampRelease(t, "v9.9.9")
+	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
+	version.Version = "v8.8.8"
+
+	rec := apiRequest(t, s, http.MethodGet, openAPISpecPath, apiCreds{bearer: "test-push-token"}, "")
+	if rec.Body.String() != specLabeled(t, "9.9.9") {
+		t.Error("the spec was labeled again while serving a request; it must be built once, in NewHub")
 	}
 }

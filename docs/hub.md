@@ -784,6 +784,8 @@ its validity).
 A running hub also serves the spec at `GET /api/openapi.yaml` (embedded in the
 binary, gate-exempt, hub-only), so standard OpenAPI tooling can read the
 contract straight from a live instance — `curl http://<hub>/api/openapi.yaml`.
+Its `info.version` is the hub's release, except where
+[stability.md](stability.md#openapi-document-version) says it is a placeholder.
 Only YAML is served (scrim adds no YAML-to-JSON dependency; modern tools read
 YAML natively).
 

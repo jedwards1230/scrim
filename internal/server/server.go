@@ -62,6 +62,11 @@ type Server struct {
 	// callers use as the hub-mode discriminator instead of a separate bool.
 	hubCfg *hubConfig
 
+	// releaseSpec is the OpenAPI document labeled with this build's release (the
+	// embedded document itself when the build is not a release). Built once, in
+	// NewHub; the default daemon does not serve the spec and leaves it nil.
+	releaseSpec []byte
+
 	// oidcAuth is non-nil only for a hub started with OIDC configured (see
 	// NewHub). When set, it becomes the hub read gate -- reads require a valid
 	// OIDC session cookie instead of the CIDR/read-token check -- and the
