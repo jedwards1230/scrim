@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"os"
 	"path/filepath"
-	"runtime"
 	"slices"
 	"testing"
 	"time"
@@ -55,7 +54,7 @@ func TestMissingFileIsEmptyStore(t *testing.T) {
 	if err != nil {
 		t.Fatalf("accounts.json not written: %v", err)
 	}
-	if runtime.GOOS != "windows" && info.Mode().Perm() != 0o600 {
+	if info.Mode().Perm() != 0o600 {
 		t.Errorf("accounts.json mode = %v, want 0600", info.Mode().Perm())
 	}
 }
@@ -380,7 +379,7 @@ func TestDisableAndReenable(t *testing.T) {
 // all-or-nothing, so a login or admin action that could not persist leaves no
 // in-memory change the next restart would silently undo.
 func TestFailedWriteLeavesMemoryUnchanged(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("relies on POSIX directory permissions denying a non-root writer")
 	}
 	dir := t.TempDir()

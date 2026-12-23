@@ -17,6 +17,8 @@ when you want it; a localhost-only user never touches it.
 go install github.com/jedwards1230/scrim@latest
 ```
 
+scrim runs on Linux and macOS.
+
 ## Quickstart
 
 The everyday loop is **add → edit → link**:
@@ -163,15 +165,8 @@ browsers never retain them, and the daemon's own logging never includes a
 request path, canvas ID, query string, or the raw token, at any log level.
 
 `~/.scrim` (or whatever `--dir` points to) is tightened to owner-only access on
-every startup — even if an older scrim created it looser. On Unix-like systems
-(Linux, macOS) that's mode bits: 0700 for the directory, 0600 for the state and
-log files. On Windows it's an ACL granting full control to only the directory's
-owner, the account scrim runs as, `SYSTEM`, and `BUILTIN\Administrators` (the
-same set Windows gives `%USERPROFILE%`); the ACL is inheritance-protected, so
-the parent's more permissive entries can't leak back in, and it propagates to
-everything scrim creates underneath — which it has to, since Windows grants
-*Bypass traverse checking* to everyone by default, so unlike the Unix 0700
-directory gate the protection is per-object rather than one barrier at the top.
+every startup — even if an older scrim created it looser: 0700 for the
+directory, 0600 for the state and log files.
 
 ## link vs. open
 
@@ -183,10 +178,10 @@ can make it launch a browser. It's the verb to reach for by default, and the one
 an agent should always use.
 
 `scrim open [<id>]` prints the same URL, and can *also* launch it in your
-platform's default browser (`open` on macOS, `xdg-open` on Linux, `rundll32
-url.dll,FileProtocolHandler` on Windows) — but that launch is **opt-in**, since
-scrim's daemon is commonly self-started by an agent on the user's behalf and a
-browser tab popping up unprompted is a surprise, not a convenience. By default
+platform's default browser (`open` on macOS, `xdg-open` on Linux) — but that
+launch is **opt-in**, since scrim's daemon is commonly self-started by an agent
+on the user's behalf and a browser tab popping up unprompted is a surprise, not
+a convenience. By default
 `open` just prints the URL plus a one-line stderr hint about how to opt in; pass
 `--browser` for a one-off launch, or set `SCRIM_OPEN_BROWSER=1` to make that the
 default. When mDNS is active, the URL handed to the browser is the `scrim.local`

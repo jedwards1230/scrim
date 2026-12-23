@@ -16,7 +16,7 @@
 # When a release is warranted it delegates version compute, tag
 # creation, and AI release notes to the shared
 # jedwards1230/release-workflows/.github/workflows/ai-release.yml@v1, then
-# cross-builds the Go binaries (5 platforms), builds and pushes a multi-arch
+# cross-builds the Go binaries (4 platforms), builds and pushes a multi-arch
 # container image to GHCR, and publishes the GitHub Release. The release job
 # also attaches an aggregate SHA256SUMS manifest and a keyless cosign signature
 # over it (Sigstore, via the job's GitHub OIDC identity) as a single
@@ -258,11 +258,10 @@ jobs:
           mkdir -p dist
           # NOTE: if this list changes, update the "Binaries" line in the
           # "Write workflow summary" step below to match.
-          platforms=("linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64" "windows/amd64")
+          platforms=("linux/amd64" "linux/arm64" "darwin/amd64" "darwin/arm64")
           for platform in "${platforms[@]}"; do
             GOOS="${platform%/*}"; GOARCH="${platform#*/}"
             output="scrim-${GOOS}-${GOARCH}"
-            if [ "$GOOS" = "windows" ]; then output="${output}.exe"; fi
             echo "Building ${GOOS}/${GOARCH}..."
             GOOS=$GOOS GOARCH=$GOARCH go build -ldflags "$LDFLAGS" -o "dist/${output}" .
           done
@@ -531,6 +530,6 @@ jobs:
             echo "| Previous | ${PREV} |"
             echo "| Bump | ${BUMP_TYPE} |"
             # Keep this in sync with the "platforms" list in the build job.
-            echo "| Binaries | linux/darwin (amd64 + arm64), windows (amd64) |"
+            echo "| Binaries | linux/darwin (amd64 + arm64) |"
             echo "| Integrity | SHA256SUMS + keyless cosign signature (SHA256SUMS.cosign.bundle) |"
           } >> "$GITHUB_STEP_SUMMARY"

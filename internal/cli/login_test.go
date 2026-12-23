@@ -8,7 +8,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 	"time"
@@ -128,9 +127,6 @@ func TestResolveHubTokenPrecedence(t *testing.T) {
 // when it would have been the token's source, and is only reported (not
 // fatal) when an explicit token is in play.
 func TestResolveHubTokenUnreadableStore(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("file mode bits are not the permission model on Windows")
-	}
 	path := isolateStore(t)
 	putCred(t, "https://hub.example", "st", "alice@example.com")
 	if err := os.Chmod(path, 0o644); err != nil {
@@ -225,14 +221,12 @@ func TestLoginTokenStdin(t *testing.T) {
 	if !strings.Contains(out, "alice@example.com") || !strings.Contains(out, `"laptop"`) {
 		t.Errorf("login output %q does not name the account and device", out)
 	}
-	if runtime.GOOS != "windows" {
-		fi, err := os.Stat(path)
-		if err != nil {
-			t.Fatal(err)
-		}
-		if fi.Mode().Perm() != 0o600 {
-			t.Errorf("credential file mode = %#o, want 0600", fi.Mode().Perm())
-		}
+	fi, err := os.Stat(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fi.Mode().Perm() != 0o600 {
+		t.Errorf("credential file mode = %#o, want 0600", fi.Mode().Perm())
 	}
 	st, _ := openCredStore()
 	cred, ok, err := st.Get(hub)
@@ -488,7 +482,7 @@ func TestWhoamiUnreachableHubShowsStoredLogin(t *testing.T) {
 // TestLoginRefusesAnUnwritableStoreBeforeSigningIn: a store that could not be
 // written stops login before anything reaches the hub.
 func TestLoginRefusesAnUnwritableStoreBeforeSigningIn(t *testing.T) {
-	if runtime.GOOS == "windows" || os.Geteuid() == 0 {
+	if os.Geteuid() == 0 {
 		t.Skip("needs Unix mode bits and a non-root user")
 	}
 	path := isolateStore(t)
