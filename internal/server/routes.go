@@ -146,10 +146,9 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("DELETE "+agentConnsPath+"/{id}", s.handleRevokeAgentConn)
 		mux.HandleFunc("POST "+agentConnsPath+"/{id}/restore", s.handleRestoreAgentConn)
 
-		// Principal autocomplete (#53): the share dialog's grantee suggestions.
-		// A session-gated read (general non-canvas read at the gate), thin over
-		// the principalLister seam the Authentik directory driver (#54) layers
-		// behind.
+		// Principal autocomplete (#53): the share dialog's grantee suggestions,
+		// from the principal registry. A session-gated read (general non-canvas
+		// read at the gate).
 		mux.HandleFunc("GET /api/principals", s.handlePrincipals)
 
 		// The presenting bearer, described (GET whoami) or revoked by itself

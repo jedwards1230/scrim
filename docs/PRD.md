@@ -253,7 +253,7 @@ fully usable as a standalone binary, chart or no chart.
 | Roles **(not built)** | Three principal roles — `admin`, `member`, `guest` — derived from an IdP claim, never a user list scrim stores itself | Ownership plus a shared admin *token* is an ACL, not a user model: no principal can see everything, reassign an orphaned canvas, or be de-privileged. Deriving from a claim preserves "any user the IdP authenticates is accepted, no list to pre-seed". |
 | Public sharing | No anonymous `public` grant; `link` is the widest anonymous reach | See §5 and §13.8. Reversing it would put canvas bytes on the open internet, which the threat model does not cover and a private-network IdP cannot serve (§12). |
 | Comments **(not built)** | One thread per canvas, each comment stamped with the canvas version it was written against; readable and resolvable by agents over MCP | The version stamp keeps "this looks wrong" meaningful after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case, not the exception. Agent-readable is what makes this scrim's loop rather than a comment widget. |
-| Grantee directory **(not built)** | IdP-neutral and display-only; no provider-specific client | The Authentik feeder was written against the IdP scrim no longer uses and is dead config (§7.2). Rebuilding it against the *next* provider by name would repeat the mistake the "never special-case an IdP" decision above already names. |
+| Grantee directory | None; autocomplete is the hub's own observed-principal registry, display-only | A provider-specific client dies with the provider: the one that existed named an IdP scrim had already migrated off (§13.11). Any future source must be IdP-neutral, per the "never special-case an IdP" decision above. |
 
 ### 6.1 What 1.0 means
 
@@ -326,8 +326,7 @@ Common to every local verb:
 `--read-token`/`SCRIM_READ_TOKEN`, `--allow`/`SCRIM_HUB_ALLOW` (`127.0.0.0/8,::1/128`),
 `--idle-timeout` (disabled), `--no-mdns` (on), the `--oidc-*` family (`issuer`, `client-id`,
 `client-secret`, `redirect-url`, `post-logout-redirect-url`, `scopes`, `session-secret`,
-`session-ttl`, `session-max-lifetime`, `secure-cookies`), and
-`--authentik-{url,token,cache-ttl}` for the optional directory feeder.
+`session-ttl`, `session-max-lifetime`, `secure-cookies`).
 
 `--oidc-session-ttl` (default `168h`) is an **idle** window, not an absolute lifetime: using a
 session slides its deadline forward, so an active user is never signed out mid-use.
@@ -339,10 +338,9 @@ has registered as a valid post-logout redirect — an unregistered value is reje
 provider — and with it unset the IdP simply shows its own signed-out page. Pointing it at
 scrim's own `/logged-out` (§7.3) lands the user on a signed-out page instead of the IdP's.
 
-**The `--authentik-*` feeder is dead config.** It names the IdP scrim migrated off and nothing
-exercises it, so grantee autocomplete runs on the observed-principal registry alone: you get people the hub has
-already seen, and type a full email address for anyone else. Replacing it with an IdP-neutral
-source is §13.11.
+**Grantee autocomplete runs on the observed-principal registry alone.** You get people the hub has
+already seen, and type a full email address for anyone else. There is no directory source to
+configure (§13.11).
 
 `scrim mcp` adds `--http ADDR`, `--allow-lan`, `--hub URL`, `--hub-public-url` (`SCRIM_HUB_PUBLIC_URL`),
 `--hub-token-file` (falls back to `SCRIM_PUSH_TOKEN`), and `--oauth-{issuer,audience,resource}`
@@ -968,7 +966,6 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 | Comments over MCP | `list_comments` + `resolve_comment`, so the human's reply reaches the agent that made the canvas | not started | `jedwards1230/scrim#129` |
 | Roles | `admin`/`member`/`guest` from an IdP claim. Today ownership + a shared admin *token* is an ACL, not a user model | not started | `jedwards1230/scrim#130` |
 | Owner departure | Detect and reassign canvases whose owner left the IdP. **Blocked on `#130`** — reassignment needs a named principal entitled to do it | not started | `jedwards1230/scrim#131` |
-| Grantee directory | IdP-neutral replacement for the `--authentik-*` feeder, which is **dead config** (§7.2) | not started | `jedwards1230/scrim#132` |
 
 ## 12. Risks & accepted limits
 
@@ -1114,7 +1111,7 @@ measure before assuming it holds.
 ## 13. Decisions resolved
 
 Decisions 1–5 were settled 2026-08-22; decisions 6–13 on 2026-09-05, when §3 gained the
-collaborator role. No open forks remain in this document; each choice below is binding and is
+collaborator role. Decision 11 was revised on 2026-12-22. No open forks remain in this document; each choice below is binding and is
 reflected in the sections it touches.
 
 | # | Question | Choice | Consequence |
@@ -1129,7 +1126,7 @@ reflected in the sections it touches.
 | 8 | Should there be an anonymous `public` grant? (§5) | **No — `link` is the widest anonymous reach** | A canvas readable with no credential makes the hub a publishing platform, with a threat model scrim has not written. It is also unbuildable behind an IdP reachable only on a private network, since widening the grant without widening the login yields a canvas people can be pointed at but not admitted to (§12). The §5 non-goal is reaffirmed rather than reversed. |
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
 | 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a seven-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
-| 11 | Fate of the Authentik grantee directory (`#132`) | **Replace it with an IdP-neutral source; keep it display-only** | It names the IdP scrim migrated off and is dead config — nothing sets its three variables (§7.2). Rebuilding it against Keycloak by name would repeat the mistake the "never special-case an IdP" decision in §6 already names. Rejected: deleting the feeder outright (makes the first share to a new person a typing exercise, at exactly the moment the flow should be smoothest). |
+| 11 | Fate of the Authentik grantee directory (`#132`) | **Delete it, with no replacement** (revised 2026-12-22; the 2026-09-05 choice was an IdP-neutral replacement) | It named the IdP scrim migrated off and nothing configured it, so it was removed (`#221`). Autocomplete stays on the observed-principal registry, and a first share to someone the hub has never seen takes a full email address. That cost, the reason deletion was first rejected, is accepted: no IdP-neutral source was ever built. One can still be proposed, display-only and never read by enforcement. |
 | 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **One thread per canvas, each comment stamped with the version it was written against; agents read and resolve them over MCP** | The version stamp keeps "this looks wrong" interpretable after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case rather than the exception — an anchor that survives that is a research project. Agent-readability is the half that makes this scrim's own loop: comments a machine cannot see push the round trip back out to a chat window, which is the failure §2 describes. Rejected: DOM-pinned comments, and a human-only thread. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
 

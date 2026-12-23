@@ -2,13 +2,10 @@
 // Exactly two packages import it: internal/server, which owns nearly every
 // call site, and internal/config -- whose use is Windows-only
 // (harden_windows.go, when the ACL primitives are unavailable; harden_unix.go
-// logs nothing). internal/authentik does not import this package at all: its
-// directory feeder exposes a Log func(error) hook that internal/server
-// (hubmode.go) wires to Error under CategoryDirectory. CategoryConfig is
-// likewise not exclusive to internal/config -- hubmode.go's legacy owner sweep
-// logs under it too. Every log call site in the importing packages goes
-// through here instead of calling log.Printf or writing to
-// os.Stderr/os.Stdout directly.
+// logs nothing). CategoryConfig is not exclusive to internal/config --
+// hubmode.go's legacy owner sweep logs under it too. Every log call site in
+// the importing packages goes through here instead of calling log.Printf or
+// writing to os.Stderr/os.Stdout directly.
 //
 // The API is deliberately narrow: Error takes a fixed Category label and an
 // error value, never a free-form format string. That's what keeps a
@@ -51,10 +48,6 @@ const (
 	// CategoryConfig covers startup-time configuration concerns that aren't
 	// tied to a request, e.g. internal/config's permission-hardening.
 	CategoryConfig Category = "config"
-	// CategoryDirectory covers the optional read-only directory feeder
-	// (internal/authentik): a failed background pull degrades autocomplete but
-	// never a request, and logs one constant, PII-free line here.
-	CategoryDirectory Category = "directory"
 )
 
 var (

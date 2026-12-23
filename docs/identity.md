@@ -1,9 +1,9 @@
 # Identity: login, ownership & sharing
 
 This covers the hub's identity plane: OIDC login for reads, canvas ownership and
-sharing, per-user tokens, the trusted-gateway forwarded-identity mechanism, and
-the optional Authentik directory feeder. All of it is hub-only and opt-in — a
-localhost-only user never touches any of it.
+sharing, per-user tokens, and the trusted-gateway forwarded-identity mechanism.
+All of it is hub-only and opt-in — a localhost-only user never touches any of
+it.
 
 Design rationale: [#48](https://github.com/jedwards1230/scrim/issues/48).
 
@@ -478,8 +478,8 @@ devices before they can sign in again.
 
 `internal/principal` is unchanged and separate. It is the display-only
 autocomplete feeder behind `GET /api/principals`, which tolerates a corrupt file
-by design and also lists grant targets and directory entries that are not
-accounts. The two have opposite failure rules, so they are not merged.
+by design and also lists grant targets that are not accounts. The two have
+opposite failure rules, so they are not merged.
 
 ### Logout
 
@@ -588,7 +588,8 @@ the root write credential.
   MCP tools do the same over the machine API. Grantee autocomplete comes from
   `GET /api/principals?q=` — principals the hub has *observed* (logins, verified
   forwarded-identity headers, grant targets), display-only, never an
-  authorization source.
+  authorization source. For anyone the hub has not seen yet, type the full email
+  address.
 - **Duplicate & delete from the canvas shell** — `POST /api/canvases/{id}/copy`
   and `DELETE /api/canvases/{id}`. Both accept a browser session that may
   *write* the canvas named in the path (CSRF-safe for the same reason sharing
@@ -1020,30 +1021,3 @@ hub refuses them there (`403`, saying to use the attestor): whoever holds the
 token asserts the actor, so it could name anyone. A bare admin push token remains the machine and
 recovery credential; on an Accounts hub it is recovery-only (see
 [above](#the-admin-push-token-is-recovery-only-on-an-accounts-hub)).
-
-## Authentik directory (optional, and dead in practice)
-
-> **This feeder names an IdP scrim no longer uses.** With the three variables
-> below unset, grantee autocomplete runs on the observed-principal
-> registry alone: you get people the hub has already seen, and type a full email
-> address for anyone else. The flags still work if you point them at an Authentik
-> that exists — nothing was removed — but nothing here is exercised today.
-> Replacing it with an IdP-neutral source is
-> [#132](https://github.com/jedwards1230/scrim/issues/132); the reasoning is PRD §13.11.
-
-Setting **both** `--authentik-url` and `--authentik-token` turns on a read-only
-pull of Authentik users/groups that enriches `GET /api/principals` with display
-names and groups for people who haven't shown up in the observed registry yet.
-Setting only one of the pair leaves the feeder off (a startup warning is
-logged).
-
-- `--authentik-url` (env `SCRIM_AUTHENTIK_URL`) — the Authentik instance's base
-  URL.
-- `--authentik-token` (env `SCRIM_AUTHENTIK_TOKEN`) — a **read-only** Authentik
-  API token; the client only ever issues GETs.
-- `--authentik-cache-ttl` (env `SCRIM_AUTHENTIK_CACHE_TTL`, default `5m`) — how
-  long pulled entries are cached in memory.
-
-Pulled data is cached in memory only, **never persisted**, and **never consulted
-for enforcement** — an unreachable or misconfigured Authentik silently degrades
-autocomplete and never fails a request or the hub.

@@ -27,13 +27,10 @@ type Principal struct {
 	GroupsSeen  []string  `json:"groups_seen,omitempty"`
 	FirstSeen   time.Time `json:"first_seen"`
 	LastSeen    time.Time `json:"last_seen"`
-	Source      string    `json:"source"` // "login" | "cf-header" | "grant-target" | "authentik" | "authentik-group"
+	Source      string    `json:"source"` // "login" | "cf-header" | "grant-target"
 }
 
-// Sources for Observe's source argument. The two authentik values are NOT
-// here: internal/authentik stamps them on the principals its read-only
-// directory driver synthesizes, which never pass through Observe and are never
-// persisted into this registry.
+// Sources for Observe's source argument.
 const (
 	SourceLogin       = "login"
 	SourceCFHeader    = "cf-header"
