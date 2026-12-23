@@ -203,8 +203,8 @@ restart a real daemon on every invocation. See [docs/stability.md](docs/stabilit
 ## Hub & remote access
 
 Everything above is the local product. When you want a durable, shared store
-that many machines push to and others browse — with OIDC login, per-user tokens,
-and canvas ownership/sharing — run a **hub**. It's an optional, additive layer;
+that many machines push to and others browse — with OIDC login, a device token
+per agent or CLI, and canvas ownership/sharing — run a **hub**. It's an optional, additive layer;
 the local daemon path gets no new behavior or HTTP surface from it.
 
 A hub runs in one of two [modes](docs/hub.md#hub-modes). **Open** has no
@@ -239,7 +239,7 @@ See:
 
 - **[docs/hub.md](docs/hub.md)** — running a hub, `scrim push`, the CIDR/read-token gate, the container image, and the machine API.
 - **[docs/mcp.md](docs/mcp.md)** — the `scrim mcp` server: tools, local vs hub mode, streamable HTTP, OAuth resource mode.
-- **[docs/identity.md](docs/identity.md)** — OIDC login, ownership/sharing/tokens, and agents acting for a person through scrim mcp.
+- **[docs/identity.md](docs/identity.md)** — people, devices and agents; every credential; OIDC login, ownership and sharing.
 - **[docs/threat-model.md](docs/threat-model.md)** — the hub's five documented security trade-offs and their mitigations, plus the write-path invariant.
 - **[docs/stability.md](docs/stability.md)** — the pre-1.0 stability policy and on-disk/`/data` upgrade story.
 

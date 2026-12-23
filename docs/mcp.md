@@ -77,7 +77,7 @@ instead.
   (a server-local path is meaningless remotely). A bearer token authenticates
   every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN`, else
   (on stdio only) the login [`scrim login`](hub.md#signing-in-scrim-login)
-  stored for that hub — and can be a [user token](identity.md#ownership-sharing--tokens)
+  stored for that hub — and can be a [device token](identity.md#devices-device-tokens)
   or the hub's admin push token; `scrim mcp --hub` fails closed with no token.
   `--http` never reads the stored login: it is a shared server and takes only
   an explicit credential. **The token
@@ -113,12 +113,12 @@ mode trusts the bearer token and moves bytes over HTTP.
 
 ### Which token should an agent use
 
-A **user token** minted on the hub's Devices & access page (`<hub>/tokens`) by
-the person the canvases are for. Everything the server creates is then owned by
-that person, so they can open it. The hub's admin push token makes every canvas
-owned by the pseudo-principal `admin`, which no person can sign in as: on a hub
-with OIDC, such a canvas is invisible to every signed-in person until it is
-shared. (With OAuth resource mode the server holds the
+A **device token** of the person the canvases are for: from `scrim login`, or
+minted on the hub's Devices & access page (`<hub>/tokens`). Everything the server
+creates is then owned by that person, so they can open it. On an Accounts hub the
+admin push token can't create a canvas at all; on an Open hub what it creates is
+owned by `admin`. The [credential table](identity.md#credentials) compares them
+all. (With OAuth resource mode the server holds the
 [attestor](#the-attestor-shared-servers) instead, and each call's authenticated
 user owns what it creates; see [identity.md](identity.md#forwarded-actors).)
 

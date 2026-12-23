@@ -5,7 +5,8 @@ small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
 surface, and it makes five deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight. One invariant of its
-write path closes the document.
+write path closes the document. What each credential can do is in one
+[table](identity.md#credentials).
 
 ## Push token is admin (read+write)
 
@@ -38,9 +39,8 @@ drops that canvas's stored data.
   Helm chart does this with `mcp.hubCredential: attestor`). Where it must be
   distributed, size its trust accordingly and rotate it as a read-capable
   secret. A
-  logged-in principal that wants its own scoped credential should mint a [user
-  token](identity.md#ownership-sharing--tokens) instead of sharing the admin
-  token. Browser reads remain separately gated either way — by OIDC login plus
+  person should use a [device token](identity.md#devices-device-tokens) of their
+  own instead of sharing the admin token. Browser reads remain separately gated either way — by OIDC login plus
   per-canvas visibility when `--oidc-issuer` is set (which replaces the CIDR
   allowlist and read token entirely; `scrim hub` warns that both are then
   ignored), and by that CIDR allowlist (+ optional read token) when it isn't —
@@ -113,7 +113,7 @@ Because the frame sends no cookie, its own files are authorized by a **frame
 token** in the frame URL (`/c/{id}/__raw/{token}/`) rather than by the session.
 The token is random, held in memory, read-only (GET/HEAD), and valid for one
 canvas. The gate re-checks, on every framed request, the credential that loaded
-the shell: the session must still be live, a user token or agent connection
+the shell: the session must still be live, a device or agent connection
 must still be unrevoked, and on an OIDC hub the canvas's current grants must
 still admit the viewer. A share-link viewer's token remembers which link grant
 their `?k=` secret opened, not the secret, and lapses when that grant is
@@ -167,7 +167,7 @@ access to the canvas it already is, which is nothing new.
   the frame to a third-party page, which would then sit under the shell's
   `postMessage` relay.
 - **Defense in depth (persistent credentials):** a session alone still
-  cannot mint a user token. Minting runs an OIDC step-up: the person signs in
+  cannot mint a device token. Minting runs an OIDC step-up: the person signs in
   again at the IdP (`prompt=login`, `max_age=0`, verified from the ID token's
   `auth_time`), and the token is minted in the response to that step-up's
   callback. That response is refused to `fetch()` and frames, and is isolated

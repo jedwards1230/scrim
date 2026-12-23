@@ -81,7 +81,7 @@ The hub runs in one of two [modes](../../../docs/hub.md#hub-modes), and
 
 - **Open** (issuer empty): no accounts. `hub.allowCidrs` and the optional read
   token gate browser reads, and the push token is the root write credential
-  (any user token on an Open hub is minted with it).
+  (any device token on an Open hub is minted with it).
 - **Accounts** (issuer set): people sign in through OIDC and own their canvases.
   The push token is recovery-only there: it reads, fixes, transfers and
   migrates, and creates no canvas or device. Ownership, sharing and devices go
