@@ -400,8 +400,6 @@ func TestAdminTokenReachesCorruptCanvas(t *testing.T) {
 				{http.MethodGet, "/api/canvases/c/files", "", http.StatusOK},
 				{http.MethodGet, "/c/c/", "", http.StatusOK},
 				{http.MethodGet, "/c/c/favicon.ico", "", http.StatusOK},
-				{http.MethodPost, "/api/canvases/c/snapshots", "{}", http.StatusCreated},
-				{http.MethodPut, "/api/canvases/c/files/index.html", "repaired", http.StatusNoContent},
 			} {
 				rec := apiRequest(t, s, c.method, c.path, adminCreds, c.body)
 				if rec.Code != c.want {
@@ -410,6 +408,22 @@ func TestAdminTokenReachesCorruptCanvas(t *testing.T) {
 				if c.path == "/api/canvases" && !strings.Contains(rec.Body.String(), `"id":"c"`) {
 					t.Errorf("the admin's list hides the canvas: %s", rec.Body)
 				}
+			}
+			// Corrupt grants might hide an Editor. Recovery must still work,
+			// but only against the files the administrator actually reviewed.
+			const file = "/api/canvases/c/files/index.html"
+			const snaps = "/api/canvases/c/snapshots"
+			read := versionRequest(t, s, http.MethodGet, file, "", nil, http.StatusOK)
+			tag := contentETag(t, read)
+			versionRequest(t, s, http.MethodPost, snaps, "", nil, http.StatusInternalServerError)
+			versionRequest(t, s, http.MethodPut, file, "", []byte("unreviewed"), http.StatusInternalServerError)
+			if readIndex(t, s, "c") != read.Body.String() || len(snapshotsOf(t, s.cfg.VersionsDir(), "c")) != 0 {
+				t.Fatal("unversioned recovery changed content or history")
+			}
+			versionRequest(t, s, http.MethodPost, snaps, tag, nil, http.StatusCreated)
+			versionRequest(t, s, http.MethodPut, file, tag, []byte("repaired"), http.StatusNoContent)
+			if readIndex(t, s, "c") != "repaired" {
+				t.Fatal("guarded admin repair did not land")
 			}
 			metaUntouched(t, s, "c", corrupt, "the admin's requests")
 			if s.HubMode() == HubModeOpen {

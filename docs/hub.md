@@ -768,6 +768,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 |---|---|---|
 | `canvases/<id>/` | Canvas files | That canvas only |
 | `versions/<id>/` | Snapshots | That canvas's snapshots only |
+| `meta/content-versions/<id>` | Live content revision, not a backup | Versioned reads and writes fail for that canvas |
 | `meta/<id>.json` | A canvas's title, icon, owner and grants | That canvas is refused (`500` or a denial), never read as unowned |
 | `meta/accounts.json` | Accounts: disable flags, email bindings | **Store failure**, see below |
 | `meta/tokens.json` | Devices | **Store failure** |

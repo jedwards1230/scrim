@@ -141,7 +141,9 @@ func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id s
 		// Never obtain a new version here on behalf of an unversioned writer.
 		_, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
+			// A damaged record cannot prove the canvas is solo. An admin
+			// can still recover files with the version they actually read.
+			writeJSONError(w, http.StatusInternalServerError, "cannot read canvas grants; admin file or snapshot recovery requires If-Match from the reviewed files")
 			return "", false
 		}
 		if hasEditorGrant(grants) {
