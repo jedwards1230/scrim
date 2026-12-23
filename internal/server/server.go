@@ -62,6 +62,11 @@ type Server struct {
 	// callers use as the hub-mode discriminator instead of a separate bool.
 	hubCfg *hubConfig
 
+	// releaseSpec is the OpenAPI document labeled with this build's release (the
+	// embedded document itself when the build is not a release). Built once, in
+	// NewHub; the default daemon does not serve the spec and leaves it nil.
+	releaseSpec []byte
+
 	// oidcAuth is non-nil only for a hub started with OIDC configured (see
 	// NewHub). When set, it becomes the hub read gate -- reads require a valid
 	// OIDC session cookie instead of the CIDR/read-token check -- and the
@@ -71,16 +76,10 @@ type Server struct {
 	oidcAuth *oidc.Authenticator
 
 	// principals is the hub's lazily-populated principal registry, fed on
-	// login, from verified forwarded-identity actors, and from grant targets.
+	// login, from verified forwarded actors, and from grant targets.
 	// Display/autocomplete only -- enforcement NEVER reads it. Non-nil only for
 	// a hub (set in NewHub); the default daemon leaves it nil.
 	principals *principal.Registry
-
-	// directory is the source GET /api/principals autocompletes from. It
-	// defaults to the lazy principals registry above (set in NewHub) but is an
-	// interface seam, so the Authentik directory driver (#54) layers behind the
-	// same handler without touching it. Nil for the default daemon.
-	directory principalLister
 
 	// devices is the hub's device store (internal/device): a bearer that isn't
 	// the admin push token is authenticated here and, when it names a live

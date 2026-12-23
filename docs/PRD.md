@@ -20,8 +20,12 @@
 > under-served a third role the hub already creates the moment anything is shared: a
 > **collaborator** who did not author the canvas, arrives from a link, and needs to respond. §3
 > now names that role, §7.9 specifies the surface it needs, and §13.6–§13.13 record the eight
-> decisions taken to close the gap. Almost all of it is **(not built)** — the amendment fixes the
-> contract, not the binary.
+> decisions taken to close the gap. Of that surface only the canvas shell has shipped; the rest is
+> **(not built)**.
+>
+> **Amended 2026-12-22.** §6 and §7.6 now record the device model
+> ([#184](https://github.com/jedwards1230/scrim/issues/184)): access belongs to people, and their
+> browsers, CLIs and agents are revocable things acting for them.
 
 ### Where this sits among scrim's docs
 
@@ -33,7 +37,7 @@ with one of them, the disagreement is a bug in one of the two — not a layering
 |---|---|
 | `docs/PRD.md` (this) | Product contract, end state, locked decisions, intent vs. today |
 | [`docs/hub.md`](hub.md) | Operating the hub: deployment, flags, storage, upgrade |
-| [`docs/identity.md`](identity.md) | OIDC, ownership, grants, user tokens, the two identity planes |
+| [`docs/identity.md`](identity.md) | The device model, every credential, OIDC login, ownership and grants |
 | [`docs/mcp.md`](mcp.md) | The MCP server: transports, tools, OAuth resource mode |
 | [`docs/stability.md`](stability.md) | Pre-1.0 compatibility, migrations, what a release may change |
 | [`docs/testing-strategy.md`](testing-strategy.md) | Test doctrine, coverage gaps, the *proposed* benchmark regime (§10) |
@@ -55,7 +59,7 @@ trace of it.
 The hub is also where scrim stops being a single-player tool. Once a canvas can be handed to
 someone else, the person receiving it needs more than bytes over HTTP — they need to know what
 they are looking at, how it got there, and how to say something back. That surface is specified
-in §7.9 and is largely **(not built)**.
+in §7.9; beyond the canvas shell it is **(not built)**.
 
 Lineage: scrim distills OpenClaw's canvas plugin (static serve + file-watch + reload-over-socket)
 into a standalone tool, dropping the gateway/paired-node machinery it was entangled with.
@@ -122,7 +126,7 @@ The daemon self-starts on the first verb that needs it. Every file save reloads 
 The agent never restarts anything, never picks a port, never manages a process.
 
 Agents that speak MCP skip the shell entirely — `scrim mcp` exposes the same operations as
-17 tools against the same code paths (§7.5). An agent running against a remote hub authors with
+MCP tools against the same code paths (§7.5). An agent running against a remote hub authors with
 `write_file`/`edit_file` and never touches a local disk at all.
 
 Two safety rules bound agent behavior, enforced by the surface itself rather than by
@@ -143,8 +147,8 @@ itself as the agent works. They never run a build, never refresh, never hunt for
 
 On a hub they get more: a gallery of every canvas at `/`, private by default, with their own
 identity attached. They can share one canvas with a person, a group, everyone, or an
-unguessable link; get the canvases the machine plane created before the cutover through the
-operator's one-time migration; and mint scoped tokens so an agent's output is attributed to them rather than to a shared admin credential.
+unguessable link; and sign in a CLI or agent as a device of theirs, so what it makes belongs to
+them rather than to a shared admin credential.
 
 The moment they use any of that they create the third role below — and every capability in this
 paragraph is reached from the *gallery*, which is exactly the page a person arriving from a
@@ -167,16 +171,15 @@ Only the first two work today. **(Not built: the third.)**
 
 Three things this role needs that the 2026-08 design did not provide:
 
-- **Proof of what they are looking at.** A canvas renders as bare agent-authored HTML with a
-  reload script and nothing else — no title, no owner, no age, no indication it is a scrim canvas
-  at all. It is indistinguishable from a stray file someone emailed.
+- **Proof of what they are looking at.** Shipped: the canvas shell (§7.9) frames the canvas under
+  its title, owner and last update.
 - **A way in when they are not signed in.** A grant is silent, so their first contact is often a
   URL that bounces them to an IdP login form with no explanation of what they were reaching for.
 - **A way to respond in place.** See §7.9. Without it the round trip leaves the product.
 
 A fourth need is a *property* rather than a feature: **their lower privilege must be legible.**
-Grants are view-only, but nothing says so — today a grantee discovers it by finding that nothing
-they try to change persists.
+Grants are view-only. The shell offers Share, Duplicate and Delete only to someone who can use
+them, but nothing yet *says* that access is view-only.
 
 ### The operator (hub only)
 
@@ -200,7 +203,7 @@ fully usable as a standalone binary, chart or no chart.
    from hub mode — a hard invariant with a test that enforces it.
 6. **Agent-native, not agent-adapted.** The MCP surface is a first-class transport for the same
    operations, not a wrapper bolted onto a CLI.
-7. **Small and cross-compilable.** Seven direct dependencies, no CGO, five release platforms.
+7. **Small and cross-compilable.** Six direct dependencies, no CGO, four release platforms (linux and darwin, amd64 and arm64).
 8. **The human's reply is as cheap as the agent's push. (Not built.)** A person who opens a shared
    canvas can respond to it — in place, on the page, in a form the agent that made it can read —
    without leaving the canvas or opening another tool. A feedback surface the human must exit the
@@ -216,8 +219,9 @@ fully usable as a standalone binary, chart or no chart.
 | A reverse-tunnel relay to live local daemons | **Firm — and reaffirmed by construction.** The hub is a *central store* clients push to, not a proxy. This dissolved the URL-rewriting, token-vault, and node-spoofing problems a relay carried. |
 | Public-internet exposure by default | **Firm, reaffirmed 2026-09-05** (§13.8). LAN/Tailscale + IdP. Anything wider is the environment's job. |
 | An anonymous `public` grant kind | **Firm** (§13.8). `everyone` means every *authenticated* principal; `link` is the widest anonymous reach and stays a bearer secret rather than an open door. A canvas readable with no credential at all makes the hub a publishing platform, which is a different product with a different threat model. |
-| Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a seven-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
+| Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a six-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
 | Deployment manifests (K8s, ingress) in this repo | **Reversed, narrowly.** A Helm chart ships at `deploy/charts/scrim` — two workloads (`hub`, `mcp`), their ingresses, and a NetworkPolicy, with Secrets referenced by name — CI-gated by `chart-lint` (§10) and published to `oci://ghcr.io/jedwards1230/charts` on every release (§9). What stays out is the cluster-*specific* wiring. The chart is optional packaging: the hub is still fully usable standalone. |
+| A Windows build | **Dropped 2026-12-22** (§13.1). It shipped without ever being run in CI. Linux and macOS are the supported platforms. |
 | Generated OpenAPI / client codegen | **Firm.** The spec is hand-authored and CI-linted. |
 | Browser-driven tests of the reload script | **Firm.** Four statements of JS, already exercised end-to-end (`scripts/e2e.sh` scenarios 3 and 15 assert a real `event: reload` reaches a real client; 17 and the hub scenario assert the injection itself); a real browser would be the flakiest thing in the repo. |
 | Load-generation harness (`k6`/`vegeta`) | **Firm.** It would measure GitHub's runners, not scrim. |
@@ -233,7 +237,7 @@ fully usable as a standalone binary, chart or no chart.
 | Decision | Choice | Why |
 |---|---|---|
 | Language | Go, stdlib `net/http` + `embed`, no CGO | Must cross-compile without a C toolchain; single static binary is the whole distribution story. |
-| Dependencies | 7 direct, and adding one needs a real justification | Every dependency is supply-chain surface on a tool that serves agent-authored content. |
+| Dependencies | 6 direct, and adding one needs a real justification | Every dependency is supply-chain surface on a tool that serves agent-authored content. |
 | Process model | Shared self-starting daemon per machine, fixed default port `7777`, canvases at `/c/<id>/` | The agent must never pick a port or manage a process. |
 | Lifecycle | Idle spindown is a hard requirement; canvas files persist | No week-old orphan daemons holding ports. An open kiosk tab (live SSE) counts as in-use and prevents reaping. |
 | Reload | fsnotify → SSE → full `location.reload()` | No WebSocket, no HMR, no build step. Debounced 200ms, coalesced. |
@@ -241,19 +245,26 @@ fully usable as a standalone binary, chart or no chart.
 | Bind | `127.0.0.1` default; `--host` opts into LAN | Secure by default. |
 | Auth (local) | Capability token always minted, embedded in printed URLs (`?t=` → cookie), constant-time compared; `--no-auth` opts out | Trusted-LAN kiosk use is real, but must be the exception you asked for. |
 | Auth (hub) | Push token required — the hub refuses to start without one | Write access places content on a trusted domain. Fail closed. |
-| Identity (hub) | OIDC discovery-driven and IdP-neutral; canvases private by default with an owner + grants | Never special-case an IdP's URL shape. Audience pinned by value, scope names neutral, keyed on `sub`. |
+| Hub modes | **Open** (no accounts: network gate plus admin push token) and **Accounts** (OIDC). The mode follows the OIDC config; `--mode` only pins it | The two trust models need different rules, so they get names and one value to key off. Config that contradicts a pinned mode refuses to start. Rejected: one set of rules for both, since a recovery-only admin token would leave an Open hub unable to create a canvas. |
+| Identity (hub) | OIDC discovery-driven and IdP-neutral; canvases private by default with an owner + grants. On an Accounts hub owners, user grants, devices and the disable switch go by the account's `sub`; an address stands for a person only once they sign in with it verified. An Open hub has no accounts and matches the email string | Never special-case an IdP's URL shape. Audience pinned by value, scope names neutral. Rejected: matching on email everywhere, since an address can change, be reassigned, or be asserted unverified. |
+| Agents and CLIs | Each is a **device of a person**, acting as them with no allowance of its own; what it creates is owner-only until shared. The control is revocation | A canvas an agent makes is its person's canvas. Rejected, and removed: a per-device allowance (`allowed_grant_targets`, `auto_share`), which is complexity a single person does not need. |
+| Device credential | One opaque token, `scrim_dev_…`, stored as a hash, ending after 90 days unused and 365 days regardless | The prefix lets secret scanners catch a leak, and the two expiries bound one nobody notices. Rejected: short-lived access tokens with a rotating refresh secret, which break a static token in a plugin config or a Kubernetes Secret, and make parallel `scrim mcp` processes race on rotation. |
+| CLI sign-in | `scrim login`: a loopback redirect with PKCE, after which the hub issues its own device token. `--token-stdin` covers headless machines. The token is stored in a `0600` file | The hub lists and revokes every device itself, and the IdP's token never reaches the device. Rejected: a device-code flow run by the hub (device-code phishing: a person can be talked into approving someone else's code), the IdP's own device grant (revocation split across two systems), and an OS keyring (the dependency rule). |
+| Shared `scrim mcp` → hub | A narrow **attestor** credential, good only for "on behalf of this person" and never admin | A compromised MCP server is then not an admin compromise. Rejected: passing the client's own token through (forbidden by the MCP spec), and, for now, OAuth token exchange (`#214`), which is heavy and IdP-specific. It replaced the admin push token in that role. |
+| Admin push token | Recovery-only on an Accounts hub: it reads, fixes, transfers and migrates, and creates no canvas or device. Root write credential on an Open hub. Refused with a forwarded actor on both | A canvas belongs to the person who made it, so a credential that is nobody makes none. It consults no identity store to get in, so reading and fixing still work when one is broken. Rejected: recovery-only everywhere, because on an Open hub it is the only root write credential. |
+| Admin-owned canvases | An operator migration moves them all to one configured account; any other move is the operator's transfer | Ownership moves only by a deliberate operator act. Rejected, and removed: **Claim**, a stopgap that let a signed-in viewer take over an admin-owned canvas. |
 | Browser launch | `link` (print-only, cannot launch) split from `open` (opt-in `--browser`) | The agent-safe path must be structurally incapable of the unsafe thing. |
 | Discovery | mDNS `scrim.local` advertised only when bound beyond loopback | Zero broadcast footprint in the default case. |
-| Distribution | `go install`, signed release binaries (5 platforms), GHCR multi-arch image | The binary is the source of truth; the plugin is a thin skill wrapper. |
+| Distribution | `go install`, signed release binaries (4 platforms: linux and darwin, amd64 and arm64), GHCR multi-arch image | The binary is the source of truth; the plugin is a thin skill wrapper. |
 | Plugin home | The scrim repo hosts its own marketplace (`jedwards1230-scrim`) | Version the skill with the tool it documents, not with an unrelated plugin fleet. |
 | Versioning | Pre-1.0; on-disk layout may change between minors; migrations forward-only | Honest about the surface still settling. |
 | Permission hardening failure | Hard-fail, unless `--allow-weak-permissions` **(not built)** is passed explicitly | Fail closed by default; never silently downgrade to a world-readable directory, but never strand a user with no recourse either. |
 | Write-level sharing | A per-grant `view`/`edit` permission field, gated behind optimistic concurrency landing first | A permission field composes with all four grant kinds; an `edit` kind cannot compose with `link`. Multi-editor without `If-Match` is silent data loss. |
-| Canvas chrome **(not built)** | A scrim-owned wrapper page at `/c/<id>/` holding the canvas in a sandboxed iframe; the unwrapped content keeps its own sub-path | Share, history, and comment controls must not run inside agent-authored JS. §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the document would be readable, tamperable, and hideable by the very content it describes. |
+| Canvas chrome | A scrim-owned wrapper page at `/c/<id>/`, the canvas shell, holding the canvas in an iframe sandboxed onto an opaque origin (§7.9) | Share, history, and comment controls must not run inside agent-authored JS. §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the document would be readable, tamperable, and hideable by the very content it describes. |
 | Roles **(not built)** | Three principal roles — `admin`, `member`, `guest` — derived from an IdP claim, never a user list scrim stores itself | Ownership plus a shared admin *token* is an ACL, not a user model: no principal can see everything, reassign an orphaned canvas, or be de-privileged. Deriving from a claim preserves "any user the IdP authenticates is accepted, no list to pre-seed". |
 | Public sharing | No anonymous `public` grant; `link` is the widest anonymous reach | See §5 and §13.8. Reversing it would put canvas bytes on the open internet, which the threat model does not cover and a private-network IdP cannot serve (§12). |
 | Comments **(not built)** | One thread per canvas, each comment stamped with the canvas version it was written against; readable and resolvable by agents over MCP | The version stamp keeps "this looks wrong" meaningful after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case, not the exception. Agent-readable is what makes this scrim's loop rather than a comment widget. |
-| Grantee directory **(not built)** | IdP-neutral and display-only; no provider-specific client | The Authentik feeder was written against the IdP scrim no longer uses and is dead config (§7.2). Rebuilding it against the *next* provider by name would repeat the mistake the "never special-case an IdP" decision above already names. |
+| Grantee directory | None; autocomplete is the hub's own observed-principal registry, display-only | A provider-specific client dies with the provider: the one that existed named an IdP scrim had already migrated off (§13.11). Any future source must be IdP-neutral, per the "never special-case an IdP" decision above. |
 
 ### 6.1 What 1.0 means
 
@@ -304,8 +315,10 @@ The complete intended contract. This is the lookup section.
 | `stop` | Stop the daemon (waits ≤5s for exit); canvases persist | no |
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
-| `push <id> --to URL --token T [--watch]` | Tar a local canvas and push it to a hub. `T` decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
-| `mcp [--http ADDR]` | Run the MCP server (§7.4) | lazily, in local mode |
+| `login --hub URL [--name N] [--no-browser] [--token-stdin]` | Sign this machine in to a hub as a device of yours (§7.6) | no |
+| `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
+| `push <id> --to URL [--token T] [--watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
+| `mcp [--http ADDR]` | Run the MCP server (§7.5) | lazily, in local mode |
 
 ### 7.2 Flags & environment
 
@@ -323,11 +336,12 @@ Common to every local verb:
 
 `scrim hub` carries its own flagset: `--data`/`SCRIM_HUB_DATA` (`~/.scrim-hub`), `--host`
 (`0.0.0.0`), `--port`/`SCRIM_PORT` (`7788`), `--push-token`/`SCRIM_PUSH_TOKEN` (**required**),
+`--attestor-token-file`/`SCRIM_ATTESTOR_TOKEN_FILE` or `--attestor-token`/`SCRIM_ATTESTOR_TOKEN`,
+`--mode`/`SCRIM_HUB_MODE`, `--operator-email`/`SCRIM_OPERATOR_EMAIL`,
 `--read-token`/`SCRIM_READ_TOKEN`, `--allow`/`SCRIM_HUB_ALLOW` (`127.0.0.0/8,::1/128`),
 `--idle-timeout` (disabled), `--no-mdns` (on), the `--oidc-*` family (`issuer`, `client-id`,
 `client-secret`, `redirect-url`, `post-logout-redirect-url`, `scopes`, `session-secret`,
-`session-ttl`, `session-max-lifetime`, `secure-cookies`), and
-`--authentik-{url,token,cache-ttl}` for the optional directory feeder.
+`session-ttl`, `session-max-lifetime`, `secure-cookies`).
 
 `--oidc-session-ttl` (default `168h`) is an **idle** window, not an absolute lifetime: using a
 session slides its deadline forward, so an active user is never signed out mid-use.
@@ -339,15 +353,14 @@ has registered as a valid post-logout redirect — an unregistered value is reje
 provider — and with it unset the IdP simply shows its own signed-out page. Pointing it at
 scrim's own `/logged-out` (§7.3) lands the user on a signed-out page instead of the IdP's.
 
-**The `--authentik-*` feeder is dead config.** It names the IdP scrim migrated off and nothing
-exercises it, so grantee autocomplete runs on the observed-principal registry alone: you get people the hub has
-already seen, and type a full email address for anyone else. Replacing it with an IdP-neutral
-source is §13.11.
+**Grantee autocomplete runs on the observed-principal registry alone.** You get people the hub has
+already seen, and type a full email address for anyone else. There is no directory source to
+configure (§13.11).
 
 `scrim mcp` adds `--http ADDR`, `--allow-lan`, `--hub URL`, `--hub-public-url` (`SCRIM_HUB_PUBLIC_URL`),
-`--hub-token-file` (falls back to `SCRIM_PUSH_TOKEN`), and `--oauth-{issuer,audience,resource}`
-(`SCRIM_MCP_OAUTH_ISSUER` / `_AUDIENCE` / `_RESOURCE`), plus `SCRIM_MCP_IDENTITY_HMAC_SECRET` for
-the forwarded-identity plane.
+`--hub-token-file` (falls back to `SCRIM_PUSH_TOKEN`) or `--hub-attestor-file`
+(`SCRIM_ATTESTOR_TOKEN`), and `--oauth-{issuer,audience,resource}`
+(`SCRIM_MCP_OAUTH_ISSUER` / `_AUDIENCE` / `_RESOURCE`).
 
 ### 7.3 HTTP surface
 
@@ -360,6 +373,8 @@ Registered on every daemon, local and hub:
 | GET | `/c/{id}` | 301 → `/c/{id}/` |
 | GET | `/c/{id}/__events` | SSE live-reload stream |
 | GET | `/c/{id}/favicon.ico` | Static or generated favicon |
+| GET | `/c/{id}/` | The canvas shell (§7.9) |
+| GET | `/c/{id}/__raw/{token}/{rest...}` | The framed canvas, authorized by a frame token |
 | GET | `/c/{id}/{rest...}` | Static canvas serving + reload injection |
 | GET | `/api/status` | Health/status JSON |
 | GET/POST | `/api/canvases` | List / create |
@@ -375,8 +390,12 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | push/copy | `POST /api/push/{id}`, `POST /api/canvases/{id}/copy` |
 | snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
-| ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration` (both admin push token only, Accounts hubs) |
-| tokens | `GET`/`POST /api/tokens` (`POST` is admin-only), `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †), `POST /tokens/mint` (form → OIDC step-up; OIDC only) |
+| canvas storage | `GET .../data/{scope}`, `GET`/`PUT`/`DELETE .../data/{scope}/{key}`, `DELETE .../data/viewers` |
+| ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration`, `POST /api/identity-migration` (admin push token only, Accounts hubs) |
+| accounts | `GET /api/accounts`, `PATCH /api/accounts/{sub}` (admin push token only) |
+| device self | `GET /api/whoami`, `POST /api/logout` |
+| CLI login | `GET`/`POST /cli/login`, `POST /cli/token` (OIDC only) |
+| devices | `GET`/`POST /api/tokens` (`POST` is the admin push token's, on an Open hub only), `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †), `POST /tokens/mint` (form → OIDC step-up; OIDC only) |
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
 | agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}`, `POST /api/agent-connections/{id}/restore` (session-only) |
 | principals | `GET /api/principals?q=` (autocomplete; display-only, never an authorization source) |
@@ -397,7 +416,6 @@ illustrative; what is decided is that each capability needs an addressable route
 | Group | Routes |
 |---|---|
 | landing | `GET /` for an unauthenticated visitor — gate-exempt, identity-free, the same disclosure posture as `/logged-out` |
-| canvas shell | `GET /c/{id}/` becomes the wrapper page; the unwrapped canvas keeps a sub-path of its own |
 | history | A read-only URL per snapshot, so an old version is viewable without reverting to it |
 | comments | `GET`/`POST /api/canvases/{id}/comments`, `POST .../comments/{commentID}/resolve`, `DELETE .../comments/{commentID}` |
 
@@ -418,16 +436,16 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-17 tools today; `path` is local-mode only, so a hub-mode server exposes 16. Every tool carries
+17 tools in local mode and 20 in hub mode: `path` is local only, and the four canvas-storage tools
+are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
 `scrim:write` (fail closed — a newly added tool is never accidentally callable with a read-only
 token), and a `scrim:write` grant satisfies a `scrim:read` requirement, write strictly dominating
 read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 
-Two comment tools are intended and **(not built)**. They would be hub-only — unlike
-`share_canvas`/`list_grants`, which register in both modes — so they would take hub mode to 18 and
-leave local mode at 17.
+Two comment tools are intended and **(not built)**. They would be hub-only too, taking hub mode
+to 22.
 
 | Tool | Scope | Purpose |
 |---|---|---|
@@ -445,6 +463,8 @@ leave local mode at 17.
 | `edit_file` | write | Exact-string replacement; single or transactional `edits` batch |
 | `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode a user/group/everyone grant is recorded but not enforced and the result says so; a link grant is refused and nothing is recorded |
 | `list_grants` | read | Owner + current grants, no secrets |
+| `list_canvas_data` / `get_canvas_data` | read | Keys, or one value, of a canvas's `shared` storage (hub mode only) |
+| `set_canvas_data` / `delete_canvas_data` | write | Write or remove one `shared` value (hub mode only) |
 | `push` | write | Pack from the MCP process's own disk and push once to a hub |
 | `list_comments` | read | Open threads on a canvas, each with the version it was written against. **(Not built)** — hub only, `#129` |
 | `resolve_comment` | write | Mark one comment resolved. **(Not built)** — hub only, `#129` |
@@ -456,8 +476,16 @@ silently exposing. There is deliberately **no `open` tool**.
 
 ### 7.6 Hub, identity & sharing
 
-The hub runs the identical serving engine at its own data dir and port, with a push/read-token +
-CIDR gate replacing the local capability token.
+The hub runs the identical serving engine at its own data dir and port, with its own gate replacing
+the local capability token. It runs in one of two modes ([`docs/hub.md`](hub.md#hub-modes)):
+
+- **Open** has no accounts. A CIDR allowlist, plus an optional read token, decides who can read;
+  the admin push token is the root write credential.
+- **Accounts** adds OIDC sign-in. People own their canvases, which are private until shared.
+
+**The device model.** Access belongs to a person, and their browser sessions, devices and agent
+connections act for them. [`docs/identity.md`](identity.md) describes it, with one
+[table of every credential](identity.md#credentials).
 
 - **Push:** `scrim push` tars a local canvas directory and POSTs it. The hub extracts into a
   staging dir *outside* the servable tree, then atomically swaps it in (move-aside → rename-in →
@@ -473,56 +501,50 @@ CIDR gate replacing the local capability token.
   to by a verified sign-in, and nobody while it is bound to none), `group`, `everyone` (any authenticated viewer), `link` (an
   unguessable secret stored only as a hash, shown once, redeemed as `?k=<secret>`). Grants widen
   *visibility* only.
-- **Devices (user tokens):** a person mints a named device token that acts fully *as* them on the
-  machine plane, so agent output attributes to a person rather than a shared credential. Minting
-  from the browser requires an OIDC step-up re-login, because a session alone is reachable by
-  canvas script (§12). A device has no allowance of its own; it expires after 90 days unused and
-  a year after minting, and revocation from the Devices page is the control.
-- **Two identity planes.** *Direct* — a browser session or a user token — carries identity
-  natively. *Forwarded* — agent → trusted gateway → `scrim mcp` — carries it as HMAC-signed
-  `X-Forwarded-User-*` headers that `scrim mcp` verifies and re-emits as `X-Scrim-Actor-*`. The
-  hub trusts those re-emitted headers only when they ride a forwarding credential: the narrow
-  **attestor** (honored only with a complete actor, never admin — `#190`) or, legacy and on an
-  Open hub only, the admin push token. An
-  OAuth-validated JWT actor is authoritative and takes precedence over the HMAC plane. An
-  Accounts hub accepts only the OAuth plane on the attestor, from its own issuer, for a person
-  who has signed in to it (`#208`).
-- **Agent connections.** The forwarded plane is also *listed and revocable*, so all three ways
-  something reaches a canvas appear on one page. On the OAuth path `scrim mcp` forwards the
-  token's client id alongside the actor; the hub keeps one record per (subject, client)
-  in `internal/agentconn` and refuses a revoked one at the gate. Revocation is scrim-side only —
-  it blocks the client here immediately and does **not** delete the IdP grant. It stays until
-  the owner restores it on the devices page; a refreshed or re-authorized token for the same
-  client id does not lift it. A client that registers again under a new id is a new connection,
-  revocable in turn; disabling the person is what cuts them off entirely. The page states that bound rather than implying more. `scrim mcp` stays stateless: the hub owns the state and the
-  enforcement.
+- **Devices:** a CLI, agent or MCP client holding a token of a person's, acting as them on the
+  machine API. `scrim login` makes one from the terminal, `scrim whoami` says who it acts as, and
+  `scrim logout` revokes it; the Devices & access page makes one in the browser, after a fresh
+  sign-in, because a session alone must not mint a lasting credential (§12). A device has no
+  allowance of its own. It expires after 90 days unused and a year after minting.
+- **Agent connections:** an OAuth MCP client reaches the hub through a shared `scrim mcp`, which
+  verifies its token and names the person in `X-Scrim-Actor-*` headers. The hub trusts those only on
+  the narrow **attestor** credential, never on the admin push token. An Accounts hub also requires a
+  named OAuth client, its own issuer, and a person who has signed in to it. `scrim mcp` stays
+  stateless: the hub owns the records and the enforcement.
+- **Revocation:** on an Accounts hub the Devices & access page lists a person's sessions, devices
+  and agent connections together, and revoking one takes effect on its next request. Revoking an
+  agent connection blocks that OAuth client at scrim until the owner restores it; it does not end
+  the grant at the IdP, and the page says so. Disabling the account cuts a person off entirely.
 - **Roles (not built).** Three roles — `admin`, `member`, `guest` — derived from an IdP claim on
   each request, never stored as a scrim-side user list (§6). `member` is today's behavior and the
   default for anyone the IdP authenticates. `admin` is a *principal* who can see every canvas,
-  reassign an orphaned one, and revoke another principal's tokens — the capability the shared
+  reassign an orphaned one, and revoke another principal's devices — the capability the shared
   admin push token has today with nobody's name on it. `guest` may view what is shared with it and
-  nothing else: no canvas creation, no token minting, no sharing onward. The role bounds what a
+  nothing else: no canvas creation, no devices, no sharing onward. The role bounds what a
   principal may do; ownership and grants still decide which canvas it may do it to, so this adds a
   ceiling rather than a second ACL.
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json`, `meta/tokens.json`
-  (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json` (0600),
-  `meta/principals.json`, `versions/<id>/<timestamp>[-label]/`, `push-staging/`. Comments
-  would add `meta/comments/<id>.json` (§7.9).
+  (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json`
+  (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/identity-migration.pins.json`,
+  `versions/<id>/<timestamp>[-label]/`, `push-staging/`. Comments would add
+  `meta/comments/<id>.json` (§7.9).
 
 **Collaboration end state.** Sharing is finished when a canvas can be handed to another person
 without the owner thinking about mechanism, *and the person receiving it can act on it*. The
 second clause is the 2026-09-05 amendment: the 2026-08 text treated delivery as the whole problem,
 so it called sharing nearly done while the recipient still had no way to respond.
 
-Two properties already hold and must keep holding: `group` membership is resolved from the
-presented claims at check time (`identity.CanView`), never cached into an authorization decision —
-any grantee directory is display-only autocomplete and must stay that way; and an `everyone` grant
-requires a genuinely authenticated principal, so a link secret never escalates into one.
+Two properties already hold and must keep holding: `group` membership comes only from the credential
+the request presents (the groups a session was signed in with, or those in an agent's verified
+token; a device carries none), never from a directory — any grantee directory is display-only
+autocomplete and must stay that way; and an `everyone` grant requires a genuinely authenticated
+principal, so a link secret never escalates into one.
 
 What is still missing, all **(not built)** and indexed in §11:
 
 - Grants carrying a `view`/`edit` permission (§6, gated on `#109`, tracked by `#105`).
-- The entire collaborator-facing surface of §7.9 — landing page, canvas shell, history, comments.
+- The collaborator-facing surface of §7.9 beyond the canvas shell — landing page, viewable history,
+  shared-version pinning, comments.
 - Roles, and with them a principal who can act on the canvases of others.
 - Any handling of a principal's departure from the IdP. Today an owner who no longer exists leaves
   a canvas writable by nobody but `admin`, and nothing detects or reassigns it. **Roles are the
@@ -566,19 +588,77 @@ What the hub owes a canvas over time, independent of the archive/TTL features de
 - **The hub is not a backup.** It holds what was pushed. Durability of the *source* is the
   authoring machine's problem, and `/data` is the operator's to back up (§9).
 
-### 7.9 The collaboration surface (not built)
+### 7.9 The collaboration surface
 
-Everything in this section is intent. None of it exists in the binary today, and §11 carries the
-tracking issues. It is specified here because the pieces only make sense together: a comment needs
-somewhere to live, which needs a page that is not the agent's HTML, which needs a way in for
-someone who is not signed in — and all of it needs the recipient to be looking at a version the
-owner chose rather than whatever the agent pushed a second ago.
+The **canvas shell** is built. The rest — landing page, viewable history, shared-version pinning,
+comments — is **(not built)**, and §11 carries the tracking issues. They are specified together
+because they only make sense together: a comment needs somewhere to live, which needs a page that
+is not the agent's HTML, which needs a way in for someone who is not signed in — and all of it
+needs the recipient to be looking at a version the owner chose rather than whatever the agent
+pushed a second ago.
 
-**The problem in one line.** A collaborator's entire contact with scrim is a canvas URL that
-serves agent-authored HTML and nothing else. There is no page that says what this is, no way to
-see how it got here, and no way to reply.
+**The problem in one line.** A collaborator's entire contact with scrim is one canvas URL. The
+shell now says what it is and whose; there is still no explanation before sign-in, no way to open
+an earlier version, and no way to reply.
 
-#### Landing page
+#### Canvas shell
+
+`/c/<id>/` is a scrim-owned wrapper page carrying the canvas in a **sandboxed iframe**, on a hub and
+on the local daemon alike. It holds the title and a menu with a read-only list of versions; on an
+Accounts hub also the owner, the last update, the viewer's account menu, and Share, Duplicate and
+Delete for someone who may write the canvas. Still **(not built)**: stating the viewer's access
+level in words, and entry points to viewable history and comments.
+
+The iframe is the security argument, not a layout preference. §12.1 commits to never protecting
+the viewer from the canvas, so any chrome injected into the agent's document would be readable and
+tamperable by that document — a canvas could hide the comment button, misreport its owner, or read
+a comment draft. A separate browsing context is what makes the chrome's claims trustworthy.
+
+**The sandbox (`jedwards1230/scrim#138`).** The iframe carries
+`sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"` — no
+`allow-same-origin`, no top navigation, no popup escape — so the canvas runs on an opaque origin.
+A sandbox *with* `allow-same-origin` was rejected: it buys nothing, since the framed document could
+still reach `parent.document`. An opaque origin shapes three things:
+
+- **Reload goes through the shell.** An opaque-origin `EventSource` carries no cookie, so the shell
+  holds the canvas's one SSE connection and relays each reload by `postMessage`. The framed
+  document reloads itself on that message, so a viewer who navigated to a sub-page stays there.
+- **The frame URL carries a frame token.** A browser sends no `SameSite=Lax` cookie with an
+  opaque origin's requests, so the frame loads from `/c/{id}/__raw/{token}/`, and every relative
+  URL the canvas resolves (images, scripts, `fetch('data.json')`) inherits the token. It is a
+  read-only, one-canvas, in-memory capability. The gate re-checks the credential that loaded the
+  shell on every request (session liveness, device and agent-connection revocation, current
+  grants), so it is never broader than the shell. Framed responses carry `Access-Control-Allow-Origin: *` (never with
+  credentials) so the canvas's own `fetch()` can read them, and `Content-Security-Policy: sandbox`
+  so the frame URL opened in its own tab is opaque too.
+- **The shell recovers a dead frame.** Each framed load answers with a `ready` message. A reload
+  that gets no answer, such as a restart forgetting the token, reloads the shell, which mints a
+  new one.
+
+What the sandbox takes from a canvas: `localStorage`, `sessionStorage`, IndexedDB and
+`document.cookie` throw (on a hub, `scrim.storage` replaces them); a fetch by **absolute** path
+(`/c/<id>/data.json`) or to any other hub URL carries no session and fails (relative URLs work); a
+CORS-preflighted fetch of its own files is refused; and a window it opens stays sandboxed, so an
+external site opened from a canvas link runs without its own cookies or storage.
+
+Deep paths are closed on a hub too. A browser's page navigation to a deeper HTML path
+(`/c/<id>/page2.html`, a link someone was sent) is redirected into the shell as
+`/c/<id>/?page=page2.html`, which frames that page; every other deep-path response carries the
+same CSP sandbox plus `nosniff`, and the shell sends `frame-src 'self'` so the frame only ever holds
+the hub's own pages. What remains is the shared origin itself: a separate content origin
+(`jedwards1230/scrim#184`) would make the isolation structural rather than per-route.
+
+Three constraints it keeps:
+
+- **Live reload keeps working inside the frame.** The SSE contract of §7.4 is unchanged; the shell
+  holds the stream and the frame reloads itself on the shell's message.
+- **The raw content stays addressable.** An agent verifying its own output, a `curl`, and any
+  deep link into a sub-page must still reach the bytes without the shell.
+- **The local daemon gains no hub surface.** Its shell has no identity, no sharing and no storage
+  bridge, and it still serves deeper canvas paths directly. Hub-additivity (§4 goal 5, §10) binds
+  here like everywhere, and `internal/server/hub_test.go` enforces it.
+
+#### Landing page (not built)
 
 An unauthenticated visitor gets an identity-free page at `/` explaining what scrim is, why they
 are seeing it, and offering a Log in control — instead of today's immediate redirect into the IdP.
@@ -595,65 +675,10 @@ given canvas exists, who owns it, or who it was shared with. "Sign in to continu
 message. §7.7's deliberate `404`-over-`403` behavior for reads the caller may not see is not
 weakened by a friendlier page.
 
-#### Canvas shell
+#### Version history (not built)
 
-`/c/<id>/` becomes a scrim-owned wrapper page carrying the canvas in a **sandboxed iframe**, with
-the unwrapped content still reachable at its own sub-path. The shell holds the title, owner, last
-push time, the viewer's own access level, and the entry points to sharing, history, and comments.
-
-The iframe is the security argument, not a layout preference. §12.1 commits to never protecting
-the viewer from the canvas, so any chrome injected into the agent's document would be readable and
-tamperable by that document — a canvas could hide the comment button, misreport its owner, or read
-a comment draft. A separate browsing context is what makes the chrome's claims trustworthy.
-
-**The sandbox (`jedwards1230/scrim#138`).** The iframe carries
-`sandbox="allow-scripts allow-forms allow-popups allow-modals allow-downloads"` — no
-`allow-same-origin`, no top navigation, no popup escape — so the canvas runs on an opaque origin.
-A sandbox *with* `allow-same-origin` was rejected: it buys nothing, since the framed document could
-still reach `parent.document`. Going opaque needed three things rebuilt, because the first shell
-leaned on same-origin for each:
-
-- **Reload goes through the shell.** An opaque-origin `EventSource` carries no cookie, so the shell
-  holds the canvas's one SSE connection and relays each reload by `postMessage`. The framed
-  document reloads itself on that message, so a viewer who navigated to a sub-page stays there.
-- **The frame URL carries a frame token.** A browser sends no `SameSite=Lax` cookie with an
-  opaque origin's requests, so the frame loads from `/c/{id}/__raw/{token}/`, and every relative
-  URL the canvas resolves (images, scripts, `fetch('data.json')`) inherits the token. It is a
-  read-only, one-canvas, in-memory capability. The gate re-checks the credential that loaded the
-  shell on every request (session liveness, user-token and agent-connection revocation, current
-  grants), so it is never broader than the shell. Framed responses carry `Access-Control-Allow-Origin: *` (never with
-  credentials) so the canvas's own `fetch()` can read them, and `Content-Security-Policy: sandbox`
-  so the frame URL opened in its own tab is opaque too.
-- **The shell recovers a dead frame.** Each framed load answers with a `ready` message. A reload
-  that gets no answer, such as a restart forgetting the token, reloads the shell, which mints a
-  new one.
-
-What the sandbox takes from a canvas: `localStorage`, `sessionStorage`, IndexedDB and
-`document.cookie` throw; a fetch by **absolute** path (`/c/<id>/data.json`) or to any other hub URL
-carries no session and fails (relative URLs work); a CORS-preflighted fetch of its own files is
-refused; and a window it opens stays sandboxed, so an external site opened from a canvas link runs
-without its own cookies or storage.
-
-Deep paths are closed on a hub too. A browser's page navigation to a deeper HTML path
-(`/c/<id>/page2.html`, a link someone was sent) is redirected into the shell as
-`/c/<id>/?page=page2.html`, which frames that page; every other deep-path response carries the
-same CSP sandbox plus `nosniff`, and the shell sends `frame-src 'self'` so the frame only ever holds
-the hub's own pages. What remains is the shared origin itself: a separate content origin
-(`jedwards1230/scrim#184`) would make the isolation structural rather than per-route.
-
-Three constraints this must satisfy:
-
-- **Live reload keeps working inside the frame.** The SSE contract of §7.4 is unchanged; the shell
-  holds the stream and the frame reloads itself on the shell's message.
-- **The raw content stays addressable.** An agent verifying its own output, a `curl`, and any
-  deep link into a sub-page must still reach the bytes without the shell.
-- **The local daemon gains nothing.** Hub-additivity (§4 goal 5, §10) binds here like everywhere:
-  the shell is hub-only, and `internal/server/hub_test.go` must keep passing unchanged.
-
-#### Version history
-
-A history panel lists the canvas's snapshots, and each is viewable **read-only at its own URL**
-without reverting to it. Restore stays the existing `revert` primitive, reached from the panel.
+The shell's menu already lists a canvas's snapshots, as text. Intended: each is viewable
+**read-only at its own URL** without reverting to it. Restore stays the existing `revert` primitive, reached from the panel.
 
 This is a UI over machinery that already ships — `snap`/`snaps`/`revert` exist on the CLI, the
 machine API, and MCP — so it is not blocked on the storage work in `#106`–`#108`. Those improve
@@ -666,7 +691,7 @@ nothing else: opening a past version is a private act with no effect on any othe
 is the separate control specified next. The two read the same version list and must agree on how
 it is numbered and labelled, but they are not the same affordance and neither implies the other.
 
-#### Shared-version pinning
+#### Shared-version pinning (not built)
 
 A share is bound to a **version**, not only to a canvas. The share panel carries a **Shared
 version** control: its default is `Latest`, and its alternatives are the canvas's own numbered
@@ -722,7 +747,7 @@ treated as unstable labels — a stored pin references the snapshot, never its o
 title shown beside a version is the canvas title as of that version, which means the per-canvas
 metadata of §7.6 has to be captured into the snapshot rather than read live.
 
-#### Comments
+#### Comments (not built)
 
 One thread per canvas. Each comment records its author, its body, and **the canvas version it was
 written against**, so "the third chart is wrong" stays interpretable after the agent pushes again;
@@ -778,10 +803,8 @@ scrim add report ──(state ~/.scrim/daemon.json: pid, host, port, token, vers
   favicon and the SSE stream use `no-cache`; SSE's headers are specified in §7.4.)
 - **Serving safety**: symlink-aware path resolution confines every request to the canvas root;
   escapes are rejected, not followed.
-- **Permission hardening** runs on every daemon start: `0700`/`0600` on Unix; on Windows, a
-  protected DACL blocking inherited access, granting full control to exactly the owner, the
-  process user, Administrators, and SYSTEM. Filesystems without ACL support degrade to a
-  one-time warning rather than a hard failure.
+- **Permission hardening** runs on every daemon start: `0700` on the data directory, `0600`
+  on the state and log files.
 - **Logging never records a path, canvas ID, or token** — category and error only.
 - **Shared primitives, not parallel implementations.** `internal/fileedit`, `internal/snapshot`,
   and `internal/gzipx` back the CLI, the HTTP handlers, and the MCP tools alike, so the three
@@ -827,7 +850,7 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 - **Install:** `go install github.com/jedwards1230/scrim@latest`, or a signed release binary.
 - **Releases:** an explicit `semver:patch|minor|major` label releases that bump and `semver:none` never releases; with no label, a merged PR releases as patch unless every changed file is dev-only (CI, tests, docs, linter config).
   Each release publishes an immutable tag, cross-built binaries for linux/amd64, linux/arm64,
-  darwin/amd64, darwin/arm64, windows/amd64, a `SHA256SUMS` manifest keyless-signed with cosign
+  darwin/amd64, darwin/arm64, a `SHA256SUMS` manifest keyless-signed with cosign
   (Sigstore/Fulcio, logged to Rekor), a multi-arch GHCR image, and the Helm chart at
   `oci://ghcr.io/jedwards1230/charts/scrim` — its `version`/`appVersion` stamped from the tag, so
   the chart is never versioned by hand.
@@ -864,12 +887,12 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 
 A change is complete when all of the following hold. CI enforces every row, aggregated by a `ci`
 gate job — though the mapping is not one row to one job: the nine rows below run as seven jobs
-(`test`, `e2e`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet and the
-Windows cross-targets as steps of `test` and module hygiene as a step of `lint`.
+(`test`, `e2e`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet as a
+step of `test` and module hygiene as a step of `lint`.
 
 | Gate | Command |
 |---|---|
-| Vet, incl. Windows cross-target | `go vet ./...`; `GOOS=windows GOARCH=amd64\|arm64 go vet`/`build` |
+| Vet | `go vet ./...` |
 | Tests, race-detected, cross-package coverage | `go test -race -coverprofile -covermode=atomic -coverpkg=./internal/...` |
 | End-to-end | `./scripts/e2e.sh` (own parallel job, port-isolated, loud skips) |
 | Lint | `golangci-lint` (standard set + `gosec`) |
@@ -933,14 +956,14 @@ nil on the default path; the push route only ever registers under `NewHub`; `wit
 This table lists only where intent and reality differ.
 
 The **agent-facing** product is shipped nearly whole. The **collaborator-facing** product added in
-the 2026-09-05 amendment (§7.9) is almost entirely unbuilt, and the rows for it are grouped at the
-bottom under `#124`. Read the two halves separately: "shipped is the large majority" was true of
-the product as scoped on 2026-08-22 and is not true of the product as scoped now.
+the 2026-09-05 amendment (§7.9) has its canvas shell and little else, and the rows for it are
+grouped at the bottom under `#124`. Read the two halves separately: "shipped is the large majority"
+was true of the product as scoped on 2026-08-22 and is not true of the product as scoped now.
 
 | Capability | End-state intent | Status | Tracking |
 |---|---|---|---|
 | Local daemon, SSE reload, auth, mDNS, snapshots | Complete | shipped | — |
-| Hub, push, ownership, grants, user tokens, OIDC, MCP + OAuth | Complete | shipped | — |
+| Hub, push, ownership, grants, devices, agent connections, OIDC, MCP + OAuth | Complete | shipped | — |
 | Write-level sharing (multi-editor) | Per-grant `view`/`edit` permission field; per-grantee removal. **Blocked on `#109` by decision** (§13.2) | not started | `jedwards1230/scrim#105` |
 | Concurrent-write safety | Canvas version + `If-Match` optimistic concurrency | not started | `jedwards1230/scrim#109` |
 | Efficient versioning | Content-addressed blobs; debounced auto-snapshot | not started | `jedwards1230/scrim#106`, `#107`, `#108` |
@@ -953,22 +976,19 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 | Test coverage of load-bearing seams | Cover the five functions still at 0%: `server.hub.broadcast` (SSE fan-out), `daemon.spawnAndWait` + `daemon.detach` (self-start), and the `handleShareCanvas`/`handleListGrants` MCP handlers. Their surrounding code is well covered — `handleSSE` 84%, `withSpawnLock` 86%, the grant backends 86-89%, 79% overall — so this is five specific holes, not an untested subsystem (§12) | not started | `jedwards1230/scrim#78`, `#79`, `#80` |
 | Merge protection | `ci` aggregate required as the sole status check on `main` (§13.3). The ruleset is **active** and requires exactly the `CI` context; the residual hole is that a `skipped` need still passes the aggregate (§10) | shipped, less `#113` | `jedwards1230/scrim#92`, `#113` |
 | `ci` gate fails open on a skipped job | The aggregate must treat any non-`success` need as a failure; today a `skipped` need passes it. Latent while no job is conditional, load-bearing the moment `#92` makes `ci` the only gate | **bug** | `jedwards1230/scrim#113` |
-| Windows verification | ACL code actually executes in CI | **gap** | `jedwards1230/scrim#89` |
-| Windows ACL escape hatch | `--allow-weak-permissions` opt-out of the hard-fail (§13.1) | not started | `jedwards1230/scrim#90` |
 | Spawn-lock race | `spawnLockTimeout` (15s) below worst-case hold (~15.4s) | **bug** | `jedwards1230/scrim#8` |
 | e2e tempfile hygiene | Two stderr temp files escape `$WORKDIR` | **bug** | `jedwards1230/scrim#93` |
-| Gateway-neutral naming | ContextForge-era identifiers remain post-de-federation | not started | `jedwards1230/scrim#72` |
-| MCP spec currency | Adopt MCP `2026-07-28` | not started | `jedwards1230/scrim#71` |
-| **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | not started | `jedwards1230/scrim#124` |
+| Gateway-neutral naming | No identifier names a specific gateway. The one stored value, `cf-header` in `principals.json`, keeps its spelling so existing files load | shipped | `jedwards1230/scrim#72` |
+| MCP spec currency | Serve MCP `2026-07-28` | shipped | `jedwards1230/scrim#71` |
+| **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | partial: shell only | `jedwards1230/scrim#124` |
 | Landing page | An identity-free page an unauthenticated visitor can read, instead of an immediate IdP bounce. Today `/logged-out` is the *only* page they can reach | not started | `jedwards1230/scrim#125` |
-| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | not started | `jedwards1230/scrim#126` |
-| Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP with **zero web UI**; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
+| Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | shipped, less the access level | `jedwards1230/scrim#126` |
+| Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP; the shell lists versions but cannot open one; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
 | Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — pushes create no snapshots today, so there is nothing to pin to | not started | `jedwards1230/scrim#134` |
 | Comments | Canvas-threaded, stamped with the version written against, rendered as text | not started | `jedwards1230/scrim#128` |
 | Comments over MCP | `list_comments` + `resolve_comment`, so the human's reply reaches the agent that made the canvas | not started | `jedwards1230/scrim#129` |
 | Roles | `admin`/`member`/`guest` from an IdP claim. Today ownership + a shared admin *token* is an ACL, not a user model | not started | `jedwards1230/scrim#130` |
 | Owner departure | Detect and reassign canvases whose owner left the IdP. **Blocked on `#130`** — reassignment needs a named principal entitled to do it | not started | `jedwards1230/scrim#131` |
-| Grantee directory | IdP-neutral replacement for the `--authentik-*` feeder, which is **dead config** (§7.2) | not started | `jedwards1230/scrim#132` |
 
 ## 12. Risks & accepted limits
 
@@ -976,7 +996,7 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
 
 - **The push token is admin — read *and* write.** A holder can read every canvas's bytes, not
   just push. Size its trust accordingly, distribute it narrowly, and rotate it as a
-  read-capable secret. A principal wanting a scoped credential mints a user token instead.
+  read-capable secret. A person uses a device token of their own instead (§7.6).
   Browser reads stay separately gated so the push token is not the only thing between the
   network and canvas content.
 - **CIDR is checked on `RemoteAddr`, never `X-Forwarded-For`.** The allowlist is meaningful only
@@ -1009,7 +1029,7 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
   persistent credential stays gated on an OIDC step-up (`prompt=login`, checked against
   `auth_time`) completed inside its callback, as a second line. See `docs/threat-model.md`.
 - **An OAuth agent connection is revocable at scrim, and only at scrim.** The MCP clients that
-  reach a hub through `scrim mcp`'s OAuth plane are recorded per (principal, OAuth client) and
+  reach a hub through a shared `scrim mcp` are recorded per (principal, OAuth client) and
   listed on `/tokens` with a Revoke control, which blocks that client on its very next request.
   What it deliberately does not do is touch the IdP: the client keeps its refresh token, which
   scrim keeps refusing, as it refuses a token from authorizing again under the same client id,
@@ -1017,18 +1037,11 @@ the product as scoped on 2026-08-22 and is not true of the product as scoped now
   and is listed as a new connection. The page says so in as many words rather than implying an IdP-side
   kill. The same fail-closed rules
   as the session registry apply (corrupt registry refuses the plane, missing registry is empty),
-  and the bare admin push token — which carries no forwarded actor — is untouched by every
+  and the admin push token — which speaks for no person — is untouched by every
   revocation, keeping it the recovery path here too.
 
 **Accepted operational limits.**
 
-- **Permission hardening can refuse to start, and today there is no way around it.** On Windows,
-  `ERROR_ACCESS_DENIED` while applying the owner-only DACL is fatal by design — roaming and
-  redirected profiles can trigger it. `internal/config/harden_windows.go` hard-fails on it
-  unconditionally: only a filesystem that cannot do ACLs at all degrades to a warning. **An
-  affected user currently has no recourse.** The `--allow-weak-permissions` escape hatch decided
-  in §13.1 is **(not built)** — `jedwards1230/scrim#90`. Until it lands, the honest workaround is
-  `--dir` pointed at a local (non-redirected) path.
 - **Pre-1.0 layout churn.** On-disk metadata layout may change between minors; downgrade after
   a migration is unsupported. Not every change gets a migration — the v0.1 `.scrim.json` sidecar
   was replaced, not migrated, so upgraded canvases kept content but silently lost title/desc/icon.
@@ -1069,10 +1082,10 @@ implementation detail.
 | Local daemon | The user's own account on that machine | Anything else on the LAN | Loopback bind + capability token; `--host` is the explicit widening |
 | Canvas content | Nobody — **agent-authored HTML is never trusted** | The content itself | Served `no-store` from its own path prefix; scrim renders it, never interprets it |
 | Hub reads | An authenticated principal, or a CIDR-allowed peer | The internet | OIDC session or CIDR + read token (§12: CIDR sees only the directly connected peer) |
-| Hub writes | Admin push token, user token, or browser session | Everything else | `withHubGate`, fail-closed |
-| Forwarded identity | `scrim mcp` holding the attestor (or legacy the admin push token), behind OAuth or a gateway holding the HMAC secret | Any header not carrying both; an attestor without a complete actor | HMAC-signed `X-Forwarded-User-*`, re-emitted as `X-Scrim-Actor-*`; an OAuth JWT actor outranks it |
+| Hub writes | Admin push token, device token, attestor with a named person, or browser session | Everything else | `withHubGate`, fail-closed |
+| Forwarded identity | `scrim mcp` holding the attestor, behind OAuth | The headers on any other credential; an attestor without a complete actor | `X-Scrim-Actor-*` from a validated OAuth token, honored on the attestor alone |
 | The push token | The operator | Every canvas's bytes | Nothing — it is read-and-write admin by design (§12) |
-| Canvas chrome | scrim's own wrapper page | The canvas it wraps | An iframe sandboxed without `allow-same-origin` (§7.9, `#138`): the shell's claims about owner and access level are not forgeable by the document they describe, and the framed canvas cannot act as the viewer against the hub. **Gap:** a deeper canvas path opened directly is still served unsandboxed on the hub's origin |
+| Canvas chrome | scrim's own wrapper page | The canvas it wraps | An iframe sandboxed without `allow-same-origin` (§7.9, `#138`): the shell's claims about owner and access level are not forgeable by the document they describe, and the framed canvas cannot act as the viewer against the hub. On a hub, deeper canvas paths are framed or CSP-sandboxed too |
 
 The load-bearing asymmetry: **scrim protects the canvas from the network, and the network from
 the daemon — it never protects the viewer from the canvas.** A canvas can contain any script its
@@ -1087,8 +1100,8 @@ remains a non-goal; it protects **scrim's own statements** from it, which is a d
 narrower promise the product can actually keep.
 
 The sandbox also keeps a framed canvas's script from using the viewer's hub session (`#138`):
-on an opaque origin its requests to `/api/*` carry no cookie. That holds only inside the shell.
-On a hub that now covers deeper paths too: a page navigation to one is framed by the shell, and
+on an opaque origin its requests to `/api/*` carry no cookie. On a hub that covers deeper paths
+too: a page navigation to one is framed by the shell, and
 every other deep-path response is CSP-sandboxed.
 
 ### 12.2 Scale envelope
@@ -1105,7 +1118,7 @@ be falsifiable at all.
 | Canvas size | ≤50 MiB, ≤1,000 entries per push (enforced) | The push cap; an inline delete of the previous canvas holds the push lock |
 | Single file | ≤2 MiB (enforced) | The per-file cap |
 | Snapshots per canvas | ~100 before it is a problem | Full recursive copies with no retention (`#45`) |
-| Principals / user tokens | ~1,000 | Whole-file rewrites under one global mutex (§12) |
+| Principals / devices | ~1,000 | Whole-file rewrites under one global mutex (§12) |
 
 These are targets, **not** measured limits — there are no benchmarks (§10), so nothing has
 confirmed where the knees actually are. Treat a number here as the point past which someone should
@@ -1114,12 +1127,12 @@ measure before assuming it holds.
 ## 13. Decisions resolved
 
 Decisions 1–5 were settled 2026-08-22; decisions 6–13 on 2026-09-05, when §3 gained the
-collaborator role. No open forks remain in this document; each choice below is binding and is
+collaborator role. Decision 11 was revised on 2026-12-22. No open forks remain in this document; each choice below is binding and is
 reflected in the sections it touches.
 
 | # | Question | Choice | Consequence |
 |---|---|---|---|
-| 1 | Windows ACL failure posture (`jedwards1230/scrim#90`) — hardening hard-fails on `ERROR_ACCESS_DENIED`, which roaming/redirected profiles can trigger | **Hard-fail, unless an explicit `--allow-weak-permissions` flag is passed** | The fail-closed default is preserved; an affected user gets a documented, deliberate escape hatch rather than a silent downgrade. Rejected: keeping the unconditional hard-fail (locks out legitimate corporate profiles with no recourse) and degrading to a warning (may serve from a world-readable directory without the operator ever choosing that). |
+| 1 | Windows ACL failure posture (`jedwards1230/scrim#90`) | **Moot: scrim no longer targets Windows** (revised 2026-12-22; the 2026-08-22 choice was a hard-fail with an `--allow-weak-permissions` opt-out) | The Windows build, its ACL hardening, and its release binary were removed (`#221`): CI compiled that code but never ran it, and there was no Windows host to test on. The opt-out flag was never built and is not planned. |
 | 2 | Write-sharing model (`#105`) — extending grants past view-only | **Defer until optimistic concurrency (`#109`) lands, then add a per-grant `view`/`edit` permission field** — not a fifth grant kind | Multi-editor without `If-Match` is silent data loss, so ordering is load-bearing, not preference. A permission field composes with all four existing kinds; an `edit` kind cannot compose with `link`. |
 | 3 | Merge protection (`#92`) — the `ci` aggregate is advisory, so a red PR can merge | **Require the `ci` aggregate as the sole required status check** | The aggregate job exists precisely to be the single required check. Requiring each job individually would make adding a CI job a two-place change and drift silently. |
 | 4 | Scope of the lifecycle trio (`#102`–`#104`) | **Ship `#102` (query/filter/paginate) alone; archive and TTL stay unbuilt** | List filtering pays off at any canvas count. Archive and TTL only earn their complexity once the collection is genuinely large, which it is not. Revisit when it is. |
@@ -1128,8 +1141,8 @@ reflected in the sections it touches.
 | 7 | Where does human-facing chrome live? (`#126`) | **A scrim-owned wrapper page at `/c/<id>/` with the canvas in a sandboxed iframe** | §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the agent's document would be readable, tamperable, and hideable by that document — a canvas could misreport its own owner. The iframe protects *scrim's statements*, not the viewer. Rejected: injecting a toolbar like the reload script (untrustworthy for exactly that reason) and gallery-only controls (invisible to a recipient arriving from a link, who has never seen the gallery). |
 | 8 | Should there be an anonymous `public` grant? (§5) | **No — `link` is the widest anonymous reach** | A canvas readable with no credential makes the hub a publishing platform, with a threat model scrim has not written. It is also unbuildable behind an IdP reachable only on a private network, since widening the grant without widening the login yields a canvas people can be pointed at but not admitted to (§12). The §5 non-goal is reaffirmed rather than reversed. |
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
-| 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a seven-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
-| 11 | Fate of the Authentik grantee directory (`#132`) | **Replace it with an IdP-neutral source; keep it display-only** | It names the IdP scrim migrated off and is dead config — nothing sets its three variables (§7.2). Rebuilding it against Keycloak by name would repeat the mistake the "never special-case an IdP" decision in §6 already names. Rejected: deleting the feeder outright (makes the first share to a new person a typing exercise, at exactly the moment the flow should be smoothest). |
+| 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a six-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
+| 11 | Fate of the Authentik grantee directory (`#132`) | **Delete it, with no replacement** (revised 2026-12-22; the 2026-09-05 choice was an IdP-neutral replacement) | It named the IdP scrim migrated off and nothing configured it, so it was removed (`#221`). Autocomplete stays on the observed-principal registry, and a first share to someone the hub has never seen takes a full email address. That cost, the reason deletion was first rejected, is accepted: no IdP-neutral source was ever built. One can still be proposed, display-only and never read by enforcement. |
 | 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **One thread per canvas, each comment stamped with the version it was written against; agents read and resolve them over MCP** | The version stamp keeps "this looks wrong" interpretable after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case rather than the exception — an anchor that survives that is a research project. Agent-readability is the half that makes this scrim's own loop: comments a machine cannot see push the round trip back out to a chat window, which is the failure §2 describes. Rejected: DOM-pinned comments, and a human-only thread. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
 
@@ -1142,8 +1155,8 @@ Recorded deliberately: the built product wins, but the reversals should be visib
 | "Relay / cross-network: out of scope **forever**" | The hub shipped and is deployed | **Partial reversal.** A *relay* — a reverse tunnel proxying live local daemons — remains firmly out of scope and was rejected on its merits. The hub is a central store clients push to, which is a different design that avoids the problems the relay had. The "forever" applied to the mechanism; the goal was met another way. |
 | "Snapshot/verify: out of scope" | `snap`/`snaps`/`revert` shipped | **Split.** Snapshotting shipped as filesystem versioning. *Verification* stayed out of scope exactly as planned — agents still use their own headless tooling. |
 | "Raw HTML/CSS/JS only. No markdown" | `index.md` renders via goldmark | **Narrow reversal.** Only as a directory-index fallback; a direct `.md` request still returns raw source. Broader rendering is proposed (`#101`), not assumed. |
-| "Plugin is a thin skill wrapper. No MCP" | A 17-tool MCP server ships in the binary; the skill tells agents to prefer it | **Reversal, and the most consequential one.** MCP turned out to be the better agent transport than shelling out. The plugin stayed thin — the MCP server lives in the tool, not the plugin. |
+| "Plugin is a thin skill wrapper. No MCP" | An MCP server ships in the binary (§7.5); the skill tells agents to prefer it | **Reversal, and the most consequential one.** MCP turned out to be the better agent transport than shelling out. The plugin stayed thin — the MCP server lives in the tool, not the plugin. |
 | Plugin home: `repos/claude-plugins/plugins/scrim/` | The scrim repo hosts its own marketplace `jedwards1230-scrim` | **Changed.** Versioning the skill with the tool it documents beat versioning it with an unrelated plugin fleet. |
-| "deps ≈ fsnotify + mDNS lib only" | 7 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus five that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), goldmark (`index.md`), and `golang.org/x/sys` (the Windows owner-only DACL). The minimalism *policy* held. |
+| "deps ≈ fsnotify + mDNS lib only" | 6 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus four that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), and goldmark (`index.md`). The minimalism *policy* held. |
 | `scrim open` as the URL verb | `link` (print-only) split from `open` (opt-in `--browser`) | **Refined.** The agent-safe path became structurally incapable of launching a browser rather than merely discouraged from it. |
-| No identity model | OIDC login, ownership, grants, user tokens, two-plane attribution, OAuth resource mode | **Additive.** Entirely absent from the plan; the largest single body of work in the repo. |
+| No identity model | OIDC login, ownership, grants, devices, agent connections, OAuth resource mode | **Additive.** Entirely absent from the plan; the largest single body of work in the repo. |

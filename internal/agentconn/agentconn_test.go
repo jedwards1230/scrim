@@ -156,9 +156,9 @@ func TestRevocationIsSticky(t *testing.T) {
 	}
 }
 
-// TestRevocationHoldsWithoutClientID: the HMAC forwarded-identity plane carries
-// no client id, so it keys on the subject's empty-client row, and revoking that
-// row blocks the plane for the principal.
+// TestRevocationHoldsWithoutClientID: an actor whose token names no client (an
+// Open hub admits one) keys on the subject's empty-client row, and revoking
+// that row blocks the principal's client-less access.
 func TestRevocationHoldsWithoutClientID(t *testing.T) {
 	s, _ := newStore(t)
 	admit(t, s, "sub-alice", "")
@@ -426,7 +426,7 @@ func TestConcurrentAdmitRevokeRestore(t *testing.T) {
 // TestAdmitWithoutSubjectRecordsNothing: with no principal there is no row to
 // key, so the call is admitted and nothing is stored. (The hub only reaches
 // Admit for an authenticated actor, so this is the degenerate case where the
-// forwarding plane supplied no id.)
+// actor supplied no id.)
 func TestAdmitWithoutSubjectRecordsNothing(t *testing.T) {
 	s, _ := newStore(t)
 	ok, err := s.Admit("", "claude", "")

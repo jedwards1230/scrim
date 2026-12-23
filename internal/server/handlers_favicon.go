@@ -50,6 +50,8 @@ func (s *Server) handleCanvasFavicon(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
+	// Lenient on purpose: only the icon and color are used, and both have
+	// defaults. The gate has already decided who may read this canvas.
 	info, err := canvas.Get(s.canvasesDir, s.metaDir, id)
 	if err != nil {
 		http.NotFound(w, r)

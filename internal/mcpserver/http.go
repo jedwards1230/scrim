@@ -58,9 +58,7 @@ func IsLoopbackAddr(addr string) bool {
 // resource: /mcp is wrapped with bearer validation + per-tool scope enforcement
 // and the protected-resource metadata is served UNAUTHENTICATED at its
 // well-known path. A nil oauth leaves the transport exactly as before (no
-// bearer requirement, no metadata endpoint). Either way the forwarded-identity
-// header-trust plane (identity.go) is unchanged -- the two identity layers are
-// orthogonal.
+// bearer requirement, no metadata endpoint, and no caller identity).
 //
 // In hub mode the OAuth gate additionally gets an agentRegistrar, so a client
 // whose token validates is registered with the hub AT CONNECT rather than on
@@ -78,8 +76,7 @@ func IsLoopbackAddr(addr string) bool {
 // -32022 -- which a forwarding proxy that speaks 2026-07-28 upstream sends even
 // on a legacy session. Nothing here needs a session: scrim exposes tools only
 // (no resources, subscriptions, or server->client requests), and identity is
-// resolved per request from the bearer (oauth.go) or the signed headers
-// (identity.go).
+// resolved per request from the bearer (oauth.go).
 func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator) http.Handler {
 	return newHTTPHandlerWith(cfg, ver, hub, oauth, defaultAdmissionLimits, nil)
 }

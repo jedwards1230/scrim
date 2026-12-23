@@ -32,7 +32,7 @@ log() { printf '\n=== %s ===\n' "$1"; }
 # Every scenario that starts a daemon, hub, or MCP server takes its port from
 # this allocator rather than falling through to scrim's default 7777. Two
 # reasons, both real: 7777 is where a developer's actual daemon lives (see the
-# Test Isolation rule in CLAUDE.md), and scenarios that share one port cannot
+# Test Isolation rule in AGENTS.md), and scenarios that share one port cannot
 # run concurrently -- with a second copy of this suite, or with anything else
 # on a shared CI runner.
 #
@@ -1312,6 +1312,7 @@ HUB1_DATA="$WORKDIR/hub1-data"
 alloc_port
 HUB1_PORT=$PORT
 HUB_PUSH_TOKEN="e2e-hub-push-token"
+HUB_ATTESTOR_TOKEN="e2e-hub-attestor-token"
 DIR_PUSH_SRC="$WORKDIR/push-src"
 use_port
 
@@ -1323,7 +1324,7 @@ PUSH_SRC_CANVAS_DIR=$(echo "$OUT_PUSH" | sed -n '1p')
 echo '<html><body><h1>hub e2e content</h1></body></html>' >"$PUSH_SRC_CANVAS_DIR/index.html"
 "$BIN" stop --dir "$DIR_PUSH_SRC" >/dev/null 2>&1 || true
 
-"$BIN" hub --data "$HUB1_DATA" --port "$HUB1_PORT" --push-token "$HUB_PUSH_TOKEN" --allow 127.0.0.0/8 >"$WORKDIR/hub1.log" 2>&1 &
+"$BIN" hub --data "$HUB1_DATA" --port "$HUB1_PORT" --push-token "$HUB_PUSH_TOKEN" --attestor-token "$HUB_ATTESTOR_TOKEN" --allow 127.0.0.0/8 >"$WORKDIR/hub1.log" 2>&1 &
 HUB1_PID=$!
 if wait_for_file "$HUB1_DATA/daemon.json" 10; then
   ok "hub scenario: hub 1 started"
@@ -1506,40 +1507,51 @@ else
   bad "token scenario: a revoked token no longer authorizes writes (got $STATUS)"
 fi
 
-# --- Forwarded-actor attribution (#51) ---
-# The admin push token carries X-Scrim-Actor-* headers (as scrim-mcp attaches
-# after verifying a trusted gateway's signed identity). A canvas created that way is
-# owned by the ACTOR, not admin; the same headers WITHOUT the admin bearer are
-# ignored (a spoof buys nothing). Both against the running non-OIDC hub1.
-ACTOR_CREATE=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" \
+# --- Forwarded-actor attribution (#51, #215) ---
+# The attestor carries X-Scrim-Actor-* headers (as scrim mcp attaches from a
+# validated OAuth token). A canvas created that way is owned by the ACTOR; the
+# same headers with NO credential are ignored (a spoof buys nothing), and on the
+# admin push token, which speaks for no person, they are refused. All against
+# the running Open hub1.
+ACTOR_CREATE=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_ATTESTOR_TOKEN" \
   -H "X-Scrim-Actor-Email: carol@example.com" -H "X-Scrim-Actor-Id: sub-carol" \
   -H "Content-Type: application/json" -d '{"id":"carol-canvas"}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases" || true)
 if echo "$ACTOR_CREATE" | grep -q '"owner":"carol@example.com"'; then
-  ok "actor scenario: admin bearer + X-Scrim-Actor-* attributes the canvas to the actor"
+  ok "actor scenario: attestor + X-Scrim-Actor-* attributes the canvas to the actor"
 else
-  bad "actor scenario: admin bearer + actor headers attributes to the actor (got: $ACTOR_CREATE)"
+  bad "actor scenario: attestor + actor headers attributes to the actor (got: $ACTOR_CREATE)"
 fi
 
-# The SAME actor headers with NO admin bearer are ignored → anonymous → 401.
+# The SAME actor headers with NO bearer are ignored → anonymous → 401.
 STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST \
   -H "X-Scrim-Actor-Email: carol@example.com" -H "Content-Type: application/json" \
   -d '{"id":"spoofed"}' "http://127.0.0.1:$HUB1_PORT/api/canvases")
 if [ "$STATUS" = "401" ]; then
-  ok "actor scenario: spoofed X-Scrim-Actor-* without the admin bearer is ignored (401)"
+  ok "actor scenario: spoofed X-Scrim-Actor-* without a bearer is ignored (401)"
 else
-  bad "actor scenario: spoofed actor header without admin bearer ignored (got $STATUS)"
+  bad "actor scenario: spoofed actor header without a bearer ignored (got $STATUS)"
 fi
 
-# Actor headers on the admin bearer but with NO actor email are refused (403),
-# never read as the bare admin superuser.
-STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" \
+# The attestor with no complete actor is refused (403), never read as admin.
+STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Bearer $HUB_ATTESTOR_TOKEN" \
   -H "X-Scrim-Actor-Id: sub-carol" -H "Content-Type: application/json" \
   -d '{"id":"emailless-actor"}' "http://127.0.0.1:$HUB1_PORT/api/canvases")
 if [ "$STATUS" = "403" ]; then
-  ok "actor scenario: admin bearer + actor headers without an email is refused (403)"
+  ok "actor scenario: attestor + actor headers without an email is refused (403)"
 else
   bad "actor scenario: emailless forwarded actor refused (got $STATUS)"
+fi
+
+# The admin push token with a complete actor is refused (403, names the
+# attestor), neither as the actor nor as the admin.
+BODY=$(curl -s -w ' %{http_code}' -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" \
+  -H "X-Scrim-Actor-Email: carol@example.com" -H "X-Scrim-Actor-Id: sub-carol" \
+  -H "Content-Type: application/json" -d '{"id":"admin-as-carol"}' "http://127.0.0.1:$HUB1_PORT/api/canvases")
+if [[ "$BODY" == *" 403" ]] && grep -q 'attestor' <<<"$BODY" && [ ! -d "$HUB1_DATA/canvases/admin-as-carol" ]; then
+  ok "actor scenario: the admin token carrying a forwarded actor is refused (403, names the attestor)"
+else
+  bad "actor scenario: admin token + actor refused (got: $BODY)"
 fi
 
 # --- Share grants + devices (#52, #188) ---
@@ -1681,7 +1693,7 @@ fi
 # viewing the shared canvas -- all require a live OIDC IdP, which an
 # OIDC-configured hub fails closed without at startup. Standing up a real IdP
 # in shell is impractical, so those live as Go httptest+oidctest integration
-# tests in internal/server/hubgate_identity_test.go, hubgate_cf_test.go, and
+# tests in internal/server/hubgate_identity_test.go, hubgate_forwarded_test.go, and
 # handlers_tokens_test.go instead (per the PR contract). Doable here without
 # OIDC and covered above: healthz, token-as-owner writes, forwarded-actor attribution
 # + spoof rejection (#51), device grants + list_grants (#52, #188), and the
@@ -1972,8 +1984,8 @@ else
 fi
 BODY=$(curl -s -w ' %{http_code}' "${ADMIN_H[@]}" -H 'X-Scrim-Actor-Id: sub-victim' -H 'X-Scrim-Actor-Email: victim@e2e.example' \
   -H 'Content-Type: application/json' -d '{"id":"actor-new"}' "$LHUB/api/canvases")
-# Since #208 the admin token speaks for no person: with actor headers it is
-# refused outright, pointing at the attestor, rather than refused only a create.
+# The admin token speaks for no person: with actor headers it is refused
+# outright, pointing at the attestor, rather than refused only a create.
 if [[ "$BODY" == *" 403" ]] && grep -q 'attestor' <<<"$BODY" && [ ! -d "$LHUB_DATA/canvases/actor-new" ]; then
   ok "recovery scenario: the admin token carrying a forwarded actor is refused (403, names the attestor)"
 else

@@ -77,13 +77,13 @@ instead.
   (a server-local path is meaningless remotely). A bearer token authenticates
   every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN`, else
   (on stdio only) the login [`scrim login`](hub.md#signing-in-scrim-login)
-  stored for that hub — and can be a [user token](identity.md#ownership-sharing--tokens)
+  stored for that hub — and can be a [device token](identity.md#devices-device-tokens)
   or the hub's admin push token; `scrim mcp --hub` fails closed with no token.
   `--http` never reads the stored login: it is a shared server and takes only
   an explicit credential. **The token
-  decides who owns what the server creates** (see below). A shared, OAuth- or
-  gateway-authenticated server presents the hub's **attestor** instead (see
-  [below](#the-attestor-shared-servers)).
+  decides who owns what the server creates** (see below). A shared server with
+  OAuth presents the hub's **attestor** instead, and refuses to start on any
+  other token (see [below](#the-attestor-shared-servers)).
 
 ```jsonc
 // hub mode — SCRIM_PUSH_TOKEN in the environment, or a prior
@@ -113,20 +113,19 @@ mode trusts the bearer token and moves bytes over HTTP.
 
 ### Which token should an agent use
 
-A **user token** minted on the hub's Devices & access page (`<hub>/tokens`) by
-the person the canvases are for. Everything the server creates is then owned by
-that person, so they can open it. The hub's admin push token makes every canvas
-owned by the pseudo-principal `admin`, which no person can sign in as: on a hub
-with OIDC, such a canvas is invisible to every signed-in person until it is
-shared. (With OAuth resource mode or a trusted gateway, a verified per-request
-actor rides the server's hub credential — the [attestor](#the-attestor-shared-servers),
-or legacy the admin token — and owns the canvas instead; see
-[identity.md](identity.md#the-forwarded-identity-plane).)
+A **device token** of the person the canvases are for: from `scrim login`, or
+minted on the hub's Devices & access page (`<hub>/tokens`). Everything the server
+creates is then owned by that person, so they can open it. On an Accounts hub the
+admin push token can't create a canvas at all; on an Open hub what it creates is
+owned by `admin`. The [credential table](identity.md#credentials) compares them
+all. (With OAuth resource mode the server holds the
+[attestor](#the-attestor-shared-servers) instead, and each call's authenticated
+user owns what it creates; see [identity.md](identity.md#forwarded-actors).)
 
 ### The attestor (shared servers)
 
-A server that many people reach through OAuth resource mode or a trusted
-gateway has a different job: it acts for whoever authenticated each call. For it,
+A server that many people reach through OAuth resource mode has a different
+job: it acts for whoever authenticated each call. For it,
 the hub issues an **attestor** credential (`--hub-attestor-file PATH`, else
 `SCRIM_ATTESTOR_TOKEN`; the hub side is `--attestor-token-file`, see
 [hub.md](hub.md#hub-flags)). Its only power is "this call is on behalf of the
@@ -142,11 +141,15 @@ person in these `X-Scrim-Actor-*` headers":
   revocation does not stop someone holding the attestor itself; disabling
   the account and rotating the attestor do (see
   [identity.md](identity.md#the-attestor-credential)).
-- scrim mcp refuses, locally, to send a call that carries no verified actor, and
-  refuses to **start** with an attestor where no user can be authenticated
-  (stdio, or `--http` with neither `--oauth-issuer` nor
-  `SCRIM_MCP_IDENTITY_HMAC_SECRET`). `--hub-token-file` and the attestor are
-  mutually exclusive; an ambient `SCRIM_PUSH_TOKEN` is ignored with a warning.
+- The attestor and OAuth come together. scrim mcp refuses to **start** with an
+  attestor where no user can be authenticated (stdio, or `--http` without
+  `--oauth-issuer`), and with `--http`, `--oauth-issuer` and any other hub
+  token, from `--hub-token-file` or `SCRIM_PUSH_TOKEN`: such a token speaks only
+  for its own owner, and the hub refuses the admin push token with an actor.
+  `--hub-token-file` and the attestor are mutually exclusive; an ambient
+  `SCRIM_PUSH_TOKEN` next to the attestor is ignored with a warning.
+- A server for one person is unaffected: stdio, or `--http` without OAuth, runs
+  on that person's device token as before.
 
 With the attestor, the admin push token does not need to be in the MCP
 workload at all, so a compromised or misconfigured scrim mcp can act only for
@@ -235,23 +238,12 @@ slots, and a client that stops reading keeps its slot for up to 15 seconds.
 While two accounts each hold one, other accounts' file calls wait or are
 refused. Light calls are unaffected.
 
-Two identity layers apply to `--http`. They compose, but for per-user
-attribution a validated OAuth token wins (see precedence below):
-
-- **Forwarded-identity (trusted gateway):** when scrim mcp sits behind a trusted
-  gateway (any reverse proxy that authenticates the end user and forwards a
-  signed principal in scrim's wire format), it verifies
-  HMAC-signed `X-Forwarded-User-*` headers and re-emits the verified principal
-  to the hub — see [identity.md](identity.md#the-forwarded-identity-plane).
-  This attributes the END user of a call.
-- **OAuth 2.0 resource mode** (below): authenticates the *client connection*
-  itself (the MCP host presenting a bearer JWT) and, on the same path, derives
-  per-user attribution from that validated token's `sub`/`email`/`groups`,
-  re-emitting it to the hub as the same `X-Scrim-Actor-*` headers. Because the
-  JWT is independently verified (signature/issuer/audience/expiry), the
-  JWT-derived actor is **authoritative**: when a request carries a valid bearer
-  the HMAC header plane above is not consulted — it is only the fallback when
-  OAuth is off.
+Without OAuth, `--http` does not know who is calling: in hub mode every caller
+acts as the hub token's owner. OAuth 2.0 resource mode (below) authenticates the
+client connection (the MCP host presenting a bearer JWT) and, from the same
+validated token's `sub`/`email`/`groups`, names the person to the hub in
+`X-Scrim-Actor-*` headers — see [identity.md](identity.md#forwarded-actors).
+Identity headers a client sends itself are never read.
 
 ## OAuth 2.0 resource mode (`--http` only)
 
@@ -357,20 +349,16 @@ both the records and the enforcement — `scrim mcp` holds no denylist and asks
 the hub nothing about revocations. A revocation stays until the owner restores
 it on that page; a refreshed or re-authorized token for the same client id does
 not lift it, while a client that registers again under a new id is a new
-connection. The HMAC
-forwarded-identity plane has no JWT, so it forwards no client id, and its
-connection is the principal's empty-client row. The OAuth path also sends the
-validated token's issuer (`iss`) as `X-Scrim-Actor-Issuer`.
+connection. The validated token's issuer (`iss`) goes along as
+`X-Scrim-Actor-Issuer`.
 
 **On an Accounts hub an agent acts as the person's account**
-([#208](https://github.com/jedwards1230/scrim/issues/208)), and only through
-the OAuth plane on the attestor: the actor must carry a client id and the
+([#208](https://github.com/jedwards1230/scrim/issues/208)): the actor must carry a client id and the
 hub's own OIDC issuer, and the person must have signed in to the hub in a
 browser at least once (that sign-in creates the account). Anything else is
-`403` with a body that says which: the HMAC gateway plane, a token from another
-issuer, a person who has never signed in, or actor headers on the admin push
-token (`mcp.hubCredential: pushToken`). The forwarded email is display only
-there. An Open hub accepts all of these as before.
+`403` with a body that says which: a token that names no client, a token from
+another issuer, or a person who has never signed in. The forwarded email is
+display only there. An Open hub, which has no accounts, accepts all three.
 
 The connection is registered **at connect, not at first use**. The hub records a
 connection inside its own request gate, so before this it only appeared once a

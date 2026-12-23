@@ -2,10 +2,10 @@ openapi: 3.1.0
 
 info:
   title: scrim hub machine API
-  version: 0.6.0
+  version: 0.0.0-dev
   summary: HTTP control surface a remote MCP client (scrim mcp --hub) uses to author canvas content on a scrim hub.
   description: |-
-    The machine API exposed by `scrim hub` (see the repo `CLAUDE.md` "Hub" section). It is the
+    The machine API exposed by `scrim hub` (see the repo `AGENTS.md` "Hub" section). It is the
     same serving engine as `scrim serve`, plus a bearer-gated write/read surface for a remote
     client with no shared disk: per-file read/write/edit, whole-canvas push and copy, snapshot
     control, and canvas CRUD.
@@ -58,9 +58,9 @@ info:
     nobody while it is bound to none. A credential that acts as no account is refused `403`
     (`text/plain`), reads included, each with a message that says why: a device owned by `admin`
     or minted for an address no account is bound to (the body says to run `scrim login`; the
-    device can still call `GET /api/whoami` and `POST /api/logout`), and a forwarded actor riding
-    the admin push token, on the HMAC gateway plane (no `X-Scrim-Actor-Client-Id`), carrying an
-    `X-Scrim-Actor-Issuer` other than the hub's own OIDC issuer, or whose subject has never signed
+    device can still call `GET /api/whoami` and `POST /api/logout`), and a forwarded actor that
+    names no OAuth client (no `X-Scrim-Actor-Client-Id`), carries an
+    `X-Scrim-Actor-Issuer` other than the hub's own OIDC issuer, or names a subject that has never signed
     in to the hub. A browser session whose subject has no account record is anonymous. An account
     holding no verified address that asserts an address bound to another account has no owner
     label to record, so its create is refused `403`. Moving ownership is the admin
@@ -155,14 +155,28 @@ paths:
       operationId: getOpenAPISpec
       summary: This OpenAPI document.
       description: >-
-        Returns this spec itself, served verbatim from bytes embedded in the hub binary. Hub-only
+        Returns this spec itself, from bytes embedded in the hub binary. Hub-only
         and gate-exempt (no bearer, OIDC session, or CIDR match required): the document is public
         (committed in the repo), carries no canvas content, and must be fetchable by non-browser
         OpenAPI tooling. Only YAML is served — scrim adds no YAML-to-JSON dependency.
+
+
+        On a release build `info.version` is the hub's release. A hub without OIDC says so only to
+        a request with a valid bearer; anyone else gets the placeholder `0.0.0-dev`, which every
+        non-release build serves too. Nothing else in the document differs.
       security: []
       responses:
         '200':
           description: The OpenAPI 3.1 document.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+            Vary:
+              schema:
+                type: string
+                const: Authorization
           content:
             application/yaml:
               schema:
@@ -266,7 +280,8 @@ paths:
         Lists canvases. On an OIDC hub the list is private by default — only canvases the caller
         owns or has been granted (or, with a `?k=` share-link secret, that link's canvas) are
         returned; the admin push token sees all. On a non-OIDC hub / the local daemon every canvas
-        is returned.
+        is returned. On an OIDC hub a canvas whose metadata cannot be read is returned to the admin
+        push token only.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -753,11 +768,12 @@ paths:
       description: >-
         Returns the canvas's owner and its current view-only grants, secret-free — a share-link
         grant appears only by its public `link_id`, never its secret or hash. The ACL is more
-        privileged than the canvas view: only the owner, the admin push token, a verified
-        gateway-forwarded actor that owns the canvas, or a principal that is itself an explicit
+        privileged than the canvas view: only the owner, the admin push token, a
+        forwarded actor that owns the canvas, or a principal that is itself an explicit
         `user`/`group` grantee may read it. A caller who can see the canvas only via a share link or
         an `everyone` grant is refused (`403`), so a link holder cannot enumerate the owner's email
-        or the other grantees.
+        or the other grantees. When the canvas's metadata cannot be read the answer is `500`, for the
+        admin push token too.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -785,8 +801,8 @@ paths:
       operationId: createGrant
       summary: Add a sharing grant to a canvas.
       description: >-
-        Adds a view-only grant. Only the canvas owner, the admin push token, or a verified
-        gateway-forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
+        Adds a view-only grant. Only the canvas owner, the admin push token, or a
+        forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
         as its owner could, with no allowance of its own. For a `link`
         grant the hub mints a fresh link id + secret and returns the raw secret ONCE — append it to
         the canvas URL as `?k=<secret>`. Adding an already-present user/group/everyone grant is a
@@ -1583,16 +1599,14 @@ paths:
       operationId: listPrincipals
       summary: Autocomplete observed principals for the share dialog.
       description: >-
-        Returns the principals the hub knows about — those it has lazily observed (from logins,
-        verified forwarded-identity headers, and grant targets) and, when the hub is started with
-        the OPTIONAL read-only Authentik directory feeder configured, the users and groups pulled
-        from it (merged, de-duplicated by email, cached in memory only and never persisted) —
-        whose email or display name case-insensitively starts with `q`, capped at 20
-        and sorted by email. With `q` omitted or empty it returns the first 20 principals. This is a
-        display-only, best-effort convenience feeding the browser share dialog's grantee field — it
-        is NOT an authorization source, and a principal absent here can still be granted access by
-        typing its email. A session-gated read like the gallery: under OIDC an authenticated session
-        is required; otherwise the CIDR/read-token browser gate applies.
+        Returns the principals the hub has lazily observed (from logins, verified forwarded
+        actors, and grant targets) whose email or display name case-insensitively starts with `q`,
+        capped at 20 and sorted by email. With `q` omitted or empty it returns the first 20
+        principals. This is a display-only, best-effort convenience feeding the browser share
+        dialog's grantee field — it is NOT an authorization source, and a principal absent here can
+        still be granted access by typing its email. A session-gated read like the gallery: under
+        OIDC an authenticated session is required; otherwise the CIDR/read-token browser gate
+        applies.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -2160,8 +2174,9 @@ components:
         that person, and is never admin; without a complete actor it is `403`. On an Accounts hub the
         actor must also carry `X-Scrim-Actor-Client-Id` and the hub's own OIDC issuer in
         `X-Scrim-Actor-Issuer`, and name a subject that has signed in to the hub (`403`
-        otherwise); there the admin push token with actor headers is `403`. The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
-        writes and reads alike, and it is the only credential `POST /api/stop` accepts. A USER
+        otherwise). The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
+        writes and reads alike, and it is the only credential `POST /api/stop` accepts. It speaks
+        for no person: with any `X-Scrim-Actor-*` header it is `403` on every hub. A USER
         TOKEN, minted by a logged-in principal, authorizes the same machine API bounded to canvases
         its owner may write (`403` otherwise) and, under OIDC, may read only what its owner may
         view. A user token grants NO read privilege on a hub without OIDC: that read is decided by
@@ -2713,7 +2728,8 @@ components:
           type: string
           description: >-
             The canvas's owning principal id (an email; "admin" for legacy/bootstrap canvases).
-            Present on a hub; the local daemon omits it. Additive.
+            Present on a hub, except for a canvas whose metadata cannot be read; the local daemon
+            omits it. Additive.
         grants:
           type: array
           description: >-
@@ -2736,7 +2752,8 @@ components:
       type: object
       description: >-
         Who can see a canvas, summarized for the client that just created, pushed, or copied it
-        (hub only; the local daemon omits it). Descriptive only — no authorization decision reads
+        (hub only; the local daemon omits it, and a hub omits it for a canvas whose metadata cannot
+        be read). Descriptive only — no authorization decision reads
         it. The case worth acting on is `enforced && admin_owned && owner_only`: a canvas owned by
         the admin push token's pseudo-principal, on a hub that enforces visibility, shared with
         nobody, which no signed-in person can see. `scrim push` and the MCP tools warn on it.
@@ -2928,8 +2945,8 @@ components:
           type: string
           description: >-
             The OAuth client the connection is named by (the token's `azp`, falling back to
-            `client_id`). Absent for a connection that reached the hub without one — the
-            gateway-forwarded HMAC identity plane, which carries no JWT.
+            `client_id`). Absent for a connection that reached the hub without one: a token
+            that names no client, which only an Open hub accepts.
         first_seen:
           type: string
           format: date-time

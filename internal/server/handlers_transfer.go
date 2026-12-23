@@ -23,11 +23,9 @@ import (
 // Devices & access page. Open hubs have no people, so the admin token stays
 // their root write credential there, unchanged.
 //
-// "The admin push token" means the bearer, whatever it carries: an actor in
-// X-Scrim-Actor-* headers on it is asserted by whoever holds the token, so it
-// creates nothing either (an Accounts hub refuses that actor outright, see
-// admitAccountless; the attestor is the plane that speaks for a person). Any
-// other credential creates a canvas as the account it acts as; the one that
+// The admin push token speaks for no person either: with X-Scrim-Actor-*
+// headers every hub refuses it outright (withHubGate); the attestor is the
+// plane that speaks for a person. Any other credential creates a canvas as the account it acts as; the one that
 // has no owner label to record (see ownerLabel) is held to the same rule.
 
 // The 403s an Accounts hub gives a recovery-only credential for a create or a
@@ -45,8 +43,8 @@ const (
 )
 
 // recoveryOnly reports whether r's credential is held to the recovery-only
-// rule on this hub: an Accounts hub, and either the admin push token (bare or
-// carrying an actor) or a credential with no owner label to record
+// rule on this hub: an Accounts hub, and either the admin push token or a
+// credential with no owner label to record
 // (ownerLabel). c is r's resolved claims and dev the device it presented, if
 // any. Anonymous callers are not covered: the write rules answer them 401.
 func (s *Server) recoveryOnly(r *http.Request, c identity.Claims, dev *device.Device) bool {
@@ -306,6 +304,8 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 
 	var (
 		current     string
+		owner       string // as this request leaves it, for the response
+		previous    string // likewise
 		mismatch    bool
 		transferred bool
 		recorded    bool
@@ -314,12 +314,17 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 	)
 	err := s.withStorageHeld(id, func(d heldData) error {
 		// Strict: an owner that cannot be read must not read as admin-owned.
-		cur, curGrants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		// This is also the only read: the response is built from it and from
+		// what is written below, so a transfer that was made is never answered
+		// with a failure to read it back.
+		info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
 		if err != nil {
 			return err
 		}
-		grants = curGrants
+		cur := info.Owner
+		grants = info.Grants
 		current = ownerOrAdmin(cur).Address
+		owner, previous = current, info.PreviousOwner.Address
 		if body.From != nil && current != *body.From {
 			mismatch = true
 			return nil
@@ -359,6 +364,12 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		grants, transferred, err = canvas.TransferOwnerIf(s.metaDir, id, newOwner, func(c canvas.Ref) bool {
 			return c.Subject == cur.Subject && ownerOrAdmin(c).Address == current
 		})
+		if transferred {
+			owner = newOwner.Address
+			if owner != current { // as TransferOwnerIf records it
+				previous = current
+			}
+		}
 		return err
 	})
 	switch {
@@ -376,19 +387,14 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		writeAccountOwnerError(w, ownerErr)
 		return
 	}
-	info, err := canvas.Get(s.canvasesDir, s.metaDir, id)
-	if err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas")
-		return
-	}
 	pub := s.publicGrants(grants)
 	if pub == nil {
 		pub = []apiclient.CanvasGrant{}
 	}
 	writeJSON(w, http.StatusOK, transferResponse{
 		ID:              id,
-		Owner:           ownerOrAdmin(info.Owner).Address,
-		PreviousOwner:   info.PreviousOwner.Address,
+		Owner:           owner,
+		PreviousOwner:   previous,
 		Transferred:     transferred,
 		SubjectRecorded: recorded,
 		Grants:          pub,

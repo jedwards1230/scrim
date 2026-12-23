@@ -1,6 +1,6 @@
 // Package identity holds the hub's request-time authorization primitives: the
 // Claims a request carries (resolved once by the hub gate from an OIDC session,
-// an admin push token, a user token, or a gateway-forwarded actor) and the pure
+// an admin push token, a user token, or a forwarded actor) and the pure
 // CanView/CanWrite functions that decide, from those claims plus a canvas's
 // stored owner+grants, whether the request may see or mutate the canvas.
 //
@@ -25,7 +25,7 @@ import (
 // presented no valid credential.
 type Claims struct {
 	// Subject is the IdP `sub` for a browser session, or the actor id a
-	// forwarded-identity request re-emits as X-Scrim-Actor-Id. May be empty.
+	// forwarded request carries in X-Scrim-Actor-Id. May be empty.
 	Subject string
 	// Email is the address the credential asserts. On an Open hub it is the
 	// principal id ownership and user grants match (EmailMatch); on an Accounts

@@ -93,14 +93,13 @@ func TestResolveMcpAttestor(t *testing.T) {
 	}
 }
 
-// TestMcpAttestorNeedsAnIdentityPlane: an attestor speaks only for an
-// authenticated user, so scrim mcp refuses to start with one where no user can
-// ever be authenticated -- stdio, or HTTP with neither OAuth nor the HMAC
-// identity secret -- rather than start a server whose every call fails.
-func TestMcpAttestorNeedsAnIdentityPlane(t *testing.T) {
+// TestMcpAttestorNeedsOAuth: an attestor speaks only for an authenticated
+// user, so scrim mcp refuses to start with one where no user can ever be
+// authenticated -- stdio, or HTTP without OAuth -- rather than start a server
+// whose every call fails.
+func TestMcpAttestorNeedsOAuth(t *testing.T) {
 	t.Setenv("SCRIM_PUSH_TOKEN", "")
 	t.Setenv(attestorTokenEnv, "att")
-	t.Setenv("SCRIM_MCP_IDENTITY_HMAC_SECRET", "")
 	t.Setenv(oauthIssuerEnv, "")
 	for _, args := range [][]string{
 		{"mcp", "--hub", "https://hub.example"},
@@ -113,9 +112,74 @@ func TestMcpAttestorNeedsAnIdentityPlane(t *testing.T) {
 				t.Fatalf("exit = %d, want 2 (usage); stderr: %s", code, errb.String())
 			}
 			if !strings.Contains(errb.String(), "attestor") {
-				t.Errorf("stderr = %q, want it to explain the attestor needs an identity plane", errb.String())
+				t.Errorf("stderr = %q, want it to explain the attestor needs OAuth", errb.String())
 			}
 		})
+	}
+}
+
+// TestMcpOAuthNeedsTheAttestor: with OAuth over HTTP scrim mcp acts for each
+// call's user, which only the attestor credential can do (#215), so it refuses
+// to start on any other hub token -- an admin or a device token, from a file or
+// the environment -- and names the attestor flag.
+func TestMcpOAuthNeedsTheAttestor(t *testing.T) {
+	tokenFile := filepath.Join(t.TempDir(), "token")
+	if err := os.WriteFile(tokenFile, []byte("a-hub-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	oauthFlags := []string{"--oauth-issuer", "https://idp.example", "--oauth-audience", "scrim-mcp"}
+	for _, c := range []struct {
+		name     string
+		args     []string
+		push     string
+		oauthEnv bool
+	}{
+		{"token file", append([]string{"--hub-token-file", tokenFile}, oauthFlags...), "", false},
+		{"token in the environment", oauthFlags, "a-hub-token", false},
+		{"no token at all", oauthFlags, "", false},
+		{"OAuth from the environment", []string{"--hub-token-file", tokenFile}, "", true},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Setenv("SCRIM_PUSH_TOKEN", c.push)
+			t.Setenv(attestorTokenEnv, "")
+			t.Setenv(oauthIssuerEnv, "")
+			t.Setenv(oauthAudienceEnv, "")
+			if c.oauthEnv {
+				t.Setenv(oauthIssuerEnv, "https://idp.example")
+				t.Setenv(oauthAudienceEnv, "scrim-mcp")
+			}
+			var out, errb bytes.Buffer
+			args := append([]string{"mcp", "--hub", "https://hub.example", "--http", "127.0.0.1:0", "--dir", t.TempDir()}, c.args...)
+			if code := Run(args, &out, &errb); code != 2 {
+				t.Fatalf("exit = %d, want 2 (usage); stderr: %s", code, errb.String())
+			}
+			if !strings.Contains(errb.String(), "--hub-attestor-file") {
+				t.Errorf("stderr = %q, want it to point at --hub-attestor-file", errb.String())
+			}
+			if strings.Contains(errb.String(), "a-hub-token") {
+				t.Errorf("stderr printed the hub token: %q", errb.String())
+			}
+		})
+	}
+}
+
+// TestCheckHubCredential covers the whole table, including the pairings that
+// must keep working: single-user scrim mcp (stdio, or HTTP without OAuth) on a
+// push or device token, and OAuth on the attestor.
+func TestCheckHubCredential(t *testing.T) {
+	for _, c := range []struct {
+		name                    string
+		attestor, authenticates bool
+		wantErr                 bool
+	}{
+		{"single user on their own token", false, false, false},
+		{"OAuth on the attestor", true, true, false},
+		{"OAuth on another hub token", false, true, true},
+		{"the attestor with nobody authenticated", true, false, true},
+	} {
+		if err := checkHubCredential(c.attestor, c.authenticates); (err != nil) != c.wantErr {
+			t.Errorf("%s: err = %v, wantErr %v", c.name, err, c.wantErr)
+		}
 	}
 }
 
@@ -162,7 +226,7 @@ func TestSecretFlagsNeverPrintTheirValue(t *testing.T) {
 	const sentinel = "s3cr3t-sentinel-value"
 	for _, env := range []string{
 		"SCRIM_PUSH_TOKEN", attestorTokenEnv, "SCRIM_READ_TOKEN",
-		"SCRIM_OIDC_CLIENT_SECRET", "SCRIM_OIDC_SESSION_SECRET", "SCRIM_AUTHENTIK_TOKEN",
+		"SCRIM_OIDC_CLIENT_SECRET", "SCRIM_OIDC_SESSION_SECRET",
 	} {
 		t.Setenv(env, sentinel+"-"+env)
 	}

@@ -1,32 +1,92 @@
 # Identity: login, ownership & sharing
 
-This covers the hub's identity plane: OIDC login for reads, canvas ownership and
-sharing, per-user tokens, the trusted-gateway forwarded-identity mechanism, and
-the optional Authentik directory feeder. All of it is hub-only and opt-in — a
-localhost-only user never touches any of it.
+Who can reach a scrim hub, who they count as, and how to cut them off. All of it
+is hub-only and opt-in: the local daemon uses none of it, apart from the
+rows of the [credential table](#credentials) that name it.
 
-Design rationale: [#48](https://github.com/jedwards1230/scrim/issues/48).
+## The model
+
+**Access belongs to people.** A person is an [account](#account-records), and
+three kinds of thing act for them:
+
+- a **browser session**: a browser they [signed in from](#browser-sessions-devices);
+- a **device**: a CLI, an agent or an MCP client holding a token of theirs,
+  usually made by [`scrim login`](#scrim-login) (see [Devices](#devices-device-tokens));
+- an **agent connection**: an OAuth MCP client they let in through a shared
+  `scrim mcp` (see [Agent connections](#agent-connections)).
+
+A device or agent acts as its person, with no allowance of its own. What it
+creates is theirs and, on an Accounts hub, private until shared.
+
+The control is **revocation**. On an Accounts hub the person sees all three on
+the Devices & access page (`/tokens`) and can cut off any one of them, and the
+operator can [disable the whole account](#account-records). An Open hub has no
+sign-in and so no such page: there, the operator or the device itself revokes a
+device, and a single agent connection can't be cut off at the hub.
+
+The **admin push token** is not a person. It is the operator's credential, for
+running and recovering the hub.
+
+Whether a hub has people at all is its [mode](hub.md#hub-modes):
+
+| | Open | Accounts |
+|---|---|---|
+| Selected by | No OIDC configured (the default) | `--oidc-issuer` |
+| People | None. An owner is an email string or `admin` | Accounts, keyed on the IdP's `sub` |
+| Who reads | Whoever passes the network gate reads every canvas | The owner and the people it is shared with |
+| Who writes | The admin push token, plus devices and agents within what their owner's email owns | People, through their sessions, devices and agents; the admin push token can fix existing canvases |
+| Admin push token | Root write credential; mints devices | [Recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub): creates no canvas or device |
+
+Design rationale: [#48](https://github.com/jedwards1230/scrim/issues/48) and the
+device model, [#184](https://github.com/jedwards1230/scrim/issues/184).
+
+## Credentials
+
+Every credential scrim accepts. The other docs link here rather than restating it.
+
+| Credential | Who holds it | Acts as | Can and can't | Lifetime | How to revoke | Modes |
+|---|---|---|---|---|---|---|
+| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
+| **Device token** (`scrim_dev_…`; older ones have no prefix) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, writes and shares the person's own, and reads what they own or were granted, except through a `group` grant (a device carries no groups). Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | `scrim logout` (itself only) or the admin's `DELETE /api/tokens/{id}`; on Accounts, also the Devices & access page | Both; on Open it adds no read access |
+| **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | What that person's device could do, plus reads through `group` grants. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client, on Accounts only: revoke its agent connection | Both; on Open it adds no read access |
+| **Admin push token** | The operator, CI | No person: `admin` | Open: everything except moving ownership. Accounts: reads, fixes, transfers and migrates, but creates nothing. Refused with any `X-Scrim-Actor-*` header. Never a viewer's private storage | Until rotated | Rotate it and restart | Both |
+| **Share link** (`?k=…`) | Anyone with the URL | Nobody | Views one canvas and reads its shared storage. Never writes | Until deleted | Delete the grant; a transfer or the operator migration drops it too | Accounts; on Open every canvas is already readable |
+| **Read token** (`?t=…`, then a cookie) | People browsing an Open hub | Nobody | Reads, once the CIDR check passes | Until rotated; the cookie lasts 24 hours | Rotate it and restart | Open; ignored with OIDC |
+| **Frame token** (in the frame's URL) | The [canvas frame](#the-canvas-frame-sandboxed-and-token-authorized) | Read-only stand-in for whatever loaded the page | Reads one canvas's files | 12 hours idle, 7 days at most; gone on restart | Follows the credential that loaded the page and, on Accounts, the canvas's grants | Both, and the local daemon |
+| **`scrim login` code** | The CLI, for one exchange | The person who just signed in | Buys one device token, with the matching PKCE verifier | About 60 seconds, one use | Expires | Accounts |
+| **MCP OAuth token** | An MCP client | The person who authorized it | Presented to `scrim mcp`, never to the hub: `scrim mcp` verifies it, checks its `scrim:read`/`scrim:write` scope, and calls the hub with the attestor. Without `--hub` it drives the local daemon instead (see [mcp.md](mcp.md#oauth-20-resource-mode---http-only)) | Set by the IdP | End the grant at the IdP; on Accounts, also revoke the agent connection | Both, and the local daemon, through `scrim mcp --http` |
+| **Local capability token** (`?t=…`, then a cookie) | The person at that machine | n/a | Everything on that local daemon | Until the daemon restarts; the cookie lasts 24 hours | Restart the daemon | Local daemon only |
+
+On an Accounts hub, [disabling an account](#account-records) refuses every
+credential in the table that acts as it, at once. When a request carries both a
+valid bearer and a session cookie, the bearer decides.
+
+The CIDR allowlist is not a credential but a network position, and only an Open
+hub checks it.
 
 ## OIDC login for reads
 
-Setting `--oidc-issuer` puts the hub in [Accounts mode](hub.md#hub-modes) and
-turns on native OpenID Connect login for hub **reads**,
-replacing the CIDR/read-token gate with proven identity (so people can browse
-from anywhere with a login, not just the allowlisted network). It's **opt-in and
-fail-closed**: with no `--oidc-issuer` the hub behaves as documented in
-[hub.md](hub.md); with it set the hub performs OIDC discovery at startup and
-**refuses to start** if the issuer is unreachable or a required field is
-missing, so there's no half-configured state. Writes are unaffected: they still
-need a bearer token (the admin push token or a [device token](#devices-device-tokens)),
-apart from the few session-plane writes listed below.
+Setting `--oidc-issuer` puts the hub in Accounts mode and turns on OpenID
+Connect login for **reads**, replacing the CIDR/read-token gate, so people can
+browse from anywhere with a login. It works with any conforming IdP and **fails
+closed**: the hub performs OIDC discovery at startup and **refuses to start** if
+the issuer is unreachable or a required field is missing. Machine writes still
+need a bearer token; the few writes a session may make are in the
+[credential table](#credentials).
 
 The flow is a standard authorization-code login with state, nonce, and PKCE; the
 ID token is verified (signature via JWKS, issuer, audience, nonce) before a
 signed, HttpOnly session cookie is minted. Unauthenticated reads redirect a
 browser to `/auth/login` and return `401` to non-browser clients (the SSE stream
 authenticates with the same cookie). Any user the IdP authenticates is accepted
-on first login — identity keys on the standard `sub` claim, there's no user list
-to pre-seed.
+on first login: identity keys on the standard `sub` claim, and there is no user
+list to pre-seed.
+
+scrim does not require `email_verified` to sign in, but an address counts for
+nothing until the IdP reports it verified (see [Account records](#account-records)).
+Some IdPs send `email_verified: false` by default (Authentik's default email
+scope mapping is one). Map the claim to `true` for the addresses the IdP has
+verified, or canvases and grants recorded under an address alone match nobody.
 
 A signed-in viewer who opens a canvas they may not see gets a `404` either way.
 A browser navigation (`Accept: text/html`) gets it as a page that names the
@@ -40,7 +100,7 @@ SSE, curl) keeps the bare `text/plain` `404`.
 ```bash
 scrim hub \
   --push-token "$(openssl rand -hex 32)" \
-  --oidc-issuer https://auth.example.com/application/o/scrim/ \
+  --oidc-issuer https://auth.example.com/realms/example \
   --oidc-client-id scrim-hub \
   --oidc-client-secret "$CLIENT_SECRET" \
   --oidc-redirect-url https://scrim.example.com/auth/callback
@@ -61,9 +121,7 @@ scrim hub \
   **idle window**, not an absolute lifetime. A session expires once it has gone
   unused for this long; every request that authenticates with it slides the
   deadline out again (and re-issues the cookie to match), so an active user is
-  never signed out mid-use. *This flag's meaning changed*: it used to be a fixed
-  12h lifetime from login, which signed people out every 12 hours regardless of
-  activity.
+  never signed out mid-use.
 - `--oidc-session-max-lifetime` (env `SCRIM_OIDC_SESSION_MAX_LIFETIME`, default
   `720h` = 30 days) — the **absolute cap**, measured from login. Renewal never
   pushes a session past it, so a session in continuous use still ends here and
@@ -94,7 +152,7 @@ scrim hub \
 ### The canvas frame: sandboxed, and token-authorized
 
 The canvas shell at `/c/<id>/` frames the canvas in an iframe sandboxed
-**without `allow-same-origin`** (#138), so canvas script runs on an opaque origin
+**without `allow-same-origin`**, so canvas script runs on an opaque origin
 and cannot act as the signed-in viewer: its requests to `/api/*` carry no session
 cookie, and it cannot read the shell. A deeper canvas path opened directly
 (`/c/<id>/page2.html`) is never served on the hub's origin either: a browser's
@@ -156,8 +214,8 @@ A `viewer` scope is keyed by the session's IdP subject, as the typed key
 characters works too), not by its email. A subject is stable and never reassigned; an
 email can be reused for a new person or, at an IdP that lets users edit it,
 claimed by someone else, and neither should inherit another person's private
-data. The `sub:` prefix leaves room for principals that are not an IdP subject
-(#188). Only a browser session has one. A machine credential is not a person at
+data. The `sub:` prefix leaves room for principals that are not an IdP subject.
+Only a browser session has one. A machine credential is not a person at
 a browser, and a share-link visitor or a visitor to an Open hub has no
 principal to key it by, so neither gets one. Such a canvas should use `shared`
 for data everyone sees and treat `login_required` as "no private storage here".
@@ -171,9 +229,10 @@ drops the scope of every viewer the change leaves unable to view the canvas
 through a share link that still exists), and a transfer or an overwriting copy, which
 put a new author's script in front of the same viewers, drops all of the
 canvas's data. Group membership is read from the viewer's account record as of
-their last sign-in. A viewer the IdP removes from a group loses access at once
-(the gate reads the session's groups) but keeps their stored data until the
-canvas's grants next change. Dropping data needs a positive answer that the
+their last sign-in, and a session keeps the groups it was signed in with. So a
+viewer the IdP removes from a group keeps a `group` grant's access in each browser
+until that session ends (signed out, or expired), and keeps their stored data
+until the canvas's grants change after their next sign-in. Dropping data needs a positive answer that the
 viewer has lost access: when the canvas's metadata or the account records
 cannot be read, a grant removal drops nothing and answers `500`, and retrying
 once they are readable finishes the job.
@@ -234,52 +293,43 @@ is shown raw rather than labeled with a guess.
 Three properties are load-bearing:
 
 - **Session-only plane.** `/api/sessions*` accepts a browser session and
-  nothing else: a user token or the machine plane is `403`, on `GET` as on
-  `DELETE`, and the admin push token — which has no
-  sign-ins of its own — gets an empty list and `404`. Another principal's
+  nothing else: a device token or a forwarded agent is `403`, on `GET` as on
+  `DELETE`, and the admin push token, which has no
+  sign-ins of its own, gets an empty list and `404`. Another principal's
   session id is `404`, never `403`, exactly like `DELETE /api/tokens/{id}`.
 - **Fail closed, but only on a real failure.** A registry that exists and
   cannot be read or parsed rejects every session-authenticated request until an
   operator fixes it. A *missing* file is an empty registry — a hub's first
   boot — and permits logins normally. The admin push token never consults the
   registry, so it stays the recovery path either way.
-- **The upgrade signs everyone out once.** A session cookie with no session id
-  in it — every cookie minted before the registry existed — is rejected
-  outright. That is intended: a cookie no record backs is a session nothing can
-  revoke.
+- **No record, no session.** A cookie that names no live record is rejected
+  outright, since nothing could revoke it.
 
 ### Agent connections
 
-A third thing can reach a principal's canvases, and until recently it appeared on
-no list at all: an **MCP client authenticated by OAuth**. When an agent connects
-to `scrim mcp --http` with `--oauth-issuer` set, its calls arrive at the hub as
-scrim mcp's hub credential (the [attestor](#the-attestor-credential); on an
-Open hub, legacy, the admin push token) plus verified `X-Scrim-Actor-*` headers (see [the
-forwarded-identity plane](#the-forwarded-identity-plane) below) — neither a
-browser session nor a user token, so an agent holding a live refresh token had
-ongoing access that nothing on the devices page mentioned.
+An **agent connection** is an MCP client a person authorized by OAuth. When it
+calls a shared `scrim mcp --http`, scrim mcp verifies its token and calls the hub
+with the [attestor](#the-attestor-credential), naming the person and the OAuth
+client in [`X-Scrim-Actor-*` headers](#forwarded-actors).
 
-`scrim mcp` therefore forwards one more verified value off the *already
-validated* JWT, on that same trusted plane: the OAuth client (`azp`, falling
-back to `client_id`) as `X-Scrim-Actor-Client-Id`. The hub keeps one record per
-**(IdP subject, client id)** pair in `agent-connections.json` under its meta dir
-— the `internal/agentconn` package, shaped exactly like `internal/session`,
-in-memory with a throttled `last_seen` write — and the gate consults it on every
-forwarded-actor request.
+The client is the token's `azp`, falling back to `client_id`, sent as
+`X-Scrim-Actor-Client-Id`. The hub keeps one record per **(IdP subject, client
+id)** pair in `agent-connections.json` under its meta dir (the
+`internal/agentconn` package, shaped like `internal/session`: in memory, with a
+throttled `last_seen` write), and the gate consults it on every forwarded
+request.
 
-Because the gate is where recording happens, a record used to appear only once a
-tool call actually reached the hub: a client that had authorized but not yet
-called anything was still on no list, and so could not be pre-emptively revoked.
-`scrim mcp` closes that window from its side — the first time it validates a
-token for a connection it hasn't seen, it makes one cheap read-only hub call in
-the background so the gate records the connection at connect. See
+A client is listed as soon as it connects, before its first tool call, so it can
+be revoked before it does anything: the first time scrim mcp validates a token
+for a connection it hasn't seen, it makes one cheap read-only hub call in the
+background so the gate records it. See
 [mcp.md § OAuth 2.0 resource mode](mcp.md#oauth-20-resource-mode---http-only) for the dedupe and
-fail-open rules; nothing about the hub's records or enforcement changes.
+fail-open rules.
 
 `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}` and
 `POST /api/agent-connections/{id}/restore` list, revoke and restore them from
-the same session-only plane `/api/sessions*` uses; the devices page renders them
-between the browser sign-ins and the tokens, with a Restore button on each
+the same session-only plane `/api/sessions*` uses; the devices page lists them
+between the browser sign-ins and the devices, with a Restore button on each
 revoked one.
 
 What revoking does, exactly:
@@ -290,47 +340,40 @@ What revoking does, exactly:
   authorizing scrim again under the same client, is still the same
   (subject, client) pair and is still refused. Only the owner's own Restore on
   the devices page (`POST /api/agent-connections/{id}/restore`) clears it.
-- **It blocks one client registration, not the person.** The record is keyed
-  on the exact client id. An app that registers again, for example a connector
+- **It blocks one client registration, not the person.** The record is keyed on
+  the exact client id. An app that registers again, for example a connector
   removed and re-added under dynamic client registration, gets a new client id;
   that is a new connection, admitted and listed on the page, where the owner can
   revoke it too. Any other spelling of the id is a different client as well.
-  Cutting a person off completely is done by disabling them, at the identity
-  provider or on the hub (see [Account records](#account-records)).
+  Cutting a person off completely is done by [disabling their
+  account](#account-records).
 - **It does not touch the identity provider.** The client keeps the grant and
-  the refresh token it already holds; scrim simply refuses what it presents. The
-  page says so outright, because a control that looks like it did more than it
-  did is precisely the bug
-  [#146](https://github.com/jedwards1230/scrim/pull/146) had to fix. Removing
-  scrim's authorization at the IdP as well is still the way to end the grant
-  itself.
-- **It binds the honest scrim mcp, not the forwarding credential.** The client
+  the refresh token it already holds; scrim refuses what it presents, and the
+  page says so. To end the grant itself, remove scrim's authorization at the IdP
+  as well.
+- **It binds the honest scrim mcp, not a holder of the attestor.** The client
   id reaches the hub as an actor header that scrim mcp copies from a token it
-  verified. The hub never sees that token: it trusts the credential the headers
-  ride on (the attestor, or the admin push token). Whoever holds that credential
-  can assert a fresh client id, so a revocation is no barrier against a stolen
-  attestor. Two things are: disabling the account
-  (see [Account records](#account-records); the account is refused whatever
-  the headers claim), and rotating the attestor.
+  verified, and the hub trusts it because of the attestor it rides on. So
+  revoking a connection is no barrier against a stolen attestor. Two things are:
+  [disabling the account](#account-records), which is refused whatever the
+  headers claim, and rotating the attestor.
 
-The same three properties the session registry has hold here, for the same
-reasons:
+The session registry's properties hold here too, for the same reasons:
 
-- **Session-only plane**, for listing as well as revoking. A user token and the
-  machine plane (including the agent itself) get `403`, on `GET` as on
-  `DELETE`; the admin push token, which has no agent connections
-  of its own, gets an empty list and `404`. Another principal's connection id
-  is `404`, never `403`.
+- **Session-only plane**, for listing as well as revoking. A device token and a
+  forwarded agent (the one being listed included) get `403`, on `GET` as on
+  `DELETE`; the admin push token, which has no agent connections of its own,
+  gets an empty list and `404`. Another principal's connection id is `404`,
+  never `403`.
 - **Fail closed, but only on a real failure.** An unreadable or corrupt registry
   refuses every forwarded-actor request (`503`) until an operator fixes it; a
-  *missing* file is an empty registry. The bare admin push token — no actor
-  headers — never consults the store and is unaffected by every revocation in
+  *missing* file is an empty registry. The admin push token never consults the store and is unaffected by every revocation in
   it, which is what keeps `scrim push` and CI working while the rest fails
   closed.
 - **A revocation is never silently unenforceable.** A caller with no client id
-  (the HMAC forwarded-identity plane, which carries no JWT, and which only an
-  Open hub accepts) keys on the principal's empty-client row, so revoking that
-  row cuts off that whole plane for the principal until it is restored.
+  (an OAuth token that names none, which only an Open hub accepts) keys on the
+  principal's empty-client row, so revoking that row cuts off every client-less
+  agent of the principal until it is restored.
 - **Restoring is the owner's alone**, on the same session-only, same-origin
   plane: another principal's id, an unknown id, or a connection that is not
   revoked is `404`. A restore that cannot be saved admits nothing.
@@ -351,22 +394,20 @@ email, `email_verified`, name, and groups are replaced from the token each time,
 not merged, so a group someone was removed from at the IdP does not linger. The
 `disabled` flag and the creation time survive every refresh.
 
-**Accounts start at a person's first sign-in.** Nothing is backfilled, since
-the hub never recorded who held a session or token before accounts existed.
-Until a person signs in they have no record, and on an Accounts hub a
-credential with no account behind it acts as nobody: a browser session is
-anonymous, and a device or agent is refused with a `403` that says to sign in
-(see [Who a credential acts as](#who-a-credential-acts-as)). One browser sign-in
-creates the record and restores them. `PATCH /api/accounts/{sub}` is `404` until
-then.
+**Accounts start at a person's first sign-in.** Until a person signs in they
+have no record, and on an Accounts hub a credential with no account behind it
+acts as nobody: a browser session is anonymous, and a device or agent is refused
+with a `403` that says to sign in (see [Who a credential acts
+as](#who-a-credential-acts-as)). One browser sign-in creates the record and
+restores them. `PATCH /api/accounts/{sub}` is `404` until then.
 
 **The owner key is `sub`.** A record is keyed on the IdP's `sub` claim, the one
 identifier OIDC guarantees is stable and unique per issuer. The email is a
 display and lookup attribute: it can change, be reassigned, or be asserted
 unverified. On an Accounts hub every ownership, user-grant, device, and disable
 decision goes by the account a credential acts as, never by the email it
-asserts ([#208](https://github.com/jedwards1230/scrim/issues/208)). An Open hub
-has no accounts and still matches owners and user grants on the email.
+asserts. An Open hub has no accounts and matches owners and user grants on the
+email.
 
 **What an unverified email may do.** `email_verified` never gates signing in:
 any subject the IdP authenticates gets an account, whatever the claim says. It
@@ -396,17 +437,19 @@ send, is verified. A missing claim, `false`, or anything else is unverified.
 
 #### Who a credential acts as
 
-On an Accounts hub each credential acts as one account, or as none:
+The [credential table](#credentials) says who each one acts as. On an Accounts
+hub that is always one account or none, and these are the details:
 
-| Credential | Acts as |
-|---|---|
-| Browser session | The account of its IdP `sub`. A session whose `sub` has no record is anonymous until the person signs in again. |
-| Device minted from a session | The account that minted it (`owner_subject`). |
-| Device with no `sub` (admin-minted, or minted before devices recorded one) | The account the [identity migration](hub.md#identity-migration) pinned it to; before that, the account its address is bound to. Refused while the address is bound to nobody. |
-| Device owned by `admin` | No account: refused. |
-| Agent (forwarded actor) on the attestor, with an OAuth client id and this hub's issuer | The account of the actor's `sub`, if that person has signed in to the hub. Refused otherwise. |
-| Agent on the HMAC gateway plane, on another issuer's token, or riding the admin push token | No account: refused. |
-| Bare admin push token | No account: [recovery-only](#the-admin-push-token-is-recovery-only-on-an-accounts-hub). |
+- **A device** acts as the account that minted it (`owner_subject`). One with no
+  `sub` on record (minted by the admin token, or before devices recorded one)
+  acts as the account the [identity migration](hub.md#identity-migration) pinned
+  it to, else as the account its address is bound to. While its address is bound
+  to nobody, or if its owner is `admin`, it acts as no account and is refused.
+- **An agent** acts as the account of the actor's `sub`. It is refused if that
+  person has never signed in to the hub, or if its token names no OAuth client
+  or came from another issuer.
+- **A session** whose `sub` has no record is anonymous until the person signs in
+  again.
 
 A canvas owner or user grant that records an account's `sub` matches that
 account alone. One that records only an address matches the account the address
@@ -424,7 +467,7 @@ grants made to them, their devices, and their agents follow the account, and
 so do canvases and grants recorded under an old address the account bound.
 
 **Disabling an account.** Disabling a person in the IdP does not revoke what
-the hub already issued: their sessions, user tokens, and agent connections would
+the hub already issued: their sessions, devices, and agent connections would
 keep working. The hub therefore has its own off switch, for the operator only:
 
 ```bash
@@ -438,12 +481,12 @@ curl -X PATCH -H "Authorization: Bearer $SCRIM_PUSH_TOKEN" \
 ```
 
 Both endpoints accept the **bare admin push token** and nothing else: a session,
-a user token, or a forwarded agent gets `403`, so nobody can list everyone who
+a device token, or a forwarded agent gets `403`, so nobody can list everyone who
 has signed in or re-enable themselves. An unknown `sub` is `404`, because an
 account is created by a login, never by this endpoint.
 
 A disabled account is refused at the hub gate on its very next request, with a
-`403`, through every credential that acts as it (see the table above): its
+`403`, through every credential that acts as it: its
 browser sessions, its devices, its agent connections, and the **canvas frame**
 the shell embeds (the frame token re-checks the shell's credential on every
 request, so a frame opened before the disable stops loading, as `404`). A
@@ -458,7 +501,7 @@ next request. The bare admin push token is never affected.
 **Fail closed.** An `accounts.json` that exists but cannot be read or parsed,
 or that binds one address to two accounts, is never reset to empty: empty would
 mean "nobody is disabled". The hub logs it once and still starts, then refuses
-every account-bearing request (`503` for sessions, user tokens, and agent
+every account-bearing request (`503` for sessions, devices, and agent
 connections; logins fail) and never writes over the file. A *missing* file is
 an empty registry, which is a hub's first boot. The bare admin push token never
 consults the registry, so it stays the recovery path. Repair the file in place
@@ -476,10 +519,10 @@ who held it. If a clean start is unavoidable anyway, run the identity migration
 first so everything is pinned, and revoke a disabled person's sessions and
 devices before they can sign in again.
 
-`internal/principal` is unchanged and separate. It is the display-only
-autocomplete feeder behind `GET /api/principals`, which tolerates a corrupt file
-by design and also lists grant targets and directory entries that are not
-accounts. The two have opposite failure rules, so they are not merged.
+`internal/principal` is separate. It is the display-only autocomplete feeder
+behind `GET /api/principals`, which tolerates a corrupt file by design and also
+lists grant targets that are not accounts. The two have opposite failure rules,
+so they are not merged.
 
 ### Logout
 
@@ -515,10 +558,10 @@ recommended one. IdPs validate the parameter against a per-client registration
 list and answer an unregistered value with an error page — a worse outcome than
 the provider's own "you have been logged out" page, which is what omitting it
 produces. Set `--oidc-post-logout-redirect-url` only *after* registering that
-exact URL with the IdP (in Keycloak, the client's `post.logout.redirect.uris`
-attribute; in Authentik, the provider's allowed redirect URIs). The URL is
-validated at startup, so a value that could never work fails the hub at boot
-rather than at someone's first logout.
+exact URL with the IdP as a post-logout redirect for this client (some IdPs keep
+that list apart from the login redirect URIs). The URL is validated at startup,
+so a value that could never work fails the hub at boot rather than at someone's
+first logout.
 
 Logout is `POST`-only — a `GET` logout is CSRF-able via an `<img>` or a link, so
 the route answers `GET` with `405`. A session-less `POST` (what a forged
@@ -527,14 +570,6 @@ cookies but does **not** redirect to the IdP, so scrim can't be used as an open
 "end this person's IdP session" redirector.
 
 [rpl]: https://openid.net/specs/openid-connect-rpinitiated-1_0.html
-
-**Authentik gotcha:** Authentik's default scope mapping returns
-`email_verified: false` unless you fix it per-application. scrim does **not**
-gate sign-in on `email_verified`, so this locks nobody out. It does decide
-whether an address binds to the account (see [Account records](#account-records)):
-with the claim left `false`, nobody's address binds, so canvases and grants
-recorded under an address alone match nobody until it is fixed. Map the claim
-to `true` for addresses the IdP has verified.
 
 ## Ownership, sharing & tokens
 
@@ -557,26 +592,9 @@ can share it exactly as they could. On an Accounts hub the admin push token
 cannot create at all (see below); on an Open hub, which has no people, it is
 the root write credential.
 
-- **Devices** (the "Devices & access" page at `/tokens`; `GET /api/tokens`,
-  `DELETE /api/tokens/{id}`, both browser-session only) — a person mints a named device token that acts AS
-  them on the Direct plane: canvases it creates or writes (via
-  `scrim push --token` or `scrim mcp --hub`) are owned by that principal, not
-  the shared admin credential. Minting **asks the person to sign in again** at
-  the IdP first — see [Minting needs a fresh sign-in](#minting-needs-a-fresh-sign-in).
-  On an Open hub the admin push token mints for any named owner through
-  `POST /api/tokens`, which is admin-only (`owner_email` is trimmed; omit it
-  for a device owned by `admin`, since a blank one is a `400`, and any spelling
-  of `admin` is recorded as `admin`); on an Accounts hub that endpoint
-  refuses the admin token too (`403`, pointing at `scrim login`), and a device
-  cannot mint at all (no privilege escalation).
-  See [Devices](#devices-device-tokens) for what a device is and how it
-  expires. The page reads as an account's "devices / active sessions" view —
-  it leads with what currently has access, ordered most-recently-used first,
-  shows each device's created, last-used and expiry times, flags one never
-  used or about to expire, collapses revoked and expired ones behind a
-  disclosure, and keeps minting below the list. Browser sign-ins lead the page
-  above the devices, each individually signable-out — see
-  [Browser sessions](#browser-sessions-devices).
+- **Devices** — listed, minted and revoked on the Devices & access page
+  (`/tokens`), below the person's browser sign-ins and agent connections. See
+  [Devices](#devices-device-tokens).
 - **Sharing** — `GET`/`POST /api/canvases/{id}/grants`,
   `DELETE .../grants/{grantRef}`. Grant kinds: `user` (one email; on an
   Accounts hub it matches the account the address is bound to, and lists as
@@ -585,10 +603,12 @@ the root write credential.
   once at creation, redeemed as `?k=<secret>`). The browser's share dialog drives
   these natively for a session that owns the canvas — safe against CSRF because
   the session cookie is HttpOnly + SameSite=Lax. The `share_canvas`/`list_grants`
-  MCP tools do the same over the machine API. Grantee autocomplete comes from
+  MCP tools do the same over the machine API. See [The share dialog](#the-share-dialog)
+  for what it tells the person sharing. Grantee autocomplete comes from
   `GET /api/principals?q=` — principals the hub has *observed* (logins, verified
-  forwarded-identity headers, grant targets), display-only, never an
-  authorization source.
+  forwarded actors, grant targets), display-only, never an
+  authorization source. For anyone the hub has not seen yet, type the full email
+  address.
 - **Duplicate & delete from the canvas shell** — `POST /api/canvases/{id}/copy`
   and `DELETE /api/canvases/{id}`. Both accept a browser session that may
   *write* the canvas named in the path (CSRF-safe for the same reason sharing
@@ -597,29 +617,57 @@ the root write credential.
   and would be `403` if they forged the call anyway. Delete always confirms in
   the browser first, naming the canvas.
 
-**Two planes attribute identity differently.** Direct requests (a browser
-session, or `scrim push --token <user-token>`) carry identity natively.
-Forwarded-identity-plane requests (agent → trusted gateway → scrim-mcp) carry it
-via HMAC-signed headers that scrim-mcp itself must verify (see below).
-
 Private-by-default *visibility* (owner/admin/grant matching) is enforced on
 reads only when `--oidc-issuer` is set — without OIDC the hub's CIDR/read-token
 gate is unchanged and every canvas stays visible to anyone who passes it.
-Ownership always governs *writes*: a user token (or a forwarded actor) may only
+Ownership always governs *writes*: a device (or a forwarded actor) may only
 create or mutate a canvas its owner can write; the admin push token may write
 any canvas, and on an Accounts hub creates none. That decision is made twice: once by the request gate,
 and again by the handler while it holds the canvas's lock, so a canvas that
 changes hands mid-request is refused rather than written (see
 [threat-model.md](threat-model.md#writes-are-re-authorized-under-the-canvas-lock)).
 
+### The share dialog
+
+The gallery and the canvas shell carry the same dialog, on an Accounts hub only
+(an Open hub has no accounts to share with, and every canvas is readable by
+whoever passes its network gate). It is offered to the canvas's owner, and to
+the admin push token.
+
+Its first line says who can see the canvas right now, and is rewritten from the
+hub's own grant list each time access is added or revoked:
+
+| The canvas | The line reads |
+|---|---|
+| Has no grants, and you own it | Only you can see this until you share it. |
+| Has grants | Shared with 2 people, 1 group and anyone with the link. |
+| Is shared with everyone | Shared with everyone who can sign in to this hub. |
+| Has no grants, and an admin is looking at it | Not shared. Only its owner, `<address>`, and the hub admin can see this. |
+| Is one whose grants couldn't be read | Couldn't check who can see this, so it may be shared. |
+
+"Only you" is about people: whoever holds the admin push token can read every
+canvas on the hub.
+
+Every kind of access is view-only. Only the owner can edit a canvas.
+
+| Kind | Reaches |
+|---|---|
+| A person (`user`) | Whoever signs in to this hub with that email. If they haven't yet, access starts once they do and the email is verified; until then the entry says so. |
+| A group (`group`) | Everyone the sign-in provider puts in the group of exactly that name. |
+| Everyone signed in (`everyone`) | Everyone who can sign in to this hub. It lets in nobody who isn't signed in. |
+| Anyone with a link (`link`) | Anyone who has the link, without signing in. Treat it like a password: it works until it is revoked, or until the canvas is transferred to a new owner, which drops it. It is shown once. |
+
+A person's own agents and devices don't need a grant: they act as that person,
+so they already have the canvases that person owns. If one can't open them, look
+at its entry on the "Devices & access" page (`/tokens`).
+
 ### The admin push token is recovery-only on an Accounts hub
 
 On an Accounts (OIDC) hub a canvas belongs to the person who creates it, and a
 device to the person it acts as, so the bare admin push token creates neither.
-Carrying a forwarded actor in `X-Scrim-Actor-*` headers it is refused
-altogether (whoever holds the token asserts that actor, so it could name
-anyone; the attestor is the plane that speaks for a person). Bare, it **reads,
-fixes, transfers and migrates**:
+(With `X-Scrim-Actor-*` headers it is refused altogether, on every hub: see
+[Forwarded actors](#forwarded-actors).) Bare, it **reads, fixes, transfers and
+migrates**:
 
 | With the admin push token, on an Accounts hub | |
 |---|---|
@@ -642,8 +690,8 @@ included (see [Who a credential acts as](#who-a-credential-acts-as)): a
 **device whose owner is `admin`** in any spelling (`Admin`, ` admin `; what
 `POST /api/tokens` minted with no owner before accounts existed), a **device the
 admin token minted for an address no account is bound to** (nobody has proved
-they hold that address), and a forwarded actor on the admin push token. Each
-`403` says what to do: `scrim login` for a device, the attestor for an agent.
+they hold that address), and a forwarded actor that is not a named OAuth client
+of someone who has signed in. Each `403` says what to do.
 An unbound device works again once a person signs in with its address
 verified, as that person. The operator migration lists both kinds of device so
 the operator can revoke them.
@@ -668,9 +716,18 @@ A canvas whose metadata cannot be read or parsed has no owner anyone can act
 as: on a hub every read, write, share and delete of it by anything but the bare
 admin push token is refused, and a grant, owner or overwrite-copy write over it
 fails (`500`) and leaves the file as it is. It is never read as ownerless (which
-would make it admin-owned). The admin token can still fix the files or delete
-the canvas.
-Ownership moves in exactly two ways, both the bare admin push token's alone (a
+would make it admin-owned); a canvas with *no* metadata file is, and is the
+admin's. On an Accounts hub the canvas also drops out of everyone else's
+gallery, list and status count, and a frame already open on it stops loading.
+The bare admin token still sees it, with its owner shown as unknown in the
+gallery and `owner` and `visibility` omitted from the API list, and can read and
+write its files; asking for its sharing list is a `500` for the admin token too.
+Every change to its owner, sharing or existence, `DELETE` included, needs
+`<dir>/meta/<id>.json` repaired or removed by hand first. The hub reads the file
+on every request, so no restart is needed; removing it makes the canvas the
+admin's.
+
+Ownership moves in exactly two ways (the first two below), both the bare admin push token's alone (a
 device, a session, the attestor and a forwarded actor are refused, the canvas's
 own owner included), and both only on an Accounts hub (`409` on an Open one):
 
@@ -726,7 +783,7 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   unpinned. A transfer and the operator migration record the target account's
   `sub` themselves, as do a create, push or copy by a credential that acts as
   an account, and a user grant to a bound address. **Access is decided by
-  these fields** (#208): a recorded `sub` matches that account alone, whatever
+  these fields**: a recorded `sub` matches that account alone, whatever
   the address beside it, so run the migration before an address can change
   hands. An apply also writes `identity-migration.pins.json` under the meta dir,
   the pins it made. If an older scrim later drops a pin and the address has
@@ -738,17 +795,21 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   next apply on. A revert forgets the pins it removes. The runbook is in [hub.md](hub.md#identity-migration).
 
 On every hub startup, any canvas whose metadata predates ownership is stamped
-`owner: admin`. The gallery's Claim button and `POST /api/canvases/{id}/claim`
-are gone: a grant never makes anyone an owner. The runbook for an existing hub
-is in [hub.md](hub.md#operator-migration).
+`owner: admin`. Nobody can claim one: a grant never makes anyone an owner. The
+runbook for an existing hub is in [hub.md](hub.md#operator-migration).
 
 ### Devices (device tokens)
 
-A device is a device **of a person**: a CLI, an agent, or an MCP client the
-person handed a token to. It acts fully as them. There is no per-device
-allowance; the control is revocation. (The API, `/api/tokens`, and older
-docs call a device token a *user token*; they are the same thing.)
+A device is a CLI, an agent, or an MCP client a person handed a token to. It acts
+as them. (Older docs, and some API and tool text, call a device token a
+*user token*. They are the same thing.)
 
+- **Getting one.** [`scrim login`](#scrim-login), or the Devices & access page
+  (`/tokens`), which [asks for a fresh sign-in](#minting-needs-a-fresh-sign-in)
+  first. A device can't mint another. On an Open hub, which has no sign-in, the
+  admin push token mints one for a named owner through `POST /api/tokens`
+  (`owner_email` is trimmed; omit it for a device owned by `admin`, since a blank
+  one is a `400`, and any spelling of `admin` is recorded as `admin`).
 - **One opaque token.** It is stored only as its SHA-256 hash and shown once,
   at mint. New tokens start `scrim_dev_`, so GitHub and other secret scanners
   can match a leaked one. There is no access/refresh pair: rotating refresh
@@ -756,14 +817,11 @@ docs call a device token a *user token*; they are the same thing.)
   Secret, and parallel `scrim mcp` processes would race each other on rotation.
 - **Owner.** Each device records its owner's email and, when a signed-in
   person minted it, their account `sub` (`owner_subject`). On an Accounts hub
-  that account is the one the device acts as, for access, for the Devices &
-  access page, and for the [disable switch](#account-records). A device the
-  admin push token minted for a named owner (on an Open hub, or on an Accounts
-  hub before it became recovery-only) has no `sub`. The
-  [identity migration](hub.md#identity-migration) pins it to the account its
-  address is bound to (`pinned_subject`, with `pinned_at`); until then it acts
-  as whichever account the address is bound to, and is refused while it is
-  bound to none. An older binary drops the pin whole. On an Open hub a device
+  that account decides access, the Devices & access page, and the
+  [disable switch](#account-records). A device the admin push token minted has no
+  `sub` until the [identity migration](hub.md#identity-migration) pins one
+  (`pinned_subject`, with `pinned_at`, which an older binary drops whole); see
+  [Who a credential acts as](#who-a-credential-acts-as). On an Open hub a device
   is matched by its email.
 - **Expiry.** A device stops working **90 days after its last use** (or its
   creation, if never used), and in any case **a year after it was minted**,
@@ -774,22 +832,17 @@ docs call a device token a *user token*; they are the same thing.)
 - **Revocation** takes effect on the device's very next request, including
   the canvas frame it loaded.
 
-The store (`internal/device`) is the file the old user-token store wrote,
-`tokens.json` under the meta dir, in the same record shape. **Existing user
-tokens are devices unchanged**: their ids, hashes, owners, and timestamps are
-read as they are, so a token already deployed to an agent keeps working with
-no re-mint. The two fields the device model dropped, `auto_share` and
-`allowed_grant_targets`, are ignored when the file is loaded and disappear the
-next time it is written. A device that used to carry an allowance can now
-share anything its owner can, and one that used to auto-share no longer does:
-canvases it creates are owner-only until shared. The expiries apply to
-upgraded tokens too, from the timestamps the old store recorded, with no grace
-period: a token whose last use (or creation, if never used) is more than 90
-days old stops working on upgrade. Before upgrading, check the "Last used"
-times on the Devices & access page and re-mint any token you still need that
-has sat idle that long. `POST /api/tokens` refuses a
-request that still sends either field with `400`, rather than minting a
-device broader than the caller asked for.
+The store (`internal/device`) is `tokens.json` under the meta dir.
+
+**Upgrading from a release before the device model.** Existing tokens are devices
+unchanged: ids, hashes, owners and timestamps are read as they are, so a deployed
+token keeps working with no re-mint. The dropped fields `auto_share` and
+`allowed_grant_targets` are ignored when the file is loaded and gone at the next
+write, so a token with an allowance can now share anything its owner can, and one
+that auto-shared now creates owner-only canvases. `POST /api/tokens` answers
+`400` to a request that still sends either. The expiries apply from the recorded
+timestamps with no grace period: before upgrading, re-mint any token you still
+need whose "Last used" is more than 90 days ago.
 
 Like the session and account registries it holds its records in memory and
 writes through with an atomic temp-file rename, so authenticating a device
@@ -798,9 +851,7 @@ cannot be read or parsed, or that repeats a device id or token hash, puts the
 store in an error state, every device bearer gets `503`, and nothing (not even
 an admin mint) overwrites the file. While broken, the store re-reads the file
 on each request, so repairing or restoring it from a backup recovers the hub
-with no restart.
-The old store read a corrupt file as empty, so the next mint replaced it and
-wiped every token. A *missing* file is an empty store. The admin push token
+with no restart. A *missing* file is an empty store. The admin push token
 never consults it and stays the recovery path.
 
 ### Minting needs a fresh sign-in
@@ -816,9 +867,9 @@ survives sign-out, since tokens are deliberately independent of sessions. A
 prompt-injected agent writing a canvas is the realistic way that happens.
 
 So the browser cannot mint on its session. `POST /api/tokens` refuses a session
-with `403`. It is the admin push token's endpoint on an Open hub only: on an
-Accounts hub it refuses the admin token too, which is recovery-only there. A person mints from the
-Devices & access page instead, and the page's form runs an **OIDC step-up**:
+with `403`, and an Accounts hub refuses the admin push token there too. A person
+mints from the Devices & access page instead, and the page's form runs an **OIDC
+step-up**:
 
 1. The form posts to `POST /tokens/mint` as an ordinary top-level form
    submission. The hub stores the request server-side, keyed to a fresh
@@ -858,7 +909,7 @@ the person starts again.
 
 - **It guards minting only.** The step-up protects the *creation of
   persistent credentials*. Everything else a session can do (share, duplicate,
-  delete, revoke tokens, sign out browsers, cut off agent connections)
+  delete, revoke devices, sign out browsers, cut off agent connections)
   is kept from canvas script by the sandbox alone: the shell's frame
   (jedwards1230/scrim#138) and, for deep paths, the redirect into the shell
   plus the CSP sandbox on every other deep-path response. Canvases still share
@@ -867,7 +918,7 @@ the person starts again.
 - **A canvas can still trigger the prompt.** By navigating a window to the
   mint flow, a canvas can make the IdP ask the person to sign in again. If they
   do, a token is minted, but it is shown only to them, on the shielded page
-  above. That page names the token, says what it may share, and links to revoke
+  above. That page names the token, says it acts as you, and links to revoke
   it. A canvas that then asks the person to paste the token somewhere is
   social engineering this change cannot stop.
 - **The shield relies on current browser features.** Fetch Metadata and COOP
@@ -937,113 +988,71 @@ code and verifier. Residual risks are in the
 the two calls a device makes about itself. Logout revokes only the presenting
 device: the route takes no id.
 
-## The forwarded-identity plane
+## Forwarded actors
 
-When scrim mcp sits behind a trusted gateway, an end-user's identity reaches the
-hub through a signed-header handoff rather than a shared credential. The gateway
-authenticates the end user and forwards the principal as HMAC-signed
-`X-Forwarded-User-*` headers (shared secret in
-`SCRIM_MCP_IDENTITY_HMAC_SECRET`); scrim mcp verifies them and re-emits the
-verified principal to the hub as `X-Scrim-Actor-*` on top of its own hub bearer,
-so a canvas is attributed to the real caller rather than the shared credential.
-An Accounts hub refuses this plane (`403`): its actor id is the gateway's own
-user id, never an account's subject, so it can act as no account. Only an Open
-hub accepts it; the plane is slated for removal in
-[#221](https://github.com/jedwards1230/scrim/issues/221).
+A shared scrim mcp serves many people through one hub connection. With
+[OAuth](mcp.md#oauth-20-resource-mode---http-only) it validates each caller's
+token and names that person to the hub in `X-Scrim-Actor-*` headers: `-Id` (the
+token's `sub`), `-Email`, `-Groups`, `-Client-Id` (the OAuth client, which is
+what makes the connection listable and revocable, see
+[Agent connections](#agent-connections)) and `-Issuer` (the token's `iss`). The
+hub then acts as that person rather than as scrim mcp's own credential. OAuth
+is the only way scrim mcp learns who a caller is.
 
-The mechanism is generic and names no particular product: the gateway is any
-reverse proxy that authenticates the end user and forwards a signed principal in
-scrim's wire format — the `X-Forwarded-User-*` header names plus the
-canonicalization + HMAC scheme in `internal/mcpserver/identity.go`. Pointing a
-given gateway at it is a configuration/adapter task, not a code change.
+What the hub does with those headers depends only on the credential they ride:
 
-An unset secret is fail-closed: identity is not verified and every call is
-attributed to whatever hub credential scrim mcp itself holds. This is why a
-deployment that wants agent output visible to a human *without* wiring up
-per-request header signing instead mints the agent a [device
-token](#devices-device-tokens) for that human — the agent is then a device of
-the person, and the canvases it creates are theirs, rather than depending on
-per-request forwarded identity.
+- **The [attestor](#the-attestor-credential):** the request acts as the named
+  person.
+- **The admin push token:** refused (`403`) on both hub modes, even if a header
+  is empty. Its holder could name anyone. (The hub's public routes, such as
+  `/healthz` and the login pages, answer it as they answer anyone.)
+- **A device token, a session, or none:** the headers are ignored.
 
-On the OAuth path the same handoff additionally carries the OAuth client id
-(`X-Scrim-Actor-Client-Id`), which is what makes the connection listable and
-revocable — see [Agent connections](#agent-connections). The HMAC plane has no
-JWT, so it does not set it, and its connection is the principal's
-empty-client row.
+**An Open hub accepts forwarded actors too**, through the attestor alone. It has
+no accounts, so it takes the actor as asserted: the canvas is owned by the
+actor's email, and a token that names no OAuth client is accepted (its
+connection is the person's client-less row). An Accounts hub also requires the
+client id, its own issuer, and a person who has signed in to it (see
+[Who a credential acts as](#who-a-credential-acts-as)). The alternative was to
+refuse actors on an Open hub outright. That would leave an OAuth scrim mcp no
+credential an Open hub accepts, since a push or device token speaks only for
+its own owner, for no gain: the attestor is as narrow there as on an Accounts
+hub.
 
-The hub trusts the re-emitted `X-Scrim-Actor-*` headers ONLY when they ride a
-forwarding credential — the [attestor](#the-attestor-credential), or (legacy)
-the admin push token; a spoofed header on any other request is ignored by
-construction. A forwarded actor must carry an email and a subject: a request on
-either credential with any `X-Scrim-Actor-*` header but an empty
-`X-Scrim-Actor-Email` or `X-Scrim-Actor-Id` is refused with `403`, never treated
-as the bare admin push token. scrim mcp likewise refuses to forward a verified
-identity missing either, whether it came from an OAuth token or a signed
-gateway header. A network policy pinning the hub's ingress to scrim-mcp is the
-second half of the defense — see the
+scrim mcp holds the other end of the rule. It refuses to start with OAuth on
+any hub credential but the attestor, or with the attestor and no OAuth, and
+refuses locally any call that would break the pairing (see
+[mcp.md](mcp.md#the-attestor-shared-servers)). It never forwards an identity
+missing an email or a subject. A network policy pinning the hub's ingress to
+scrim-mcp is the second half of the defense: see the
 [threat model](threat-model.md#cidr-checked-on-remoteaddr).
+
+A server for one person needs none of this: give scrim mcp a
+[device token](#devices-device-tokens) of theirs, and what it creates is theirs.
 
 ### The attestor credential
 
-Riding the admin push token made scrim-mcp a root-credential holder: a bug or
-compromise there was a full admin compromise. The **attestor** is the narrow
-replacement (#190). The hub accepts it (`--attestor-token-file`, see
-[hub.md](hub.md#hub-flags)) and scrim mcp presents it (`--hub-attestor-file` /
-`SCRIM_ATTESTOR_TOKEN`, see [mcp.md](mcp.md#the-attestor-shared-servers)).
-Its whole power is "this request is on behalf of the person in these actor
-headers":
+The **attestor** is the credential a shared scrim mcp holds instead of the admin
+push token, so a bug or compromise there is not an admin compromise. The hub
+accepts it (`--attestor-token-file`, see [hub.md](hub.md#hub-flags)) and scrim
+mcp presents it (`--hub-attestor-file` / `SCRIM_ATTESTOR_TOKEN`, see
+[mcp.md](mcp.md#the-attestor-shared-servers)). Its whole power is "this request
+is on behalf of the person in these actor headers":
 
-| Request | Result |
-|---|---|
-| Attestor + complete actor (subject and email) | Acts **as that person**: owns what it creates, writes only what the person may write, reads only what the person may see. On an Accounts hub the actor must also carry an OAuth client id and this hub's issuer (`X-Scrim-Actor-Issuer`), and the person must have signed in to the hub once; otherwise `403`, saying which. The email is display only there: it decides nothing |
-| Attestor alone, or with a partial actor (or the email `admin`, a legacy canvas's owner string) | `403`. Never admin, never anonymous |
-| Attestor + actor on an admin-only endpoint (minting, the accounts API, `/api/stop`), the session plane, or the device-self routes (`/api/whoami`, `/api/logout`: the attestor is no device, so it is never described as admin and can revoke nothing) | Refused |
-| Attestor + actor of a disabled account | `403` |
-| Attestor + actor of a revoked agent connection | `403` for what scrim mcp forwards, until the owner restores it. A holder of the attestor itself can assert a fresh client id, so revocation does not stop a stolen attestor (see [what revoking does](#agent-connections)) |
+- **With a complete actor** (a subject and an email) it acts **as that person**:
+  it owns what it creates, and reads and writes only what the person may. An
+  Accounts hub also requires an OAuth client id, this hub's own issuer
+  (`X-Scrim-Actor-Issuer`), and a person who has signed in to the hub once;
+  otherwise `403`, saying which. The email is display only there.
+- **Alone, or with a partial actor** (or the email `admin`): `403`. Never admin,
+  never anonymous.
+- **Never admin, never a device:** minting, the accounts API, `/api/stop`, the
+  session plane, `/api/whoami` and `/api/logout` all refuse it.
+- **A disabled account** or a **revoked agent connection**: `403`. A revocation
+  stops what the honest scrim mcp forwards, not a stolen attestor (see
+  [what revoking does](#agent-connections)).
 
-Agent-connection keying is unchanged: a connection is still (IdP subject, OAuth
-client id), and the credential it rode in on plays no part. The attestor is
-configured, never minted, so it is not a device and cannot be created from the
-Devices & access page; the hub refuses to start when it equals the push or read
-token. Token passthrough stays forbidden: scrim mcp never forwards the client's
-own bearer to the hub.
-
-**The HMAC plane rides the attestor too**, on an Open hub. Both planes arrive
-as the same `X-Scrim-Actor-*` headers, and the HMAC plane already carries a
-subject and an email (scrim mcp refuses to forward it otherwise). What it
-lacks, the OAuth client id, makes its connection the principal's empty-client
-row in the agent-connection registry, and is how an Accounts hub tells it apart
-and refuses it.
-
-On an Open hub the admin push token still accepts actor headers. An Accounts
-hub refuses them there (`403`, saying to use the attestor): whoever holds the
-token asserts the actor, so it could name anyone. A bare admin push token remains the machine and
-recovery credential; on an Accounts hub it is recovery-only (see
-[above](#the-admin-push-token-is-recovery-only-on-an-accounts-hub)).
-
-## Authentik directory (optional, and dead in practice)
-
-> **This feeder names an IdP scrim no longer uses.** With the three variables
-> below unset, grantee autocomplete runs on the observed-principal
-> registry alone: you get people the hub has already seen, and type a full email
-> address for anyone else. The flags still work if you point them at an Authentik
-> that exists — nothing was removed — but nothing here is exercised today.
-> Replacing it with an IdP-neutral source is
-> [#132](https://github.com/jedwards1230/scrim/issues/132); the reasoning is PRD §13.11.
-
-Setting **both** `--authentik-url` and `--authentik-token` turns on a read-only
-pull of Authentik users/groups that enriches `GET /api/principals` with display
-names and groups for people who haven't shown up in the observed registry yet.
-Setting only one of the pair leaves the feeder off (a startup warning is
-logged).
-
-- `--authentik-url` (env `SCRIM_AUTHENTIK_URL`) — the Authentik instance's base
-  URL.
-- `--authentik-token` (env `SCRIM_AUTHENTIK_TOKEN`) — a **read-only** Authentik
-  API token; the client only ever issues GETs.
-- `--authentik-cache-ttl` (env `SCRIM_AUTHENTIK_CACHE_TTL`, default `5m`) — how
-  long pulled entries are cached in memory.
-
-Pulled data is cached in memory only, **never persisted**, and **never consulted
-for enforcement** — an unreachable or misconfigured Authentik silently degrades
-autocomplete and never fails a request or the hub.
+The attestor is configured, never minted, so it is not a device and cannot be
+created from the Devices & access page; the hub refuses to start when it equals
+the push or read token. Token passthrough stays forbidden: scrim mcp never
+forwards the client's own bearer to the hub.

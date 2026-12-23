@@ -29,8 +29,7 @@ import (
 //     down, slow, or erroring must never turn a valid token into a 401/503.
 //   - It is inert outside hub-mode OAuth. The registrar is only constructed
 //     when the streamable-HTTP transport runs in hub mode WITH OAuth enabled
-//     (see newHTTPHandler); stdio, local mode, and the HMAC forwarded-identity
-//     plane all leave it nil, and a nil registrar registers nothing.
+//     (see newHTTPHandler); stdio and local mode leave it nil, and a nil registrar registers nothing.
 //
 // Nothing here logs: not the subject, the client id, the token, or the hub URL.
 

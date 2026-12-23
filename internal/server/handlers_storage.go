@@ -748,9 +748,10 @@ func logTombstoneError(err error) {
 }
 
 // fsCause reduces an error from reading or removing a canvas's files to its
-// cause (permission denied, read-only file system, a JSON syntax error),
-// dropping the path and canvas id the wrapping messages carry: logging never
-// records either, so the line says what failed and why, not where.
+// cause (permission denied, read-only file system, not valid JSON), dropping
+// the path and canvas id the wrapping messages carry, and the byte of content
+// a JSON syntax error quotes: logging never records any of them, so the line
+// says what failed and why, not where.
 func fsCause(err error) error {
 	var pe *fs.PathError
 	if errors.As(err, &pe) {
@@ -762,7 +763,7 @@ func fsCause(err error) error {
 	}
 	var se *json.SyntaxError
 	if errors.As(err, &se) {
-		return se
+		return errors.New("not valid JSON")
 	}
 	return errors.New("cause withheld")
 }
@@ -810,8 +811,8 @@ func (s *Server) withStorageHeld(id string, fn func(d heldData) error) error {
 // not the credential (#202 review), so minting more devices buys no more
 // requests. On an Accounts hub that is the account the credential acts as
 // ("sub:<subject>": a browser session, its devices and its agents together);
-// on an Open hub, which has no accounts, a device or forwarded actor keys on
-// its email, or on an OAuth actor's subject. The admin push token is "admin".
+// on an Open hub, which has no accounts, a device keys on its email and a
+// forwarded actor on its subject. The admin push token is "admin".
 // Every anonymous caller (a share-link visitor, a visitor to a hub without
 // OIDC) is ONE caller, deliberately not told apart by client address: behind a
 // reverse proxy every request has the proxy's address, and an address is cheap
@@ -827,14 +828,10 @@ func (s *Server) storagePrincipal(r *http.Request) string {
 		}
 	case tok != nil:
 		return "email:" + account.NormalizeEmail(tok.OwnerEmail)
-	case s.hasForwardingBearer(r) && completeForwardedActor(r):
-		// The OAuth plane (it carries a client id) names the person by the
-		// token's `sub`; the HMAC plane's id is the gateway's own, so the
-		// email keys it, as a device minted for the address is keyed.
-		if strings.TrimSpace(r.Header.Get(actorHeaderClientID)) != "" {
-			return "sub:" + c.Subject
-		}
-		return "email:" + account.NormalizeEmail(c.Email)
+	case s.hasValidAttestor(r):
+		// The gate admits the attestor only with a complete actor, so the
+		// subject is always there.
+		return "sub:" + c.Subject
 	}
 	return storageAnon
 }

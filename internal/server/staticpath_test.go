@@ -4,7 +4,6 @@ import (
 	"errors"
 	"os"
 	"path/filepath"
-	"runtime"
 	"strings"
 	"testing"
 )
@@ -55,9 +54,6 @@ func TestResolveStaticPath(t *testing.T) {
 	}
 
 	t.Run("symlink escape rejected", func(t *testing.T) {
-		if runtime.GOOS == "windows" {
-			t.Skip("symlink creation requires elevated privileges on windows")
-		}
 		linkPath := filepath.Join(root, "escape")
 		if err := os.Symlink(outside, linkPath); err != nil {
 			t.Fatal(err)
@@ -70,10 +66,6 @@ func TestResolveStaticPath(t *testing.T) {
 }
 
 func TestResolveServablePathSymlinkedIndexRejected(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires elevated privileges on windows")
-	}
-
 	root := t.TempDir()
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret.txt")
@@ -100,10 +92,6 @@ func TestResolveServablePathSymlinkedIndexRejected(t *testing.T) {
 }
 
 func TestResolveServablePathSymlinkedIndexMdRejected(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires elevated privileges on windows")
-	}
-
 	root := t.TempDir()
 	outside := t.TempDir()
 	secret := filepath.Join(outside, "secret.txt")

@@ -9,7 +9,6 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
-	"runtime"
 	"testing"
 )
 
@@ -90,9 +89,6 @@ func TestPackRoundTrips(t *testing.T) {
 }
 
 func TestPackSkipsSymlinks(t *testing.T) {
-	if runtime.GOOS == "windows" {
-		t.Skip("symlink creation requires elevated privileges on windows")
-	}
 	src := t.TempDir()
 	writeFile(t, filepath.Join(src, "real.txt"), "real content")
 	if err := os.Symlink(filepath.Join(src, "real.txt"), filepath.Join(src, "link.txt")); err != nil {

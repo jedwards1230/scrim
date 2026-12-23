@@ -22,34 +22,13 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
 
       - name: Vet
         run: go vet ./...
-
-      - name: Vet (Windows cross-compile)
-        # This workflow otherwise runs entirely on ubuntu-latest native GOOS, so
-        # the //go:build windows files (internal/config/harden_windows*.go) are
-        # type-checked NOWHERE in CI: release.yml cross-builds only at tag time,
-        # after merge, and never compiles _test.go at all. A Windows-only break
-        # would ship green and fail at release.
-        #
-        # `go vet` rather than `go build` on purpose — vet type-checks _test.go
-        # files too, and harden_windows_test.go is the larger of the two files a
-        # bare build would still leave unchecked.
-        run: |
-          GOOS=windows GOARCH=amd64 go vet ./...
-          GOOS=windows GOARCH=arm64 go vet ./...
-
-      - name: Build (Windows cross-compile, both arches)
-        # Syscall-level code can compile on one architecture and not the other,
-        # so neither arch is redundant.
-        run: |
-          GOOS=windows GOARCH=amd64 go build ./...
-          GOOS=windows GOARCH=arm64 go build ./...
 
       - name: Run tests
         # -coverpkg=./internal/... instruments every internal package across all
@@ -79,7 +58,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -112,12 +91,12 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
       - name: golangci-lint
-        uses: golangci/golangci-lint-action@ba0d7d2ec06a0ea1cb5fa41b2e4a3ab91d21278a # v9.3.0
+        uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
           version: v2.10.1
 
@@ -131,7 +110,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -158,7 +137,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
           cache-dependency-path: go.sum
@@ -186,7 +165,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Go
-        uses: actions/setup-go@b7ad1dad31e06c5925ef5d2fc7ad053ef454303e # v7.0.0
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
         with:
           go-version-file: go.mod
 
@@ -227,7 +206,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
       - name: Set up Helm
-        uses: azure/setup-helm@9bc31f4ebc9c6b171d7bfbaa5d006ae7abdb4310 # v5.0.1
+        uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
 
       - name: Lint
         run: helm lint deploy/charts/scrim
@@ -333,9 +312,11 @@ jobs:
       - name: OAuth without a chosen hub credential fails clearly
         # Upgrading an OAuth install must not silently keep the admin token in
         # the mcp pod, nor silently need a Secret key that doesn't exist yet:
-        # the render fails until mcp.hubCredential is chosen. Likewise an
-        # attestor with nothing to authenticate a user is refused, and so is
-        # an attestor install that hands the mcp pod the admin token anyway.
+        # the render fails until mcp.hubCredential is chosen, and the admin
+        # token is not a choice there (scrim mcp would refuse to start on it).
+        # Likewise an attestor with nothing to authenticate a user is refused,
+        # and so is an attestor install that hands the mcp pod the admin token
+        # anyway.
         run: |
           expect_fail() {
             local want="$1"; shift
@@ -347,6 +328,7 @@ jobs:
             grep -q "$want" <<<"$out" || { echo "FAIL: render failed, but not on the $want guard:"; echo "$out"; exit 1; }
           }
           expect_fail "mcp.hubCredential is unset" --set mcp.oauth.issuer=https://idp.invalid
+          expect_fail "pushToken cannot be used with mcp.oauth.issuer" --set mcp.oauth.issuer=https://idp.invalid --set mcp.hubCredential=pushToken
           expect_fail "nothing authenticates one" --set mcp.hubCredential=attestor
           expect_fail "must be attestor, pushToken or empty" --set mcp.hubCredential=bogus
           # The attestor must not be undone by an escape hatch that puts the

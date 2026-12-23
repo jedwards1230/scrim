@@ -125,7 +125,7 @@
       </span>
     </div>
   </a>
-  {{if $.OIDC}}<div class="card-actions">{{if .CanShare}}<button class="card-btn" type="button" data-share="{{.ID}}" data-title="{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">Share</button>{{end}}</div></div>{{end}}
+  {{if $.OIDC}}<div class="card-actions">{{if .CanShare}}<button class="card-btn" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">Share</button>{{end}}</div></div>{{end}}
   {{end}}
 </div>
 {{else}}

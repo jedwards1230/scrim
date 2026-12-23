@@ -5,7 +5,8 @@ small (a random capability token, owner-only file permissions, no request-path
 logging — see the README's "Auth & privacy"). The **hub** is the network-facing
 surface, and it makes five deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight. One invariant of its
-write path closes the document.
+write path closes the document. What each credential can do is in one
+[table](identity.md#credentials).
 
 ## Push token is admin (read+write)
 
@@ -18,15 +19,19 @@ to any person (a transfer, or the operator migration), and with a transfer it
 drops that canvas's stored data.
 
 - **Narrowed on Accounts hubs:** there it is recovery-only. It creates no canvas
-  and mints no device (`403`), and with `X-Scrim-Actor-*` headers, which its
-  holder can fill with any name, it is refused altogether -- so a leaked push
-  token cannot plant canvases or credentials in anyone's name or act as
-  anyone; it can still read, rewrite, delete and move what exists. A device
+  and mints no device (`403`), so a leaked push token cannot plant canvases or
+  credentials in anyone's name; it can still read, rewrite, delete and move
+  what exists. A device
   owned by `admin` (the admin token's mint before accounts existed), and one it
   minted for an address no account is bound to, act as no account and are
   refused; the operator migration lists those devices for revoking, and drops
   the share links on the canvases it moves. An Open hub has no people, so there it
   stays the root write credential.
+
+- **It speaks for no person, on any hub:** with an `X-Scrim-Actor-*` header,
+  which its holder could fill with any name, it is refused altogether (`403`).
+  scrim mcp refuses to start with OAuth on it, so an authenticated shared
+  server never needs it.
 
 - **Mitigation:** don't distribute it to the MCP workload at all: give
   `scrim mcp` the [attestor](identity.md#the-attestor-credential) instead, which
@@ -34,9 +39,8 @@ drops that canvas's stored data.
   Helm chart does this with `mcp.hubCredential: attestor`). Where it must be
   distributed, size its trust accordingly and rotate it as a read-capable
   secret. A
-  logged-in principal that wants its own scoped credential should mint a [user
-  token](identity.md#ownership-sharing--tokens) instead of sharing the admin
-  token. Browser reads remain separately gated either way — by OIDC login plus
+  person should use a [device token](identity.md#devices-device-tokens) of their
+  own instead of sharing the admin token. Browser reads remain separately gated either way — by OIDC login plus
   per-canvas visibility when `--oidc-issuer` is set (which replaces the CIDR
   allowlist and read token entirely; `scrim hub` warns that both are then
   ignored), and by that CIDR allowlist (+ optional read token) when it isn't —
@@ -56,12 +60,11 @@ connected* peer.
   a later phase. Until then, run the CIDR gate against direct connections, or
   gate reads with OIDC login instead.
 - **Mitigation (actor attribution):** the re-emitted `X-Scrim-Actor-*` identity
-  headers are trusted ONLY when they ride a forwarding credential (the attestor,
-  or legacy the admin push token), and a network policy pins the hub's
+  headers are trusted ONLY when they ride the attestor, and a network policy pins the hub's
   machine-API ingress to scrim-mcp — so a peer that can't reach the hub over the
   allowed path can't present forged actor headers in the first place. Neither
   half suffices alone; together they bound attribution to "scrim-mcp, holding
-  its forwarding credential, on the allowed path."
+  the attestor, on the allowed path."
 - **What a stolen attestor buys:** the ability to act as any person, by naming
   them in the actor headers — but only as that person: never admin, no minting,
   no account switch, no `/api/stop`, and every disabled account still refused.
@@ -84,10 +87,6 @@ connected* peer.
   holder. Pinning with the [identity migration](hub.md#identity-migration)
   takes canvases already recorded under an address out of reach of a later
   binding. See [identity.md](identity.md#account-records).
-- **The HMAC gateway plane** is refused on an Accounts hub (`403`): its actor id
-  is the gateway's own user id, never an account's subject. An Open hub still
-  accepts it. The plane is slated for removal in
-  [#221](https://github.com/jedwards1230/scrim/issues/221).
 
 ## Canvas script never runs on the hub's origin
 
@@ -114,7 +113,7 @@ Because the frame sends no cookie, its own files are authorized by a **frame
 token** in the frame URL (`/c/{id}/__raw/{token}/`) rather than by the session.
 The token is random, held in memory, read-only (GET/HEAD), and valid for one
 canvas. The gate re-checks, on every framed request, the credential that loaded
-the shell: the session must still be live, a user token or agent connection
+the shell: the session must still be live, a device or agent connection
 must still be unrevoked, and on an OIDC hub the canvas's current grants must
 still admit the viewer. A share-link viewer's token remembers which link grant
 their `?k=` secret opened, not the secret, and lapses when that grant is
@@ -168,7 +167,7 @@ access to the canvas it already is, which is nothing new.
   the frame to a third-party page, which would then sit under the shell's
   `postMessage` relay.
 - **Defense in depth (persistent credentials):** a session alone still
-  cannot mint a user token. Minting runs an OIDC step-up: the person signs in
+  cannot mint a device token. Minting runs an OIDC step-up: the person signs in
   again at the IdP (`prompt=login`, `max_age=0`, verified from the ID token's
   `auth_time`), and the token is minted in the response to that step-up's
   callback. That response is refused to `fetch()` and frames, and is isolated
@@ -271,12 +270,11 @@ it.
   confirmation form needs a same-origin top-level navigation (so neither a
   script nor another site's auto-submitted form can skip the confirmation
   page) and the IdP asks for a fresh sign-in.
-- **The stored device token.** The CLI keeps it in a `0600` file (an owner-only
-  ACL on Windows) under the user config dir and refuses a file whose
-  permissions were loosened. Anything running as that user can read it, as with
-  any CLI credential file; there is no OS keyring integration. The token's own
-  lifetime (90 days idle, a year at most) and `scrim logout` or the Devices page
-  bound the exposure.
+- **The stored device token.** The CLI keeps it in a `0600` file under the
+  user config dir and refuses a file whose permissions were loosened. Anything
+  running as that user can read it, as with any CLI credential file; there is
+  no OS keyring integration. The token's own lifetime (90 days idle, a year at
+  most) and `scrim logout` or the Devices page bound the exposure.
 - **Unreachable hub on logout.** `scrim logout` removes the local copy even
   when it cannot reach the hub, and says the device is still active there; it
   stays valid until revoked from the Devices page or it expires.

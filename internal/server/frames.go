@@ -466,7 +466,8 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 //     -- fail closed, as admitAccount does), through the same accountDisabled
 //     decision the gate uses;
 //   - on an OIDC hub, a viewer the canvas's CURRENT owner and grants no longer
-//     admit (an unshared canvas, a deleted link grant).
+//     admit (an unshared canvas, a deleted link grant), or whose metadata can
+//     no longer be read (fail closed, as serveOIDCRead does).
 //
 // The local daemon and a non-OIDC hub have no per-canvas visibility to
 // re-check -- their read gate is the capability token / CIDR allowlist, which
@@ -502,7 +503,12 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 	if s.oidcAuth == nil {
 		return true
 	}
-	owner, grants, _ := canvas.GetOwnerGrants(s.metaDir, id)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	if err != nil {
+		// Unreadable metadata admits nobody but the bare admin token, which
+		// needs no owner or grant -- as at the gate.
+		return g.claims.Admin
+	}
 	return identity.CanView(ownerOrAdmin(owner), grants, g.claims, "") ||
 		(g.linkID != "" && hasLinkGrant(grants, g.linkID))
 }

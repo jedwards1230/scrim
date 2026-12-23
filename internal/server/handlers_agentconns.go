@@ -17,8 +17,7 @@ const agentConnsPath = "/api/agent-connections"
 type agentConnResponse struct {
 	ID string `json:"id"`
 	// ClientID is the OAuth client id the connection is named by (the token's
-	// `azp`/`client_id`). Empty for a connection that reached the hub without
-	// one -- the gateway-forwarded HMAC plane, which carries no JWT.
+	// `azp`/`client_id`). Empty for a connection whose token named none.
 	ClientID  string    `json:"client_id,omitempty"`
 	FirstSeen time.Time `json:"first_seen"`
 	LastSeen  time.Time `json:"last_seen"`

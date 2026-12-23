@@ -5,7 +5,7 @@ Deploys scrim as **two workloads from one chart**:
 | Workload | State | Role | Auth role |
 |---|---|---|---|
 | `hub` | **Stateful** — owns the canvases on a PVC | Serves the browser UI and the machine API | OIDC **relying party**: initiates login (client secret, redirect URL, session cookie) |
-| `mcp` | **Stateless** — no PVC, read-only root | Runs the same image with the `mcp` verb; drives the hub's machine API with the attestor (or, legacy, the push token — see [The mcp workload's hub credential](#the-mcp-workloads-hub-credential)) | OAuth **resource server**: validates a bearer JWT someone else minted (audience + JWKS); never logs anyone in |
+| `mcp` | **Stateless** — no PVC, read-only root | Runs the same image with the `mcp` verb; drives the hub's machine API with the attestor (or, without OAuth, the push token — see [The mcp workload's hub credential](#the-mcp-workloads-hub-credential)) | OAuth **resource server**: validates a bearer JWT someone else minted (audience + JWKS); never logs anyone in |
 
 Both run the same image. The hub uses the image's default entrypoint; `mcp`
 overrides the command.
@@ -35,8 +35,8 @@ naming.
 
 | Value | The `mcp` pod gets | When |
 |---|---|---|
-| `attestor` | `SCRIM_ATTESTOR_TOKEN` only — **no admin token** | OAuth (`mcp.oauth.issuer`) or a signing gateway (`SCRIM_MCP_IDENTITY_HMAC_SECRET` via `mcp.envFrom`, Open hubs only) authenticates each caller |
-| `pushToken` | `SCRIM_PUSH_TOKEN` (legacy) | You accept the admin token in the internet-facing pod. Open hubs only: an Accounts hub refuses agents on it |
+| `attestor` | `SCRIM_ATTESTOR_TOKEN` only — **no admin token** | OAuth authenticates each caller (`mcp.oauth.issuer`, or `SCRIM_MCP_OAUTH_*` via `mcp.envFrom`) |
+| `pushToken` | `SCRIM_PUSH_TOKEN` | No OAuth: whoever reaches `/mcp` acts as admin. **Render fails** with `mcp.oauth.issuer` set |
 | `""` (default) | `pushToken` when `mcp.oauth.issuer` is unset; **render fails** when it is set | — |
 
 The [attestor](../../../docs/identity.md#the-attestor-credential) can only speak
@@ -49,8 +49,7 @@ admin token back in the pod some other way: an `mcp.envFrom` entry naming the
 tokens Secret (every key in it becomes an env var), or an `mcp.extraEnv` entry
 for the push token. An `mcp.envFrom` entry naming `secrets.attestorSecret` is
 refused too, since the chart can't see what else that Secret holds. Keep what
-the `mcp` needs from a Secret, such as the HMAC secret, in a Secret of its own,
-and never put the push token in any Secret that `mcp.envFrom` names.
+the `mcp` needs from a Secret in a Secret of its own, and never put the push token in any Secret that `mcp.envFrom` names.
 
 The hub's reference to the attestor key is `optional`. The hub uses the
 `Recreate` strategy, so a key missing from the Secret must not stop the new hub
@@ -60,8 +59,10 @@ another credential.
 
 **Upgrading an OAuth install.** With `mcp.oauth.issuer` set and
 `mcp.hubCredential` unset, the render fails with a message naming the Secret
-and key to add — on purpose, so an upgrade neither silently keeps the admin token
-in the `mcp` pod nor silently needs a key that isn't there. To migrate:
+and key to add — on purpose, so an upgrade doesn't silently need a key that isn't
+there. With `mcp.hubCredential: pushToken` it fails too: the admin push token
+speaks for no person, and scrim mcp refuses to start on it with OAuth. To
+migrate:
 
 1. Add `SCRIM_ATTESTOR_TOKEN` (a fresh random value, distinct from the push
    token) to the tokens Secret, or put it in a Secret of its own and name it in
@@ -70,10 +71,8 @@ in the `mcp` pod nor silently needs a key that isn't there. To migrate:
 2. Set `mcp.hubCredential: attestor` and sync. Both pods restart; the hub now
    accepts the attestor, and the `mcp` pod no longer has the push token.
 
-`mcp.hubCredential: pushToken` keeps the old behavior on an Open hub. An
-Accounts hub refuses every agent call that rides the push token (`403`), and
-accepts agents only through OAuth on the attestor, for people who have signed
-in to the hub once in a browser.
+An Accounts hub accepts agents only for people who have signed in to the hub
+once in a browser.
 
 ## Hub mode
 
@@ -82,7 +81,7 @@ The hub runs in one of two [modes](../../../docs/hub.md#hub-modes), and
 
 - **Open** (issuer empty): no accounts. `hub.allowCidrs` and the optional read
   token gate browser reads, and the push token is the root write credential
-  (any user token on an Open hub is minted with it).
+  (any device token on an Open hub is minted with it).
 - **Accounts** (issuer set): people sign in through OIDC and own their canvases.
   The push token is recovery-only there: it reads, fixes, transfers and
   migrates, and creates no canvas or device. Ownership, sharing and devices go
@@ -198,6 +197,8 @@ The chart refuses to render rather than ship an open door:
 - `mcp.enabled` without `hub.enabled` fails.
 - `mcp.oauth.issuer` set with `mcp.hubCredential` unset fails, naming the
   attestor key to add (see [above](#the-mcp-workloads-hub-credential)).
+- `mcp.oauth.issuer` set with `mcp.hubCredential: pushToken` fails: the admin
+  push token speaks for no person.
 - `mcp.hubCredential: attestor` with nothing to authenticate a caller fails.
 
 `NOTES.txt` warns when either component is running unauthenticated, since both
