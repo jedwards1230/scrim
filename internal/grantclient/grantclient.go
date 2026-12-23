@@ -75,10 +75,12 @@ func Get(ctx context.Context, hubURL, token, id string) (List, error) {
 	return out, nil
 }
 
-// Delete removes the grants on canvas id that ref addresses: a link id, a
-// user's email, a group's name, or "everyone".
-func Delete(ctx context.Context, hubURL, token, id, ref string) error {
-	return do(ctx, http.MethodDelete, grantsURL(hubURL, id)+"/"+url.PathEscape(ref), token, nil, nil)
+// Delete removes the grant of one kind on canvas id that ref addresses: a link
+// id, a user's email, a group's name, or "everyone". A hub older than the kind
+// parameter ignores it and removes every grant ref names.
+func Delete(ctx context.Context, hubURL, token, id, kind, ref string) error {
+	target := grantsURL(hubURL, id) + "/" + url.PathEscape(ref) + "?kind=" + url.QueryEscape(kind)
+	return do(ctx, http.MethodDelete, target, token, nil, nil)
 }
 
 func grantsURL(hubURL, id string) string {

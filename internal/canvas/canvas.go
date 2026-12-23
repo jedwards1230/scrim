@@ -110,8 +110,13 @@ type Grant struct {
 
 // MatchesRef reports whether ref addresses g: a link grant by its public link
 // id, a user or group grant by its target, and the everyone grant by the
-// literal "everyone". It is how a caller names a grant to remove.
-func (g Grant) MatchesRef(ref string) bool {
+// literal "everyone". It is how a caller names a grant to remove. A bare ref can
+// name grants of more than one kind (a group may be called "everyone"); a
+// non-empty kind limits the match to that kind.
+func (g Grant) MatchesRef(kind, ref string) bool {
+	if kind != "" && g.Kind != kind {
+		return false
+	}
 	switch g.Kind {
 	case GrantLink:
 		return g.LinkID != "" && g.LinkID == ref
@@ -120,6 +125,15 @@ func (g Grant) MatchesRef(ref string) bool {
 	default:
 		return g.Target == ref
 	}
+}
+
+// ValidGrantKind reports whether kind is one a grant can have.
+func ValidGrantKind(kind string) bool {
+	switch kind {
+	case GrantUser, GrantGroup, GrantEveryone, GrantLink:
+		return true
+	}
+	return false
 }
 
 // NewLink mints a fresh share-link identity: a short public link id (safe to

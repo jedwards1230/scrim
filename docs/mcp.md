@@ -31,7 +31,8 @@ daemon has no canvas storage).
   an error and nothing is recorded, since a `?k=` URL against the local daemon
   opens for nobody else and its stored hash could never be redeemed.
   `unshare_canvas` removes one grant, named as `list_grants` reports it (a link
-  id, an email, a group name or `everyone`). To rotate a share link, mint a new
+  id, an email, a group name or `everyone`); pass its kind as `target_kind` so a
+  same-named grant of another kind is left alone. To rotate a share link, mint a new
   one, hand it over, then remove the old link id.
 - `list_canvas_data`/`get_canvas_data`/`set_canvas_data`/`delete_canvas_data`
   read and write a canvas's **shared** [stored data](hub.md#canvas-storage),

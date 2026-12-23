@@ -81,8 +81,9 @@ type backend interface {
 	// share-link secret or hash.
 	ListGrants(ctx context.Context, id string) (GrantsResult, error)
 	// UnshareCanvas removes the grants on canvas id that ref addresses
-	// (canvas.Grant.MatchesRef). A ref that matches nothing is an error.
-	UnshareCanvas(ctx context.Context, id, ref string) error
+	// (canvas.Grant.MatchesRef), of any kind when kind is empty. A ref that
+	// matches nothing is an error.
+	UnshareCanvas(ctx context.Context, id, kind, ref string) error
 }
 
 // GrantResult is the outcome of a ShareCanvas call: the grant that was added,

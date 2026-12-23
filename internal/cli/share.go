@@ -109,7 +109,7 @@ func cmdUnshare(args []string, stdout, stderr io.Writer) int {
 		ref = canvas.GrantEveryone
 	}
 	return withHub(*hubFlag, stderr, func(ctx context.Context, hub, token string) error {
-		if err := grantclient.Delete(ctx, hub, token, id, ref); err != nil {
+		if err := grantclient.Delete(ctx, hub, token, id, kind, ref); err != nil {
 			return err
 		}
 		if kind == canvas.GrantLink {

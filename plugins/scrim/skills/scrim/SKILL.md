@@ -98,7 +98,7 @@ surface it to the user in the same reply or mint a new link grant.
 `list_grants` reports a canvas's owner plus its current grants (each grant's
 kind, target, and public link id) and deliberately never returns link secrets
 or their hashes. `unshare_canvas` removes one grant, named in `grant` by that
-link id, email, group name, or `everyone`. To rotate a share link, mint the new
+link id, email, group name, or `everyone`, with its kind in `target_kind`. To rotate a share link, mint the new
 one, get it to whoever uses it, then unshare the old link id; confirm with the
 user before revoking a link you did not create. From a shell, `scrim share <id>
 --link`, `scrim grants <id>` and `scrim unshare <id> --link-id ID` do the same.

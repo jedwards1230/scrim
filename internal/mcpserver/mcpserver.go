@@ -257,7 +257,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleListGrants)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "unshare_canvas",
-		Description: "Remove a sharing grant from a canvas, named by `grant` as list_grants reports it: a link_id (revokes that share link), a user's email, a group name, or the literal everyone. A revoked link stops working and cannot be restored. To rotate a share link, mint a new one with share_canvas, hand it over, then remove the old link_id here. In hub mode only someone who may write the canvas may do this.",
+		Description: "Remove a sharing grant from a canvas, named by `grant` as list_grants reports it: a link_id (revokes that share link), a user's email, a group name, or the literal everyone. Pass target_kind too, so a group that shares its name with another grant is never removed by mistake. A revoked link stops working and cannot be restored. To rotate a share link, mint a new one with share_canvas, hand it over, then remove the old link_id here. In hub mode only someone who may write the canvas may do this.",
 		Annotations: toolAnnotations("unshare_canvas", "Unshare canvas", true, true),
 	}, s.handleUnshareCanvas)
 
@@ -974,6 +974,7 @@ func (s *server) handleListGrants(ctx context.Context, _ *mcp.CallToolRequest, i
 type unshareCanvasInput struct {
 	ID    string `json:"id" jsonschema:"canvas id to remove the grant from (required)"`
 	Grant string `json:"grant" jsonschema:"the grant to remove, from list_grants: a link_id, a user's email, a group name, or everyone (required)"`
+	Kind  string `json:"target_kind,omitempty" jsonschema:"the grant's kind, from list_grants: user, group, everyone, or link. Limits the removal to that kind; without it every grant the name matches is removed"`
 }
 
 type unshareCanvasOutput struct {
@@ -988,10 +989,13 @@ func (s *server) handleUnshareCanvas(ctx context.Context, _ *mcp.CallToolRequest
 	if in.Grant == "" {
 		return errorResult("grant is required: a link_id, email, group name, or everyone, as list_grants reports it"), unshareCanvasOutput{}, nil
 	}
-	if err := s.backend.UnshareCanvas(ctx, in.ID, in.Grant); err != nil {
+	if in.Kind != "" && !canvas.ValidGrantKind(in.Kind) {
+		return errorResult(fmt.Sprintf("invalid target_kind %q (want user, group, everyone, or link)", in.Kind)), unshareCanvasOutput{}, nil
+	}
+	if err := s.backend.UnshareCanvas(ctx, in.ID, in.Kind, in.Grant); err != nil {
 		return errorResult(err.Error()), unshareCanvasOutput{}, nil
 	}
-	return textResult(fmt.Sprintf("removed grant %s from %s", in.Grant, in.ID)), unshareCanvasOutput(in), nil
+	return textResult(fmt.Sprintf("removed grant %s from %s", in.Grant, in.ID)), unshareCanvasOutput{ID: in.ID, Grant: in.Grant}, nil
 }
 
 // ── tool: push (local disk → external hub, both modes) ───────────────────────

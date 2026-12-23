@@ -596,7 +596,7 @@ the root write credential.
   (`/tokens`), below the person's browser sign-ins and agent connections. See
   [Devices](#devices-device-tokens).
 - **Sharing** — `GET`/`POST /api/canvases/{id}/grants`,
-  `DELETE .../grants/{grantRef}`. Grant kinds: `user` (one email; on an
+  `DELETE .../grants/{grantRef}` (`?kind=` limits it to one grant kind). Grant kinds: `user` (one email; on an
   Accounts hub it matches the account the address is bound to, and lists as
   `pending` while it is bound to nobody), `group`,
   `everyone` (any authenticated viewer), `link` (an unguessable secret, shown

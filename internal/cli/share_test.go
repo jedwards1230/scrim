@@ -156,6 +156,28 @@ func TestShareUnshareAddressableGrants(t *testing.T) {
 	}
 }
 
+// TestUnshareKeepsOtherKinds: a group can be called "everyone", or carry another
+// grant's link id; removing one kind must leave the others alone.
+func TestUnshareKeepsOtherKinds(t *testing.T) {
+	hub := newAccountsHubWithCanvas(t)
+	_, errOut := mustRun(t, "share", "desk", "--link", "--hub", hub)
+	m := linkIDLine.FindStringSubmatch(errOut)
+	if m == nil {
+		t.Fatalf("stderr names no link id: %q", errOut)
+	}
+	linkID := m[1]
+	mustRun(t, "share", "desk", "--group", linkID, "--hub", hub)
+	mustRun(t, "share", "desk", "--group", "everyone", "--hub", hub)
+	mustRun(t, "share", "desk", "--everyone", "--hub", hub)
+
+	mustRun(t, "unshare", "desk", "--everyone", "--hub", hub)
+	mustRun(t, "unshare", "desk", "--link-id", linkID, "--hub", hub)
+	want := "owner     admin\ngroup     " + linkID + "\ngroup     everyone\n"
+	if out, _ := mustRun(t, "grants", "desk", "--hub", hub); out != want {
+		t.Errorf("grants = %q, want both groups kept: %q", out, want)
+	}
+}
+
 // TestShareUsesTheStoredLogin: with one login and no --hub, a device shares its
 // own canvas and is refused on someone else's.
 func TestShareUsesTheStoredLogin(t *testing.T) {

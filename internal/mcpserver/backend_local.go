@@ -330,8 +330,8 @@ func (b *localBackend) ListGrants(_ context.Context, id string) (GrantsResult, e
 	return out, nil
 }
 
-func (b *localBackend) UnshareCanvas(_ context.Context, id, ref string) error {
-	removed, err := canvas.RemoveGrant(b.cfg.MetaDir(), id, func(g canvas.Grant) bool { return g.MatchesRef(ref) })
+func (b *localBackend) UnshareCanvas(_ context.Context, id, kind, ref string) error {
+	removed, err := canvas.RemoveGrant(b.cfg.MetaDir(), id, func(g canvas.Grant) bool { return g.MatchesRef(kind, ref) })
 	if err != nil {
 		return err
 	}

@@ -869,6 +869,15 @@ paths:
           schema:
             type: string
           description: The grant reference (link id, target, or "everyone").
+        - name: kind
+          in: query
+          required: false
+          schema:
+            type: string
+            enum: [user, group, everyone, link]
+          description: >-
+            Remove only a grant of this kind. Without it every grant `grantRef` names is removed,
+            so a group called `everyone` goes with the everyone grant.
       responses:
         '204':
           description: Grant(s) removed. No body.

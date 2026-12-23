@@ -50,7 +50,9 @@ func TestUnshareCanvas(t *testing.T) {
 				t.Fatalf("refused calls left %d grants, want 2", n)
 			}
 
-			callTool(t, session, "unshare_canvas", map[string]any{"id": "c1", "grant": "bob@example.com"})
+			wantToolError(t, callToolRaw(t, session, "unshare_canvas", map[string]any{"id": "c1", "grant": "bob@example.com", "target_kind": "group"}), "no matching grant")
+			wantToolError(t, callToolRaw(t, session, "unshare_canvas", map[string]any{"id": "c1", "grant": "bob@example.com", "target_kind": "x"}), "invalid target_kind")
+			callTool(t, session, "unshare_canvas", map[string]any{"id": "c1", "grant": "bob@example.com", "target_kind": "user"})
 			if n := grants(); n != 1 {
 				t.Fatalf("%d grants after removing one, want 1", n)
 			}
