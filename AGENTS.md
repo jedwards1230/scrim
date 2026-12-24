@@ -10,7 +10,9 @@ browser.
 
 [`docs/PRD.md`](docs/PRD.md) is the top of the tree: the product contract — goals, non-goals,
 the full intended surface, locked decisions, and a §11 index of where intent and today differ.
-Read it before proposing a feature or reversing a stated non-goal. `README.md` covers the local product only (add → edit → link, flags, auth). The
+Read it before proposing a feature or reversing a stated non-goal. `README.md` is the newcomer's page
+(what it is, install, connecting an agent) and stays short; the local product's reference is
+[`docs/cli.md`](docs/cli.md) (verbs, flags, canvas URLs and sandbox, file views, auth). The
 hub and its identity plane live under `docs/`: [`docs/hub.md`](docs/hub.md) (hub
 server, push, CIDR gate, container, machine API), [`docs/mcp.md`](docs/mcp.md)
 (`scrim mcp`: tools, local/hub mode, streamable HTTP, OAuth),

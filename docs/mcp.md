@@ -24,7 +24,7 @@ daemon has no canvas storage). Seven [feedback tools](#reviewing-feedback) are a
   result is two text blocks, a size summary and then the encoded file.
 - `post_file` puts one markdown, code or log file (`name`, `content`, optional
   `title`, `id` and `expected_version`) in a canvas of its own and returns the URL of its
-  [rendered page](../README.md#posting-a-file). Without `id` every call makes a
+  [rendered page](cli.md#posting-a-file). Without `id` every call makes a
   new canvas; pass the returned `id` to update it in place. It refuses to touch
   a canvas that holds anything but one file with that name. `content` is plain
   text up to 2 MiB; for a binary file, use `add` and `write_file` with

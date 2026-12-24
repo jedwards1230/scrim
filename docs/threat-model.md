@@ -2,7 +2,7 @@
 
 scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
-logging — see the README's "Auth & privacy"). The **hub** is the network-facing
+logging — see [Auth & privacy](cli.md#auth--privacy)). The **hub** is the network-facing
 surface, and it makes five deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight. One invariant of its
 write path closes the document. What each credential can do is in one

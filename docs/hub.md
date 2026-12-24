@@ -52,7 +52,7 @@ read (`GET /api/canvases/<id>/files/<path>`, which a browser session may also
 call) are sandboxed the same way. The local daemon keeps serving deep paths directly.
 Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
-The [rendered view of a file](../README.md#file-views) (`?view`) follows the same
+The [rendered view of a file](cli.md#file-views) (`?view`) follows the same
 rules. Opening `/c/<id>/notes.md?view` in a browser redirects into the shell,
 which frames the rendered page, so it works for anyone who may see the canvas,
 including through a share link. Any other request gets the rendered page with the
@@ -216,7 +216,7 @@ needs write access only: a device can post to an Open hub whose `--allow` or
 **Posting needs a hub with this request.** An older hub answers `405`, and scrim
 reports that the hub is too old and changes nothing. It never falls back to a
 push, which would replace the whole canvas. See
-[Posting a file](../README.md#posting-a-file).
+[Posting a file](cli.md#posting-a-file).
 
 ### Signing in: scrim login
 
