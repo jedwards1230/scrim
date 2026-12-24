@@ -800,6 +800,51 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/canvases/{id}/capabilities:
+    get:
+      tags: [canvases]
+      operationId: canvasCapabilities
+      summary: Discover optional features available to this caller on one hub canvas.
+      description: >-
+        Only readable capabilities appear. The write flag means setting and deleting keys
+        for storage, or posting and replying for comments. The result is advisory, not a
+        credential. Authorization is checked again on every operation. Disabled features
+        are omitted even for owners. No account identifiers or backend configuration.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+        - $ref: '#/components/parameters/LinkSecret'
+      responses:
+        '200':
+          description: Effective access; an empty object means no optional features.
+          content:
+            application/json:
+              schema:
+                type: object
+                required: [available]
+                properties:
+                  available:
+                    type: object
+                    description: Keyed by capability name (storage.viewer, storage.shared or comments).
+                    additionalProperties:
+                      type: object
+                      required: [write]
+                      properties:
+                        write:
+                          type: boolean
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          description: Cannot read canvas permissions.
+
   /api/canvases/{id}/comments:
     parameters:
       - $ref: '#/components/parameters/CanvasId'
@@ -2000,7 +2045,8 @@ paths:
       operationId: listSnapshots
       summary: List a canvas's snapshots.
       description: >-
-        Every snapshot for the canvas, newest-first. A canvas with no snapshots returns `[]`; an id
+        Visible snapshots newest-first, including undo points for guarded changes for editors,
+        owners and admins. A canvas with no visible snapshots returns `[]`; an id
         with no canvas directory returns `404`, even when snapshots are recorded under it (a canvas
         whose directory went missing: its recorded owner gets its history back by creating the
         canvas again).
@@ -2188,6 +2234,11 @@ paths:
       responses:
         '200':
           description: The stored value.
+          headers:
+            ETag:
+              description: Strong validator for this key, not the canvas files. Pass back verbatim in If-Match.
+              schema:
+                type: string
           content:
             application/json:
               schema:
@@ -2213,8 +2264,10 @@ paths:
         at most 32 levels deep, with no duplicate object keys, no number outside the float64 range,
         valid UTF-8 and no lone UTF-16 surrogate escape (otherwise `400` `invalid_value`). It is
         stored canonically re-encoded (object keys sorted, no insignificant whitespace), so a read
-        may return a different spelling of the same value. Last write wins; there is no
-        compare-and-swap. `shared` needs WRITE access to the canvas (its owner, the admin push
+        may return a different spelling of the same value. Writes are unconditional unless one
+        precondition is supplied. A failed precondition leaves the value untouched. Combining
+        headers, malformed validators and unsupported conditions are `400 invalid_precondition`.
+        `shared` needs WRITE access to the canvas (its owner, the admin push
         token, or a user token / browser session acting as the owner); `viewer` needs a signed-in
         browser session with VIEW access. A browser-session write must come from the hub's own
         origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin` when no Fetch Metadata is
@@ -2226,6 +2279,13 @@ paths:
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/LinkSecret'
+        - $ref: '#/components/parameters/StorageMatch'
+        - name: If-None-Match
+          in: header
+          description: Store only if absent. Do not combine with If-Match.
+          schema:
+            type: string
+            enum: ['*']
       requestBody:
         required: true
         description: The value to store, as a JSON document of any type.
@@ -2236,6 +2296,13 @@ paths:
       responses:
         '204':
           description: Stored.
+          headers:
+            ETag:
+              description: Strong validator of the newly stored value.
+              schema:
+                type: string
+        '412':
+          $ref: '#/components/responses/StorageError'
         '400':
           $ref: '#/components/responses/StorageError'
         '401':
@@ -2254,15 +2321,18 @@ paths:
       tags: [storage]
       operationId: deleteStorageValue
       summary: Remove one value.
-      description: Authorized exactly like PUT. Answers `204` whether or not the key held a value.
+      description: Authorized like PUT. Unconditional deletion of an absent key succeeds. A missing or changed key fails If-Match.
       security:
         - pushToken: []
         - sessionCookie: []
       parameters:
         - $ref: '#/components/parameters/LinkSecret'
+        - $ref: '#/components/parameters/StorageMatch'
       responses:
         '204':
           description: Removed (or was never there).
+        '412':
+          $ref: '#/components/responses/StorageError'
         '400':
           $ref: '#/components/responses/StorageError'
         '401':
@@ -2615,6 +2685,12 @@ components:
       schema:
         type: string
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
+    StorageMatch:
+      name: If-Match
+      in: header
+      description: One strong quoted key ETag from the same scope. Reread and reconcile after a 412, including after a hub restart.
+      schema:
+        type: string
     StorageScope:
       name: scope
       in: path
@@ -2766,6 +2842,7 @@ components:
       description: >-
         A refused storage request. The storage handlers answer JSON with a stable `code`
         (`invalid_scope`, `invalid_key`, `invalid_value`, `value_too_large`, `quota_exceeded`,
+        `capability_disabled` (403), `invalid_precondition` (400), `precondition_failed` (412),
         `login_required`, `viewer_unavailable`, `forbidden`, `cross_origin`, `not_found`,
         `key_not_found`, `rate_limited` (with `Retry-After`; limited per person per canvas, and per
         canvas overall for signed-in callers other than the canvas's owner), `storage_unavailable` — the canvas's data file cannot be read or does not
@@ -3717,4 +3794,28 @@ components:
         label:
           type: string
           description: Optional label given at creation time.
+        revision:
+          type: object
+          description: A guarded source change. Reverting this entry restores its base files under a fresh version.
+          required: [base, result, operation, actor]
+          properties:
+            base:
+              type: string
+            result:
+              type: string
+            operation:
+              type: string
+              enum: [file.write, file.edit, push, copy, revert]
+            path:
+              type: string
+            actor:
+              type: object
+              required: [principal, author]
+              properties:
+                principal:
+                  type: string
+                author:
+                  type: string
+                agent:
+                  type: string
       required: [name, timestamp]

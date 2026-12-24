@@ -235,7 +235,7 @@ func TestHubStrandedCanvasKeepsItsHistory(t *testing.T) {
 		if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, id), versions, id, ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"alice's"`), nil); err != nil {
+		if _, err := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`"alice's"`), canvasdata.WriteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, id)); err != nil {
@@ -247,7 +247,7 @@ func TestHubStrandedCanvasKeepsItsHistory(t *testing.T) {
 		if got := snapshotsOf(t, versions, id); len(got) != 1 {
 			t.Errorf("stranded canvas lost its snapshots: %+v", got)
 		}
-		if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+		if _, ok, _ := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); !ok {
 			t.Error("stranded canvas lost its stored data")
 		}
 		if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, id); owner.Address != "alice@example.com" {
@@ -290,7 +290,7 @@ func TestHubStrandedCanvasKeepsItsHistory(t *testing.T) {
 		if got := snapshotsOf(t, versions, "stranded-delete"); len(got) != 0 {
 			t.Errorf("the owner's delete left the snapshots: %+v", got)
 		}
-		if _, ok, _ := f.s.canvasData.Get("stranded-delete", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+		if _, ok, _ := f.s.canvasData.Bind("stranded-delete", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); ok {
 			t.Error("the owner's delete left the stored data")
 		}
 		if owner, _, _ := canvas.LoadOwnerGrants(f.s.metaDir, "stranded-delete"); owner.Address != "" {
@@ -505,7 +505,7 @@ func TestHubOwnerlessRemnantIsTheAdmins(t *testing.T) {
 	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, "remnant"), versions, "remnant", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.canvasData.Set("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"old"`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`"old"`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(canvas.Dir(f.s.canvasesDir, "remnant")); err != nil {
@@ -526,7 +526,7 @@ func TestHubOwnerlessRemnantIsTheAdmins(t *testing.T) {
 	if got := snapshotsOf(t, versions, "remnant"); len(got) != 0 {
 		t.Errorf("the new canvas inherited the remnant's snapshots: %+v", got)
 	}
-	if _, ok, _ := f.s.canvasData.Get("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+	if _, ok, _ := f.s.canvasData.Bind("remnant", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); ok {
 		t.Error("the new canvas inherited the remnant's stored data")
 	}
 	info, err := canvas.Get(f.s.canvasesDir, f.s.metaDir, "remnant")
@@ -558,7 +558,7 @@ func TestHubFailedAdminDeleteStaysTheAdmins(t *testing.T) {
 	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, "adm"), versions, "adm", ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.canvasData.Set("adm", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind("adm", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
@@ -604,7 +604,7 @@ func TestHubUnreadableCanvasKeepsItsHistory(t *testing.T) {
 		if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, id), versions, id, ""); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+		if _, err := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -628,7 +628,7 @@ func TestHubUnreadableCanvasKeepsItsHistory(t *testing.T) {
 		if got := snapshotsOf(t, versions, id); len(got) != 1 {
 			t.Errorf("%s: snapshots = %+v, want the one it had", id, got)
 		}
-		if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+		if _, ok, _ := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); !ok {
 			t.Errorf("%s: the stored data is gone", id)
 		}
 	}
@@ -843,7 +843,7 @@ func TestHubUnmarkedRecordlessCanvasStaysTheAdmins(t *testing.T) {
 	if _, err := canvas.Create(f.s.canvasesDir, f.s.metaDir, "adm", "", "", "", canvas.Ref{}); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.canvasData.Set("adm", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind("adm", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	orig := moveCanvasBack
@@ -955,7 +955,7 @@ func TestHubCopyOntoStrandedCanvasDropsItsData(t *testing.T) {
 	s, ts := newHubTestServer(t, nil, "")
 	ownedCanvas(t, s, "bobs", "bob@example.com")
 	ownedCanvas(t, s, "stranded", "alice@example.com")
-	if err := s.canvasData.Set("stranded", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"alice's"`), nil); err != nil {
+	if _, err := s.canvasData.Bind("stranded", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`"alice's"`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, "stranded")); err != nil {
@@ -986,7 +986,7 @@ func TestHubFailedCopyKeepsLeftovers(t *testing.T) {
 		}
 	}
 	leaveSnapshot(t, versions, "fresh")
-	if err := f.s.canvasData.Set("fresh", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind("fresh", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	mustStatus(t, "oversized copy", f.owner.do(t, f.s, http.MethodPost, "/api/canvases/notes/copy", `{"to":"fresh"}`), 413)
@@ -1029,7 +1029,7 @@ func TestHubFailedCopyOntoStrandedCanvasKeepsItsData(t *testing.T) {
 	s, ts := newHubTestServer(t, nil, "")
 	ownedCanvas(t, s, "bobs", "bob@example.com")
 	ownedCanvas(t, s, "stranded", "alice@example.com")
-	if err := s.canvasData.Set("stranded", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"alice's"`), nil); err != nil {
+	if _, err := s.canvasData.Bind("stranded", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`"alice's"`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, "stranded")); err != nil {
@@ -1211,7 +1211,7 @@ func TestStoredDataFailuresLogNoPath(t *testing.T) {
 	}
 	f := newStorageFixture(t)
 	mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
-	if err := f.s.canvasData.Set("fresh", canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind("fresh", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
@@ -1268,7 +1268,7 @@ func recordlessCanvas(t *testing.T, f storageFixture, id, content string) {
 	if _, err := snapshot.Create(canvas.Dir(f.s.canvasesDir, id), f.s.cfg.VersionsDir(), id, ""); err != nil {
 		t.Fatal(err)
 	}
-	if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`1`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 }

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/fileedit"
+	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
 // maxFileBytes bounds a single file read_file/write_file handles, matching the
@@ -160,6 +161,7 @@ type StatusInfo struct {
 // SnapInfo is one snapshot. Name/Dir are set by Snap; Snaps additionally
 // populates Timestamp and Label.
 type SnapInfo struct {
+	Revision  *snapshot.Revision
 	Name      string
 	Dir       string
 	Timestamp time.Time

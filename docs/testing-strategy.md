@@ -174,14 +174,12 @@ existing canvas of the same size. If the delete is a meaningful share of the
 total, move it to a background goroutine; that is a two-line change the benchmark
 justifies.
 
-**3. Snapshots are full recursive copies with no retention.** `snapshot.Create`
-(`internal/snapshot/snapshot.go:143`) copies through `copyTree`, a `WalkDir` +
-`io.Copy` per file (`:382`) — no
-tar, no dedup, no hardlinking — and nothing ever prunes (issue #45). Cost is
-O(canvas size) in time *and* disk, every snapshot, forever. The useful artifact
-here is not a benchmark, it's a **growth assertion**: a test that takes 50
-snapshots of a fixed canvas and asserts total disk stays under a bound. It fails
-today; it passes once #45 lands. Write it with #45, not before.
+**3. Snapshots traverse the full canvas.** Guarded hub edits hard-link
+immutable files where possible, falling back to copies. A one-line edit
+can still cost O(canvas size) in time and disk on separate mounts.
+The hub prunes automatic undo points after 20 entries per canvas.
+Exercise that limit across restarts and verify deliberate snapshots survive;
+manual snapshots are not subject to the rolling limit (#45).
 
 **4. Device and principal stores are whole-file rewrites under one global mutex.**
 `tokens.json` and `principals.json` marshal the entire list on every write

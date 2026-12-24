@@ -322,7 +322,7 @@ func TestOperatorMigration(t *testing.T) {
 		return out
 	}
 	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
-	if err := s.canvasData.Set("legacy", shared, "k", []byte(`1`), nil); err != nil {
+	if _, err := s.canvasData.Bind("legacy", shared).Set("k", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -373,7 +373,7 @@ func TestOperatorMigration(t *testing.T) {
 	if _, grants, _ := canvas.GetOwnerGrants(s.metaDir, "legacy"); len(grants) != 1 || grants[0].Target != "bob@example.com" {
 		t.Errorf("legacy grants = %+v, want only bob's kept (links dropped)", grants)
 	}
-	if _, ok, err := s.canvasData.Get("legacy", shared, "k"); err != nil || !ok {
+	if _, ok, err := s.canvasData.Bind("legacy", shared).Get("k"); err != nil || !ok {
 		t.Errorf("legacy shared data after migration: ok=%v err=%v, want it kept (the migration purges nothing)", ok, err)
 	}
 
@@ -465,7 +465,7 @@ func TestTransferRechecksTheAccountUnderTheLock(t *testing.T) {
 	ownedCanvas(t, s, "c", "admin")
 	bindAccount(t, s, "sub-bob", "bob@example.com", true)
 	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
-	if err := s.canvasData.Set("c", shared, "k", []byte(`1`), nil); err != nil {
+	if _, err := s.canvasData.Bind("c", shared).Set("k", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	raced := false
@@ -484,7 +484,7 @@ func TestTransferRechecksTheAccountUnderTheLock(t *testing.T) {
 	if got := ownerOf(t, s, "c"); got != "admin" {
 		t.Errorf("owner = %q, want admin (not moved)", got)
 	}
-	if _, ok, err := s.canvasData.Get("c", shared, "k"); err != nil || !ok {
+	if _, ok, err := s.canvasData.Bind("c", shared).Get("k"); err != nil || !ok {
 		t.Errorf("shared data after a refused transfer: ok=%v err=%v, want it kept", ok, err)
 	}
 }

@@ -29,6 +29,8 @@ import (
 // middleware (see withHubGate in hubgate.go). It has no default-daemon
 // equivalent; server.New (the default daemon constructor) never sees it.
 type HubOptions struct {
+	// DisableCapabilities restricts optional hub features globally or for a canvas (name@id).
+	DisableCapabilities []string
 	// PushToken is the hub's admin/bootstrap bearer: it authorizes ANY
 	// request, reads included, is the ONLY credential POST /api/stop
 	// accepts, and is the machine-plane fallback for every write no user
@@ -81,6 +83,9 @@ type HubOptions struct {
 	// canvas, so one canvas can't consume the whole global budget. 0 ⇒ the
 	// sensible default (32).
 	MaxSSEClientsPerCanvas int
+	// CanvasData supplies the hub's per-canvas storage, including lifecycle
+	// operations on delete, transfer and revocation. Nil uses the disk store.
+	CanvasData canvasdata.Provider
 	// Mode optionally pins the hub's mode (see HubMode). Empty derives it from
 	// the config: OIDC set means Accounts, otherwise Open. A value that
 	// contradicts the config makes NewHub refuse to start.
@@ -99,6 +104,7 @@ type HubOptions struct {
 // through unchanged, AllowCIDRs parsed into *net.IPNet for withHubGate's
 // per-request checks.
 type hubConfig struct {
+	disabled capabilityPolicy
 	// mode is the resolved HubMode. Rules that differ between Open and
 	// Accounts hubs key off this value, never off oidcAuth directly.
 	mode          HubMode
@@ -213,8 +219,13 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		return nil, err
 	}
 
+	disabled, err := disabledCapabilities(opts.DisableCapabilities)
+	if err != nil {
+		return nil, err
+	}
 	s := New(cfg)
 	s.hubCfg = &hubConfig{
+		disabled:      disabled,
 		mode:          mode,
 		pushToken:     opts.PushToken,
 		attestorToken: opts.AttestorToken,
@@ -259,22 +270,22 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		logging.Error(logging.CategoryAuth, err)
 	}
 
-	// Per-canvas storage for sandboxed canvases (#200). Nothing is read until a
-	// canvas's data is first touched, and each canvas fails closed on its own,
-	// so there is nothing to report here. Which data belongs to a live canvas
-	// is never decided by a startup sweep (a canvases volume briefly missing
-	// at boot would read as "every canvas is gone"): data left under an id is
-	// moved aside when a canvas with that id is created (ClearForCreate). Only
-	// temp files a crashed write abandoned are cleaned now.
-	s.canvasData = canvasdata.New(s.metaDir)
+	// Bind lifecycle operations to the same provider as the storage API.
+	// The default disk store loads lazily: never infer deletion from a
+	// missing canvases volume at startup. Only clean abandoned temp files.
+	s.canvasData = opts.CanvasData
+	if s.canvasData == nil {
+		disk := canvasdata.New(s.metaDir)
+		if err := disk.CleanTemp(); err != nil {
+			logging.Error(logging.CategoryConfig, err)
+		}
+		s.canvasData = disk
+	}
 	s.storageLimiter = newRateLimiter(storageRateBurst, storageRatePerSec, storageLimiterKeys)
 	s.storageCanvasLimiter = newRateLimiter(storageCanvasBurst, storageCanvasPerSec, storageLimiterKeys)
 	s.storageBridgeKey = make([]byte, 32)
 	if _, err := rand.Read(s.storageBridgeKey); err != nil {
 		return nil, fmt.Errorf("generating the storage bridge key: %w", err)
-	}
-	if err := s.canvasData.CleanTemp(); err != nil {
-		logging.Error(logging.CategoryConfig, err)
 	}
 
 	// The account record is the authoritative per-person store (keyed on the

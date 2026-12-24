@@ -143,6 +143,24 @@ type Entry struct {
 	Dir       string
 }
 
+// Revision accompanies an automatic hub snapshot. Reverting the snapshot
+// recovers Base's files, not Result's. The tokens are unquoted canvas ETags.
+type Revision struct {
+	Base      string        `json:"base"`
+	Result    string        `json:"result"`
+	Operation string        `json:"operation"`
+	Path      string        `json:"path,omitempty"`
+	Actor     RevisionActor `json:"actor"`
+}
+
+// RevisionActor identifies the verified writer with an opaque principal and
+// display labels. It never contains a device token or a raw account subject.
+type RevisionActor struct {
+	Principal string `json:"principal"`
+	Author    string `json:"author"`
+	Agent     string `json:"agent,omitempty"`
+}
+
 // Dir returns the directory that holds every snapshot for canvas id under
 // versionsDir.
 func Dir(versionsDir, id string) string {
@@ -251,7 +269,25 @@ func HasTombstone(versionsDir, id string) (bool, error) {
 // directory under Dir(versionsDir, id), returning the new snapshot's Entry.
 // If copyTree fails partway through, the partially-written destination
 // directory is removed rather than left behind as orphaned snapshot debris.
-func Create(canvasDir, versionsDir, id, label string) (entry Entry, err error) {
+func Create(canvasDir, versionsDir, id, label string) (Entry, error) {
+	return create(canvasDir, versionsDir, id, label, false)
+}
+
+// A dot is impossible in a user label, including labels on old snapshots.
+// Never classify a snapshot by its label alone: users can name one precopy.
+const undoSuffix = ".auto"
+
+// Automatic identifies a hub recovery snapshot, eligible for retention limits.
+func (e Entry) Automatic() bool { return strings.HasSuffix(e.Name, undoSuffix) }
+
+// CreateUndo is for the locked hub only. Its live files are immutable (even a
+// single-file edit replaces the inode), so versions can share unchanged files.
+// Local canvases can be edited in place and must always use Create instead.
+func CreateUndo(canvasDir, versionsDir, id, label string) (Entry, error) {
+	return create(canvasDir, versionsDir, id, label, true)
+}
+
+func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) {
 	if err := canvas.ValidateID(id); err != nil {
 		return Entry{}, err
 	}
@@ -267,13 +303,29 @@ func Create(canvasDir, versionsDir, id, label string) (entry Entry, err error) {
 	if label != "" {
 		name += "-" + label
 	}
-	dstDir := filepath.Join(Dir(versionsDir, id), name)
-	defer func() {
-		if err != nil {
-			_ = os.RemoveAll(dstDir)
+	if undo {
+		name += undoSuffix
+	}
+	parent := Dir(versionsDir, id)
+	dstDir := filepath.Join(parent, name)
+	dest := dstDir
+	if undo {
+		// Never expose a partial tree or copy over existing hard links.
+		if err := os.MkdirAll(parent, 0o700); err != nil {
+			return Entry{}, err
 		}
-	}()
-	if err = copyTree(canvasDir, dstDir); err != nil {
+		tmp, err := os.MkdirTemp(parent, ".snapshot-*")
+		if err != nil {
+			return Entry{}, err
+		}
+		dest = tmp
+	}
+	err := copyTree(canvasDir, dest, undo)
+	if err == nil && undo {
+		err = os.Rename(dest, dstDir)
+	}
+	if err != nil {
+		_ = os.RemoveAll(dest)
 		return Entry{}, fmt.Errorf("snapshotting canvas %s: %w", id, err)
 	}
 	return Entry{Name: name, Label: label, Timestamp: now, Dir: dstDir}, nil
@@ -338,11 +390,20 @@ func Latest(versionsDir, id string) (entry Entry, ok bool, err error) {
 // partway through (a bad symlink target, a permission error, disk full)
 // never leaves canvasDir emptied or half-restored.
 func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
+	entry, err := Resolve(versionsDir, id, name)
+	if err != nil {
+		return Entry{}, err
+	}
+	return revert(canvasDir, id, entry)
+}
+
+// Resolve checks a revert target before a caller takes a safety snapshot.
+// An empty name selects the latest snapshot, before that new one exists.
+func Resolve(versionsDir, id, name string) (Entry, error) {
 	if err := canvas.ValidateID(id); err != nil {
 		return Entry{}, err
 	}
 
-	var entry Entry
 	if name == "" {
 		latest, ok, err := Latest(versionsDir, id)
 		if err != nil {
@@ -351,26 +412,27 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 		if !ok {
 			return Entry{}, fmt.Errorf("%w: no snapshots for canvas %s", ErrNotFound, id)
 		}
-		entry = latest
-	} else {
-		if err := validateName(name); err != nil {
-			return Entry{}, err
-		}
-		parsed, ok := parseName(name)
-		if !ok {
-			return Entry{}, fmt.Errorf("%w %q", errInvalidName, name)
-		}
-		dir, err := resolveSnapshotDir(versionsDir, id, name)
-		if err != nil {
-			return Entry{}, err
-		}
-		if fi, statErr := os.Stat(dir); statErr != nil || !fi.IsDir() {
-			return Entry{}, fmt.Errorf("%w: %s: no such snapshot for canvas %s", ErrNotFound, name, id)
-		}
-		parsed.Dir = dir
-		entry = parsed
+		return latest, nil
 	}
+	if err := validateName(name); err != nil {
+		return Entry{}, err
+	}
+	entry, ok := parseName(name)
+	if !ok {
+		return Entry{}, fmt.Errorf("%w %q", errInvalidName, name)
+	}
+	dir, err := resolveSnapshotDir(versionsDir, id, name)
+	if err != nil {
+		return Entry{}, err
+	}
+	if fi, statErr := os.Stat(dir); statErr != nil || !fi.IsDir() {
+		return Entry{}, fmt.Errorf("%w: %s: no such snapshot for canvas %s", ErrNotFound, name, id)
+	}
+	entry.Dir = dir
+	return entry, nil
+}
 
+func revert(canvasDir, id string, entry Entry) (Entry, error) {
 	tmpDir := canvasDir + ".revert-tmp"
 	// Clear any stale temp directory left behind by a previous interrupted
 	// revert before reusing its name.
@@ -378,7 +440,7 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 		return Entry{}, fmt.Errorf("clearing stale revert temp dir for canvas %s: %w", id, err)
 	}
 
-	if err := copyTree(entry.Dir, tmpDir); err != nil {
+	if err := copyTree(entry.Dir, tmpDir, false); err != nil {
 		_ = os.RemoveAll(tmpDir)
 		return Entry{}, fmt.Errorf("reverting canvas %s: %w", id, err)
 	}
@@ -432,37 +494,9 @@ func Revert(canvasDir, versionsDir, id, name string) (Entry, error) {
 // A missing named snapshot (or an empty name with no snapshots at all) is
 // reported as an error wrapping ErrNotFound.
 func RevertWithSafety(canvasDir, versionsDir, id, name string) (Entry, error) {
-	if err := canvas.ValidateID(id); err != nil {
+	entry, err := Resolve(versionsDir, id, name)
+	if err != nil {
 		return Entry{}, err
-	}
-
-	target := name
-	if target == "" {
-		latest, ok, err := Latest(versionsDir, id)
-		if err != nil {
-			return Entry{}, err
-		}
-		if !ok {
-			return Entry{}, fmt.Errorf("%w: no snapshots for canvas %s", ErrNotFound, id)
-		}
-		target = latest.Name
-	} else {
-		// Validate and resolve the named target now, before any snapshot is
-		// taken -- Revert repeats these same checks, but by then the safety
-		// snapshot would already exist.
-		if err := validateName(target); err != nil {
-			return Entry{}, err
-		}
-		if _, ok := parseName(target); !ok {
-			return Entry{}, fmt.Errorf("%w %q", errInvalidName, target)
-		}
-		dir, err := resolveSnapshotDir(versionsDir, id, target)
-		if err != nil {
-			return Entry{}, err
-		}
-		if fi, statErr := os.Stat(dir); statErr != nil || !fi.IsDir() {
-			return Entry{}, fmt.Errorf("%w: %s: no such snapshot for canvas %s", ErrNotFound, target, id)
-		}
 	}
 
 	// Safety snapshot of the live contents, so the revert is itself undoable
@@ -474,7 +508,7 @@ func RevertWithSafety(canvasDir, versionsDir, id, name string) (Entry, error) {
 		}
 	}
 
-	return Revert(canvasDir, versionsDir, id, target)
+	return Revert(canvasDir, versionsDir, id, entry.Name)
 }
 
 // parseName parses a snapshot directory name back into an Entry (without
@@ -491,7 +525,7 @@ func parseName(name string) (Entry, bool) {
 	if err != nil {
 		return Entry{}, false
 	}
-	label := strings.TrimPrefix(name[tsLen:], "-")
+	label := strings.TrimSuffix(strings.TrimPrefix(name[tsLen:], "-"), undoSuffix)
 	return Entry{Name: name, Label: label, Timestamp: ts}, true
 }
 
@@ -500,7 +534,7 @@ func parseName(name string) (Entry, bool) {
 // permission bits; symlinks are recreated pointing at the same (possibly
 // relative) target rather than followed, so a snapshot doesn't silently
 // balloon by dereferencing one.
-func copyTree(src, dst string) error {
+func copyTree(src, dst string, link bool) error {
 	return filepath.WalkDir(src, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -525,6 +559,12 @@ func copyTree(src, dst string) error {
 			}
 			return os.MkdirAll(target, info.Mode().Perm()|0o700)
 		default:
+			// Only the hub requests links. It holds the source canvas lock
+			// throughout this walk and owns the private staging directory.
+			// Separate mounts and filesystems without hard links still work.
+			if link && d.Type().IsRegular() && os.Link(path, target) == nil { //nolint:gosec // G122: neither tree can be replaced by a concurrent hub writer
+				return nil
+			}
 			return copyFile(path, target, d)
 		}
 	})

@@ -19,18 +19,18 @@ var (
 
 func mustSet(t *testing.T, s *Store, id string, b Bucket, key, value string) {
 	t.Helper()
-	if err := s.Set(id, b, key, []byte(value), nil); err != nil {
+	if _, err := s.Bind(id, b).Set(key, []byte(value), WriteOptions{}); err != nil {
 		t.Fatalf("Set(%s, %v, %s): %v", id, b, key, err)
 	}
 }
 
 func get(t *testing.T, s *Store, id string, b Bucket, key string) (string, bool) {
 	t.Helper()
-	v, ok, err := s.Get(id, b, key)
+	v, ok, err := s.Bind(id, b).Get(key)
 	if err != nil {
 		t.Fatalf("Get(%s, %v, %s): %v", id, b, key, err)
 	}
-	return string(v), ok
+	return string(v.RawMessage), ok
 }
 
 // deny returns an Authorize that refuses with err.
@@ -56,7 +56,7 @@ func TestMissingFileIsEmpty(t *testing.T) {
 	if _, ok := get(t, s, "demo", shared, "k"); ok {
 		t.Fatal("Get on a canvas with no data file found a value")
 	}
-	keys, err := s.List("demo", alice)
+	keys, err := s.Bind("demo", alice).List()
 	if err != nil || len(keys) != 0 {
 		t.Fatalf("List = %v, %v; want empty, nil", keys, err)
 	}
@@ -83,7 +83,7 @@ func TestDocumentIsVersioned(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
 	mustSet(t, s, "demo", shared, "k", `1`)
-	if err := s.Set("demo", alice, "k", []byte(`2`), via("Lnk_1")); err != nil {
+	if _, err := s.Bind("demo", alice).Set("k", []byte(`2`), WriteOptions{Authorize: via("Lnk_1")}); err != nil {
 		t.Fatal(err)
 	}
 	data, err := os.ReadFile(dataFile(meta, "demo"))
@@ -129,10 +129,10 @@ func TestCorruptFileFailsClosedForThatCanvasOnly(t *testing.T) {
 	writeRaw(t, meta, "bad", "{not json")
 
 	s = New(meta)
-	if _, _, err := s.Get("bad", shared, "k"); !IsUnavailable(err) {
+	if _, _, err := s.Bind("bad", shared).Get("k"); !IsUnavailable(err) {
 		t.Fatalf("Get on a corrupt file err = %v, want the fail-closed error", err)
 	}
-	if err := s.Set("bad", shared, "k", []byte(`2`), nil); !IsUnavailable(err) {
+	if _, err := s.Bind("bad", shared).Set("k", []byte(`2`), WriteOptions{}); !IsUnavailable(err) {
 		t.Fatalf("Set on a corrupt file err = %v, want the fail-closed error", err)
 	}
 	// The corrupt file was not overwritten by the refused write.
@@ -188,7 +188,7 @@ func TestLoadRevalidates(t *testing.T) {
 		t.Run(name, func(t *testing.T) {
 			meta := t.TempDir()
 			writeRaw(t, meta, "demo", content)
-			if _, _, err := New(meta).Get("demo", shared, "k"); !IsUnavailable(err) {
+			if _, _, err := New(meta).Bind("demo", shared).Get("k"); !IsUnavailable(err) {
 				t.Fatalf("Get err = %v, want the fail-closed error", err)
 			}
 		})
@@ -215,10 +215,10 @@ func TestUnreadableFileIsTransient(t *testing.T) {
 		t.Fatal(err)
 	}
 	s := New(meta)
-	if _, _, err := s.Get("flaky", shared, "k"); !IsUnavailable(err) {
+	if _, _, err := s.Bind("flaky", shared).Get("k"); !IsUnavailable(err) {
 		t.Fatalf("Get on an unreadable file err = %v, want the fail-closed error", err)
 	}
-	if err := s.Set("flaky", shared, "k", []byte(`2`), nil); !IsUnavailable(err) {
+	if _, err := s.Bind("flaky", shared).Set("k", []byte(`2`), WriteOptions{}); !IsUnavailable(err) {
 		t.Fatalf("Set on an unreadable file err = %v, want the fail-closed error", err)
 	}
 	if err := os.Chmod(p, 0o600); err != nil {
@@ -274,13 +274,13 @@ func TestValidation(t *testing.T) {
 	}
 	for _, c := range cases {
 		t.Run(c.name, func(t *testing.T) {
-			err := s.Set("demo", c.b, c.key, []byte(c.value), nil)
+			_, err := s.Bind("demo", c.b).Set(c.key, []byte(c.value), WriteOptions{})
 			if !errors.Is(err, c.wantErr) {
 				t.Fatalf("Set err = %v, want %v", err, c.wantErr)
 			}
 		})
 	}
-	if err := s.Set("../x", shared, "k", []byte(`1`), nil); err == nil {
+	if _, err := s.Bind("../x", shared).Set("k", []byte(`1`), WriteOptions{}); err == nil {
 		t.Fatal("Set accepted an invalid canvas id")
 	}
 }
@@ -305,7 +305,7 @@ func TestQuotas(t *testing.T) {
 		for i := range MaxKeysPerBucket {
 			mustSet(t, s, "demo", shared, "k"+itoa(i), `1`)
 		}
-		if err := s.Set("demo", shared, "one-more", []byte(`1`), nil); !errors.Is(err, ErrQuota) {
+		if _, err := s.Bind("demo", shared).Set("one-more", []byte(`1`), WriteOptions{}); !errors.Is(err, ErrQuota) {
 			t.Fatalf("key %d err = %v, want ErrQuota", MaxKeysPerBucket+1, err)
 		}
 		// Overwriting an existing key is not a new key.
@@ -320,7 +320,7 @@ func TestQuotas(t *testing.T) {
 		for i := range n {
 			mustSet(t, s, "demo", shared, "b"+itoa(i), big)
 		}
-		if err := s.Set("demo", shared, "overflow", []byte(big), nil); !errors.Is(err, ErrQuota) {
+		if _, err := s.Bind("demo", shared).Set("overflow", []byte(big), WriteOptions{}); !errors.Is(err, ErrQuota) {
 			t.Fatalf("shared overflow err = %v, want ErrQuota", err)
 		}
 		// Shrinking a value always fits.
@@ -331,7 +331,7 @@ func TestQuotas(t *testing.T) {
 		s := New(t.TempDir())
 		half := `"` + strings.Repeat("x", MaxViewerBytes/2) + `"`
 		mustSet(t, s, "demo", alice, "a", half)
-		if err := s.Set("demo", alice, "b", []byte(half), nil); !errors.Is(err, ErrQuota) {
+		if _, err := s.Bind("demo", alice).Set("b", []byte(half), WriteOptions{}); !errors.Is(err, ErrQuota) {
 			t.Fatalf("viewer overflow err = %v, want ErrQuota", err)
 		}
 		// Another viewer has its own allowance.
@@ -346,7 +346,7 @@ func TestQuotas(t *testing.T) {
 		var err error
 		viewers := 0
 		for ; err == nil && viewers < 1000; viewers++ {
-			err = s.Set("demo", Bucket{Scope: Viewer, Viewer: "sub:v" + itoa(viewers)}, "k", []byte(chunk), nil)
+			_, err = s.Bind("demo", Bucket{Scope: Viewer, Viewer: "sub:v" + itoa(viewers)}).Set("k", []byte(chunk), WriteOptions{})
 		}
 		if !errors.Is(err, ErrQuota) || !strings.Contains(err.Error(), "all viewers") {
 			t.Fatalf("viewers overflow err = %v, want the all-viewers ErrQuota", err)
@@ -365,14 +365,14 @@ func TestAuthorizeRefusalWritesNothing(t *testing.T) {
 	s := New(meta)
 	mustSet(t, s, "demo", shared, "k", `1`)
 	refused := errors.New("denied")
-	if err := s.Set("demo", shared, "k", []byte(`2`), deny(refused)); !errors.Is(err, refused) {
+	if _, err := s.Bind("demo", shared).Set("k", []byte(`2`), WriteOptions{Authorize: deny(refused)}); !errors.Is(err, refused) {
 		t.Fatalf("Set err = %v, want the authorize error", err)
 	}
-	if _, err := s.Delete("demo", shared, "k", deny(refused)); !errors.Is(err, refused) {
+	if _, err := s.Bind("demo", shared).Delete("k", WriteOptions{Authorize: deny(refused)}); !errors.Is(err, refused) {
 		t.Fatalf("Delete err = %v, want the authorize error", err)
 	}
 	// A refused delete of a MISSING key is refused too, not a silent no-op.
-	if _, err := s.Delete("demo", shared, "missing", deny(refused)); !errors.Is(err, refused) {
+	if _, err := s.Bind("demo", shared).Delete("missing", WriteOptions{Authorize: deny(refused)}); !errors.Is(err, refused) {
 		t.Fatalf("Delete(missing) err = %v, want the authorize error", err)
 	}
 	if err := s.PurgeViewers("demo", func() error { return refused }); !errors.Is(err, refused) {
@@ -389,11 +389,11 @@ func TestDeleteKeyAndPurge(t *testing.T) {
 	mustSet(t, s, "demo", shared, "k", `1`)
 	mustSet(t, s, "demo", alice, "k", `1`)
 
-	removed, err := s.Delete("demo", shared, "k", nil)
+	removed, err := s.Bind("demo", shared).Delete("k", WriteOptions{})
 	if err != nil || !removed {
 		t.Fatalf("Delete = %v, %v; want true, nil", removed, err)
 	}
-	if removed, _ := s.Delete("demo", shared, "k", nil); removed {
+	if removed, _ := s.Bind("demo", shared).Delete("k", WriteOptions{}); removed {
 		t.Fatal("second Delete reported a removal")
 	}
 
@@ -435,10 +435,10 @@ func TestPurgeViewersKeepsShared(t *testing.T) {
 func TestReconcileViewers(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
-	if err := s.Set("demo", alice, "k", []byte(`1`), via("L1")); err != nil {
+	if _, err := s.Bind("demo", alice).Set("k", []byte(`1`), WriteOptions{Authorize: via("L1")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Set("demo", alice, "k2", []byte(`1`), via("L2")); err != nil {
+	if _, err := s.Bind("demo", alice).Set("k2", []byte(`1`), WriteOptions{Authorize: via("L2")}); err != nil {
 		t.Fatal(err)
 	}
 	mustSet(t, s, "demo", bob, "k", `1`)
@@ -470,7 +470,7 @@ func TestReconcileViewers(t *testing.T) {
 func TestLinksAreBounded(t *testing.T) {
 	s := New(t.TempDir())
 	for i := range maxLinksPerViewer + 5 {
-		if err := s.Set("demo", alice, "k", []byte(`1`), via("L"+itoa(i))); err != nil {
+		if _, err := s.Bind("demo", alice).Set("k", []byte(`1`), WriteOptions{Authorize: via("L" + itoa(i))}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -485,7 +485,7 @@ func TestLastKeyRemovesFile(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
 	mustSet(t, s, "demo", alice, "k", `1`)
-	if _, err := s.Delete("demo", alice, "k", nil); err != nil {
+	if _, err := s.Bind("demo", alice).Delete("k", WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(dataFile(meta, "demo")); !errors.Is(err, os.ErrNotExist) {
@@ -588,7 +588,7 @@ func TestClearForCreate(t *testing.T) {
 	}
 	// A corrupt leftover clears too (and the canvas is usable again).
 	writeRaw(t, meta, "bad", "{")
-	if _, _, err := s.Get("bad", shared, "k"); !IsUnavailable(err) {
+	if _, _, err := s.Bind("bad", shared).Get("k"); !IsUnavailable(err) {
 		t.Fatalf("Get = %v, want unavailable", err)
 	}
 	if err := s.ClearForCreate("bad"); err != nil {
@@ -651,7 +651,7 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 	if strings.Contains(err.Error(), meta) || strings.Contains(err.Error(), "demo") {
 		t.Errorf("Purge error = %q, want its cause only, with no path or canvas id", err)
 	}
-	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
+	if _, _, err := s.Bind("demo", shared).Get("k"); !IsUnavailable(err) {
 		t.Fatalf("Get after a failed purge = %v, want unavailable", err)
 	}
 	if err := New(meta).ClearForCreate("demo"); err == nil {
@@ -688,8 +688,8 @@ func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
 		t.Fatalf("Purge = %v, want the truncating fallback to succeed", err)
 	}
 	restarted := New(meta)
-	if v, ok, err := restarted.Get("demo", shared, "k"); err != nil || ok {
-		t.Fatalf("after a restart Get = %s, %v, %v; want no data and no error", v, ok, err)
+	if v, ok, err := restarted.Bind("demo", shared).Get("k"); err != nil || ok {
+		t.Fatalf("after a restart Get = %s, %v, %v; want no data and no error", v.RawMessage, ok, err)
 	}
 	if err := New(meta).ClearForCreate("demo"); err != nil {
 		t.Fatalf("ClearForCreate over a tombstone = %v", err)
@@ -703,14 +703,14 @@ func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
 func TestHold(t *testing.T) {
 	s := New(t.TempDir())
 	mustSet(t, s, "demo", shared, "k", `1`)
-	if err := s.Hold("demo", func(*Held) error { return nil }); err != nil {
+	if err := s.Hold("demo", func(Held) error { return nil }); err != nil {
 		t.Fatal(err)
 	}
 	if _, ok := get(t, s, "demo", shared, "k"); !ok {
 		t.Error("a Hold that never purged removed the data")
 	}
 	boom := errors.New("boom")
-	if err := s.Hold("demo", func(h *Held) error {
+	if err := s.Hold("demo", func(h Held) error {
 		if err := h.Purge(); err != nil {
 			return err
 		}
@@ -739,14 +739,14 @@ func TestHold(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
-	if err := s.Hold("demo", func(h *Held) error { return h.Purge() }); !IsPurgeFailed(err) {
+	if err := s.Hold("demo", func(h Held) error { return h.Purge() }); !IsPurgeFailed(err) {
 		t.Fatalf("Hold over unremovable data = %v, want a purge failure", err)
 	}
 	if v, ok := get(t, s, "demo", shared, "k"); !ok || string(v) != "3" {
 		t.Errorf("after a failed purge the data = %s, %v; want it intact", v, ok)
 	}
-	_ = s.Hold("demo", func(h *Held) error { h.FailClosed(); return nil })
-	if _, _, err := s.Get("demo", shared, "k"); !IsUnavailable(err) {
+	_ = s.Hold("demo", func(h Held) error { h.FailClosed(); return nil })
+	if _, _, err := s.Bind("demo", shared).Get("k"); !IsUnavailable(err) {
 		t.Fatalf("Get after FailClosed = %v, want unavailable", err)
 	}
 }
@@ -770,11 +770,11 @@ func TestPurgeTruncateSurvivesFailedSync(t *testing.T) {
 	orig := fsync
 	fsync = func(*os.File) error { return errors.New("injected sync failure") }
 	t.Cleanup(func() { fsync = orig })
-	if err := s.Hold("demo", func(h *Held) error { return h.Purge() }); err != nil {
+	if err := s.Hold("demo", func(h Held) error { return h.Purge() }); err != nil {
 		t.Fatalf("purge whose truncate emptied the file but could not sync = %v, want success", err)
 	}
-	if v, ok, err := New(meta).Get("demo", shared, "k"); err != nil || ok {
-		t.Fatalf("after the purge Get = %s, %v, %v; want no data", v, ok, err)
+	if v, ok, err := New(meta).Bind("demo", shared).Get("k"); err != nil || ok {
+		t.Fatalf("after the purge Get = %s, %v, %v; want no data", v.RawMessage, ok, err)
 	}
 }
 
@@ -782,7 +782,7 @@ func TestListSortedWithSizes(t *testing.T) {
 	s := New(t.TempDir())
 	mustSet(t, s, "demo", shared, "b", `"xy"`)
 	mustSet(t, s, "demo", shared, "a", `1`)
-	keys, err := s.List("demo", shared)
+	keys, err := s.Bind("demo", shared).List()
 	if err != nil {
 		t.Fatal(err)
 	}

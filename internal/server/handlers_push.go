@@ -186,30 +186,31 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	version, ok := s.beginCanvasChange(w, id)
+	change, ok := s.startChange(w, r, id, current, "push")
 	if !ok {
 		return
 	}
 	if exists {
 		if tomb, err = canvas.MoveAside(s.canvasesDir, id); err != nil {
-			s.restoreCanvasVersion(id, current)
+			s.rollbackChange(change)
 			pushFailed(w, "moving previous canvas aside", err)
 			return
 		}
 	}
 
 	if err := renameStagedSwap(staging, canvasDir); err != nil {
-		s.restoreCanvasVersion(id, current)
 		// Roll back: put the previous canvas back where it was so this failed
 		// push leaves the canvas exactly as it found it rather than missing.
 		if tomb != "" {
 			if rbErr := putCanvasBack(tomb, canvasDir); rbErr != nil {
+				s.restoreCanvasVersion(id, current)
 				logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: swapping staged canvas into place: %w", fsCause(err)))
 				logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: moving the previous canvas back: %w", fsCause(rbErr)))
 				writeJSONError(w, http.StatusInternalServerError, "swapping staged canvas into place failed, and the previous canvas could not be put back; it is kept aside, and its owner can put it back with create")
 				return
 			}
 		}
+		s.rollbackChange(change)
 		pushFailed(w, "swapping staged canvas into place", err)
 		return
 	}
@@ -217,7 +218,6 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	// contents now live at canvasDir, so there is nothing left for the
 	// deferred cleanup above to remove.
 	stagingOwned = false
-	setVersionHeader(w, version)
 	// The new canvas is in place; drop the previous copy, and any a stopped
 	// swap left (they are older than the canvas now in place). A failure
 	// here leaves a tombstone, but the served canvas is unaffected and the
@@ -238,15 +238,19 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 	if !exists && existingOwner.Address == "" {
 		owner = s.ownerRef(claimsFrom(r.Context()))
 	}
-	if _, err := canvas.CreateStrict(s.canvasesDir, s.metaDir, id, title, description, icon, owner); err != nil {
-		pushFailed(w, "writing canvas metadata", err)
+	_, metaErr := canvas.CreateStrict(s.canvasesDir, s.metaDir, id, title, description, icon, owner)
+	if !s.commitChange(w, change) {
+		return
+	}
+	if metaErr != nil {
+		pushFailed(w, "writing canvas metadata", metaErr)
 		return
 	}
 
 	// Report who now owns the canvas and who can see it, so the pusher learns
 	// at once when (say) an admin-token push landed somewhere no signed-in
 	// person can read. Additive: id/url are unchanged.
-	resp := pushResponse{ID: id, URL: "/c/" + id + "/", Version: version}
+	resp := pushResponse{ID: id, URL: "/c/" + id + "/", Version: change.result}
 	if o, ok := s.ownershipOf(id, claimsFrom(r.Context())); ok {
 		resp.Owner = o.Owner
 		resp.Visibility = &o.Visibility

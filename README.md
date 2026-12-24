@@ -227,6 +227,12 @@ Viewers can read discussion, Commenters can join it, and Editors can also
 send a thread to an authorized agent. A share link alone never shows feedback.
 Sending queues a review; it does not run the agent.
 
+On a hub, [guarded edits](docs/hub.md#concurrent-editing) keep named undo
+points. [Check available capabilities](docs/hub.md#canvas-capabilities) before
+using optional features. [Conditional storage writes](docs/hub.md#canvas-storage)
+protect a single saved value without rolling back anyone’s data when you
+restore the page. No new services or local daemon configuration are required.
+
 Signing a machine in to an Accounts hub, then pushing as yourself:
 
 ```bash

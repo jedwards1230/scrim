@@ -316,7 +316,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		grants      []canvas.Grant
 		ownerErr    error
 	)
-	err := s.withStorageHeld(id, func(d heldData) error {
+	err := s.withStorageHeld(id, func(d canvasdata.Held) error {
 		// Strict: an owner that cannot be read must not read as admin-owned.
 		// This is also the only read: the response is built from it and from
 		// what is written below, so a transfer that was made is never answered

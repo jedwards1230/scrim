@@ -123,6 +123,11 @@ func TestCommentInboxDeviceAndGrantRevocation(t *testing.T) {
 		}
 	}
 	inbox := func() []inboxItem { return reviewGet[inboxPage](t, s, f.granteeToken, inboxPath).Items }
+	s.hubCfg.disabled = capabilityPolicy{{"comments", "notes"}: true}
+	if filtered := inbox(); len(filtered) != 1 || filtered[0].CanvasID != "other" {
+		t.Fatalf("disabled discussion leaked into inbox: %v", filtered)
+	}
+	s.hubCfg.disabled = nil
 	items := inbox()
 	if len(items) != 2 || items[0].ThreadID != notesID || items[1].CanvasID != "other" || items[0].Acknowledged {
 		t.Fatalf("wrong inbox %+v", items)

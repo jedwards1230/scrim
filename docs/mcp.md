@@ -10,6 +10,20 @@ directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage). Seven [feedback tools](#reviewing-feedback) are also hub-only.
 
+- `canvas_capabilities` (hub only) takes `id`. The `available` map lists readable
+  features for this connection. `write` means changing shared values or posting
+  feedback; neither includes the other or gives permission to edit files.
+  Discovery never substitutes for a grant. Viewer storage is browser-only.
+- `snaps` includes [undo points](hub.md#concurrent-editing) for guarded edits
+  when the caller can edit. Match `revision.result` to the change to undo.
+  Pass the entry’s `name` as `snapshot` to `revert` with the live version you
+  reviewed. Reverting restores files, not stored keys or comment threads.
+- For a shared key, use `create_only: true` on `set_canvas_data` or pass the
+  key’s `version` from `get_canvas_data` as `expected_version` on set/delete.
+  This is **not** the version from `read_file`. Reconcile after a `412`;
+  omitting both options makes an unconditional change. Guarded operations
+  require a hub supporting capability discovery.
+
 - `list_files` enumerates a canvas's files (paths, sizes, and modification
   times — no content) so an agent can discover what to read or edit.
 - `edit_file` applies an exact-string replacement server-side, so hub-mode

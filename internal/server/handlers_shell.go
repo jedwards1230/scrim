@@ -242,7 +242,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		var ic indexCanvas
 		decorateCanvasIdentity(&ic, info, claims)
 		data.Role = ic.Role
-		data.Comments = ic.Role != "" && sessionIDFrom(r.Context()) != ""
+		data.Comments = ic.Role != "" && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanShare
 		data.CanDuplicate = ic.CanShare
