@@ -161,24 +161,36 @@ needs per-page data stays in the page template.
 {{end}}
 
 {{define "timefmt-js"}}  // Shared relative/absolute timestamp formatting for the dashboard pages:
-  // the canvas shell's version history and the access page's "last used" line.
-  // Both put a relative age in the text (which is what a human actually reads)
+  // the gallery's and the canvas shell's "Updated" ages, the shell's version
+  // history and the access page's "last used" line. All put a relative age in the text (which is what a human actually reads)
   // and hang the exact locale timestamp off a title attribute, because two
   // events on the same afternoon both read "2h ago" and the hover is what
-  // tells them apart. One implementation, so the two pages can't drift.
+  // tells them apart. One implementation, so the pages can't drift.
   //
   // Declared inside the caller's IIFE, so these stay function-scoped instead
   // of becoming page globals.
+  // relative() rounds down, like relativeAge in handlers_shell.go, so an age the
+  // server rendered does not change when the script takes over.
   function relative(iso) {
     var then = Date.parse(iso);
     if (isNaN(then)) return "";
-    var secs = Math.max(0, Math.round((Date.now() - then) / 1000));
+    var secs = Math.max(0, Math.floor((Date.now() - then) / 1000));
     if (secs < 60) return "just now";
-    var mins = Math.round(secs / 60);
+    var mins = Math.floor(secs / 60);
     if (mins < 60) return mins + "m ago";
-    var hours = Math.round(mins / 60);
+    var hours = Math.floor(mins / 60);
     if (hours < 24) return hours + "h ago";
-    return Math.round(hours / 24) + "d ago";
+    return Math.floor(hours / 24) + "d ago";
+  }
+
+  // showAge puts an instant into a <time> element: the age as its text, the
+  // exact time as its title. An unparseable instant leaves the element alone.
+  function showAge(el, iso, prefix) {
+    var age = relative(iso);
+    if (!age) return;
+    el.dateTime = iso;
+    el.textContent = prefix + age;
+    el.title = absolute(iso);
   }
 
   function absolute(iso) {

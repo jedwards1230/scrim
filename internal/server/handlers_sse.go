@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
@@ -14,6 +15,17 @@ const sseHeartbeatInterval = 15 * time.Second
 // sseStateEvent is the format of the event that carries a canvas's state.
 const sseStateEvent = "event: state\ndata: %s\n\n"
 
+// writeUpdated sends when the canvas's files last changed, for the shell's
+// "Updated" label. A canvas that is gone sends nothing.
+func writeUpdated(w io.Writer, root string) error {
+	t := canvas.LastModified(root)
+	if t.IsZero() {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "event: updated\ndata: %s\n\n", t.UTC().Format(time.RFC3339))
+	return err
+}
+
 // handleSSE serves /c/<id>/__events: a per-canvas Server-Sent Events stream
 // that emits a "reload" event whenever the filesystem watcher detects a
 // (debounced) change under that canvas's directory.
@@ -21,6 +33,7 @@ const sseStateEvent = "event: state\ndata: %s\n\n"
 // The canvas's state (see hub.stateLocked) opens the stream and follows every
 // reload. A shell that reconnects compares it with the last one it saw, and so
 // knows whether it missed a change or a restart without reloading to find out.
+// An "updated" event with the time of the last change comes after each state.
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -67,6 +80,10 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	flusher.Flush()
+	if err := writeUpdated(w, root); err != nil {
+		return
+	}
+	flusher.Flush()
 	// An open SSE connection counts as activity for its whole lifetime (via
 	// the reaper's separate SSE-client-count check); touching activity
 	// again on disconnect restarts the idle clock from the moment the
@@ -90,6 +107,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// Reload first: a client that gets only half of this must reload
 			// once too often rather than believe it is up to date.
 			if _, err := fmt.Fprintf(w, "event: reload\ndata: reload\n\n"+sseStateEvent, s.hub.state(id)); err != nil {
+				return
+			}
+			if err := writeUpdated(w, root); err != nil {
 				return
 			}
 			flusher.Flush()

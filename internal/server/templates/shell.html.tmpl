@@ -27,7 +27,7 @@
     background: var(--card-bg);
     flex: 0 0 auto;
   }
-  .bar-title { min-width: 0; }
+  .bar-title { display: flex; align-items: center; gap: 0.4rem; min-width: 0; }
   .bar-title h1 { margin: 0; font-size: 0.95rem; min-width: 0; }
   /* The title IS the canvas menu's trigger, so it has to read as a title
      first and a control second: no chrome at rest, a button's affordances on
@@ -38,6 +38,7 @@
     border-radius: 0.5rem; padding: 0.2rem 0.4rem;
     font: inherit; font-size: 0.95rem; font-weight: 600; cursor: pointer;
   }
+  .updated { flex: 0 0 auto; white-space: nowrap; font-size: 0.78rem; color: var(--muted); }
   .title-btn:hover { border-color: var(--border); background: var(--bg); }
   .title-btn .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .title-btn .caret { flex: 0 0 auto; font-size: 0.7rem; color: var(--muted); }
@@ -82,7 +83,6 @@
 {{if .CanShare}}{{template "share-css" .}}{{end}}
 {{if .Comments}}{{template "comments-css" .}}{{end}}
 {{if .OIDC}}
-  .bar-title { display: flex; align-items: center; gap: 0.4rem; }
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
   @media (max-width: 48rem) {
     .bar { flex-wrap: wrap; gap: 0.4rem; }
@@ -106,11 +106,12 @@
   <div class="bar-title menu-wrap">
     <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}"><span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span><span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
     {{if .OIDC}}<span class="access-badge" title="Your access">{{template "role-label" .Role}}</span>{{end}}
+    <time id="updated" class="updated" datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
     <div id="canvas-menu" class="menu menu-start" aria-labelledby="menu-btn" hidden>
       {{if .OIDC}}
       <div class="menu-head">
         <div class="who">{{if .Owned}}Artifact by you{{else}}Artifact by {{.OwnerLabel}}{{end}}</div>
-        <div class="when">Updated {{.UpdatedAgo}}</div>
+        <div id="updated-exact" class="when">Updated {{.UpdatedAgo}}</div>
       </div>
       {{end}}
       <button class="menu-item" type="button" disabled aria-disabled="true" title="Not yet supported">Rename</button>
@@ -209,6 +210,18 @@
     }
   });
 
+  // When the canvas last changed: a relative age in the bar, and the exact time
+  // in the menu, where a touch screen (no hover) can reach it. The stream sends
+  // a new time with each edit; the timer only keeps the age current.
+  var updatedEl = document.getElementById("updated");
+  var updatedExactEl = document.getElementById("updated-exact");
+  function setUpdated(iso) {
+    showAge(updatedEl, iso, "Updated ");
+    if (updatedExactEl && absolute(iso)) updatedExactEl.textContent = "Updated " + absolute(iso);
+  }
+  setUpdated(updatedEl.dateTime);
+  setInterval(function () { setUpdated(updatedEl.dateTime); }, 30000);
+
   function reloadFrame() {
     {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}
     if (pendingReload !== null) {
@@ -264,6 +277,7 @@
       var es = new EventSource(url);
       // The server emits a named "reload" event (see handlers_sse.go).
       es.addEventListener("reload", reloadFrame);
+      es.addEventListener("updated", function (e) { setUpdated(e.data); });
       es.addEventListener("state", function (e) {
         var changed = e.data !== state, opening = fresh, check = lost;
         state = e.data;

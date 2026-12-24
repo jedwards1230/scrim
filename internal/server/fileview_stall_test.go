@@ -204,9 +204,7 @@ func TestViewDeadlineEndsWithItsResponse(t *testing.T) {
 			t.Fatalf("events: %v, %v", resp, err)
 		}
 		events := bufio.NewReader(resp.Body)
-		if ev := readSSEEvent(t, events); ev.name != "state" {
-			t.Fatalf("first event = %+v, want the state", ev)
-		}
+		openingState(t, events)
 		time.Sleep(3 * stall)
 		s.hub.broadcast("doc")
 		if ev := readSSEEvent(t, events); ev.name != "reload" {

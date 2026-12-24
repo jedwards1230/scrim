@@ -76,6 +76,9 @@ func openingState(t *testing.T, br *bufio.Reader) string {
 	if ev.name != "state" || ev.data == "" {
 		t.Fatalf("first event = %+v, want a state", ev)
 	}
+	if up := readSSEEvent(t, br); up.name != "updated" {
+		t.Fatalf("second event = %+v, want an updated", up)
+	}
 	return ev.data
 }
 
@@ -125,6 +128,40 @@ func TestSSEState(t *testing.T) {
 	stop()
 	if got := connect("doc"); got != ev.data {
 		t.Errorf("state after a reconnect = %q, want %q, the one that followed the reload", got, ev.data)
+	}
+}
+
+// TestSSEUpdated: the time a canvas last changed follows the state, on
+// connecting and after an edit.
+func TestSSEUpdated(t *testing.T) {
+	s, ts := newTestServer(t)
+	writeCanvas(t, s, "doc", "<p>x")
+	dir := canvas.Dir(s.canvasesDir, "doc")
+	touch := func(at time.Time) {
+		t.Helper()
+		for _, p := range []string{filepath.Join(dir, "index.html"), dir} {
+			if err := os.Chtimes(p, at, at); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	first := time.Date(2026, 1, 2, 3, 4, 5, 0, time.UTC)
+	touch(first)
+
+	br, stop := openSSE(t, s, ts.URL, "doc")
+	defer stop()
+	readSSEEvent(t, br) // state
+	if ev, want := readSSEEvent(t, br), (sseEvent{"updated", first.Format(time.RFC3339)}); ev != want {
+		t.Errorf("on connecting = %+v, want %+v", ev, want)
+	}
+
+	second := first.Add(time.Hour)
+	touch(second)
+	s.hub.broadcast("doc")
+	readSSEEvent(t, br) // reload
+	readSSEEvent(t, br) // state
+	if ev, want := readSSEEvent(t, br), (sseEvent{"updated", second.Format(time.RFC3339)}); ev != want {
+		t.Errorf("after an edit = %+v, want %+v", ev, want)
 	}
 }
 

@@ -124,7 +124,7 @@
       {{if .OwnerLabel}}<span class="pill" title="owner">{{.OwnerLabel}}</span>{{end}}
     </div>{{end}}
     <div class="meta">
-      <span>{{.ModTime}}</span>
+      <time data-updated datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
       <span class="viewers" data-viewers>
         <span class="dot"></span>
         <span data-count>{{.SSEClients}}</span> viewing
@@ -152,7 +152,10 @@
   // approach (see assets/reload.js): one more plain fetch/setInterval loop
   // is simpler than standing up and wiring a whole extra live-connection
   // mechanism just for this.
+  // The same poll keeps each card's "Updated" age current.
   var POLL_INTERVAL_MS = 3000;
+{{template "timefmt-js" .}}
+  document.querySelectorAll("[data-updated]").forEach(function (el) { showAge(el, el.dateTime, "Updated "); });
   function refresh() {
     fetch("/api/canvases", { credentials: "same-origin" })
       .then(function (resp) { return resp.ok ? resp.json() : []; })
@@ -162,6 +165,7 @@
           if (!card) return;
           var countEl = card.querySelector("[data-count]");
           var viewersEl = card.querySelector("[data-viewers]");
+          showAge(card.querySelector("[data-updated]"), c.modified_at, "Updated ");
           if (countEl) countEl.textContent = c.sse_clients;
           if (viewersEl) viewersEl.classList.toggle("live", c.sse_clients > 0);
         });
