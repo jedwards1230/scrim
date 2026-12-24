@@ -311,7 +311,7 @@ func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target, role str
 		return GrantResult{}, fmt.Errorf("canvas %q not found", id)
 	}
 	g := canvas.Grant{Role: role, Kind: kind, Target: target, CreatedAt: time.Now()}
-	role, _, err := canvas.SetGrant(b.cfg.MetaDir(), id, g)
+	role, _, err := canvas.SetGrant(b.cfg.MetaDir(), id, g, nil)
 	if err != nil {
 		return GrantResult{}, err
 	}
@@ -331,7 +331,7 @@ func (b *localBackend) ListGrants(_ context.Context, id string) (GrantsResult, e
 }
 
 func (b *localBackend) UnshareCanvas(_ context.Context, id, kind, ref string) error {
-	removed, err := canvas.RemoveGrant(b.cfg.MetaDir(), id, func(g canvas.Grant) bool { return g.MatchesRef(kind, ref) })
+	removed, err := canvas.RemoveGrant(b.cfg.MetaDir(), id, func(g canvas.Grant) bool { return g.MatchesRef(kind, ref, nil) })
 	if err != nil {
 		return err
 	}

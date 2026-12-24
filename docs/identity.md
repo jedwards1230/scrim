@@ -662,10 +662,12 @@ Old grants and new grants without a role are Viewer. Links are always Viewer.
 If several grants match, the strongest applies; removing one immediately
 leaves only the others. Send `role` (`viewer`, `commenter`, `editor`) on
 POST to change the matching kind and target, or omit it to keep their role.
+On an Accounts hub, changing or removing a user grant matches all spellings
+of that address after trimming and lowercasing, including older duplicates.
+Group names and Open-hub user labels still match exactly.
 These are not IdP tiers. A device uses the account's last signed-in groups:
 IdP group removal takes effect for devices at the next sign-in. Revoke a
 canvas grant, device or account for immediate cutoff.
-
 | Kind | Reaches |
 |---|---|
 | A person (`user`) | Whoever signs in to this hub with that email. If they haven't yet, access starts once they do and the email is verified; until then the entry says so. |

@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
@@ -90,6 +91,15 @@ func canSeeACL(owner canvas.Ref, grants []canvas.Grant, c identity.Claims) bool 
 	return false
 }
 
+// grantUserKey follows Claims.Is: an Open hub identifies users by exact
+// label, while an Accounts hub binds trimmed, lowercased addresses.
+func (s *Server) grantUserKey() func(string) string {
+	if s.HubMode() == HubModeAccounts {
+		return account.NormalizeEmail
+	}
+	return nil
+}
+
 // handleCreateGrant serves POST /api/canvases/{id}/grants (hub only): the
 // owner or admin may create a grant or change its role. A link always gets a
 // fresh id and secret; only its hash is stored and the secret returned ONCE.
@@ -110,6 +120,10 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	userKey := s.grantUserKey()
+	if body.Kind == canvas.GrantUser && userKey != nil {
+		body.Target = userKey(body.Target)
+	}
 	switch body.Kind {
 	case canvas.GrantUser, canvas.GrantGroup:
 		if body.Target == "" {
@@ -160,7 +174,7 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		resp.LinkID = linkID
 		resp.LinkSecret = secret
 	}
-	role, created, err := canvas.SetGrant(s.metaDir, id, g)
+	role, created, err := canvas.SetGrant(s.metaDir, id, g, userKey)
 	if errors.Is(err, canvas.ErrInvalidGrantRole) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
@@ -237,8 +251,9 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
+	userKey := s.grantUserKey()
 	removed, err := canvas.RemoveGrant(s.metaDir, id, func(g canvas.Grant) bool {
-		return g.MatchesRef(kind, ref)
+		return g.MatchesRef(kind, ref, userKey)
 	})
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("delete grant: writing canvas metadata failed"))

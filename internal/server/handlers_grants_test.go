@@ -273,3 +273,44 @@ func TestDeviceSharesAsItsOwner(t *testing.T) {
 		})
 	}
 }
+
+func TestGrantUserRoleAndRemovalFollowEmailBinding(t *testing.T) {
+	f := newStorageFixture(t)
+	const grants = "/api/canvases/other/grants"
+	const file = "/api/canvases/other/files/index.html"
+	post := func(body string, status int) {
+		t.Helper()
+		mustStatus(t, "grant", f.owner.do(t, f.s, "POST", grants, body), status)
+	}
+	post(`{"kind":"user","target":"   ","role":"editor"}`, 400)
+	post(`{"kind":"user","target":" Bob@Example.COM ","role":"editor"}`, 201)
+	_, rows, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+	if err != nil || len(rows) != 1 || rows[0].Target != "bob@example.com" || rows[0].TargetSubject != "sub-bob" {
+		t.Fatalf("unexpected grant: %+v (%v)", rows, err)
+	}
+	bob := f.granteeToken
+	bob.headers = map[string]string{"If-Match": contentETag(t, bob.do(t, f.s, "GET", file, ""))}
+	mustStatus(t, "editor saves", bob.do(t, f.s, "PUT", file, "saved"), 204)
+	post(`{"kind":"user","target":"bOB@example.com","role":"viewer"}`, 200)
+	mustStatus(t, "downgraded", f.granteeToken.do(t, f.s, "PUT", file, "late"), 403)
+	// A second legacy row once could keep Editor access after a downgrade.
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "  BOB@example.com", Role: canvas.RoleEditor}); err != nil {
+		t.Fatal(err)
+	}
+	post(`{"kind":"user","target":"bob@example.com","role":"viewer"}`, 200)
+	mustStatus(t, "legacy downgrade", f.granteeToken.do(t, f.s, "PUT", file, "late"), 403)
+	mustStatus(t, "no remaining editor", f.ownerToken.do(t, f.s, "PUT", file, "solo"), 204)
+	post(`{"kind":"user","target":"Bob@example.com","role":"editor"}`, 200)
+	mustStatus(t, "revoke", f.owner.do(t, f.s, "DELETE", grants+"/BOB@EXAMPLE.COM?kind=user", ""), 204)
+	mustStatus(t, "revoked", f.granteeToken.do(t, f.s, "GET", file, ""), 404)
+}
+
+func TestGrantExactLabels(t *testing.T) {
+	s, _ := newHubTestServer(t, nil, "")
+	ownedCanvas(t, s, "c", "admin")
+	const path = "/api/canvases/c/grants"
+	for _, kind := range []string{"group", "user"} {
+		mustStatus(t, "grant", do(t, s, adminReq("POST", path, []byte(`{"kind":"`+kind+`","target":"Bob","role":"editor"}`))), 201)
+		mustStatus(t, "different case", do(t, s, adminReq("DELETE", path+"/bob?kind="+kind, nil)), 404)
+	}
+}
