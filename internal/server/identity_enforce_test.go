@@ -195,7 +195,7 @@ func TestPendingGrant(t *testing.T) {
 		}
 		return out
 	}
-	if got := pending(); !got["Dave@Example.com"] || got["erin@example.com"] {
+	if got := pending(); len(got) != 2 || !got["dave@example.com"] || got["erin@example.com"] {
 		t.Errorf("pending flags = %v, want dave's pending and erin's not", got)
 	}
 	_, grants, err := canvas.LoadOwnerGrants(s.metaDir, "bobs")
@@ -216,7 +216,7 @@ func TestPendingGrant(t *testing.T) {
 	if code := readStatus(t, s, "bobs", apiCreds{cookie: claimant}); code == http.StatusOK {
 		t.Error("an unverified claimant matched the pending grant")
 	}
-	if !pending()["Dave@Example.com"] {
+	if !pending()["dave@example.com"] {
 		t.Error("an unverified sign-in resolved the pending grant")
 	}
 
@@ -224,8 +224,8 @@ func TestPendingGrant(t *testing.T) {
 	if code := readStatus(t, s, "bobs", apiCreds{cookie: dave}); code != http.StatusOK {
 		t.Errorf("the verified holder through the pending grant = %d, want 200", code)
 	}
-	if pending()["Dave@Example.com"] {
-		t.Error("the grant is still listed pending after a verified sign-in bound its address")
+	if stillPending, listed := pending()["dave@example.com"]; !listed || stillPending {
+		t.Error("the grant must be listed as active after a verified sign-in bound its address")
 	}
 	// The binding is sticky: a later verified claimant never matches it.
 	late := hubLogin(t, s, idp, "sub-dave-late", "dave@example.com", true, nil)
