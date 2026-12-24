@@ -120,7 +120,7 @@
       {{if .Owned}}<span class="pill pill-owned">Owned</span>{{end}}
       {{if .SharedWithYou}}<span class="pill pill-shared">Shared with you</span>{{end}}
       {{if or .SharedWithYou .Role}}<span class="pill" title="Your access">{{template "role-label" .Role}}</span>{{end}}
-      {{if .Visibility}}<span class="pill">{{.Visibility}}</span>{{end}}
+      {{if .Visibility}}<span class="pill" data-visibility="{{.ID}}">{{.Visibility}}</span>{{end}}
       {{if .OwnerLabel}}<span class="pill" title="owner">{{.OwnerLabel}}</span>{{end}}
     </div>{{end}}
     <div class="meta">
