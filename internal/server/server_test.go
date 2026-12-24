@@ -94,26 +94,27 @@ func TestHandleCanvasPathTraversalReturns404(t *testing.T) {
 	}
 }
 
-func TestHandleCanvasNoDirectoryListing(t *testing.T) {
+// TestHandleCanvasNoSubdirectoryListing: only a canvas's root answers without
+// an index (TestCanvasWithoutAnIndexListsItsFiles).
+func TestHandleCanvasNoSubdirectoryListing(t *testing.T) {
 	s, ts := newTestServer(t)
-	canvasDir := filepath.Join(s.canvasesDir, "empty")
+	canvasDir := filepath.Join(s.canvasesDir, "empty", "sub")
 	if err := os.MkdirAll(canvasDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	// Two files: a canvas holding exactly one opens as that file's page.
 	for _, name := range []string{"notes.txt", "other.txt"} {
 		if err := os.WriteFile(filepath.Join(canvasDir, name), []byte("secret notes"), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
-	resp, err := http.Get(ts.URL + "/c/empty/")
+	resp, err := http.Get(ts.URL + "/c/empty/sub/")
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 	if resp.StatusCode != http.StatusNotFound {
-		t.Errorf("GET /c/empty/ (no index.html) status = %d, want 404", resp.StatusCode)
+		t.Errorf("GET /c/empty/sub/ (no index.html) status = %d, want 404", resp.StatusCode)
 	}
 }
 

@@ -1,0 +1,26 @@
+body { font: 17px system-ui; margin: 28px clamp(12px, 6vw, 34px); max-width: 640px; }
+h1 { font-size: 30px; margin: 0; }
+p { color: #52514e; margin: 6px 0; }
+.kpis { display: flex; flex-wrap: wrap; gap: 14px; margin: 20px 0; }
+.kpis div {
+  flex: 1;
+  padding: 12px 14px;
+  background: #fff;
+  border: 1px solid #e2e2e2;
+  border-radius: 8px;
+  color: #52514e;
+}
+.kpis b { display: block; font-size: 26px; color: #0b0b0b; }
+.chart i {
+  display: grid;
+  grid-template-columns: 98px minmax(0, 1fr);
+  gap: 8px;
+  font-style: normal;
+  margin: 9px 0;
+  counter-reset: orders var(--v);
+}
+.chart i::after {
+  content: counter(orders);
+  padding-left: calc((100% - 44px) * var(--v) / 500 + 8px);
+  background: linear-gradient(#257de0, #257de0) left center / calc((100% - 44px) * var(--v) / 500) 22px no-repeat;
+}

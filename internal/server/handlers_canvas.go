@@ -184,7 +184,12 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		return
 	}
 	if sv.waiting {
-		s.writeHTML(w, r, id, waitingPage, mode)
+		page, err := waitingPage(sv.files, sv.more)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		s.writeHTML(w, r, id, page, mode)
 		return
 	}
 	target := sv.target

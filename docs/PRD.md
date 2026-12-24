@@ -36,6 +36,7 @@ with one of them, the disagreement is a bug in one of the two — not a layering
 | Doc | Holds |
 |---|---|
 | `docs/PRD.md` (this) | Product contract, end state, locked decisions, intent vs. today |
+| [`docs/cli.md`](cli.md) | The local tool: verbs, flags, file views, auth |
 | [`docs/hub.md`](hub.md) | Operating the hub: deployment, flags, storage, upgrade |
 | [`docs/identity.md`](identity.md) | The device model, every credential, OIDC login, ownership and grants |
 | [`docs/mcp.md`](mcp.md) | The MCP server: transports, tools, OAuth resource mode |

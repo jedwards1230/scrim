@@ -11,6 +11,7 @@ test.use({
   canvases: {
     live: { "index.html": html("first") },
     "live-new": {},
+    "live-slow": {},
     "live-restart": { "index.html": html("before") },
     "live-502": { "index.html": html("before") },
     "live-drop": { "index.html": html("before") },
@@ -50,6 +51,47 @@ test("an empty local canvas waits for its first file", async ({ page, daemon }) 
 
 test("an empty hub canvas waits for its first file", async ({ hubPage, hub }) => {
   await expectFirstFileReplacesTheWaitingPage(hubPage, hub);
+});
+
+// Leave the file list open past the shell's old 5s fallback. A reload into
+// a plain 404 used to strand the tab before the index arrived.
+async function expectAnIndexWrittenLastArrives(page, server) {
+  test.slow();
+  const errors = trackErrors(page);
+  const files = page.frameLocator("#canvas-frame").getByRole("listitem");
+  await page.goto(server.canvasURL("live-slow"));
+  await expect(canvasHeading(page)).toHaveText("Waiting for your agent");
+  await waitForLiveStream(page);
+  await mark(page);
+
+  server.writeFile("live-slow", "style.css", "h1 { color: rgb(1, 2, 3) }");
+  await expect(page.frameLocator("#canvas-frame").locator("pre")).toContainText("color");
+  server.writeFile("live-slow", "app.js", "document.title = 'ran';");
+  await expect(canvasHeading(page)).toHaveText("No index page");
+  await expect(files).toHaveText(["app.js", "style.css"]);
+  await page.waitForTimeout(7_000);
+  await expect(canvasHeading(page)).toHaveText("No index page");
+
+  // The links work from inside the frame, and lead back. (page.goBack would
+  // wait for the shell to navigate, and only the frame does.)
+  await files.getByRole("link", { name: "app.js" }).click();
+  await expect(page.frameLocator("#canvas-frame").locator("pre")).toContainText("document.title");
+  await page.evaluate(() => history.back());
+  await expect(files).toHaveCount(2);
+
+  server.writeFile("live-slow", "index.html", `<!doctype html><link rel="stylesheet" href="style.css"><h1>arrived</h1>`);
+  await expect(canvasHeading(page)).toHaveText("arrived");
+  await expect(canvasHeading(page)).toHaveCSS("color", "rgb(1, 2, 3)");
+  expect(await marked(page), "the shell did not reload").toBe(true);
+  expect(errors).toEqual([]);
+}
+
+test("a local canvas whose index is written last shows it without a refresh", async ({ page, daemon }) => {
+  await expectAnIndexWrittenLastArrives(page, daemon);
+});
+
+test("a hub canvas whose index is written last shows it without a refresh", async ({ hubPage, hub }) => {
+  await expectAnIndexWrittenLastArrives(hubPage, hub);
 });
 
 test("an open canvas catches up and keeps updating after the hub restarts", async ({ hubPage: page, hub }) => {

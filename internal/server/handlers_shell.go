@@ -161,20 +161,16 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		s.denyRead(w, r, c)
 		return
 	}
-	// A canvas with several files and no index 404s -- resolving here (rather
-	// than letting the iframe discover it) keeps the "no index, no page"
-	// contract instead of framing a 404 in chrome.
+	// Resolve here, rather than letting the iframe discover it, so a page that
+	// can't be shown is a 404 and not a 404 framed in chrome. A requested page
+	// that does not exist is one, exactly as the deep path it came from would
+	// have been.
 	//
-	// A canvas with no files yet does get the shell, framing the waiting page:
-	// the shell holds the live-reload stream, so the first file written replaces
-	// that page. The gate and canvas.Get above have already answered 404 for a
-	// canvas that doesn't exist or that this viewer may not see.
-	//
-	// A canvas that is one file and no index does have a page: that file's
-	// rendered view (see resolveServable).
-	//
-	// The same holds for a requested page: a page that does not exist 404s,
-	// exactly as the deep path it came from would have.
+	// The canvas root nearly always has a page (see resolveServable). With no
+	// index that is its only file's rendered view, or a waiting page: the shell
+	// holds the live-reload stream, so an index written later replaces it. The
+	// gate and canvas.Get above have already answered 404 for a canvas that
+	// doesn't exist or that this viewer may not see.
 	page, pageQuery := "", ""
 	if s.isHub() {
 		q := r.URL.Query()
