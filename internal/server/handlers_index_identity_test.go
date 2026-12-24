@@ -46,7 +46,7 @@ func TestIndexIdentityChromeUnderOIDC(t *testing.T) {
 		`data-share="alices"`,   // Share control on her owned canvas
 		`>Owned<`,               // owned badge
 		`title="Your access">Editor<`,
-		`>Private<`, // visibility qualifier (no broad grant yet)
+		`>Private<`, // visibility qualifier (no grants yet)
 	}
 	for _, w := range wants {
 		if !strings.Contains(body, w) {
@@ -90,6 +90,29 @@ func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("the gallery still carries %q; Claim was removed", unwanted)
 		}
+	}
+}
+
+// TestIndexVisibilityBadgeCountsEveryGrantKind pins the owner's badge to the
+// share dialog's answer: any grant at all makes a canvas Shared (#251).
+func TestIndexVisibilityBadgeCountsEveryGrantKind(t *testing.T) {
+	for _, g := range []canvas.Grant{
+		{Kind: canvas.GrantUser, Target: "bob@example.com"},
+		{Kind: canvas.GrantGroup, Target: "eng"},
+		{Kind: canvas.GrantEveryone},
+		{Kind: canvas.GrantLink, LinkID: "l1", LinkSecretHash: "h1"},
+	} {
+		t.Run(string(g.Kind), func(t *testing.T) {
+			s, auth, idp := newOIDCHub(t)
+			ownedCanvas(t, s, "notes", "alice@example.com")
+			if err := canvas.AddGrant(s.metaDir, "notes", g); err != nil {
+				t.Fatal(err)
+			}
+			body, _ := getIndexHTML(t, s, sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil))
+			if !strings.Contains(body, `data-visibility="notes">Shared<`) {
+				t.Error("the owner's badge does not say Shared")
+			}
+		})
 	}
 }
 
