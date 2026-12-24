@@ -7,7 +7,7 @@ live reload, viewed by a human in a browser.
 
 - [Go](https://go.dev/) (version from `go.mod`)
 - [golangci-lint](https://golangci-lint.run/)
-- [Node.js](https://nodejs.org/) 18+ (optional: only the share dialog's tests use it; they are skipped without it, except in CI)
+- [Node.js](https://nodejs.org/) (optional: 18+ for the page-script tests in `go test`, which are skipped without it except in CI; 22+ for the browser suite)
 - [pre-commit](https://pre-commit.com/) (`pip install pre-commit` or `brew install pre-commit`)
 
 ## Build, test & lint
@@ -29,6 +29,15 @@ go test ./... -count=1
 # Runs as its own CI job; safe to run while your own daemon is up, since every
 # scenario allocates its own port.
 ./scripts/e2e.sh
+
+# Browser suite (real Chromium against the real binary). Also its own CI job.
+# It starts its own servers on free ports with temp data dirs.
+cd test/browser
+npm ci
+npx playwright install --only-shell chromium   # first run, and after a Playwright bump
+npx playwright test
+npx playwright show-report                     # after a failure
+cd ../..
 
 # Vet
 go vet ./...

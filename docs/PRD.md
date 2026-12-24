@@ -288,10 +288,8 @@ upgrade never requires a manual migration step**.
 
 What 1.0 does *not* require: feature completeness. Every **(not built)** item in this document may
 still be unbuilt at 1.0. The gate is that the surface has stopped moving, not that it has stopped
-growing — plus the merge protection in §13.3 *enforcing*, not merely existing. The ruleset is
-configured and requires the `CI` check (§10), so the remaining precondition is narrower than it
-was: closing `jedwards1230/scrim#113`, after which a skipped job can no longer satisfy that check.
-Until then a frozen contract still rests on a gate a skipped job passes.
+growing — plus the merge protection in §13.3 *enforcing*, not merely existing. That part is met:
+the ruleset requires the `CI` check, and that check fails unless every job succeeded (§10).
 
 ## 7. Product surface
 
@@ -880,15 +878,16 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 ## 10. Quality bar
 
 A change is complete when all of the following hold. CI enforces every row, aggregated by a `ci`
-gate job — though the mapping is not one row to one job: the nine rows below run as seven jobs
-(`test`, `e2e`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet as a
-step of `test` and module hygiene as a step of `lint`.
+gate job — though the mapping is not one row to one job: the ten rows below run as eight jobs
+(`test`, `e2e`, `browser`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet
+as a step of `test` and module hygiene as a step of `lint`.
 
 | Gate | Command |
 |---|---|
 | Vet | `go vet ./...` |
 | Tests, race-detected, cross-package coverage | `go test -race -coverprofile -covermode=atomic -coverpkg=./internal/...` |
 | End-to-end | `./scripts/e2e.sh` (own parallel job, port-isolated, loud skips) |
+| Real browser | `npx playwright test` in `test/browser` (own parallel job, no retries): canvas sandbox, live reload, canvas storage, main pages without errors |
 | Lint | `golangci-lint` (standard set + `gosec`) |
 | Module hygiene | `go mod tidy` + `git diff --exit-code` |
 | API spec validity | `vacuum lint --fail-severity error api/openapi.yaml` |
@@ -906,17 +905,16 @@ becomes a two-place change.
 
 > **The ruleset is active.** `main` carries an active ruleset with `deletion`, `non_fast_forward`,
 > `pull_request`, and `required_status_checks`, and that last rule requires exactly one context —
-> `CI`, the `ci` aggregate job at `.github/workflows/ci.yml:278-279`. Decision §13.3 is
+> `CI`, the `ci` aggregate job in `.github/workflows/ci.yml`. Decision §13.3 is
 > implemented as specified: a PR whose `ci` job *fails* cannot be merged.
 >
-> **The residual hole is `jedwards1230/scrim#113`.** The aggregate fails only on `failure` or
-> `cancelled` (`.github/workflows/ci.yml:287-291`), so a `skipped` need passes it — and passing
-> the aggregate is passing the one check the ruleset requires. Merge protection therefore stops a
-> *red* build but not a *silently-skipped* one, which is why §6.1 still conditions 1.0 on `#113`.
+> **The aggregate fails closed (`jedwards1230/scrim#113`).** Any need whose result is not `success`
+> fails it, a `skipped` one included, and it prints which job had which result.
 
 **Testing doctrine.** Go is the default; shell e2e is only for what needs a real process, a real
 built binary, or real CLI ergonomics — daemon spawn, stale pid, double-start, version-skew
-restart, idle self-exit, SIGTERM, browser-launch opt-in. Everything protocol-level (auth
+restart, idle self-exit, SIGTERM, browser-launch opt-in. The browser suite is only for what a
+browser decides, such as the canvas sandbox and `EventSource` reconnection. Everything protocol-level (auth
 matrices, grant enforcement, SSE payloads, machine API, MCP behavior) belongs in Go.
 
 **Flake resistance is a standing rule, not a cleanup task.** Never assert after a fixed sleep —
@@ -968,8 +966,7 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | Diagrams | Native mermaid in the goldmark pipeline | not started | `jedwards1230/scrim#100` |
 | Observability | Opt-in Prometheus `/metrics`, counts/gauges only, separate bind | not started | `jedwards1230/scrim#44` |
 | Test coverage of load-bearing seams | Cover the five functions still at 0%: `server.hub.broadcast` (SSE fan-out), `daemon.spawnAndWait` + `daemon.detach` (self-start), and the `handleShareCanvas`/`handleListGrants` MCP handlers. Their surrounding code is well covered — `handleSSE` 84%, `withSpawnLock` 86%, the grant backends 86-89%, 79% overall — so this is five specific holes, not an untested subsystem (§12) | not started | `jedwards1230/scrim#78`, `#79`, `#80` |
-| Merge protection | `ci` aggregate required as the sole status check on `main` (§13.3). The ruleset is **active** and requires exactly the `CI` context; the residual hole is that a `skipped` need still passes the aggregate (§10) | shipped, less `#113` | `jedwards1230/scrim#92`, `#113` |
-| `ci` gate fails open on a skipped job | The aggregate must treat any non-`success` need as a failure; today a `skipped` need passes it. Latent while no job is conditional, load-bearing the moment `#92` makes `ci` the only gate | **bug** | `jedwards1230/scrim#113` |
+| Merge protection | `ci` aggregate required as the sole status check on `main` (§13.3). The ruleset is **active** and requires exactly the `CI` context, and the aggregate fails on any need that did not succeed (§10) | shipped | `jedwards1230/scrim#92`, `#113` |
 | Spawn-lock race | `spawnLockTimeout` (15s) below worst-case hold (~15.4s) | **bug** | `jedwards1230/scrim#8` |
 | e2e tempfile hygiene | Two stderr temp files escape `$WORKDIR` | **bug** | `jedwards1230/scrim#93` |
 | Gateway-neutral naming | No identifier names a specific gateway. The one stored value, `cf-header` in `principals.json`, keeps its spelling so existing files load | shipped | `jedwards1230/scrim#72` |

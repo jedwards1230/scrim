@@ -179,8 +179,12 @@ asserts that directly against the daemon's own state file, so the property is
 tested rather than merely intended. New scenarios must call `use_port`, not
 inherit a port from an earlier one.
 
+`test/browser` (Playwright) starts its own daemon, hub and fake IdP per worker
+(`lib/servers.js`), each with a temp data dir, a throwaway `HOME` and login
+store, and a port from 10000-19999 checked free first.
+
 Concurrent runs are *usually* safe, not guaranteed: the per-run block offset is
-PID-derived, so two suites can land on the same block (~1/119) and collide. The
+PID-derived, so two e2e runs can land on the same block (~1/119) and collide. The
 allocator narrows the race rather than closing it. A collision fails loudly
 (exit 1) and can never produce a false green. Note that **exporting**
 `SCRIM_E2E_PORT_BASE` collapses every run in that shell onto one block, which

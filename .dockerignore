@@ -8,3 +8,4 @@ coverage.out
 .claude
 .claude-plugin
 plugins
+test/browser
