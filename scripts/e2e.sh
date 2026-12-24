@@ -2121,13 +2121,19 @@ OHUB_PID=$!
 wait_for_file "$OHUB_DATA/daemon.json" 10 || true
 OTOK=$(curl -s -H 'Authorization: Bearer e2e-open-admin' -H 'Content-Type: application/json' \
   -d '{"name":"ci box","owner_email":"person@e2e.example"}' "$OHUB/api/tokens" | grep -o '"token": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
-if printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 \
-  && [ "$(grep -c '"token"' "$CREDS")" = "2" ] \
-  && lc whoami --hub "$OHUB" 2>/dev/null | grep -q 'device:  ci box' \
-  && lc whoami --hub "$LHUB" 2>/dev/null | grep -q 'device:  e2e laptop'; then
+RC=0
+printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 || RC=$?
+LOGINS=$(grep -c '"token"' "$CREDS")
+# Captured, not piped: grep -q stops at the device line, and whoami dies of
+# SIGPIPE if it still has lines to write.
+OPEN_WHO=$(lc whoami --hub "$OHUB" 2>&1)
+LOGIN_WHO=$(lc whoami --hub "$LHUB" 2>&1)
+if [ "$RC" = 0 ] && [ "$LOGINS" = "2" ] \
+  && grep -q 'device:  ci box' <<<"$OPEN_WHO" \
+  && grep -q 'device:  e2e laptop' <<<"$LOGIN_WHO"; then
   ok "login scenario: --token-stdin adds a second hub's login alongside the first"
 else
-  bad "login scenario: --token-stdin adds a second hub's login alongside the first"
+  bad "login scenario: --token-stdin adds a second hub's login alongside the first (rc=$RC, logins=$LOGINS: $OPEN_WHO / $LOGIN_WHO)"
 fi
 if printf 'not-a-token\n' | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1; then
   bad "login scenario: --token-stdin refuses a token the hub rejects"
