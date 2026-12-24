@@ -27,7 +27,7 @@ func registerCommentTools(srv *mcp.Server, b *hubBackend) {
 	}, b.handleListComments)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "comment_inbox",
-		Description: "Read a page of assignments to this exact device or OAuth connection without acknowledging them. version is current; reviewed_version is the root comment's version. Use list_comments for the full thread. " + feedbackWarning,
+		Description: "Read a page of assignments to this exact device or OAuth connection without acknowledging them. version is current; reviewed_version is the root comment's version. Use list_comments for the full thread. partial=true means some feedback was unavailable; do not assume the inbox is complete. " + feedbackWarning,
 		Annotations: toolAnnotations("comment_inbox", "Read comment inbox", false, true),
 	}, b.handleCommentInbox)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -96,7 +96,8 @@ type commentInboxInput struct {
 }
 
 type commentInboxOutput struct {
-	Items []struct {
+	Partial bool `json:"partial,omitempty"`
+	Items   []struct {
 		CanvasID        string `json:"canvas_id"`
 		ThreadID        string `json:"thread_id"`
 		Version         string `json:"version"`

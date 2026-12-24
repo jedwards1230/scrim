@@ -167,12 +167,19 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 		}
 	}
 	if action == "list" {
-		return http.StatusOK, d.page(a, version, agents)
+		page := d.page(a, version, agents)
+		if s.recoveryOnly(r, a.claims, deviceFrom(r.Context())) {
+			page.CanComment = false
+		}
+		return http.StatusOK, page
 	}
 	var result any
 	var status int
 	switch action {
 	case "post":
+		if s.recoveryOnly(r, a.claims, deviceFrom(r.Context())) {
+			return http.StatusForbidden, nil
+		}
 		if len(in.Body) > maxCommentBytes {
 			return http.StatusRequestEntityTooLarge, nil
 		}

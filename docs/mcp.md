@@ -87,7 +87,9 @@ as does each OAuth subject and client ID pair; use a separate credential
 per agent. Clients sharing a credential share its inbox.
 
 1. `comment_inbox` (`scrim:read`, Accounts only) returns up to 50 assignments
-   for this connection. Pass `next` as `after` for more. Compare `version`
+   for this connection. Pass `next` as `after` for more. If `partial` is true,
+   some feedback could not be read; report the gap rather than treating the
+   inbox as complete. Compare `version`
    with `reviewed_version` (root). The preview shows the latest message.
    `acknowledge_comment` takes `id` (the `canvas_id`), `thread_id` and
    `delivery_id`. A `409` means read the new delivery first.

@@ -589,6 +589,7 @@ versions identify content, not archived copies of it.
 
 The [machine API](../api/openapi.yaml) uses `GET`/`POST /api/canvases/{id}/comments`.
 Send `body`, the reviewed `version`, and optionally `thread_id` for a reply.
+On an Accounts hub the recovery token can moderate but not post or reply.
 A stale version or closed thread returns `409`. Use the thread ID for
 `POST .../comments/{commentID}/resolve`, `/reopen`, `/assign` (same-origin
 browser only, `agent_id` from the picker), or `/ack` (`delivery_id` from

@@ -12,13 +12,15 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 const inboxPageSize = 50
 
 type inboxPage struct {
-	Items []inboxItem `json:"items"`
-	Next  string      `json:"next,omitempty"`
+	Partial bool        `json:"partial,omitempty"`
+	Items   []inboxItem `json:"items"`
+	Next    string      `json:"next,omitempty"`
 }
 
 type inboxItem struct {
@@ -67,8 +69,13 @@ func (s *Server) handleCommentInbox(w http.ResponseWriter, r *http.Request) {
 			thread = ""
 		}
 		if err := s.collectInbox(id, thread, a, &page); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, "inbox unavailable")
-			return
+			// A discussion or revision error concerns just this canvas.
+			// Never log the underlying path or identify a skipped canvas.
+			if !page.Partial {
+				logging.Error(logging.CategoryConfig, errors.New("comment inbox: skipped unavailable feedback"))
+			}
+			page.Partial = true
+			continue
 		}
 		if len(page.Items) > inboxPageSize {
 			page.Items = page.Items[:inboxPageSize]

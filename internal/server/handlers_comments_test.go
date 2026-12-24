@@ -264,3 +264,55 @@ func TestCommentReassignmentAndDisabledAccount(t *testing.T) {
 		mustStatus(t, "disabled", c.do(t, s, "GET", inboxPath, ""), 403)
 	}
 }
+
+func TestCommentRecoveryCanModerateButNotPost(t *testing.T) {
+	f := newStorageFixture(t)
+	root := startReview(t, f.s, f.owner, notesComments, "From a person")
+	page := reviewGet[commentPage](t, f.s, f.admin, notesComments)
+	if page.CanComment || !page.CanManage {
+		t.Fatal("admin must be able to moderate but not author feedback")
+	}
+	for _, thread := range []string{"", root} {
+		b, _ := json.Marshal(commentInput{Version: page.Version, ThreadID: thread, Body: "not a person"})
+		rec := f.admin.do(t, f.s, "POST", notesComments, string(b))
+		mustStatus(t, "recovery credential", rec, 403)
+		if !strings.Contains(rec.Body.String(), "scrim login") {
+			t.Fatal("missing sign-in hint")
+		}
+	}
+	if p := reviewGet[commentPage](t, f.s, f.owner, notesComments); len(p.Threads) != 1 || len(p.Threads[0].Messages) != 1 {
+		t.Fatal("admin feedback was published")
+	}
+	path := notesComments + "/" + root
+	mustStatus(t, "moderate", f.admin.do(t, f.s, "POST", path+"/resolve", ""), 204)
+	mustStatus(t, "reopen", f.admin.do(t, f.s, "POST", path+"/reopen", ""), 204)
+	mustStatus(t, "remove", f.admin.do(t, f.s, "DELETE", path, ""), 204)
+	open, _ := newHubTestServer(t, nil, "")
+	ownedCanvas(t, open, "notes", "admin")
+	startReview(t, open, f.admin, notesComments, "Open hub post")
+}
+
+func TestCommentInboxIsolatesBrokenDiscussion(t *testing.T) {
+	f := newStorageFixture(t)
+	startReview(t, f.s, f.owner, notesComments, "unavailable")
+	const other = "/api/canvases/other/comments"
+	root := startReview(t, f.s, f.owner, other, "deliver this")
+	page := reviewGet[commentPage](t, f.s, f.owner, other)
+	if len(page.Agents) != 1 {
+		t.Fatal("expected the owner's device")
+	}
+	mustStatus(t, "assign", f.owner.do(t, f.s, "POST", other+"/"+root+"/assign", `{"agent_id":"`+page.Agents[0].ID+`"}`), 204)
+	for _, data := range [][]byte{[]byte("malformed"), make([]byte, maxDiscussionBytes+1)} {
+		if err := os.WriteFile(f.s.commentPath("notes"), data, 0600); err != nil {
+			t.Fatal(err)
+		}
+		got := reviewGet[inboxPage](t, f.s, f.ownerToken, inboxPath)
+		if !got.Partial || len(got.Items) != 1 || got.Items[0].ThreadID != root || got.Items[0].Preview != "deliver this" {
+			t.Fatal("damaged discussion hid unrelated delivery or reported a complete inbox")
+		}
+		if p := reviewGet[inboxPage](t, f.s, f.granteeToken, inboxPath); p.Partial || len(p.Items) != 0 {
+			t.Fatal("disclosed another editor's inbox failure")
+		}
+		mustStatus(t, "broken discussion", f.owner.do(t, f.s, "GET", notesComments, ""), 500)
+	}
+}

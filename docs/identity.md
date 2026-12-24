@@ -696,6 +696,8 @@ migrates**:
 | Transfer a canvas, run the operator migration, disable an account, revoke a device | allowed |
 | Create a canvas: `POST /api/canvases` with a new id, a push of a new id, a copy to a new id | `403` |
 | Mint a device: `POST /api/tokens` | `403` |
+| Read, resolve, reopen or delete feedback | allowed |
+| Start a thread or reply to one | `403` |
 
 A refused create or mint is a `403` whose body says to run `scrim login --hub
 <this hub's URL>` (or to use a device token from the Devices & access page), so

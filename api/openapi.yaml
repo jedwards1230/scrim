@@ -839,7 +839,8 @@ paths:
       operationId: createComment
       summary: Start a thread or reply to an open thread.
       description: >-
-        Requires Commenter or stronger independently of any share link. Browser sessions must prove
+        Requires Commenter or stronger independently of any share link. Recovery-only credentials
+        on Accounts hubs cannot post or reply (403). Browser sessions must prove
         same origin. Send the version actually reviewed; on conflict read the canvas and thread again.
       security:
         - pushToken: []
@@ -2861,6 +2862,7 @@ components:
       type: object
       required: [items]
       properties:
+        partial: {type: boolean, description: True when unreadable feedback was skipped on this page.}
         next: {type: string, description: Opaque cursor to pass as after for the next page.}
         items:
           type: array

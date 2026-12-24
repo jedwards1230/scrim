@@ -72,7 +72,7 @@ func (s *Server) recoveryRefusals(r *http.Request) (create, mint string) {
 // recoveryOnlyRefusal reports whether a request from a recovery-only
 // credential (see recoveryOnly) is one the rule refuses, with the refusal's
 // message: creating a canvas (a create, a push or a copy to an id that does
-// not exist) or minting a device. The gate asks it so a refused push never
+// not exist), posting feedback or minting a device. A refused push never
 // uploads; the creating handlers decide again under the canvas lock
 // (refuseRecoveryCreate), since the id can disappear in between. A body the
 // gate cannot read counts as a create: it fails closed.
@@ -86,6 +86,10 @@ func (s *Server) recoveryOnlyRefusal(r *http.Request) (string, bool) {
 	switch {
 	case r.URL.Path == "/api/tokens":
 		return mintMsg, true
+	case isCommentPath(r.URL.Path) && strings.HasSuffix(r.URL.Path, "/comments"):
+		// Both new topics and replies use the collection POST. Moderation
+		// acts on an existing thread and does not speak as a participant.
+		return "forbidden: posting feedback on an Accounts hub requires a personal credential", true
 	case r.URL.Path == "/api/canvases":
 		id, ok := peekBodyString(r, "id")
 		if !ok {
