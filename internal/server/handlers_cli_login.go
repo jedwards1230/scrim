@@ -178,13 +178,32 @@ type cliLoginPageData struct {
 
 // writeCLILoginHeaders sets what every /cli/login response carries: never
 // cached, never framed (a canvas must not be able to dress the Continue
-// button up as something else), no external loads.
-func writeCLILoginHeaders(w http.ResponseWriter) {
+// button up as something else), no external loads. formTargets are origins its
+// form may lead to besides the hub; they must be safe to put in a header.
+func writeCLILoginHeaders(w http.ResponseWriter, formTargets ...string) {
 	h := w.Header()
 	h.Set("Cache-Control", "no-store")
 	h.Set("X-Frame-Options", "DENY")
 	h.Set("Content-Security-Policy",
-		"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'")
+		"default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action "+
+			strings.Join(append([]string{"'self'"}, formTargets...), " "))
+}
+
+// cliLoginFormTargets are the origins Continue is redirected through for a
+// validated redirectURI. Chromium holds every redirect of a form submission to
+// the page's form-action: first the IdP, then, when the IdP answers without
+// showing a page, the CLI's loopback listener. Two cases stay blocked there: an
+// IdP that redirects to another origin before showing a page, and a [::1]
+// listener after an IdP that shows none (CSP cannot name an IPv6 address).
+func (s *Server) cliLoginFormTargets(redirectURI string) []string {
+	var targets []string
+	if idp := s.oidcAuth.AuthorizationOrigin(); idp != "" {
+		targets = append(targets, idp)
+	}
+	if port, err := loopbackRedirectPort(redirectURI); err == nil && strings.HasPrefix(redirectURI, "http://127.0.0.1:") {
+		targets = append(targets, "http://127.0.0.1:"+strconv.Itoa(port))
+	}
+	return targets
 }
 
 // handleCLILoginPage serves GET /cli/login (OIDC hub only): the page that
@@ -200,6 +219,7 @@ func (s *Server) handleCLILoginPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	port, _ := loopbackRedirectPort(req.RedirectURI)
+	writeCLILoginHeaders(w, s.cliLoginFormTargets(req.RedirectURI)...)
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	data := cliLoginPageData{
 		Version:     version.Short(),

@@ -18,6 +18,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"fmt"
+	"io"
 	"math/big"
 	"net"
 	"net/http"
@@ -34,6 +35,11 @@ const (
 	DefaultClientID     = "scrim-hub-test"
 	DefaultClientSecret = "test-client-secret"
 )
+
+// AskCookie, in a browser's request to the authorization endpoint, makes it
+// show a page with an Approve button first, as for someone not yet signed in.
+// Without it the endpoint redirects straight back.
+const AskCookie = "fakeidp_ask"
 
 // IdP is a running fake identity provider. Construct it with New; read Issuer
 // (and the client credentials) to build an oidc.Config against it. The knob
@@ -164,6 +170,7 @@ func Start(addr string) (*IdP, error) {
 	mux.HandleFunc("GET /.well-known/openid-configuration", i.handleDiscovery)
 	mux.HandleFunc("GET /jwks", i.handleJWKS)
 	mux.HandleFunc("GET /authorize", i.handleAuthorize)
+	mux.HandleFunc("POST /authorize", i.handleAuthorize)
 	mux.HandleFunc("POST /token", i.handleToken)
 	i.server = httptest.NewUnstartedServer(mux)
 	_ = i.server.Listener.Close()
@@ -225,6 +232,12 @@ func (i *IdP) handleJWKS(w http.ResponseWriter, _ *http.Request) {
 // browser back to the client's redirect_uri with that code and the original
 // state -- exactly as a real IdP does after the user authenticates.
 func (i *IdP) handleAuthorize(w http.ResponseWriter, r *http.Request) {
+	if _, err := r.Cookie(AskCookie); err == nil && r.Method == http.MethodGet {
+		w.Header().Set("Content-Type", "text/html; charset=utf-8")
+		// No action: the form posts to this same URL, query included.
+		_, _ = io.WriteString(w, `<!doctype html><title>fake IdP</title><form method="post"><button>Approve</button></form>`)
+		return
+	}
 	q := r.URL.Query()
 	redirectURI := q.Get("redirect_uri")
 	state := q.Get("state")
