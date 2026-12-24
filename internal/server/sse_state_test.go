@@ -174,18 +174,23 @@ func TestStateNotRepeatedAfterDelete(t *testing.T) {
 	done := make(chan error, 1)
 	go func() { done <- s.Run(t.Context()) }()
 	waitForState(t, cfg.StateFilePath())
+	// change repeats do until the state changes: Run saves its state file before
+	// it starts watching, so the first try can go unseen. The tries are further
+	// apart than the watcher's debounce, which each one restarts.
 	change := func(what string, do func() error) {
 		t.Helper()
 		before := s.hub.state("doc")
-		if err := do(); err != nil {
-			t.Fatal(err)
-		}
-		for deadline := time.Now().Add(5 * time.Second); s.hub.state("doc") == before; {
-			if time.Now().After(deadline) {
-				t.Fatalf("state unchanged by %s", what)
+		for range 10 {
+			if err := do(); err != nil {
+				t.Fatal(err)
 			}
-			time.Sleep(time.Millisecond)
+			for retry := time.Now().Add(5 * defaultDebounce); time.Now().Before(retry); time.Sleep(time.Millisecond) {
+				if s.hub.state("doc") != before {
+					return
+				}
+			}
 		}
+		t.Fatalf("state unchanged by %s", what)
 	}
 
 	first := s.hub.state("doc")
