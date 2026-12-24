@@ -1,4 +1,4 @@
-import { canvasHeading, expect, mark, marked, test, trackErrors, waitForLiveStream } from "../lib/fixtures.js";
+import { canvasFrame, canvasHeading, expect, mark, marked, test, trackErrors, waitForLiveStream } from "../lib/fixtures.js";
 import { FlakyProxy } from "../lib/servers.js";
 
 const html = (heading) => `<!doctype html><title>Live</title><h1>${heading}</h1>`;
@@ -14,6 +14,8 @@ test.use({
     "live-slow": {},
     "live-restart": { "index.html": html("before") },
     "live-502": { "index.html": html("before") },
+    "live-drop": { "index.html": html("before") },
+    "live-idle-502": { "index.html": html("before") },
   },
 });
 
@@ -51,9 +53,8 @@ test("an empty hub canvas waits for its first file", async ({ hubPage, hub }) =>
   await expectFirstFileReplacesTheWaitingPage(hubPage, hub);
 });
 
-// An agent that writes index.html last, and takes its time over it. Each stage
-// outlasts the 5s after which the shell reloads itself if the frame went quiet,
-// which used to leave the tab on a 404 for good.
+// Leave the file list open past the shell's old 5s fallback. A reload into
+// a plain 404 used to strand the tab before the index arrived.
 async function expectAnIndexWrittenLastArrives(page, server) {
   test.slow();
   const errors = trackErrors(page);
@@ -93,7 +94,7 @@ test("a hub canvas whose index is written last shows it without a refresh", asyn
   await expectAnIndexWrittenLastArrives(hubPage, hub);
 });
 
-test("an open canvas catches up and keeps updating after the hub restarts", async ({ hubPage: page, hub, browserName }) => {
+test("an open canvas catches up and keeps updating after the hub restarts", async ({ hubPage: page, hub }) => {
   await page.goto(hub.canvasURL("live-restart"));
   await expect(canvasHeading(page)).toHaveText("before");
   await waitForLiveStream(page);
@@ -101,16 +102,14 @@ test("an open canvas catches up and keeps updating after the hub restarts", asyn
   await hub.restart(() => hub.writeFile("live-restart", "index.html", html("missed")));
   // After the browser reconnects, the shell waits 5s for a frame whose
   // token died with the old process before reloading itself.
-  // Firefox can wait for the first body bytes (the 15s SSE heartbeat)
-  // after its 5s reconnect delay, before the shell's own 5s recovery starts.
-  await expect(canvasHeading(page)).toHaveText("missed", { timeout: browserName === "firefox" ? 35_000 : 25_000 });
+  await expect(canvasHeading(page)).toHaveText("missed", { timeout: 25_000 });
 
   await waitForLiveStream(page);
   hub.writeFile("live-restart", "index.html", html("after"));
   await expect(canvasHeading(page)).toHaveText("after");
 });
 
-test("live reload reconnects after the hub answers 502", async ({ hubPage: page, hub, browserName }) => {
+test("live reload reconnects after the hub answers 502", async ({ hubPage: page, hub }) => {
   const proxy = new FlakyProxy(hub.url);
   await proxy.start();
   try {
@@ -124,7 +123,7 @@ test("live reload reconnects after the hub answers 502", async ({ hubPage: page,
     await expect.poll(() => proxy.refusedStreams, "the stream was answered 502").toBeGreaterThan(0);
     hub.writeFile("live-502", "index.html", html("missed"));
     proxy.recover();
-    await expect(canvasHeading(page)).toHaveText("missed", { timeout: browserName === "firefox" ? 30_000 : 20_000 });
+    await expect(canvasHeading(page)).toHaveText("missed", { timeout: 20_000 });
 
     await waitForLiveStream(page);
     hub.writeFile("live-502", "index.html", html("after"));
@@ -134,6 +133,54 @@ test("live reload reconnects after the hub answers 502", async ({ hubPage: page,
     await proxy.stop();
   }
 });
+
+// A browser drops the stream of a page left in the background, so coming back
+// to a tab is a reconnect. What the viewer had open in the canvas must survive.
+for (const [name, id, interrupt] of [
+  ["its connection drops", "live-drop", (proxy) => proxy.drop()],
+  [
+    "the hub answers 502 for a while",
+    "live-idle-502",
+    async (proxy) => {
+      proxy.fail();
+      await expect.poll(() => proxy.refusedStreams, "the stream was answered 502").toBeGreaterThan(0);
+      proxy.recover();
+    },
+  ],
+]) {
+  test(`a canvas nobody edited keeps its state when ${name}`, async ({ hubPage: page, hub }) => {
+    const proxy = new FlakyProxy(hub.url);
+    await proxy.start();
+    try {
+      await page.goto(`${proxy.url}/c/${id}/`);
+      await waitForLiveStream(page);
+      await mark(page);
+      const frame = await canvasFrame(page);
+      await frame.evaluate(() => {
+        window.picked = "part two";
+        document.querySelector("h1").textContent = window.picked;
+      });
+      expect(proxy.frameRequests).toEqual(["GET"]);
+
+      await interrupt(proxy);
+      // Once back, the shell asks whether the frame still works, and that is
+      // all: a second GET would be the frame loading again.
+      await expect
+        .poll(() => proxy.frameRequests, { timeout: 20_000 })
+        .toEqual(["GET", "HEAD"]);
+      await waitForLiveStream(page);
+      await expect(canvasHeading(page)).toHaveText("part two");
+      expect(await frame.evaluate(() => window.picked), "the frame did not reload").toBe("part two");
+
+      hub.writeFile(id, "index.html", html("after"));
+      await expect(canvasHeading(page)).toHaveText("after");
+      expect(proxy.frameRequests).toEqual(["GET", "HEAD", "GET"]);
+      expect(await marked(page), "the shell did not reload").toBe(true);
+    } finally {
+      await proxy.stop();
+    }
+  });
+}
 
 test("editing a local canvas reloads the frame and not the shell", async ({ page, daemon }) => {
   await expectEditReloadsOnlyTheFrame(page, daemon, daemon.canvasURL("live"));

@@ -313,17 +313,20 @@ export class Hub extends Server {
 
 // FlakyProxy forwards to a server until fail() is called; it then drops every
 // open connection and answers 502, like an ingress whose backend is restarting.
+// drop() only drops them, like a browser that suspends a page in the background.
 export class FlakyProxy {
   constructor(target) {
     this.target = target;
     this.failing = false;
     this.refusedStreams = 0;
+    this.frameRequests = []; // the method of each request for a canvas's framed page
     this.server = http.createServer((req, res) => {
       if (this.failing) {
         if (req.url.includes("/__events")) this.refusedStreams++;
         res.writeHead(502).end("bad gateway");
         return;
       }
+      if (/\/__raw\/[^/]+\/$/.test(req.url)) this.frameRequests.push(req.method);
       const upstream = http.request(
         this.target + req.url,
         { method: req.method, headers: req.headers, agent: false },
@@ -348,6 +351,10 @@ export class FlakyProxy {
 
   fail() {
     this.failing = true;
+    this.drop();
+  }
+
+  drop() {
     this.server.closeAllConnections();
   }
 

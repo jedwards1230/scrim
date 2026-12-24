@@ -94,7 +94,7 @@
   }
 </style>
 </head>
-<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}" data-storage-bridge="{{.StorageBridge}}"{{end}}>
+<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}" data-events-state="{{.EventsState}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}" data-storage-bridge="{{.StorageBridge}}"{{end}}>
 <header class="bar">
   <!-- The bar is split on purpose. Sharing is the one action a viewer reaches
        for often enough to deserve its own control, so it sits at the right as
@@ -227,15 +227,57 @@
   (function () {
     var url = document.body.getAttribute("data-events-url");
     if (!url || typeof EventSource === "undefined") return;
-    var RETRY_MIN_MS = 2000, RETRY_MAX_MS = 30000;
-    var lost = false;
+    var RETRY_MIN_MS = 2000, RETRY_MAX_MS = 30000, STATE_TIMEOUT_MS = 5000;
     var retryMs = RETRY_MIN_MS;
+    // The server names the canvas's state with an opaque value that differs
+    // after every edit and every restart. It opens each connection and follows
+    // each reload, so a reconnect can tell whether anything was missed.
+    var state = document.body.getAttribute("data-events-state");
+    var fresh = true; // this connection's opening state has yet to arrive
+    var lost = false; // a connection was lost since the last opening state
+    var stateTimer = null;
+    var checks = 0; // numbers the frame checks; only the latest one counts
+
+    // The canvas did not change while the stream was down, but the frame's
+    // token may have died (it expires, and can be evicted). The document on
+    // screen still looks fine then, and its next relative fetch fails, so ask.
+    // Only a refusal is an answer: with the network not back yet, or a proxy
+    // without its backend, ask again later.
+    function checkFrame(waitMs) {
+      var check = ++checks;
+      fetch(frame.src, { method: "HEAD", cache: "no-store" }).then(
+        function (resp) { return resp.status; },
+        function () { return 0; }
+      ).then(function (status) {
+        if (check !== checks || (status >= 200 && status < 400)) return;
+        if (status >= 400 && status < 500 && status !== 429) {
+          reloadFrame();
+          return;
+        }
+        setTimeout(function () {
+          if (check === checks) checkFrame(Math.min(waitMs * 2, RETRY_MAX_MS));
+        }, waitMs);
+      });
+    }
+
     function connect() {
       var es = new EventSource(url);
       // The server emits a named "reload" event (see handlers_sse.go).
       es.addEventListener("reload", reloadFrame);
+      es.addEventListener("state", function (e) {
+        var changed = e.data !== state, opening = fresh, check = lost;
+        state = e.data;
+        fresh = lost = false;
+        clearTimeout(stateTimer);
+        // One that follows a reload is only remembered.
+        if (!opening) return;
+        if (changed) reloadFrame();
+        else if (check) checkFrame(RETRY_MIN_MS);
+      });
       es.addEventListener("error", function () {
-        lost = true;
+        fresh = lost = true;
+        clearTimeout(stateTimer);
+        checks++; // the next connection starts its own
         // A dropped connection is the browser's to retry, but any answer that
         // is not an event stream (a proxy's 502 while the hub restarts, the
         // connection cap's 503) closes the EventSource for good, so open a new
@@ -247,11 +289,13 @@
       });
       es.addEventListener("open", function () {
         retryMs = RETRY_MIN_MS;
-        // A reconnect may have missed edits, and may be to a restarted daemon
-        // that no longer knows the frame's token: reload the frame either way.
+        // A server from before states says nothing here, so there is no way to
+        // tell what a reconnect to it missed: reload the frame.
         if (lost) {
-          lost = false;
-          reloadFrame();
+          stateTimer = setTimeout(function () {
+            fresh = lost = false;
+            reloadFrame();
+          }, STATE_TIMEOUT_MS);
         }
       });
     }
