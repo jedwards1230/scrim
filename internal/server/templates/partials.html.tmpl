@@ -429,6 +429,10 @@ needs per-page data stays in the page template.
         if (!Array.isArray(data.grants)) throw new Error("no grants in the response");
         renderGrants(data.grants);
         setSummary(summarize(data.owner, data.grants, currentOwned), false);
+        // The gallery's badge for this canvas, so it agrees without a reload.
+        document.querySelectorAll("[data-visibility]").forEach(function (badge) {
+          if (badge.getAttribute("data-visibility") === id) badge.textContent = data.grants.length ? "Shared" : "Private";
+        });
       })
       .catch(function () {
         if (seq !== loadSeq) return;

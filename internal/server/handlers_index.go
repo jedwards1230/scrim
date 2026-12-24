@@ -141,10 +141,10 @@ func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims
 		ic.OwnerLabel = owner
 	}
 
-	// Private = owner + explicit user/group grantees only; Shared = it also
-	// carries a broad (everyone/link) grant. Only surfaced to owner/admin.
+	// Any grant makes a canvas Shared, as in the share dialog's summary; only
+	// one with no grants is Private. Only surfaced to owner/admin.
 	if ic.CanShare {
-		if hasBroadGrant(info.Grants) {
+		if len(info.Grants) > 0 {
 			ic.Visibility = "Shared"
 		} else {
 			ic.Visibility = "Private"
@@ -156,14 +156,3 @@ func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims
 // be read (canvas.Info.MetaErr), on the pages the bare admin token still sees
 // it on.
 const unknownOwnerLabel = "unknown"
-
-// hasBroadGrant reports whether grants include an everyone or link grant -- the
-// two kinds that widen a canvas beyond named user/group grantees.
-func hasBroadGrant(grants []canvas.Grant) bool {
-	for _, g := range grants {
-		if g.Kind == canvas.GrantEveryone || g.Kind == canvas.GrantLink {
-			return true
-		}
-	}
-	return false
-}

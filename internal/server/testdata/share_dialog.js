@@ -83,7 +83,7 @@ async function main() {
     document: {
       getElementById: byID,
       createElement: () => new El(),
-      querySelectorAll: (sel) => els.filter((e) => (sel === "[data-share]" ? "data-share" : "data-help") in e.attrs),
+      querySelectorAll: (sel) => els.filter((e) => sel.match(/\[([\w-]+)\]/)[1] in e.attrs),
     },
   });
 
