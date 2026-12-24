@@ -278,7 +278,7 @@ end somewhere, and this is where. **(Not built — this is the target, not a shi
 | CLI | Verb names, their positional arguments, exit-code meanings (§7.7), and the fact that stdout carries only the verb's output | Help text, warning wording, new optional flags, new verbs |
 | Flags & env | Every flag and `SCRIM_*` name in §7.2, and its default | Additional flags; a default may change only in a major |
 | HTTP | Every path, method, and status in §7.3; the JSON error envelope; the documented caps as *minimums* | Response fields may be added, never removed or retyped; caps may rise |
-| SSE | The `reload` event name, the heartbeat form, and reconnect being client-driven | Heartbeat interval, debounce window |
+| SSE | The `reload` and `state` event names, `state` opening every connection, the heartbeat form, and reconnect being client-driven | Heartbeat interval, debounce window |
 | MCP | Tool names, their required arguments, and their read/write scopes | Descriptions, annotations, optional arguments, new tools |
 | On disk | The data-dir shape in §7.6, and that a canvas directory holds exactly what was written into it | Metadata *contents* within a migrated schema |
 
@@ -431,10 +431,22 @@ and on the gallery's own render context.
 `GET /c/{id}/__events`, `Content-Type: text/event-stream`, `Cache-Control: no-cache`.
 
 - **Reload:** `event: reload\ndata: reload\n\n`, emitted after the per-canvas 200ms debounce fires.
+- **State:** `event: state\ndata: <value>\n\n`, always the first event on a connection and sent again
+  after every `reload`. The value is opaque and random: it is the same until the canvas changes or
+  the server restarts, and says nothing else. The server remembers the states of up to 4096 changed
+  canvases, then starts over with new values for all of them, which costs a reconnecting viewer one
+  extra reload. A client that does not know the event can ignore it.
 - **Heartbeat:** comment-only `: heartbeat` every 15s.
 - **Reconnect:** client-driven. The browser's `EventSource` retries a dropped connection; the canvas
   shell also reopens one that an error answer closed (a proxy's `502` during a hub restart, a cap
-  `503`), waiting 1–2s at first and at most 30s. The server holds no reconnect state.
+  `503`), waiting 1–2s at first and at most 30s. The server keeps nothing per client.
+- **After a reconnect the shell reloads the frame only if it has to.** A browser drops the stream of
+  a page in the background, so coming back to a tab is a reconnect, and a reload there would throw
+  away whatever the viewer had open in the canvas. The shell compares the new `state` with the last
+  one it saw. If it changed, an edit or a restart was missed, and the frame reloads. If not, the
+  shell sends a `HEAD` for the frame's own URL and reloads only if the server refuses it, meaning the
+  frame token died (§7.9). No answer, or a `5xx`, is not a refusal: it asks again, after 2s at first
+  and at most every 30s. A server that sends no `state` gets a reload on every reconnect.
 - **Caps (hub only):** 256 connections global, 32 per canvas; over-cap returns `503` before any
   200 header is written. The local daemon is uncapped.
 - The connection is registered with the hub *before* response headers are written, so a
@@ -629,9 +641,9 @@ still reach `parent.document`. An opaque origin shapes three things:
   grants), so it is never broader than the shell. Framed responses carry `Access-Control-Allow-Origin: *` (never with
   credentials) so the canvas's own `fetch()` can read them, and `Content-Security-Policy: sandbox`
   so the frame URL opened in its own tab is opaque too.
-- **The shell recovers a dead frame.** Each framed load answers with a `ready` message. A reload
-  that gets no answer, such as a restart forgetting the token, reloads the shell, which mints a
-  new one.
+- **The shell recovers a dead frame.** After a reconnect it checks that the token still works (§7.4).
+  Each framed load answers with a `ready` message. A reload that gets no answer, such as a restart
+  forgetting the token, reloads the shell, which mints a new one.
 
 What the sandbox takes from a canvas: `localStorage`, `sessionStorage`, IndexedDB and
 `document.cookie` throw (on a hub, `scrim.storage` replaces them); a fetch by **absolute** path
