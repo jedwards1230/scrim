@@ -137,7 +137,25 @@
 <!-- Sandboxed WITHOUT allow-same-origin: the canvas runs on an opaque origin
      and cannot act as the viewer against this hub (#138). See
      handleCanvasShell for the tokens granted and why. -->
-<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
+{{if .LineView}}<script>
+(function () {
+  // Line links of a code or log view. The frame is on an opaque origin, so
+  // the line in this page's address is sent to it once it is ready, and the
+  // line a viewer clicks comes back to be put in the address.
+  var sent = false;
+  window.addEventListener("message", function (e) {
+    var frame = document.getElementById("canvas-frame"), d = e.data;
+    if (!d || !frame || e.source !== frame.contentWindow) return;
+    if (d.scrim === "ready" && !sent) {
+      sent = true;
+      frame.contentWindow.postMessage({ scrim: "hash", hash: location.hash }, "*");
+    } else if (d.scrim === "line" && /^#L\d+$/.test(d.hash)) {
+      history.replaceState(null, "", d.hash);
+    }
+  });
+})();
+</script>
+{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
 {{if .Comments}}{{template "comments-panel" .}}{{end}}
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>

@@ -5,7 +5,8 @@ description: >-
   visual thing for the user to open and look at in a browser, with no existing
   app or project to host it: an HTML/CSS/JS page, a mockup or wireframe, a
   diagram or animation, a chart or data view made from a file or numbers, a
-  small interactive toy, game or demo, or any one-off rendered page. It also
+  small interactive toy, game or demo, or any one-off rendered page. Also use it
+  to show the user a markdown, code or log file as a readable page. It also
   covers a delegated task to produce such a page and hand back a link to view
   it. scrim serves the files at a local URL that live-reloads as they are
   written, so the user can watch it change while iterating. Load it before
@@ -67,8 +68,8 @@ verified it renders.
 If a `scrim` MCP server is wired into your session, scrim's verbs show up as
 MCP tools (`add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`,
 `revert`, `status`, `list_files`, `read_file`, `write_file`, `edit_file`,
-`share_canvas`, `list_grants`, `unshare_canvas`, `push`, plus `path` in local mode only and the
-canvas-storage tools in hub mode only).
+`post_file`, `share_canvas`, `list_grants`, `unshare_canvas`, `push`, plus `path` in local mode only and the
+canvas-storage and feedback tools in hub mode only).
 **Prefer those tools over shelling out to the `scrim` CLI** — they're the same
 code path, return structured results, and don't depend on `scrim` being on
 `PATH`. Fall back to the shell verbs (the rest of this skill) only when the
@@ -190,11 +191,39 @@ when asked (`offer_assignment: true`, Editor only). `resolve_comment` and
    with your own headless tooling if you want to confirm it renders (see
    "Closing the loop").
 
+## Showing a file instead of building a page
+
+When the thing to show is a file that already reads well (a report in markdown,
+a source file, a build log), post it rather than writing HTML around it:
+
+- MCP: `post_file` with `name` (its extension picks the rendering), `content`,
+  and optionally `title` and `id`. Without `id` every call makes a new canvas,
+  so **pass back the returned `id` to update the same page**.
+- Shell: `scrim post <file>`, or `cmd | scrim post - --name build.log`. The same
+  file posts to the same URL each time. `--to URL` posts to a hub instead, with
+  `push`'s token rules and only on request.
+
+Both return the URL to surface to the user. Markdown gets tables, task lists and
+highlighted code; code gets highlighting and linkable lines (`#L40`); logs keep
+their terminal colors. A post is refused if the canvas already holds anything
+else, so don't aim one at a canvas you authored. On a hub, updating one that has
+an Editor grant needs `expected_version` (`--expected-version`) from content you
+actually re-read, as for any other write. Highlighting stops at 512 KiB
+and display at 2 MiB, so trim a huge log to the part that matters.
+
+Any file in a canvas also has a rendered view at its URL plus `?view`; the plain
+URL is still the raw file. Build a canvas when layout, interaction or a visual is
+the point; post when the text is.
+
 ## All verbs
 
 ```
 scrim add <id> [--title T] [--desc D] [--icon I]
                         Register a canvas (self-starts the daemon)
+scrim post <file|-> [--name N] [--title T] [--id ID] [--to URL]
+                        Post one markdown, code or log file (or stdin) as a
+                        rendered page and print its URL (self-starts the
+                        daemon, except with --to)
 scrim path <id>         Print the filesystem path for a canvas
 scrim list              List registered canvases + URLs + daemon status
 scrim link [<id>]       Print a canvas's (or the dashboard's) URL. Always
@@ -280,10 +309,10 @@ only updates when pushed again.
 
 ## Daemon self-start behavior
 
-- **Self-starts the daemon if needed**: `add`, `list`, `link`, `open` — plus
+- **Self-starts the daemon if needed**: `add`, `post`, `list`, `link`, `open` — plus
   `mcp` in local mode, though not at invocation: launching the MCP server
-  touches no daemon, and the first `add`/`list`/`link` tool call is what
-  starts one.
+  touches no daemon, and the first `add`/`post_file`/`list`/`link` tool call
+  is what starts one.
 - **Never self-starts** (filesystem-only, or report-only against whatever's
   already running): `path`, `rm`, `snap`, `snaps`, `revert`, `status`, `stop`.
 
@@ -304,8 +333,8 @@ A canvas's `index.html` can be **either**:
   in its own embedded skeleton (CSS reset, `prefers-color-scheme` light/dark
   theming, viewport meta) before serving.
 
-An `index.md` is rendered to HTML via `goldmark` at serve time and gets the
-same auto-wrap treatment; raw HTML embedded in it passes through
+An `index.md` is rendered to HTML at serve time (GitHub-flavored, with
+highlighted code blocks) and gets the same auto-wrap treatment; raw HTML embedded in it passes through
 unsanitized, the same trust model as a `.html` canvas.
 
 This means simple content doesn't need any boilerplate — write a fragment or

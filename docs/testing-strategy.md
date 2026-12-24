@@ -41,7 +41,8 @@ Three things are true and worth stating plainly before any plan:
    `mcpserver.go:813 handleShareCanvas` / `:861 handleListGrants`.
 3. `BenchmarkFrameStoreMintAtCapacity` measures steady-state eviction at
    three sizes. `FuzzNormalizeValue` checks that stored JSON stays canonical
-   on reload. The broader benchmark regime below remains a proposal.
+   on reload, and `FuzzANSI` feeds the log renderer hostile text. The broader
+   benchmark regime below remains a proposal.
 
 ## Integration testing
 
@@ -137,9 +138,19 @@ neither can interrupt the other's server. The comments suite checks role-depende
 controls, thread moderation, agent delivery and replies, literal text rendering,
 and unsent drafts when the canvas changes.
 
+The posted-files suite runs `scrim post` against a local daemon and a hub. It
+checks that a markdown, code and log file display at both widths without errors
+or a page that scrolls sideways, that line links and the copy button work in the
+sandboxed frame, that a repost reloads the file and not the shell, that an HTML
+canvas gets none of the file view's CSS or script, that HTML in a code or log
+file is text, and that a file's comments stay usable and turn stale after a
+repost.
+
 The flakiness worry still stands, so it sets the rules for that suite:
 
 - Wait on something observable, never on a fixed sleep.
+- Change files through `post` or before the servers start. A page opened between
+  a change and its reload event has its frame replaced under the test.
 - `retries: 0`. A test that needs a retry has a bug; fix it.
 - Each worker runs its own servers, on its own ports and data dirs.
 - Test only what needs a browser. Anything a Go test can assert belongs in Go.

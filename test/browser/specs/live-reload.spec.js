@@ -1,4 +1,4 @@
-import { canvasHeading, expect, test, waitForLiveStream } from "../lib/fixtures.js";
+import { canvasHeading, expect, mark, marked, test, waitForLiveStream } from "../lib/fixtures.js";
 import { FlakyProxy } from "../lib/servers.js";
 
 const html = (heading) => `<!doctype html><title>Live</title><h1>${heading}</h1>`;
@@ -14,10 +14,6 @@ test.use({
     "live-502": { "index.html": html("before") },
   },
 });
-
-// A marker on the shell's window is gone if the outer page ever reloads.
-const mark = (page) => page.evaluate(() => (window.shellMarker = true));
-const marked = (page) => page.evaluate(() => window.shellMarker === true);
 
 async function expectEditReloadsOnlyTheFrame(page, server, url) {
   await page.goto(url);

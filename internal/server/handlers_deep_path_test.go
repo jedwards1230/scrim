@@ -128,7 +128,7 @@ func TestHubShellFramesTheRequestedPage(t *testing.T) {
 	}{
 		{"page2.html", "", "page2.html", "page two"},
 		{"sub/", "", "sub/", "sub index"},
-		{"notes/", "", "notes/", "<h1>Notes</h1>"},
+		{"notes/", "", "notes/", `<h1 id="notes">Notes</h1>`},
 		{"with space.html", "", "with%20space.html", "spaced"},
 		{"a?b.html", "", "a%3Fb.html", "question"},
 		{"/page2.html", "", "page2.html", "page two"}, // a leading slash is not doubled

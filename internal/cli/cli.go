@@ -1,5 +1,5 @@
-// Package cli implements scrim's verb parsing and dispatch: add, path, list,
-// link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, mcp,
+// Package cli implements scrim's verb parsing and dispatch: add, post, path,
+// list, link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, mcp,
 // share, grants, unshare, login, logout, and whoami. Each verb is a thin wrapper that either talks to a running daemon over
 // its local HTTP API (self-starting it first if needed) or, for path/rm's
 // fallback/snap/snaps/revert/status/stop, works directly against the
@@ -17,6 +17,7 @@ package cli
 
 import (
 	"io"
+	"os"
 
 	"github.com/jedwards1230/scrim/internal/version"
 )
@@ -29,6 +30,13 @@ Usage:
 Verbs:
   add <id> [--title T] [--desc D] [--icon I]
                           Register a canvas (self-starts the daemon)
+  post <file|-> [--name N] [--title T] [--id ID] [--to URL [--token TOKEN]
+       [--expected-version VERSION]]
+                          Post one markdown, code or log file (or stdin) as a
+                          canvas of its own and print its URL. The same file
+                          posted again updates the same page, live. Self-starts
+                          the daemon; with --to URL it goes to that hub
+                          instead, with push's token rules
   path <id>               Print the filesystem path for a canvas
   list                    List registered canvases (self-starts the daemon)
   link [<id>]             Print the URL for a canvas or the dashboard (self-starts
@@ -87,7 +95,7 @@ Verbs:
       [--oauth-resource URL]
                           Run an MCP server exposing scrim as tools (add, list,
                           link, rm, snap, snaps, revert, copy_canvas, status,
-                          list_files, read_file, write_file, edit_file,
+                          list_files, read_file, write_file, edit_file, post_file,
                           share_canvas, list_grants, unshare_canvas, push, plus
                           path in local mode, canvas storage and comment tools
                           including comment_inbox in hub mode); stdio by default, --http ADDR for streamable
@@ -129,6 +137,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 	switch verb {
 	case "add":
 		return cmdAdd(rest, stdout, stderr)
+	case "post":
+		return cmdPost(rest, os.Stdin, stdout, stderr)
 	case "path":
 		return cmdPath(rest, stdout, stderr)
 	case "list":

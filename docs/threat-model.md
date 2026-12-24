@@ -162,6 +162,40 @@ access to the canvas it already is, which is nothing new.
   than a sniffed type) and the machine API's
   `GET /api/canvases/{id}/files/{path}` (`Content-Security-Policy: sandbox`, no
   scripts at all). The local daemon is unchanged.
+- **Rendered file views are canvas content.** `?view` turns a file into a page
+  scrim generates, but the text in it is still the author's, so the response
+  carries the same CSP sandbox and `nosniff` as any deep path and the page
+  navigation goes through the shell. File contents, names and titles are
+  escaped; terminal escape sequences become a fixed set of classes and hex
+  colors, and everything else in them is dropped. Markdown keeps its raw-HTML
+  passthrough, the trust model of an `.html` canvas, which is why the sandbox
+  and not the escaping is the boundary. The file is resolved by the same guards
+  as a raw read (no traversal, no symlink out of the canvas).
+- **Rendering is bounded, not interruptible.** Highlighting and markdown run on
+  the hub, and some small inputs take a highlighter regex or the markdown parser
+  minutes. Neither library can be cancelled. So each render has a two-second
+  budget, after which the viewer gets plain escaped text; identical content is
+  rendered once at a time; content that overran is served plain for ten minutes
+  without trying again; and at most a few renders run at once (two to four, by
+  CPU count). What is left: someone who may write canvases can keep those few
+  slots, and as many cores, busy with a series of different bad files. While
+  they do, other file views fall back to plain text. Raw files, HTML canvases,
+  the API and live reload never wait on a render.
+- **A queued view shows what was authorized.** A view opens its file before it
+  waits for its turn, and a hub never writes into an existing canvas file: every
+  write puts a new one in place. So a reader who loses access while waiting gets
+  the content they could read when they asked, never something written later. At
+  most 64 views run or wait at once; past that they answer `503` immediately, so
+  they cannot use up file descriptors.
+- **A reader who doesn't read holds only their own connection.** A view gives up
+  its place, and its file, once its page is built and before any of it is sent,
+  so clients that ask for pages and never read them don't keep anyone else from
+  theirs. A finished page stays in memory until it is sent, and a client that
+  takes nothing for two minutes is cut off; a slow one that keeps reading gets
+  the whole page. What is left: nothing caps how many finished pages wait at
+  once, so someone who can read a canvas can take memory with many connections
+  for as long as those two minutes, up to about 40 MB each for the worst 2 MB
+  file. An HTML canvas or a raw file has no such time limit.
 - **The frame holds only this hub's pages.** The shell sends
   `Content-Security-Policy: frame-src 'self'`, so a canvas link cannot navigate
   the frame to a third-party page, which would then sit under the shell's

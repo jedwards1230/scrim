@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/fileview"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -58,7 +59,11 @@ type shellData struct {
 	// Sandbox is the iframe's sandbox attribute value (frameSandboxPolicy).
 	Sandbox    string
 	FaviconURL string
-	Version    string
+	// LineView is whether the frame opens on a code or log view, whose line
+	// links (#L42) the shell then carries between its address bar and the
+	// frame. No other canvas gets that script.
+	LineView bool
+	Version  string
 
 	OIDC bool
 	// Account is the account menu's context: the viewer's identity plus the
@@ -155,6 +160,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// iframe discover it) keeps the "no index, no page" contract intact instead
 	// of framing a 404 in chrome.
 	//
+	// A canvas that is one file and no index does have a page: that file's
+	// rendered view (see resolveServable).
+	//
 	// The same holds for a requested page: a page that does not exist 404s,
 	// exactly as the deep path it came from would have.
 	page, pageQuery := "", ""
@@ -162,7 +170,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
 		page, pageQuery = shellPage(q.Get(shellPageParam), q.Get(shellPageQueryParam))
 	}
-	if _, _, err := resolveServablePath(canvas.Dir(s.canvasesDir, id), page); err != nil {
+	pageParams, _ := url.ParseQuery(pageQuery) // shellPage already dropped a malformed one
+	sv, err := resolveServable(canvas.Dir(s.canvasesDir, id), page, isViewQuery(pageParams))
+	if err != nil {
 		if os.IsNotExist(err) || errors.Is(err, errOutsideRoot) {
 			http.NotFound(w, r)
 			return
@@ -231,6 +241,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		StorageBridge: storageBridge,
 		Sandbox:       frameSandboxPolicy,
 		FaviconURL:    base + "favicon.ico",
+		LineView:      sv.view && !fileview.IsMarkdown(sv.target),
 		Version:       version.Short(),
 		OIDC:          s.oidcAuth != nil,
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),

@@ -12,7 +12,7 @@
 set -uo pipefail
 
 REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
-ALL_GROUPS=(core idle lifecycle sse canvas hub login)
+ALL_GROUPS=(core idle lifecycle sse canvas hub login post)
 
 usage() {
   cat <<'EOF'
@@ -27,6 +27,7 @@ Local runs can select groups by name; CI always requires the full suite.
   canvas     15-21  rendering, Markdown reload, snapshots, privacy
   hub        22,24  push, grants, OAuth, persistent canvas storage
   login      23     OIDC login, account and device lifecycle
+  post       25     posted files, ?view pages, posting to a hub
 
 SCRIM_E2E_PORT_BASE sets the start of the run's 100-port block.
 SCRIM_E2E_BIN and SCRIM_E2E_FAKEIDP accept absolute paths to built executables.
@@ -1044,7 +1045,7 @@ else
 fi
 # Content assertions run against the framed canvas the shell points at.
 BODY11=$(fetch_frame "$JAR11" "$CANVAS_URL11")
-if grep -q "<h1>Hello Markdown</h1>" <<<"$BODY11"; then
+if grep -q "<h1 id=\"hello-markdown\">Hello Markdown</h1>" <<<"$BODY11"; then
   ok "index.md scenario: response contains goldmark-rendered heading"
 else
   bad "index.md scenario: response contains goldmark-rendered heading"
@@ -2120,13 +2121,19 @@ OHUB_PID=$!
 wait_for_file "$OHUB_DATA/daemon.json" 10 || true
 OTOK=$(curl -s -H 'Authorization: Bearer e2e-open-admin' -H 'Content-Type: application/json' \
   -d '{"name":"ci box","owner_email":"person@e2e.example"}' "$OHUB/api/tokens" | grep -o '"token": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
-if printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 \
-  && [ "$(grep -c '"token"' "$CREDS")" = "2" ] \
-  && lc whoami --hub "$OHUB" 2>/dev/null | grep -q 'device:  ci box' \
-  && lc whoami --hub "$LHUB" 2>/dev/null | grep -q 'device:  e2e laptop'; then
+RC=0
+printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 || RC=$?
+LOGINS=$(grep -c '"token"' "$CREDS")
+# Captured, not piped: grep -q stops at the device line, and whoami dies of
+# SIGPIPE if it still has lines to write.
+OPEN_WHO=$(lc whoami --hub "$OHUB" 2>&1)
+LOGIN_WHO=$(lc whoami --hub "$LHUB" 2>&1)
+if [ "$RC" = 0 ] && [ "$LOGINS" = "2" ] \
+  && grep -q 'device:  ci box' <<<"$OPEN_WHO" \
+  && grep -q 'device:  e2e laptop' <<<"$LOGIN_WHO"; then
   ok "login scenario: --token-stdin adds a second hub's login alongside the first"
 else
-  bad "login scenario: --token-stdin adds a second hub's login alongside the first"
+  bad "login scenario: --token-stdin adds a second hub's login alongside the first (rc=$RC, logins=$LOGINS: $OPEN_WHO / $LOGIN_WHO)"
 fi
 if printf 'not-a-token\n' | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1; then
   bad "login scenario: --token-stdin refuses a token the hub rejects"
@@ -2232,6 +2239,125 @@ else
   bad "storage scenario: hub stopped cleanly"
 fi
 
+}
+
+group_post() {
+# --- Scenario 25: scrim post, ?view, and the same through a hub ---
+log "Post scenario: a file becomes a rendered page, reposts in place, and never overwrites another canvas"
+use_port
+DIR_POST="$WORKDIR/post"
+POST_SRC="$WORKDIR/post-src"
+mkdir -p "$POST_SRC"
+printf 'package main\n\nfunc main() { println("one") }\n' >"$POST_SRC/main.go"
+POST_JAR="$WORKDIR/post-jar.txt"
+
+# expect asserts that text $2 does ("has") or does not ("no") contain $3.
+expect() {
+  local label="$1" body="$2" mode="$3" want="$4"
+  if [ "$mode" = has ] && grep -qF -- "$want" <<<"$body"; then
+    ok "post scenario: $label"
+  elif [ "$mode" = no ] && [ -n "$body" ] && ! grep -qF -- "$want" <<<"$body"; then
+    ok "post scenario: $label"
+  else
+    bad "post scenario: $label"
+  fi
+}
+
+POST_URL=$("$BIN" post "$POST_SRC/main.go" --dir "$DIR_POST" 2>"$WORKDIR/post.err")
+case "$POST_URL" in
+  http://127.0.0.1:"$PORT"/c/main-go-*) ok "post scenario: post self-starts the daemon and prints the page's URL" ;;
+  *) bad "post scenario: post self-starts the daemon and prints the page's URL (stderr: $(redact_secrets <"$WORKDIR/post.err"))" ;;
+esac
+BODY=$(fetch_frame "$POST_JAR" "$POST_URL")
+expect "the canvas opens as highlighted code" "$BODY" has '>func</span>'
+
+POST_BASE="$(strip_query "$POST_URL")"
+if curl -fsS -b "$POST_JAR" "${POST_BASE}main.go" | cmp -s - "$POST_SRC/main.go"; then
+  ok "post scenario: the file's own URL still returns the raw bytes"
+else
+  bad "post scenario: the file's own URL still returns the raw bytes"
+fi
+BODY=$(curl -fsS -b "$POST_JAR" "${POST_BASE}main.go?view" || true)
+expect "?view returns the rendered page" "$BODY" has '>func</span>'
+
+printf 'package main\n\nfunc main() { println("two") }\n' >"$POST_SRC/main.go"
+POST_URL2=$("$BIN" post "$POST_SRC/main.go" --dir "$DIR_POST" 2>/dev/null)
+if [ -n "$POST_URL" ] && [ "$POST_URL2" = "$POST_URL" ]; then
+  ok "post scenario: posting the same file again keeps its URL"
+else
+  bad "post scenario: posting the same file again keeps its URL"
+fi
+BODY=$(fetch_frame "$POST_JAR" "$POST_URL")
+expect "the repost replaced the content" "$BODY" has 'two'
+
+printf '\033[31mred <script>alert(1)</script>\033[0m\n' |
+  "$BIN" post - --name build.log --id post-log --dir "$DIR_POST" >"$WORKDIR/post-log.url" 2>/dev/null
+BODY=$(fetch_frame "$POST_JAR" "$(cat "$WORKDIR/post-log.url")")
+expect "stdin posts a log, escaped" "$BODY" has 'red &lt;script&gt;'
+expect "a posted log carries no raw escape byte" "$BODY" no $'\033'
+
+"$BIN" add post-canvas --dir "$DIR_POST" >/dev/null 2>&1
+printf '<h1>mine</h1>' >"$DIR_POST/canvases/post-canvas/index.html"
+"$BIN" post "$POST_SRC/main.go" --id post-canvas --dir "$DIR_POST" >"$WORKDIR/post-refused.out" 2>/dev/null
+RC=$?
+if [ "$RC" -eq 1 ] && [ ! -s "$WORKDIR/post-refused.out" ] &&
+  [ "$(ls -A "$DIR_POST/canvases/post-canvas")" = index.html ]; then
+  ok "post scenario: a canvas with other content is refused and left alone"
+else
+  bad "post scenario: a canvas with other content is refused and left alone (rc=$RC)"
+fi
+mkfifo "$WORKDIR/post-stdin"
+"$BIN" post - --dir "$DIR_POST" <>"$WORKDIR/post-stdin" >/dev/null 2>&1 &
+POST_WAIT_PID=$!
+sleep 0.5
+kill -TERM "$POST_WAIT_PID" 2>/dev/null || true
+for _ in $(seq 25); do
+  kill -0 "$POST_WAIT_PID" 2>/dev/null || break
+  sleep 0.2
+done
+if kill -0 "$POST_WAIT_PID" 2>/dev/null; then
+  bad "post scenario: a signal ends a post waiting on stdin"
+  kill -KILL "$POST_WAIT_PID" 2>/dev/null || true
+else
+  ok "post scenario: a signal ends a post waiting on stdin"
+fi
+stop_and_verify "$DIR_POST" "post scenario"
+
+alloc_port
+HUB4_DATA="$WORKDIR/hub4"
+HUB_PUSH_TOKEN="e2e-post-token"
+HUB4="http://127.0.0.1:$PORT"
+"$BIN" hub --data "$HUB4_DATA" --port "$PORT" --push-token "$HUB_PUSH_TOKEN" --allow 127.0.0.0/8 >"$WORKDIR/hub4.log" 2>&1 &
+HUB4_PID=$!
+if wait_for_file "$HUB4_DATA/daemon.json" 10; then
+  ok "post scenario: hub started"
+else
+  bad "post scenario: hub started"
+fi
+POST_HUB_URL=$("$BIN" post "$POST_SRC/main.go" --id posted --to "$HUB4" --token "$HUB_PUSH_TOKEN" --dir "$WORKDIR/post-unused" 2>/dev/null)
+if [ "$POST_HUB_URL" = "$HUB4/c/posted/" ]; then
+  ok "post scenario: --to prints exactly the hub's URL"
+else
+  bad "post scenario: --to prints exactly the hub's URL (got: $POST_HUB_URL)"
+fi
+if [ ! -e "$WORKDIR/post-unused" ]; then
+  ok "post scenario: --to keeps nothing locally"
+else
+  bad "post scenario: --to keeps nothing locally"
+fi
+BODY=$(fetch_frame "$WORKDIR/hub4-jar.txt" "$HUB4/c/posted/")
+expect "the hub frames the rendered page" "$BODY" has '>func</span>'
+HEADERS=$(curl -sS -D - -o /dev/null "$HUB4/c/posted/main.go?view" || true)
+expect "a hub's ?view is sandboxed" "$HEADERS" has 'Content-Security-Policy: sandbox'
+expect "a hub's ?view is nosniff" "$HEADERS" has 'X-Content-Type-Options: nosniff'
+LOCATION=$(curl -sS -o /dev/null -w '%{redirect_url}' -H 'Sec-Fetch-Dest: document' "$HUB4/c/posted/main.go?view" || true)
+expect "opening ?view in a browser tab goes through the shell" "$LOCATION" has '/c/posted/?page=main.go'
+kill -TERM "$HUB4_PID" 2>/dev/null || true
+if wait_for_file_gone "$HUB4_DATA/daemon.json" 5; then
+  ok "post scenario: hub stopped cleanly"
+else
+  bad "post scenario: hub stopped cleanly"
+fi
 }
 
 # --- Group runner -----------------------------------------------------------

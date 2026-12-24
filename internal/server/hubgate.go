@@ -31,7 +31,7 @@ const pushAuthHeader = "Authorization"
 const bearerPrefix = "Bearer "
 
 // withHubGate replaces withAuth in hub mode (see routes.go): it gates
-// writes (any method other than GET/HEAD -- POST /api/push, POST /api/stop,
+// writes (any method other than GET/HEAD -- POST and PUT /api/push, POST /api/stop,
 // POST/DELETE under /api/canvases, PUT/PATCH on a canvas's files, POST/DELETE
 // under /api/tokens) behind one of four credentials, and reads (GET/HEAD --
 // the index, /c/..., SSE, favicon, /api/status) behind EITHER the OIDC session
@@ -1088,6 +1088,7 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	base := "/api/canvases/" + id + "/"
 	p := r.URL.Path
 	if ((r.Method == http.MethodPut || r.Method == http.MethodPatch) && strings.HasPrefix(p, base+"files/")) ||
+		(r.Method == http.MethodPut && p == "/api/push/"+id) ||
 		(r.Method == http.MethodPost && (p == "/api/push/"+id || p == base+"snapshots" ||
 			(strings.HasPrefix(p, base+"snapshots/") && strings.HasSuffix(p, "/revert")))) {
 		allowed, err := s.canEditIfExists(id, c)

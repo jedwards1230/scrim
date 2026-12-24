@@ -57,7 +57,7 @@ gofmt -l -w .
 ```
 
 The shell suite runs independent groups in parallel: `core`, `idle`,
-`lifecycle`, `sse`, `canvas`, `hub` and `login`. Use `--serial` for ordered
+`lifecycle`, `sse`, `canvas`, `hub`, `login` and `post`. Use `--serial` for ordered
 output. CI always runs all groups. The suites use temporary directories and
 isolated ports, not your running daemon. For prepared builds, set
 `SCRIM_E2E_BIN` and `SCRIM_E2E_FAKEIDP` to absolute executable paths or

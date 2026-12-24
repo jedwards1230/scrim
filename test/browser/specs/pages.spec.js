@@ -1,9 +1,4 @@
-import { canvasHeading, expect, test } from "../lib/fixtures.js";
-
-const VIEWPORTS = {
-  desktop: { width: 1280, height: 800 },
-  phone: { width: 390, height: 844 },
-};
+import { canvasHeading, expect, test, trackErrors, VIEWPORTS } from "../lib/fixtures.js";
 
 // Each page's check waits for the content its script fetches, so an error on
 // the way there has happened by the time the test looks for one.
@@ -44,11 +39,7 @@ test.use({
 for (const [device, viewport] of Object.entries(VIEWPORTS)) {
   for (const [name, open] of Object.entries(PAGES)) {
     test(`${name} loads without errors (${device})`, async ({ hubPage: page, hub }) => {
-      const errors = [];
-      page.on("pageerror", (err) => errors.push(`page error: ${err.message}`));
-      page.on("console", (msg) => {
-        if (msg.type() === "error") errors.push(`console error: ${msg.text()} (${msg.location().url})`);
-      });
+      const errors = trackErrors(page);
       await page.setViewportSize(viewport);
       await open(page, hub);
       await expect(page.locator("#account-btn")).toBeVisible();
