@@ -3,6 +3,7 @@ package server
 import (
 	"maps"
 	"net/http"
+	"os"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -135,11 +136,47 @@ func TestEditorGuardProtectsRecoveredPush(t *testing.T) {
 	if err := canvas.AddGrant(s.metaDir, "c", canvas.Grant{Kind: canvas.GrantGroup, Target: "team", Role: canvas.RoleEditor}); err != nil {
 		t.Fatal(err)
 	}
+	tag := contentETag(t, versionRequest(t, s, "GET", "/api/canvases/c/files", "", nil, 200))
 	if _, err := canvas.MoveAside(s.canvasesDir, "c"); err != nil {
 		t.Fatal(err)
 	}
-	versionRequest(t, s, "POST", "/api/push/c", "", buildTar(t, []tarEntry{regFile("index.html", "late")}), 428)
+	archive := buildTar(t, []tarEntry{regFile("index.html", "late")})
+	versionRequest(t, s, "POST", "/api/push/c", "", archive, 428)
+	versionRequest(t, s, "POST", "/api/push/c", tag, archive, 409)
+	if has, err := canvas.HasTombstone(s.canvasesDir, "c"); err != nil || !has || canvas.Exists(s.canvasesDir, "c") {
+		t.Fatal("a refused push changed the interrupted canvas")
+	}
+	versionRequest(t, s, "POST", "/api/canvases", "", []byte(`{"id":"c"}`), 409)
 	if readIndex(t, s, "c") != aliceIndex {
-		t.Fatal("restored content was overwritten")
+		t.Fatal("explicit recovery did not restore the original content")
+	}
+}
+
+func TestEditorGuardProtectsStrandedCopy(t *testing.T) {
+	s, _ := newHubTestServer(t, nil, "")
+	ownedCanvas(t, s, "src", "admin")
+	ownedCanvas(t, s, "dst", "admin")
+	if err := canvas.AddGrant(s.metaDir, "dst", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com", Role: canvas.RoleEditor}); err != nil {
+		t.Fatal(err)
+	}
+	const files = "/api/canvases/dst/files"
+	const copyPath = "/api/canvases/src/copy"
+	tag := contentETag(t, versionRequest(t, s, "GET", files, "", nil, 200))
+	if err := os.RemoveAll(canvas.Dir(s.canvasesDir, "dst")); err != nil {
+		t.Fatal(err)
+	}
+	body := []byte(`{"to":"dst","overwrite":true}`)
+	versionRequest(t, s, "POST", copyPath, "", []byte(`{"to":"dst"}`), 428)
+	versionRequest(t, s, "POST", copyPath, "", body, 428)
+	versionRequest(t, s, "POST", copyPath, tag, body, 409)
+	if canvas.Exists(s.canvasesDir, "dst") {
+		t.Fatal("refused copy created a live canvas")
+	}
+	versionRequest(t, s, "POST", "/api/canvases", "", []byte(`{"id":"dst"}`), 201)
+	live := contentETag(t, versionRequest(t, s, "GET", files, "", nil, 200))
+	versionRequest(t, s, "POST", copyPath, live, body, 200)
+	_, grants, err := canvas.LoadOwnerGrants(s.metaDir, "dst")
+	if err != nil || len(grants) != 1 || grants[0].Target != "bob@example.com" || grants[0].Role != canvas.RoleEditor {
+		t.Fatalf("lost target editor: %+v (%v)", grants, err)
 	}
 }

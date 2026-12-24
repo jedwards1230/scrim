@@ -433,8 +433,9 @@ paths:
         but not create one: a push of an id that does not exist is `403` (`text/plain`, pointing at
         `scrim login`), refused before the body is read. If the new files cannot land and the
         previous canvas cannot be put back either, the response is `500` saying so; the previous
-        files are kept moved aside, the canvas stays its owner's, and its owner's next push puts
-        them back. If shared for editing, review the restored files before pushing again.
+        files are kept moved aside and the canvas stays its owner's. A solo push puts them back.
+        With Editor grants the owner must use create to restore them, then review the live files
+        before pushing or copying over them. A refused push or copy does not restore the files.
       parameters:
         - $ref: '#/components/parameters/ExpectedVersion'
         - $ref: '#/components/parameters/CanvasId'

@@ -415,8 +415,11 @@ and a revert also move the old directory aside beside the live canvases before
 the new one lands, and remove it once it has. If the new one cannot land and
 the old one cannot be moved back either (or the hub stops between the two),
 the old directory stays there and the id stays its owner's, record or not:
-the `500` says so, and the owner's next push or create puts it back (a create
-then answers `409`; retry it), while the owner's `DELETE` deletes it. Only a
+the `500` says so, and the owner's create puts it back (then answers `409`),
+while the owner's `DELETE` deletes it. A solo push can restore and replace it
+in one step. If Editor grants survive a missing directory, neither push nor
+copy can restore or replace it. The owner must first use `POST /api/canvases`
+with that id, then review the live files for a fresh `If-Match`. Only a
 record marked by a delete makes those files a delete's leftovers instead. A
 copy to a new id clears what is left under it only once the copy is ready to
 land, so a copy that fails leaves it as it was. A missing directory whose
