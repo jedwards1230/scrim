@@ -1,0 +1,51 @@
+import { test as base } from "@playwright/test";
+
+import { Hub, LocalDaemon } from "./servers.js";
+
+export { expect } from "@playwright/test";
+
+// One local daemon and one hub per worker, started only when a test asks for
+// it. A failed test gets its worker, and so its servers, replaced.
+export const test = base.extend({
+  daemon: [
+    async ({}, use) => {
+      const daemon = new LocalDaemon();
+      try {
+        await daemon.start();
+        await use(daemon);
+      } finally {
+        await daemon.stop();
+      }
+    },
+    { scope: "worker" },
+  ],
+  hub: [
+    async ({ browser }, use) => {
+      const hub = new Hub();
+      try {
+        await hub.start(browser);
+        await use(hub);
+      } finally {
+        await hub.stop();
+      }
+    },
+    { scope: "worker" },
+  ],
+  // A page signed in to the hub.
+  hubPage: async ({ hub, browser, contextOptions }, use) => {
+    const context = await browser.newContext({ ...contextOptions, storageState: hub.storageState });
+    await use(await context.newPage());
+    await context.close();
+  },
+});
+
+// canvasFrame waits for the canvas to render inside its shell and returns the
+// frame, for running script in it.
+export async function canvasFrame(page) {
+  await page.frameLocator("#canvas-frame").locator("h1").waitFor();
+  return (await page.locator("#canvas-frame").elementHandle()).contentFrame();
+}
+
+export function canvasHeading(page) {
+  return page.frameLocator("#canvas-frame").locator("h1");
+}

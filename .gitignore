@@ -5,3 +5,8 @@ coverage.out
 
 # Plugin eval results
 plugins/*/evals/results/
+
+# Browser test suite
+test/browser/node_modules/
+test/browser/playwright-report/
+test/browser/test-results/

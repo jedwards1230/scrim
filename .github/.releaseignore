@@ -28,6 +28,7 @@ CLAUDE.md
 # Tests
 *_test.go
 testdata/
+/test/browser/
 
 # CI-only scripts and dev build wrapper (the Dockerfile/release call go build directly;
 # release.yml runs push-chart.sh, which ships in no artifact)
