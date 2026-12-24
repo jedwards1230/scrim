@@ -43,12 +43,15 @@ type servable struct {
 	view bool
 	// raw is the raw file's URL relative to the requested one.
 	raw string
+	// waiting reports that the canvas has no files yet: there is no target, and
+	// the response is waitingPage.
+	waiting bool
 }
 
 // isPage reports whether the response is an HTML page rather than the file's
 // own bytes.
 func (sv servable) isPage() bool {
-	return sv.view || isHTMLFile(sv.target) || (sv.viaIndex && fileview.IsMarkdown(sv.target))
+	return sv.waiting || sv.view || isHTMLFile(sv.target) || (sv.viaIndex && fileview.IsMarkdown(sv.target))
 }
 
 func isHTMLFile(name string) bool {
@@ -64,8 +67,9 @@ func isHTMLFile(name string) bool {
 //   - with view set, a file resolves to its rendered page. An HTML file is
 //     already a page and an index is already rendered, so neither changes;
 //   - the root of a canvas that has no index and holds exactly one file
-//     resolves to that file's page -- what a posted file looks like. With more
-//     files it stays a 404, as before.
+//     resolves to that file's page -- what a posted file looks like;
+//   - the root of a canvas with no files at all resolves to the waiting page.
+//     With several files and no index it stays a 404.
 func resolveServable(canvasRoot, subpath string, view bool) (servable, error) {
 	target, viaIndex, err := resolveServablePath(canvasRoot, subpath)
 	if err == nil {
@@ -78,9 +82,12 @@ func resolveServable(canvasRoot, subpath string, view bool) (servable, error) {
 	if !errors.Is(err, os.ErrNotExist) || strings.Trim(subpath, "/") != "" {
 		return servable{}, err
 	}
-	rel, ok := soleFile(canvasRoot)
-	if !ok {
+	rel, walkErr := soleFile(canvasRoot)
+	if walkErr != nil {
 		return servable{}, err
+	}
+	if rel == "" {
+		return servable{waiting: true}, nil
 	}
 	// Back through the same guards as any requested path.
 	target, _, err = resolveServablePath(canvasRoot, rel)
@@ -92,10 +99,11 @@ func resolveServable(canvasRoot, subpath string, view bool) (servable, error) {
 
 var errSeveralFiles = errors.New("server: more than one file")
 
-// soleFile returns the canvas-relative slash path of the only file under root.
-// Dotfiles are never served, so they don't count.
-func soleFile(root string) (rel string, ok bool) {
-	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+// soleFile returns the canvas-relative slash path of the only file under root,
+// or "" when there is none. More than one is errSeveralFiles. Dotfiles are never
+// served, so they don't count.
+func soleFile(root string) (rel string, err error) {
+	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}
@@ -120,7 +128,7 @@ func soleFile(root string) (rel string, ok bool) {
 		rel = filepath.ToSlash(r)
 		return err
 	})
-	return rel, err == nil && rel != ""
+	return rel, err
 }
 
 func viewsBusy(w http.ResponseWriter) {

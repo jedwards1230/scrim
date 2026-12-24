@@ -226,7 +226,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		storeLogEvery: storeLogInterval,
 		readyz:        readyzCache{ttl: readyzCacheTTL},
 	}
-	s.releaseSpec = api.OpenAPISpecForRelease(version.Version)
+	s.releaseSpec = api.OpenAPISpecForRelease(version.Short())
 	// Cap concurrent SSE (live-reload) connections in hub mode only: a hub
 	// binds beyond loopback, so an allowed client could otherwise open
 	// thousands of /c/<id>/__events streams (each a goroutine+channel+ticker)

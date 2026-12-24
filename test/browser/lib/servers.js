@@ -115,6 +115,7 @@ class Server {
     this.dataDir = path.join(this.root, "data");
     this.canvases = canvases;
     for (const [id, files] of Object.entries(canvases)) {
+      mkdirSync(path.join(this.dataDir, "canvases", id), { recursive: true });
       for (const [name, content] of Object.entries(files)) this.writeFile(id, name, content);
     }
   }

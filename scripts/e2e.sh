@@ -367,6 +367,13 @@ else
   bad "daemon bound the allocated isolated port (state says ${BOUND_PORT:-none}, allocator said $SCRIM_PORT)"
 fi
 
+# The link `add` just printed is opened before the agent has written anything.
+if grep -q "Waiting for your agent" <<<"$(fetch_frame "$WORKDIR/jar-waiting.txt" "$CANVAS_URL")"; then
+  ok "a canvas with no files yet serves the waiting page"
+else
+  bad "a canvas with no files yet serves the waiting page"
+fi
+
 echo '<html><body><h1>Hello E2E</h1></body></html>' >"$CANVAS_DIR/index.html"
 
 # CANVAS_URL already carries "?t=<token>" (auth is on by default). A valid
