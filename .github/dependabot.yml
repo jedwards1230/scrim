@@ -1,12 +1,13 @@
 # .github/dependabot.yml — Dependabot version updates
 #
 # Opt-in, per-repo. Only the ecosystems this repo actually has manifests for:
-# Go modules (go.mod), GitHub Actions (.github/workflows/*.yml), and the
-# hub-image Dockerfile at the repo root (base-image bumps).
+# Go modules (go.mod), GitHub Actions (.github/workflows/*.yml), the
+# hub-image Dockerfile at the repo root (base-image bumps), and the browser
+# test suite's npm packages (test/browser).
 #
 # Each ecosystem carries a semver:* label so the "Release intent declared"
-# check passes: actions are CI-only (semver:none); gomod and docker change
-# the shipped binary/image (semver:patch).
+# check passes: actions and the browser tests are CI-only (semver:none); gomod
+# and docker change the shipped binary/image (semver:patch).
 version: 2
 updates:
   # --- CI actions ---
@@ -49,4 +50,18 @@ updates:
       prefix: "deps(docker)"
     groups:
       docker:
+        patterns: ["*"]
+
+  # --- Browser test suite (dev-only) ---
+  - package-ecosystem: npm
+    directory: "/test/browser"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: ["dependency", "chore", "semver:none"]
+    commit-message:
+      prefix: "deps(npm)"
+    groups:
+      browser-tests:
         patterns: ["*"]

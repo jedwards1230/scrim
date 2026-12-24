@@ -123,10 +123,26 @@ already exist. What's missing is the concurrent case: two simultaneous pushes to
 the same id must serialize through `pushLocks` and leave exactly one coherent
 canvas; two to *different* ids must not serialize. Run under `-race`.
 
-**Not worth building:** a browser-driven test of the injected reload script, or
-a mocked filesystem layer. The script is four lines and the shell suite already
-asserts it is injected and that the event fires; a real browser would be the
-flakiest thing in the repo.
+**6. A real browser, for what only a browser decides. DONE.** This document used
+to call a browser-driven reload test not worth building, because it would be the
+flakiest thing in the repo. Two things changed that. Canvases now run in a
+sandboxed frame, and only a browser enforces the sandbox. And #253 was a reload
+bug the other suites missed, because it depended on how the browser's
+`EventSource` treats an error answer.
+
+`test/browser` drives the built binary with Playwright and Chromium, as its own
+gating `browser` job. It covers four things: the canvas sandbox, live reload
+(including across a hub restart and a 502), `scrim.storage` persistence, and the
+main pages loading without errors at desktop and phone width.
+
+The flakiness worry still stands, so it sets the rules for that suite:
+
+- Wait on something observable, never on a fixed sleep.
+- `retries: 0`. A test that needs a retry has a bug; fix it.
+- Each worker runs its own servers, on its own ports and data dirs.
+- Test only what needs a browser. Anything a Go test can assert belongs in Go.
+
+**Not worth building:** a mocked filesystem layer.
 
 ## Performance testing
 
@@ -292,6 +308,7 @@ That headroom makes the most important item on this list free:
 |---|---|---|
 | **Per-PR** | Existing `go test -race` + the new Go integration tests | ~90s (grows to ~2m) |
 | **Per-PR** | `scripts/e2e.sh` as a parallel job | 60-120s, hidden under `spec-lint` |
+| **Per-PR** | `test/browser` as a parallel job | under a minute of tests, plus the browser install |
 | **Per-PR** | Allocation + complexity assertions (ordinary `Test` funcs) | negligible |
 | **Nightly** | `-bench=. -benchmem -count=6` + `benchstat` vs. previous | ~5m, advisory |
 | **Nightly** | `scripts/e2e.sh` ×20, reporting a flake rate | ~30m, characterizes #8 |

@@ -84,6 +84,49 @@ jobs:
           CI: "true"
         run: ./scripts/e2e.sh
 
+  browser:
+    name: Browser
+    runs-on: ubuntu-latest
+    # Real Chromium against the real binary (test/browser). The suite takes
+    # well under a minute; the timeout bounds a hung server or browser.
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Go
+        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+          cache-dependency-path: go.sum
+
+      - name: Set up Node
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+          cache: npm
+          cache-dependency-path: test/browser/package-lock.json
+
+      - name: Install Playwright and Chromium
+        working-directory: test/browser
+        run: |
+          npm ci
+          npx playwright install --with-deps --only-shell chromium
+
+      - name: Run browser suite
+        working-directory: test/browser
+        run: npx playwright test
+
+      - name: Upload report and traces
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: |
+            test/browser/playwright-report/
+            test/browser/test-results/
+          if-no-files-found: ignore
+          retention-days: 7
+
   lint:
     name: Lint
     runs-on: ubuntu-latest
@@ -417,16 +460,35 @@ jobs:
   ci:
     name: CI
     if: always()
-    needs: [test, e2e, lint, spec-lint, govulncheck, build, chart-lint]
+    needs: [test, e2e, browser, lint, spec-lint, govulncheck, build, chart-lint]
     runs-on: ubuntu-latest
     steps:
+      # Fails closed: anything but "success" fails the gate, including a
+      # skipped job and any result GitHub adds later (#113). A job that may
+      # legitimately skip has to be allowed here by name.
       - name: Check results
+        env:
+          RESULTS: |
+            test=${{ needs.test.result }}
+            e2e=${{ needs.e2e.result }}
+            browser=${{ needs.browser.result }}
+            lint=${{ needs.lint.result }}
+            spec-lint=${{ needs.spec-lint.result }}
+            govulncheck=${{ needs.govulncheck.result }}
+            build=${{ needs.build.result }}
+            chart-lint=${{ needs.chart-lint.result }}
         run: |
-          results=("${{ needs.test.result }}" "${{ needs.e2e.result }}" "${{ needs.lint.result }}" "${{ needs.spec-lint.result }}" "${{ needs.govulncheck.result }}" "${{ needs.build.result }}" "${{ needs.chart-lint.result }}")
-          for r in "${results[@]}"; do
-            if [[ "$r" == "failure" || "$r" == "cancelled" ]]; then
-              echo "CI failed"
-              exit 1
+          failed=0
+          while IFS='=' read -r job result; do
+            [ -n "$job" ] || continue
+            echo "$job: ${result:-<none>}"
+            if [ "$result" != "success" ]; then
+              echo "::error::$job did not succeed (result: ${result:-<none>})"
+              failed=1
             fi
-          done
+          done <<<"$RESULTS"
+          if [ "$failed" -ne 0 ]; then
+            echo "CI failed"
+            exit 1
+          fi
           echo "All checks passed"
