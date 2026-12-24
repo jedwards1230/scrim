@@ -651,7 +651,9 @@ hub's own grant list each time access is added or revoked:
 canvas on the hub.
 
 Choose **Viewer**, **Commenter** or **Editor** per canvas. Viewer can read;
-Commenter is the feedback level; Editor also writes files, pushes, takes
+Commenter can also post and reply, delete their own messages and resolve or
+reopen their own threads. A link alone never admits anyone to [feedback](hub.md#canvas-feedback).
+Editor also moderates feedback, sends threads to agents, writes files, pushes, takes
 snapshots and reverts. Use a device or agent for authoring, not browser
 cookies. **Trust editors as authors**: they can replace the entire page and
 its script, including code that reads the current viewer's canvas storage.
@@ -694,6 +696,8 @@ migrates**:
 | Transfer a canvas, run the operator migration, disable an account, revoke a device | allowed |
 | Create a canvas: `POST /api/canvases` with a new id, a push of a new id, a copy to a new id | `403` |
 | Mint a device: `POST /api/tokens` | `403` |
+| Read, resolve, reopen or delete feedback | allowed |
+| Start a thread or reply to one | `403` |
 
 A refused create or mint is a `403` whose body says to run `scrim login --hub
 <this hub's URL>` (or to use a device token from the Devices & access page), so

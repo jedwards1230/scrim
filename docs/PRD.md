@@ -262,7 +262,7 @@ fully usable as a standalone binary, chart or no chart.
 | Canvas chrome | A scrim-owned wrapper page at `/c/<id>/`, the canvas shell, holding the canvas in an iframe sandboxed onto an opaque origin (§7.9) | Share, history, and comment controls must not run inside agent-authored JS. §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the document would be readable, tamperable, and hideable by the very content it describes. |
 | Roles **(not built)** | Three principal roles — `admin`, `member`, `guest` — derived from an IdP claim, never a user list scrim stores itself | Ownership plus a shared admin *token* is an ACL, not a user model: no principal can see everything, reassign an orphaned canvas, or be de-privileged. Deriving from a claim preserves "any user the IdP authenticates is accepted, no list to pre-seed". |
 | Public sharing | No anonymous `public` grant; `link` is the widest anonymous reach | See §5 and §13.8. Reversing it would put canvas bytes on the open internet, which the threat model does not cover and a private-network IdP cannot serve (§12). |
-| Comments **(not built)** | One thread per canvas, each comment stamped with the canvas version it was written against; readable and resolvable by agents over MCP | The version stamp keeps "this looks wrong" meaningful after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case, not the exception. Agent-readable is what makes this scrim's loop rather than a comment widget. |
+| Comments | Multiple threads per canvas, each comment stamped with the canvas version it was written against; readable, writable and assignable to agents with an MCP inbox | The version stamp keeps "this looks wrong" meaningful after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case, not the exception. Agent-readable is what makes this scrim's loop rather than a comment widget. |
 | Grantee directory | None; autocomplete is the hub's own observed-principal registry, display-only | A provider-specific client dies with the provider: the one that existed named an IdP scrim had already migrated off (§13.11). Any future source must be IdP-neutral, per the "never special-case an IdP" decision above. |
 
 ### 6.1 What 1.0 means
@@ -396,6 +396,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | devices | `GET`/`POST /api/tokens` (`POST` is the admin push token's, on an Open hub only), `DELETE /api/tokens/{id}`, `GET /tokens` (HTML †), `POST /tokens/mint` (form → OIDC step-up; OIDC only) |
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
 | agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}`, `POST /api/agent-connections/{id}/restore` (session-only) |
+| comments | `GET`/`POST /api/canvases/{id}/comments`, `POST .../comments/{commentID}/{resolve,reopen,assign,ack}`, `DELETE .../comments/{commentID}`, `GET /api/comment-inbox` |
 | principals | `GET /api/principals?q=` (autocomplete; display-only, never an authorization source) |
 | ops | `GET /healthz` (gate-exempt), `GET /readyz` (gate-exempt; hub only), `GET /api/openapi.yaml` (gate-exempt) |
 | auth | `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` (RP-initiated: clears local cookies, then redirects to the IdP's discovered `end_session_endpoint`), `GET /logged-out` (HTML †) — present only under OIDC. `/logged-out` is gate-exempt by exact match and renders no identity, and it is currently the **only** page an anonymous visitor can reach at all, which is exactly §13.9's problem statement. |
@@ -420,7 +421,6 @@ illustrative; what is decided is that each capability needs an addressable route
 |---|---|
 | landing | `GET /` for an unauthenticated visitor — gate-exempt, identity-free, the same disclosure posture as `/logged-out` |
 | history | A read-only URL per snapshot, so an old version is viewable without reverting to it |
-| comments | `GET`/`POST /api/canvases/{id}/comments`, `POST .../comments/{commentID}/resolve`, `DELETE .../comments/{commentID}` |
 
 Roles add no route: a role is a claim on the session, surfaced as a field on `GET /api/principals`
 and on the gallery's own render context.
@@ -441,16 +441,13 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-18 tools in local mode and 21 in hub mode: `path` is local only, and the four canvas-storage tools
+18 tools in local mode and 28 in hub mode: `path` is local only; the four storage and seven feedback tools
 are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
 `scrim:write` (fail closed — a newly added tool is never accidentally callable with a read-only
 token), and a `scrim:write` grant satisfies a `scrim:read` requirement, write strictly dominating
 read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
-
-Two comment tools are intended and **(not built)**. They would be hub-only too, taking hub mode
-to 23.
 
 | Tool | Scope | Purpose |
 |---|---|---|
@@ -472,8 +469,8 @@ to 23.
 | `list_canvas_data` / `get_canvas_data` | read | Keys, or one value, of a canvas's `shared` storage (hub mode only) |
 | `set_canvas_data` / `delete_canvas_data` | write | Write or remove one `shared` value (hub mode only) |
 | `push` | write | Pack from the MCP process's own disk and push once to a hub |
-| `list_comments` | read | Open threads on a canvas, each with the version it was written against. **(Not built)** — hub only, `#129` |
-| `resolve_comment` | write | Mark one comment resolved. **(Not built)** — hub only, `#129` |
+| `list_comments`, `comment_inbox` | read | Version-stamped threads and the presenting connection’s paged inbox (hub only) |
+| `post_comment`, `resolve_comment`, `reopen_comment`, `delete_comment`, `acknowledge_comment` | write | Start or reply, change thread state, remove a message or acknowledge one delivery (hub only) |
 
 Transports: stdio by default; `--http ADDR` for stateless streamable HTTP at `/mcp` (health at
 `/healthz`; POST only, no `Mcp-Session-Id`, serves MCP `2026-07-28` and the legacy handshake).
@@ -531,7 +528,7 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json`, `meta/tokens.json`
   (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json`
   (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/identity-migration.pins.json`,
-  `versions/<id>/<timestamp>[-label]/`, `push-staging/`. Comments would add
+  `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,
   `meta/comments/<id>.json` (§7.9).
 
 **Collaboration end state.** Sharing is finished when a canvas can be handed to another person
@@ -547,8 +544,8 @@ principal, so a link secret never escalates into one.
 What is still missing, all **(not built)** and indexed in §11:
 
 - The collaborator-facing surface of §7.9 beyond the canvas shell — landing page, viewable history,
-  shared-version pinning, comments.
-- Roles, and with them a principal who can act on the canvases of others.
+  shared-version pinning.
+- IdP tiers, separate from the per-canvas roles already enforced.
 - Any handling of a principal's departure from the IdP. Today an owner who no longer exists leaves
   a canvas writable by nobody but `admin`, and nothing detects or reassigns it. **Roles are the
   prerequisite** — reassignment needs a named principal entitled to perform it, which is precisely
@@ -593,12 +590,9 @@ What the hub owes a canvas over time, independent of the archive/TTL features de
 
 ### 7.9 The collaboration surface
 
-The **canvas shell** is built. The rest — landing page, viewable history, shared-version pinning,
-comments — is **(not built)**, and §11 carries the tracking issues. They are specified together
-because they only make sense together: a comment needs somewhere to live, which needs a page that
-is not the agent's HTML, which needs a way in for someone who is not signed in — and all of it
-needs the recipient to be looking at a version the owner chose rather than whatever the agent
-pushed a second ago.
+The **canvas shell** and version-stamped **comments** are built. The landing page,
+viewable history and shared-version pinning remain proposals (§11). An opaque
+content version is not a retrievable snapshot.
 
 **The problem in one line.** A collaborator's entire contact with scrim is one canvas URL. The
 shell now says what it is and whose; there is still no explanation before sign-in, no way to open
@@ -749,24 +743,20 @@ treated as unstable labels — a stored pin references the snapshot, never its o
 title shown beside a version is the canvas title as of that version, which means the per-canvas
 metadata of §7.6 has to be captured into the snapshot rather than read live.
 
-#### Comments (not built)
+#### Comments and agent inbox
 
-One thread per canvas. Each comment records its author, its body, and **the canvas version it was
-written against**, so "the third chart is wrong" stays interpretable after the agent pushes again;
-a comment whose version is no longer current is shown as such rather than silently re-pointed at
-new content. Comments are not pinned to DOM nodes: agents rewrite whole pages as the normal case,
-and an anchor that survives that is a research project, not a feature.
+The trusted shell supports multiple threads per canvas. Every message records its author,
+agent attribution if applicable, body, timestamp and reviewed content version. Changed content
+marks older messages stale. Posting against an outdated version or to a closed thread fails.
+Discussion is outside canvas files and snapshots, retained across overwrite and transfer,
+not copied with the source and deleted with the canvas. See [hub.md](hub.md#canvas-feedback).
 
-Storage is `meta/comments/<id>.json`, deleted with the canvas like grants and snapshots (§7.8).
-
-**Agents read and resolve them.** `list_comments` and `resolve_comment` (§7.5) are what make this
-scrim's own loop rather than a comment widget: the human comments on the canvas, the agent reads
-the thread on its next turn, fixes the thing, pushes, and resolves. Comments a machine cannot see
-would push the round trip back out to a chat window, which is the failure §2 describes.
-
-**Visibility follows the canvas.** Anyone who can view a canvas can read its comments; anyone who
-can view it can add one, including a `link`-grant viewer, whose comments are attributed to the
-anonymous link rather than to a principal. Resolving is owner, admin, or the comment's author.
+A share link alone cannot read or post. Independently authorized Viewers read; Commenters
+also post, delete their own messages and resolve or reopen threads they started. Editors
+moderate all threads and can explicitly send one to an authorized device or OAuth connection.
+Only that recipient sees the delivery in its cross-canvas inbox and can acknowledge it.
+Assignment grants no access, and comments never trigger execution or publication. Agents
+can start threads or reply independently of assignment (§7.5).
 
 **Trust boundary.** Comment bodies are user-authored text and are rendered as text, never as
 markup — the same rule the existing share dialog already follows for grant targets and owner
@@ -986,8 +976,6 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | shipped | `jedwards1230/scrim#126` |
 | Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP; the shell lists versions but cannot open one; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
 | Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — pushes create no snapshots today, so there is nothing to pin to | not started | `jedwards1230/scrim#134` |
-| Comments | Canvas-threaded, stamped with the version written against, rendered as text | not started | `jedwards1230/scrim#128` |
-| Comments over MCP | `list_comments` + `resolve_comment`, so the human's reply reaches the agent that made the canvas | not started | `jedwards1230/scrim#129` |
 | Roles | `admin`/`member`/`guest` from an IdP claim. Today ownership + a shared admin *token* is an ACL, not a user model | not started | `jedwards1230/scrim#130` |
 | Owner departure | Detect and reassign canvases whose owner left the IdP. **Blocked on `#130`** — reassignment needs a named principal entitled to do it | not started | `jedwards1230/scrim#131` |
 
@@ -1144,11 +1132,10 @@ reflected in the sections it touches.
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
 | 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a six-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
 | 11 | Fate of the Authentik grantee directory (`#132`) | **Delete it, with no replacement** (revised 2026-12-22; the 2026-09-05 choice was an IdP-neutral replacement) | It named the IdP scrim migrated off and nothing configured it, so it was removed (`#221`). Autocomplete stays on the observed-principal registry, and a first share to someone the hub has never seen takes a full email address. That cost, the reason deletion was first rejected, is accepted: no IdP-neutral source was ever built. One can still be proposed, display-only and never read by enforcement. |
-| 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **One thread per canvas, each comment stamped with the version it was written against; agents read and resolve them over MCP** | The version stamp keeps "this looks wrong" interpretable after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case rather than the exception — an anchor that survives that is a research project. Agent-readability is the half that makes this scrim's own loop: comments a machine cannot see push the round trip back out to a chat window, which is the failure §2 describes. Rejected: DOM-pinned comments, and a human-only thread. |
+| 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **Canvas threads stamped per message with the reviewed version. An independent Viewer grant or stronger is required.** | DOM anchors break on rewrite. Links disclose no feedback; agents participate through the same role checks. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
 
 ## 14. Divergences from the 2026-07 plan
-
 Recorded deliberately: the built product wins, but the reversals should be visible.
 
 | 2026-07 decision | What shipped | Read |

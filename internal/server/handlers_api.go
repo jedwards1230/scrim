@@ -258,6 +258,9 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		return
 	}
 	var left []string
+	if err := s.removeComments(id); err != nil {
+		left = append(left, "comments")
+	}
 	if err := s.removeCanvasVersion(id); err != nil {
 		left = append(left, "content version")
 	}
@@ -376,7 +379,8 @@ func (s *Server) deleteLeftovers(w http.ResponseWriter, r *http.Request, id stri
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
-	if !rec && len(snaps) == 0 && !tomb && !files && (s.canvasData == nil || !s.canvasData.Holds(id)) {
+	_, discussionErr := os.Stat(s.commentPath(id))
+	if !rec && len(snaps) == 0 && !tomb && !files && errors.Is(discussionErr, fs.ErrNotExist) && (s.canvasData == nil || !s.canvasData.Holds(id)) {
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}

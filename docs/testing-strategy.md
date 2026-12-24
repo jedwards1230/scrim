@@ -131,9 +131,11 @@ bug the other suites missed, because it depended on how the browser's
 `EventSource` treats an error answer.
 
 `test/browser` drives the built binary with Playwright and Chromium, as its own
-gating `browser` job. It covers four things: the canvas sandbox, live reload
-(including across a hub restart and a 502), `scrim.storage` persistence, and the
-main pages loading without errors at desktop and phone width.
+gating `browser` job. It covers the canvas sandbox, live reload (including
+across a hub restart and a 502), `scrim.storage` persistence, and the main
+pages at desktop and phone width. The comments suite checks role-dependent
+controls, thread moderation, agent delivery and replies, literal text rendering,
+and unsent drafts when the canvas changes.
 
 The flakiness worry still stands, so it sets the rules for that suite:
 

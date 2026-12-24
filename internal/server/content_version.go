@@ -46,18 +46,23 @@ func (s *Server) newCanvasVersion(id string) (string, error) {
 }
 
 func (s *Server) storeCanvasVersion(id, version string) error {
-	path := s.canvasVersionPath(id)
+	return writePrivateMetadata(s.canvasVersionPath(id), []byte(version))
+}
+
+// writePrivateMetadata publishes a complete owner-only metadata file. The
+// caller holds the canvas lock across the read, decision and replacement.
+func writePrivateMetadata(path string, data []byte) error {
 	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o700); err != nil {
 		return err
 	}
-	f, err := os.CreateTemp(dir, ".version-*")
+	f, err := os.CreateTemp(dir, ".metadata-*")
 	if err != nil {
 		return err
 	}
 	tmp := f.Name()
 	defer func() { _ = os.Remove(tmp) }()
-	if _, err = f.WriteString(version); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err == nil {

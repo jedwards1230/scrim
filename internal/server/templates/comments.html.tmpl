@@ -1,0 +1,387 @@
+{{define "comments-css"}}
+  /* Keep the canvas interactive beside its discussion. On narrow screens the
+     drawer covers the frame, but never the bar or its toggle. */
+  body.comments-open {
+    display: grid; grid-template-columns: minmax(0, 1fr) min(26rem, 45%);
+    grid-template-rows: auto minmax(0, 1fr);
+  }
+  .comments-open .bar { grid-column: 1 / -1; }
+  .comments-open .frame { grid-area: 2 / 1; height: 100%; }
+  #comments-panel:not([hidden]) {
+    grid-area: 2 / 2; display: flex; flex-direction: column; min-width: 0;
+    border-left: 1px solid var(--border); background: var(--bg); color: var(--fg);
+    font-size: 0.875rem; line-height: 1.45; overflow-wrap: anywhere;
+  }
+  #comments-toggle[aria-expanded="true"] { background: var(--fg); color: var(--card-bg); }
+  #comments-panel .comment-row { display: flex; gap: 0.45rem; flex-wrap: wrap; align-items: center; }
+  #comments-panel h2 { margin: 0 auto 0 0; font-size: 1.05rem; }
+  .comments-head, #comment-form { background: var(--card-bg); padding: 0.75rem 0.9rem; }
+  .comments-head { border-bottom: 1px solid var(--border); }
+  #comment-form { border-top: 1px solid var(--border); overflow: auto; max-height: 60%; }
+  #comments-panel .comment-note, #comments-status { color: var(--muted); font-size: 0.8rem; }
+  #comments-status:not(:empty), #comments-error:not(:empty) { margin-top: 0.45rem; }
+  #comments-error, .comment-stale { border-left: 3px solid #d97706; padding-left: 0.45rem; font-size: 0.8rem; }
+  #comment-threads { flex: 1; overflow: auto; overscroll-behavior: contain; padding: 0.8rem; }
+  .comment-thread {
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 0.75rem;
+    padding: 0.8rem; margin-bottom: 0.8rem;
+  }
+  .comment-thread:last-child { margin-bottom: 0; }
+  .comment-thread h3 { margin: 0 auto 0 0; font-size: 0.85rem; }
+  .comment-thread .comment-open { border-left: 3px solid #3b82f6; padding-left: 0.45rem; }
+  .comment-message, .comment-actions { margin-top: 0.7rem; padding-top: 0.7rem; border-top: 1px solid var(--border); }
+  .comment-message p { white-space: pre-wrap; margin: 0.45rem 0 0; }
+  .comment-message + .comment-message { margin-left: 0.9rem; }
+  .comment-by { font-size: 0.82rem; }
+  .comment-by strong { margin-right: auto; }
+  .comment-by bdi { font-weight: 600; }
+  .comment-assignment { margin-top: 0.6rem; }
+  #comments-panel .btn { font-family: inherit; min-height: 2rem; }
+  #comments-panel [hidden] { display: none; }
+  #comments-panel .comment-delete { font-size: 0.78rem; color: var(--muted); border-color: transparent; }
+  #comments-panel .comment-delete:hover { border-color: var(--border); color: var(--fg); }
+  #comments-panel .btn:disabled { opacity: 0.55; cursor: default; }
+  #comments-panel textarea, #comments-panel select {
+    background: var(--bg); color: var(--fg); font: inherit; border: 1px solid var(--border);
+    padding: 0.45rem 0.55rem; border-radius: 0.5rem;
+  }
+  #comments-panel select { flex: 1; min-width: 0; }
+  #comment-body { display: block; width: 100%; margin: 0.45rem 0; resize: vertical; }
+  #comment-label { font-weight: 600; flex: 1; min-width: 0; }
+  #comment-version { flex: 1; }
+  #comment-submit { background: var(--fg); color: var(--card-bg); font-weight: 600; }
+  #comment-review { margin-top: 0.5rem; }
+  @media (max-width: 46rem) {
+    body.comments-open { grid-template-columns: minmax(0, 1fr); }
+    #comments-panel:not([hidden]) { grid-area: 2 / 1; z-index: 1; border-left: none; }
+    .comments-open .frame { visibility: hidden; }
+    #comments-panel textarea, #comments-panel select { font-size: 1rem; }
+    #comments-panel .btn { min-height: 2.4rem; }
+  }
+{{end}}
+
+{{define "comments-panel"}}<aside id="comments-panel" aria-labelledby="comments-heading" hidden>
+  <div class="comments-head">
+    <div class="comment-row">
+      <h2 id="comments-heading">Comments</h2>
+      <button class="btn" type="button" id="comments-refresh">Refresh</button>
+      <button class="btn" type="button" id="comments-close">Close</button>
+    </div>
+    <div id="comments-status" role="status"></div>
+    <div id="comments-error" role="alert"></div>
+  </div>
+  <div id="comment-threads" role="region" aria-label="Comment threads" tabindex="0"></div>
+  <form id="comment-form" hidden>
+    <div class="comment-row">
+      <label id="comment-label" for="comment-body">New thread</label>
+      <button class="btn" type="button" id="comment-new" hidden>New thread</button>
+    </div>
+    <textarea id="comment-body" rows="3" required placeholder="Add a comment…" aria-describedby="comment-version" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+    <div class="comment-row">
+      <span id="comment-version" role="status"></span>
+      <button class="btn" id="comment-submit" type="submit" title="Ctrl or ⌘ + Enter">Post comment</button>
+    </div>
+    <button class="btn" type="button" id="comment-review" hidden>I reviewed the latest version</button>
+  </form>
+</aside>
+{{end}}
+
+{{define "comments-js"}}(function () {
+  var toggle = document.getElementById("comments-toggle");
+  if (!toggle) return;
+  var base = "/api/canvases/" + encodeURIComponent({{.ID}}) + "/comments";
+  var panel = document.getElementById("comments-panel");
+  var close = document.getElementById("comments-close");
+  var refreshButton = document.getElementById("comments-refresh");
+  var status = document.getElementById("comments-status");
+  var error = document.getElementById("comments-error");
+  var list = document.getElementById("comment-threads");
+  var form = document.getElementById("comment-form");
+  var label = document.getElementById("comment-label");
+  var newThread = document.getElementById("comment-new");
+  var body = document.getElementById("comment-body");
+  var version = document.getElementById("comment-version");
+  var review = document.getElementById("comment-review");
+  var submit = document.getElementById("comment-submit");
+  var data, lastResponse, timer, pending;
+  var saving = false;
+  var needsRefresh = false;
+
+  function element(tag, cls, text) {
+    var el = document.createElement(tag);
+    el.className = cls;
+    if (text !== undefined) el.textContent = text;
+    return el;
+  }
+
+  function action(id, text, handler) {
+    var button = element("button", "btn", text);
+    button.id = "comment-" + id;
+    button.type = "button";
+    button.addEventListener("click", handler);
+    return button;
+  }
+
+  // The empty key is the new-thread composer. Switching threads, refreshing
+  // and closing the drawer never change the version captured at first input.
+  var drafts = new Map();
+  var target = "";
+  function compose(id) {
+    if (saving) return;
+    target = id;
+    var draft = drafts.get(id);
+    body.value = draft ? draft.body : "";
+    updateComposer();
+    body.focus();
+  }
+
+  function updateComposer() {
+    form.hidden = !data || !data.can_comment;
+    if (form.hidden) return;
+    var thread = target && data.threads.find(function (t) { return t.id === target; });
+    var draft = drafts.get(target);
+    var stale = draft && (draft.conflict || draft.version !== data.version);
+    var unavailable = target && (!thread || thread.resolved);
+    newThread.hidden = !target;
+    newThread.textContent = drafts.has("") ? "Resume new thread" : "New thread";
+    label.textContent = thread ? "Reply to " + thread.messages[0].author : target ? "Reply" : "New thread";
+    submit.textContent = target ? "Post reply" : "Post comment";
+    submit.disabled = saving || needsRefresh || unavailable || stale || !draft || !draft.body.trim();
+    body.readOnly = saving;
+    review.hidden = !stale || unavailable;
+    review.disabled = saving || needsRefresh;
+    version.className = stale || unavailable ? "comment-stale" : "comment-note";
+    var note = unavailable ? (thread ? "This thread is resolved." : "This thread was deleted.") :
+      stale ? "Canvas changed. Review the latest version before posting your draft." : "Current version · Ctrl/⌘ + Enter";
+    if (version.textContent !== note) version.textContent = note;
+    version.title = draft ? draft.version : data.version;
+  }
+
+  body.addEventListener("input", function () {
+    var draft = drafts.get(target);
+    if (!body.value) drafts.delete(target);
+    else if (draft) draft.body = body.value;
+    else drafts.set(target, { body: body.value, version: data.version });
+    if (target) {
+      var reply = document.getElementById("comment-reply-" + target);
+      if (reply && !!draft !== !!body.value) reply.textContent = body.value ? "Resume reply" : "Reply";
+    }
+    updateComposer();
+  });
+  body.addEventListener("keydown", function (e) {
+    if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
+      e.preventDefault();
+      if (!submit.disabled) form.requestSubmit();
+    }
+  });
+  newThread.addEventListener("click", function () { compose(""); });
+  review.addEventListener("click", function () {
+    var draft = drafts.get(target);
+    draft.version = data.version;
+    draft.conflict = false;
+    updateComposer();
+    body.focus();
+  });
+  form.addEventListener("submit", function (e) {
+    e.preventDefault();
+    if (submit.disabled) return;
+    var draft = drafts.get(target);
+    var payload = { body: draft.body, version: draft.version };
+    if (target) payload.thread_id = target;
+    change("", "POST", payload);
+  });
+
+  function message(m) {
+    var box = element("div", "comment-message");
+    var by = element("div", "comment-row comment-by");
+    var who = element("strong", "", m.agent ? "Agent · " : "Human · ");
+    if (m.agent) who.append(element("bdi", "", m.agent), " for ");
+    who.append(element("bdi", "", m.author));
+    by.append(who);
+    if (m.can_delete) {
+      var remove = action("delete-" + m.id, "Delete", function () {
+        if (window.confirm("Delete this comment?")) change("/" + encodeURIComponent(m.id), "DELETE");
+      });
+      remove.classList.add("comment-delete");
+      by.append(remove);
+    }
+    var meta = element("div", "comment-row comment-note");
+    var time = element("time", "", relative(m.created_at));
+    time.dateTime = m.created_at;
+    time.title = absolute(m.created_at);
+    var stale = m.version !== data.version;
+    var stamp = element("span", stale ? "comment-stale" : "", (stale ? "Stale · earlier version " : "Current version ") + m.version.slice(-8));
+    stamp.title = m.version;
+    meta.append(time, stamp);
+    var text = element("p", "", m.body);
+    text.dir = "auto";
+    box.append(by, meta, text);
+    return box;
+  }
+
+  function assignment(thread, path) {
+    var row = element("div", "comment-row comment-assignment");
+    var select = element("select", "");
+    select.id = "comment-agent-" + thread.id;
+    select.setAttribute("aria-label", "Send thread to agent");
+    select.add(new Option("Choose an agent…", ""));
+    data.agents.forEach(function (agent) { select.add(new Option(agent.name, agent.id)); });
+    var previous = document.getElementById(select.id);
+    if (previous && previous.value) select.value = previous.value;
+    if (!select.value) select.selectedIndex = 0;
+    var send = action("send-" + thread.id, "Send to agent", function () {
+      change(path + "/assign", "POST", { agent_id: select.value });
+    });
+    send.disabled = !select.value;
+    select.addEventListener("change", function () { send.disabled = !select.value; });
+    row.append(select, send);
+    return row;
+  }
+
+  function threadCard(thread) {
+    var card = element("article", "comment-thread");
+    var head = element("div", "comment-row");
+    var path = "/" + encodeURIComponent(thread.id);
+    head.append(element("h3", thread.resolved ? "comment-note" : "comment-open", thread.resolved ? "Resolved" : "Open"));
+    if (thread.can_resolve) {
+      head.append(action("resolve-" + thread.id, thread.resolved ? "Reopen" : "Resolve", function () {
+        change(path + (thread.resolved ? "/reopen" : "/resolve"), "POST");
+      }));
+    }
+    card.append(head);
+    thread.messages.forEach(function (m) { card.append(message(m)); });
+    if (thread.assignment) {
+      var sent = element("div", "comment-assignment comment-note", "Sent to ");
+      sent.append(element("bdi", "", thread.assignment.name), thread.assignment.acknowledged ? " · Acknowledged" : " · Unread");
+      card.append(sent);
+    }
+    if (!thread.resolved && data.can_comment) {
+      var actions = element("div", "comment-actions");
+      actions.append(action("reply-" + thread.id, drafts.has(thread.id) ? "Resume reply" : "Reply", function () { compose(thread.id); }));
+      if (data.can_manage && data.agents.length) actions.append(assignment(thread, path));
+      card.append(actions);
+    }
+    return card;
+  }
+
+  function render() {
+    var focus = list.contains(document.activeElement) && document.activeElement.id;
+    var cards = data.threads.map(threadCard);
+    if (!cards.length) cards.push(element("p", "comment-note", data.can_comment ? "No comments yet. Start a thread below." : "No comments yet."));
+    list.replaceChildren(...cards);
+    if (focus) (document.getElementById(focus) || list).focus({ preventScroll: true });
+    updateComposer();
+  }
+
+  function summary() {
+    if (!data.can_comment) return "Read only";
+    if (!data.can_manage) return "";
+    return data.agents.length ? "Sending a thread adds it to an agent’s inbox. It doesn’t run the agent." : "No eligible agents. Sign in a device, connect an OAuth client, or ask an Editor agent to offer to receive feedback.";
+  }
+
+  // A response started before a write must never undo its readback. Polls
+  // skip overlapping requests and leave an unchanged discussion DOM alone.
+  async function refresh(explicit) {
+    if (panel.hidden || saving || (pending && !explicit)) return;
+    if (pending) pending.abort();
+    var request = new AbortController();
+    pending = request;
+    if (explicit) status.textContent = "Refreshing comments…";
+    try {
+      var response = await fetch(base, { cache: "no-store", redirect: "error", signal: request.signal });
+      if (request.signal.aborted) return;
+      if (!response.ok) {
+        if ([401, 403, 404].includes(response.status)) {
+          data = lastResponse = null;
+          list.replaceChildren();
+          updateComposer();
+        }
+        status.textContent = "Comments unavailable (HTTP " + response.status + ").";
+        return;
+      }
+      var text = await response.text();
+      if (request.signal.aborted) return;
+      if (text !== lastResponse || needsRefresh) {
+        data = JSON.parse(text);
+        needsRefresh = false;
+        render();
+        lastResponse = text;
+      } else {
+        list.querySelectorAll("time").forEach(function (time) {
+          var age = relative(time.dateTime);
+          if (time.textContent !== age) time.textContent = age;
+        });
+      }
+      var note = summary();
+      if (note !== status.textContent) status.textContent = note;
+    } catch (e) {
+      if (!request.signal.aborted) status.textContent = "Couldn’t refresh comments. Try Refresh again.";
+    } finally {
+      if (pending === request) pending = null;
+    }
+  }
+
+  async function change(path, method, payload) {
+    if (saving) return;
+    if (pending) pending.abort();
+    saving = true;
+    error.textContent = "";
+    status.textContent = "Saving…";
+    updateComposer();
+    var options = { method: method, redirect: "error" };
+    if (payload) {
+      options.headers = { "Content-Type": "application/json" };
+      options.body = JSON.stringify(payload);
+    }
+    try {
+      var response = await fetch(base + path, options);
+      if (response.ok) {
+        if (!path) {
+          drafts.delete(target);
+          body.value = "";
+          if (submit === document.activeElement) body.focus();
+        }
+      } else if (!path && response.status === 409) {
+        // Don't let a failed readback make the previous version usable again.
+        drafts.get(target).conflict = true;
+        needsRefresh = true;
+      } else {
+        error.textContent = "Couldn’t save this change (HTTP " + response.status + ").";
+      }
+    } catch (e) {
+      error.textContent = "Couldn’t confirm the change. Check the thread before trying again.";
+    } finally {
+      saving = false;
+      updateComposer();
+      refresh(true);
+    }
+  }
+
+  function setOpen(open) {
+    panel.hidden = !open;
+    document.body.classList.toggle("comments-open", open);
+    toggle.setAttribute("aria-expanded", String(open));
+    if (open) {
+      close.focus();
+      refresh(true);
+      timer = setInterval(function () { if (!document.hidden) refresh(false); }, 20000);
+    } else {
+      clearInterval(timer);
+      if (pending) pending.abort();
+      toggle.focus();
+    }
+  }
+  toggle.setAttribute("aria-controls", panel.id);
+  toggle.setAttribute("aria-expanded", "false");
+  toggle.addEventListener("click", function () { setOpen(panel.hidden); });
+  close.addEventListener("click", function () { setOpen(false); });
+  panel.addEventListener("keydown", function (e) {
+    if (e.key === "Escape" && !e.isComposing) setOpen(false);
+  });
+  refreshButton.addEventListener("click", function () {
+    error.textContent = "";
+    refresh(true);
+  });
+  window.addEventListener("scrim-content-change", function () { refresh(true); });
+})();
+{{end}}

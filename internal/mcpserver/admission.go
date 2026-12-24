@@ -121,14 +121,15 @@ const (
 	refusalLogInterval = time.Minute
 )
 
-// heavyTools are the tools that hold a whole file (or a packed canvas) in
+// heavyTools are the tools that hold a whole file, discussion or packed canvas in
 // memory while they run: the file itself, plus its encoded result or its
 // decoded arguments.
 var heavyTools = map[string]bool{
-	"read_file":  true,
-	"write_file": true,
-	"edit_file":  true,
-	"push":       true,
+	"list_comments": true,
+	"read_file":     true,
+	"write_file":    true,
+	"edit_file":     true,
+	"push":          true,
 }
 
 // Reasons a request is refused, as logged.
@@ -446,7 +447,7 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 				// This request already holds the account's one file-tool
 				// slot: a batch can carry only one such call.
 				a.log.note(refusedHeavyPer)
-				return toolBusy("this account may run one file operation (read_file, write_file, edit_file, push) at a time, so a batch can carry only one; send the others separately"), nil
+				return toolBusy("this account may run one file operation (read_file, write_file, edit_file, push, list_comments) at a time, so a batch can carry only one; send the others separately"), nil
 			}
 			release, ok := a.heavySubjects.acquire(wctx, sub)
 			if !ok {
@@ -460,7 +461,7 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 		if !acquire(wctx, a.heavy) {
 			a.log.note(refusedHeavy)
 			return toolBusy(fmt.Sprintf(
-				"server busy: %d file operations (read_file, write_file, edit_file, push) are already running, the most at once; retry in %d seconds",
+				"server busy: %d file operations (read_file, write_file, edit_file, push, list_comments) are already running, the most at once; retry in %d seconds",
 				cap(a.heavy), retryAfterSeconds)), nil
 		}
 		if !hasHold || !h.add() {

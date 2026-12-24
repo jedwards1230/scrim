@@ -81,7 +81,7 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Every canvas storage response is inert data -- including the
 		// gate's own refusals below, not only what the handlers write.
-		if _, _, _, ok := storagePathOf(r.URL.Path); ok {
+		if _, _, _, ok := storagePathOf(r.URL.Path); ok || isCommentPath(r.URL.Path) || r.URL.Path == inboxPath {
 			storageHeaders(w)
 		}
 
@@ -926,6 +926,13 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			return
 		}
 		http.Error(w, "unauthorized: login required", http.StatusUnauthorized)
+		return
+	}
+
+	// Feedback also admits Commenters. The handler repeats authorization
+	// without link credentials under the same lock as grant changes.
+	if isCommentPath(r.URL.Path) && c.Authenticated() {
+		next.ServeHTTP(w, r)
 		return
 	}
 
