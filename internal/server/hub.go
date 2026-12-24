@@ -28,8 +28,10 @@ type hub struct {
 	// stateLocked): one random value for this process, and another for each
 	// canvas that has changed since it started, replaced on every change.
 	// Random rather than a counter, so the value a viewer gets says only
-	// "same" or "different", and so forget can drop a deleted canvas's entry
-	// without a later canvas of the same id ever repeating a state.
+	// "same" or "different". A deleted canvas keeps its entry: dropping it
+	// would bring back instance, which a shell may have seen before the
+	// change, for a later canvas of the same id. An entry is about 100 bytes,
+	// and a restart clears them.
 	instance string
 	changes  map[string]string
 
@@ -99,14 +101,6 @@ func (h *hub) state(id string) string {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	return h.stateLocked(id)
-}
-
-// forget drops what the hub remembers of a deleted canvas's changes, so
-// changes holds only canvases that still exist.
-func (h *hub) forget(id string) {
-	h.mu.Lock()
-	defer h.mu.Unlock()
-	delete(h.changes, id)
 }
 
 // broadcast gives canvas id a new state, whether or not anyone is connected,

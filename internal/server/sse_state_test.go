@@ -11,6 +11,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/config"
 )
 
 type sseEvent struct{ name, data string }
@@ -125,7 +128,7 @@ func TestSSEState(t *testing.T) {
 }
 
 // TestHubState: a state is opaque, belongs to this process, and is never
-// repeated, not even by a canvas recreated under a deleted one's id.
+// repeated.
 func TestHubState(t *testing.T) {
 	h := newHub()
 	opaque := regexp.MustCompile(`^[A-Z2-7]{26,}$`)
@@ -137,14 +140,6 @@ func TestHubState(t *testing.T) {
 			seen[st] = true
 		}
 		h.broadcast("a")
-	}
-	h.forget("a")
-	if len(h.changes) != 0 {
-		t.Errorf("changes = %v after forget, want none", h.changes)
-	}
-	h.broadcast("a")
-	if st := h.state("a"); seen[st] {
-		t.Errorf("a recreated canvas repeats state %q", st)
 	}
 	if one, two := newHub(), newHub(); one.state("a") == two.state("a") {
 		t.Error("two processes give the same state")
@@ -169,20 +164,40 @@ func TestHubRegisterStateIsAtomic(t *testing.T) {
 	}
 }
 
-// TestCanvasChangedForgetsDeletedCanvas: what the hub remembers of changes is
-// bounded by the canvases that exist.
-func TestCanvasChangedForgetsDeletedCanvas(t *testing.T) {
-	s, _ := newTestServer(t)
+// TestStateNotRepeatedAfterDelete: a deleted canvas must not go back to the
+// state it had before its first change. A shell that last saw that state would
+// take a canvas recreated under the same id for the one it already shows.
+func TestStateNotRepeatedAfterDelete(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}
+	s := New(cfg)
 	writeCanvas(t, s, "doc", "<p>x")
-	s.canvasChanged("doc")
-	if len(s.hub.changes) != 1 {
-		t.Fatalf("changes = %v, want the changed canvas", s.hub.changes)
+	done := make(chan error, 1)
+	go func() { done <- s.Run(t.Context()) }()
+	waitForState(t, cfg.StateFilePath())
+	change := func(what string, do func() error) {
+		t.Helper()
+		before := s.hub.state("doc")
+		if err := do(); err != nil {
+			t.Fatal(err)
+		}
+		for deadline := time.Now().Add(5 * time.Second); s.hub.state("doc") == before; {
+			if time.Now().After(deadline) {
+				t.Fatalf("state unchanged by %s", what)
+			}
+			time.Sleep(time.Millisecond)
+		}
 	}
-	if err := os.RemoveAll(filepath.Join(s.canvasesDir, "doc")); err != nil {
+
+	first := s.hub.state("doc")
+	dir := canvas.Dir(s.canvasesDir, "doc")
+	change("an edit", func() error { return os.WriteFile(filepath.Join(dir, "index.html"), []byte("<p>y"), 0o600) })
+	change("a delete", func() error { return os.RemoveAll(dir) })
+
+	s.initiateShutdown() // Run returns once the watcher's callbacks have finished
+	if err := <-done; err != nil {
 		t.Fatal(err)
 	}
-	s.canvasChanged("doc")
-	if len(s.hub.changes) != 0 {
-		t.Errorf("changes = %v after the canvas was deleted, want none", s.hub.changes)
+	if s.hub.state("doc") == first {
+		t.Error("the deleted canvas is back to its first state")
 	}
 }

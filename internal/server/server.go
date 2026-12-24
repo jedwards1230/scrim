@@ -21,7 +21,6 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/agentconn"
-	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
@@ -219,7 +218,7 @@ func (s *Server) Run(ctx context.Context) error {
 		return err
 	}
 
-	watcher, err := newCanvasWatcher(s.canvasesDir, defaultDebounce, s.canvasChanged)
+	watcher, err := newCanvasWatcher(s.canvasesDir, defaultDebounce, s.hub.broadcast)
 	if err != nil {
 		_ = listener.Close()
 		_ = state.Remove(s.cfg.StateFilePath())
@@ -333,15 +332,6 @@ func (s *Server) newHTTPServer(handler http.Handler) *http.Server {
 		srv.IdleTimeout = 120 * time.Second
 	}
 	return srv
-}
-
-// canvasChanged is the filesystem watcher's callback: it reloads the canvas's
-// viewers, and drops its state once the canvas itself is gone.
-func (s *Server) canvasChanged(id string) {
-	s.hub.broadcast(id)
-	if gone, err := canvas.Gone(s.canvasesDir, id); err == nil && gone {
-		s.hub.forget(id)
-	}
 }
 
 // initiateShutdown asks Run to stop, exactly once. Safe to call from
