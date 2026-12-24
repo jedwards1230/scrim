@@ -84,7 +84,10 @@ type shellData struct {
 	// Duplicate and Delete also require owner/admin authority, not just Editor.
 	CanDuplicate bool
 	CanDelete    bool
-	UpdatedAgo   string
+	// UpdatedAt (RFC 3339) and UpdatedAgo say when the canvas's files last
+	// changed. The page script keeps both current from the event stream.
+	UpdatedAt  string
+	UpdatedAgo string
 }
 
 // handleCanvasShell serves GET /c/{id}/ -- the canvas shell: a slim top bar
@@ -251,6 +254,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		LineView:      sv.view && !fileview.IsMarkdown(sv.target),
 		Version:       version.Short(),
 		OIDC:          s.oidcAuth != nil,
+		UpdatedAt:     info.ModTime.UTC().Format(time.RFC3339),
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
 	}
 	if data.OIDC {
@@ -339,9 +343,9 @@ func escapePagePath(page string) string {
 	return strings.Join(segs, "/")
 }
 
-// relativeAge renders a coarse "how long ago" label for the shell's ownership
-// line. Deliberately coarse: the shell carries no live reload, so a precise
-// figure would only go stale on the page.
+// relativeAge renders the coarse "how long ago" label the shell and the gallery
+// are served with. The page scripts keep it current with relative() in
+// partials.html.tmpl, which must round the same way.
 func relativeAge(d time.Duration) string {
 	// A canvas mtime in the future (clock skew, a restored archive, a file
 	// written with an explicit timestamp) would otherwise render "-1d ago".

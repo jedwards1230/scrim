@@ -23,7 +23,8 @@ type indexCanvas struct {
 	Icon        string
 	Color       string
 	URL         string
-	ModTime     string
+	UpdatedAt   string // RFC 3339, for the page script
+	UpdatedAgo  string
 	SSEClients  int
 
 	// The fields below are populated only under OIDC (see handleIndex); on a
@@ -88,7 +89,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			Icon:        info.Icon,
 			Color:       info.Color,
 			URL:         fmt.Sprintf("/c/%s/", info.ID),
-			ModTime:     info.ModTime.Format(time.RFC1123),
+			UpdatedAt:   info.ModTime.UTC().Format(time.RFC3339),
+			UpdatedAgo:  relativeAge(time.Since(info.ModTime)),
 			SSEClients:  s.hub.canvasClientCount(info.ID),
 		}
 		if oidcActive {

@@ -279,7 +279,7 @@ end somewhere, and this is where. **(Not built — this is the target, not a shi
 | CLI | Verb names, their positional arguments, exit-code meanings (§7.7), and the fact that stdout carries only the verb's output | Help text, warning wording, new optional flags, new verbs |
 | Flags & env | Every flag and `SCRIM_*` name in §7.2, and its default | Additional flags; a default may change only in a major |
 | HTTP | Every path, method, and status in §7.3; the JSON error envelope; the documented caps as *minimums* | Response fields may be added, never removed or retyped; caps may rise |
-| SSE | The `reload` and `state` event names, `state` opening every connection, the heartbeat form, and reconnect being client-driven | Heartbeat interval, debounce window |
+| SSE | The `reload`, `state` and `updated` event names, `state` opening every connection, the heartbeat form, and reconnect being client-driven | Heartbeat interval, debounce window |
 | MCP | Tool names, their required arguments, and their read/write scopes | Descriptions, annotations, optional arguments, new tools |
 | On disk | The data-dir shape in §7.6, and that a canvas directory holds exactly what was written into it | Metadata *contents* within a migrated schema |
 
@@ -437,6 +437,8 @@ and on the gallery's own render context.
   the server restarts, and says nothing else. The server remembers the states of up to 4096 changed
   canvases, then starts over with new values for all of them, which costs a reconnecting viewer one
   extra reload. A client that does not know the event can ignore it.
+- **Updated:** `event: updated\ndata: <RFC 3339 time>\n\n`, when the canvas's files last changed, sent
+  after every `state`. The shell shows it; a client that does not know the event can ignore it.
 - **Heartbeat:** comment-only `: heartbeat` every 15s.
 - **Reconnect:** client-driven. The browser's `EventSource` retries a dropped connection; the canvas
   shell also reopens one that an error answer closed (a proxy's `502` during a hub restart, a cap
@@ -616,8 +618,9 @@ an earlier version, and no way to reply.
 #### Canvas shell
 
 `/c/<id>/` is a scrim-owned wrapper page carrying the canvas in a **sandboxed iframe**, on a hub and
-on the local daemon alike. It holds the title and a menu with a read-only list of versions; on an
-Accounts hub also the owner, the last update, the viewer's account menu, and Share, Duplicate and
+on the local daemon alike. It holds the title, how long ago the canvas last changed (kept
+current as it is edited) and a menu with a read-only list of versions; on an
+Accounts hub also the owner, the exact time of the last change, the viewer's account menu, and Share, Duplicate and
 Delete for owners, and the viewer’s access level. Opening historical versions is **(not built)**.
 
 The iframe is the security argument, not a layout preference. §12.1 commits to never protecting

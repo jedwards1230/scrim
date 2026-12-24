@@ -119,8 +119,8 @@ still work.
 
 The dashboard at `/` is a card gallery: each canvas gets an emoji icon (explicit
 via `--icon`, or a deterministic default derived from its ID when omitted), an
-accent color (always derived from the ID), its title/description, last-modified
-time, and a live SSE viewer count that updates in place via a short client-side
+accent color (always derived from the ID), its title/description, how long
+ago it was last updated, and a live SSE viewer count; both update in place via a short client-side
 poll of `GET /api/canvases` — no page reload. A canvas's served pages also get a
 matching favicon generated from that same icon, unless the canvas itself ships
 its own `favicon.ico`.

@@ -5,7 +5,7 @@
 // dir and port, and an environment built from scratch, so nothing here can
 // reach a developer's ~/.scrim, stored login, or daemon on 7777.
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -124,6 +124,13 @@ class Server {
     const dir = path.join(this.dataDir, "canvases", id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, name), content);
+  }
+
+  // age makes a canvas look last changed at this time.
+  age(id, when) {
+    const dir = path.join(this.dataDir, "canvases", id);
+    for (const name of readdirSync(dir)) utimesSync(path.join(dir, name), when, when);
+    utimesSync(dir, when, when);
   }
 
   // runPost runs `scrim post` on a file with this content, as a person would,
