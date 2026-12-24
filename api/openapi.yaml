@@ -3914,7 +3914,7 @@ components:
               type: string
             operation:
               type: string
-              enum: [file.write, file.edit, push, copy, revert]
+              enum: [file.write, file.edit, push, post, copy, revert]
             path:
               type: string
             actor:

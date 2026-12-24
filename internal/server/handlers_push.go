@@ -217,7 +217,9 @@ func (s *Server) servePush(w http.ResponseWriter, r *http.Request, post bool) {
 	}
 	q := r.URL.Query()
 	title, description, icon := q.Get("title"), q.Get("description"), q.Get("icon")
+	operation := "push"
 	if post {
+		operation = "post"
 		if exists {
 			info, ok := s.checkPost(w, id, postName, current)
 			if !ok {
@@ -227,7 +229,7 @@ func (s *Server) servePush(w http.ResponseWriter, r *http.Request, post bool) {
 		}
 		title = cmp.Or(title, postName)
 	}
-	version, ok := s.beginCanvasChange(w, id)
+	change, ok := s.startChange(w, r, id, current, operation)
 	if !ok {
 		return
 	}

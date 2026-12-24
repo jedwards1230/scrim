@@ -288,7 +288,7 @@ solo work, Viewer/Commenter-only sharing and the local daemon need no new steps.
 
 Read the quoted `ETag` with `GET /api/canvases/{id}/files` or a file GET.
 Keep the version that goes with the content you based the change on. Send it
-as `If-Match` on file PUT/PATCH, push, snapshot, revert or overwrite copy.
+as `If-Match` on file PUT/PATCH, push, single-file post, snapshot, revert or overwrite copy.
 Use the **destination** revision for a copy, and the **current live** revision,
 not the snapshot name, for a rollback. A collaborative target keeps its own
 grants through an overwrite, even between canvases of the same owner.
@@ -301,7 +301,7 @@ grants through an overwrite, even between canvases of the same owner.
   (unquoted value from the reviewed file or MCP `read_file`). `--watch` cannot
   do that review: an unversioned push stops on `428`, including a running watch.
 - The opaque version covers the whole canvas and survives restarts. Edits,
-  pushes, overwrite copies and reverts issue new versions. Snapshots and grant
+  pushes, posts, overwrite copies and reverts issue new versions. Snapshots and grant
   changes do not. A version identifies content. To restore files, use the
   corresponding snapshot **name**, not the version token.
 
