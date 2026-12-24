@@ -75,13 +75,13 @@ func (k *keyedMutex) lock(key string) func() {
 // These are the exact JSON values stored in a Grant.Kind and interpreted by
 // the identity package's CanView.
 const (
-	// GrantUser grants view access to one principal, matched on Grant.Target
+	// GrantUser grants access to one principal, matched on Grant.Target
 	// (their email/principal id).
 	GrantUser = "user"
-	// GrantGroup grants view access to every principal carrying Grant.Target as
+	// GrantGroup grants access to every principal carrying Grant.Target as
 	// one of their groups claim values.
 	GrantGroup = "group"
-	// GrantEveryone grants view access to any authenticated principal (Target
+	// GrantEveryone grants access to any authenticated principal (Target
 	// is empty).
 	GrantEveryone = "everyone"
 	// GrantLink grants view access to any caller presenting the matching share
@@ -90,11 +90,18 @@ const (
 	GrantLink = "link"
 )
 
-// Grant is one entry on a canvas's sharing list. It widens the canvas's
-// visibility beyond its owner for the class of principal named by Kind. Grants
-// are view-only; write access stays owner/admin-only.
+// Grant roles are cumulative. None confers ownership or permission to share.
+const (
+	RoleViewer    = "viewer"
+	RoleCommenter = "commenter"
+	RoleEditor    = "editor"
+)
+
+// Grant is one entry on a canvas's sharing list. Kind names who has access;
+// Role says what they can do. Links and grants predating roles are view-only.
 type Grant struct {
-	Kind   string `json:"kind"`             // "user" | "group" | "everyone" | "link"
+	Kind   string `json:"kind"` // "user" | "group" | "everyone" | "link"
+	Role   string `json:"role,omitempty"`
 	Target string `json:"target,omitempty"` // email (user) or group name (group); empty for everyone/link
 	// TargetSubject is, for a user grant, the hub account `sub` the target
 	// address was bound to when the grant was written (or when the identity
@@ -108,12 +115,30 @@ type Grant struct {
 	CreatedAt      time.Time `json:"created_at,omitempty"`
 }
 
+// EffectiveRole interprets legacy grants and never promotes a link, even if
+// the stored record carries a higher role.
+func (g Grant) EffectiveRole() string {
+	if g.Kind != GrantLink && (g.Role == RoleEditor || g.Role == RoleCommenter) {
+		return g.Role
+	}
+	return RoleViewer
+}
+
+// Accounts hubs compare user labels as bound addresses, even on grants
+// written before roles. Open hubs and local tools use exact labels (nil).
+func (g Grant) matchesTarget(target string, userKey func(string) string) bool {
+	if g.Kind == GrantUser && userKey != nil {
+		return userKey(g.Target) == userKey(target)
+	}
+	return g.Target == target
+}
+
 // MatchesRef reports whether ref addresses g: a link grant by its public link
 // id, a user or group grant by its target, and the everyone grant by the
 // literal "everyone". It is how a caller names a grant to remove. A bare ref can
 // name grants of more than one kind (a group may be called "everyone"); a
 // non-empty kind limits the match to that kind.
-func (g Grant) MatchesRef(kind, ref string) bool {
+func (g Grant) MatchesRef(kind, ref string, userKey func(string) string) bool {
 	if kind != "" && g.Kind != kind {
 		return false
 	}
@@ -123,7 +148,7 @@ func (g Grant) MatchesRef(kind, ref string) bool {
 	case GrantEveryone:
 		return ref == GrantEveryone
 	default:
-		return g.Target == ref
+		return g.matchesTarget(ref, userKey)
 	}
 }
 
@@ -336,7 +361,7 @@ func GetOwnerGrants(metaDir, id string) (owner Ref, grants []Grant, err error) {
 		return Ref{}, nil, err
 	}
 	m := readMeta(metaDir, id)
-	return m.owner(), m.Grants, nil
+	return m.owner(), m.grants(), nil
 }
 
 // ErrMetaUnreadable marks a canvas metadata file that exists but cannot be
@@ -363,7 +388,7 @@ func LoadOwnerGrants(metaDir, id string) (owner Ref, grants []Grant, err error) 
 	if err != nil {
 		return Ref{}, nil, err
 	}
-	return m.owner(), m.Grants, nil
+	return m.owner(), m.grants(), nil
 }
 
 // SetOwner writes canvas id's owner -- label and subject together, so a
@@ -482,7 +507,7 @@ func setOwnerIf(metaDir, id string, newOwner Ref, allow func(current Ref) bool, 
 	}
 	prev := m.owner()
 	if !allow(prev) {
-		return prev, false, m.Grants, nil
+		return prev, false, m.grants(), nil
 	}
 	if prev.Address != newOwner.Address {
 		m.PreviousOwner, m.PreviousOwnerSubject = prev.Address, prev.Subject
@@ -494,7 +519,7 @@ func setOwnerIf(metaDir, id string, newOwner Ref, allow func(current Ref) bool, 
 	if err := writeMeta(metaDir, id, m); err != nil {
 		return prev, false, nil, err
 	}
-	return prev, true, m.Grants, nil
+	return prev, true, m.grants(), nil
 }
 
 // MaxLinkGrants bounds one canvas's share links. Each link a viewer opens can
@@ -505,21 +530,31 @@ const MaxLinkGrants = 32
 // ErrTooManyLinks is AddGrant's refusal of a link grant past MaxLinkGrants.
 var ErrTooManyLinks = fmt.Errorf("canvas already has %d share links; delete one first", MaxLinkGrants)
 
-// AddGrant appends g to canvas id's grants, preserving every other metadata
-// field. It does no de-duplication -- the caller (a grant endpoint, #52) is
-// responsible for rejecting a duplicate before calling. A link grant past
-// MaxLinkGrants is ErrTooManyLinks; link grants without an id open nothing
-// and cannot be deleted by id, so they do not count. The write is atomic. Unreadable metadata
-// is an error and is left as it is (see SetOwner): a grant written over it
-// would erase the canvas's recorded owner.
+// ErrInvalidGrantRole rejects an unknown role or a non-viewer link.
+var ErrInvalidGrantRole = errors.New("role must be viewer, commenter or editor; links are viewer only")
+
+// AddGrant records g when the caller does not need SetGrant's result.
 func AddGrant(metaDir, id string, g Grant) error {
+	_, _, err := SetGrant(metaDir, id, g, nil)
+	return err
+}
+
+// SetGrant atomically creates a grant or changes the role on the existing
+// kind and target. It returns the resulting role and whether it added a grant.
+// Omitting the role preserves an existing grant (old clients) and defaults to
+// Viewer on creation. Changing roles never rebinds a user to another account.
+// Every link is a new grant, subject to MaxLinkGrants.
+func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role string, created bool, err error) {
 	if err := ValidateID(id); err != nil {
-		return err
+		return "", false, err
+	}
+	if g.Role != "" && g.Role != g.EffectiveRole() {
+		return "", false, ErrInvalidGrantRole
 	}
 	defer metaLocks.lock(id)()
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
-		return err
+		return "", false, err
 	}
 	if g.Kind == GrantLink {
 		links := 0
@@ -529,11 +564,39 @@ func AddGrant(metaDir, id string, g Grant) error {
 			}
 		}
 		if links >= MaxLinkGrants {
-			return ErrTooManyLinks
+			return "", false, ErrTooManyLinks
+		}
+	} else {
+		// Legacy rows can spell one address several ways. Update every
+		// match in one write, preserving the original subject pins.
+		changed := false
+		for i := range m.Grants {
+			existing := &m.Grants[i]
+			if existing.Kind != g.Kind || !existing.matchesTarget(g.Target, userKey) {
+				continue
+			}
+			if g.Role != "" && existing.EffectiveRole() != g.Role {
+				existing.Role = g.Role
+				changed = true
+			}
+			// With no requested role, report the strongest retained role.
+			if r := existing.EffectiveRole(); role == "" || r == RoleEditor || (r == RoleCommenter && role == RoleViewer) {
+				role = r
+			}
+		}
+		if changed {
+			return role, false, writeMeta(metaDir, id, m)
+		}
+		if role != "" {
+			return role, false, nil
 		}
 	}
+	g.Role = g.EffectiveRole()
 	m.Grants = append(m.Grants, g)
-	return writeMeta(metaDir, id, m)
+	if err := writeMeta(metaDir, id, m); err != nil {
+		return "", false, err
+	}
+	return g.Role, true, nil
 }
 
 // RemoveGrant drops every grant on canvas id for which match reports true,
@@ -550,7 +613,7 @@ func RemoveGrant(metaDir, id string, match func(Grant) bool) (removed int, err e
 	if err != nil {
 		return 0, err
 	}
-	kept := m.Grants[:0:0]
+	kept := m.Grants[:0]
 	for _, g := range m.Grants {
 		if match(g) {
 			removed++
@@ -992,6 +1055,15 @@ type meta struct {
 	DeletingAt *time.Time `json:"deleting_at,omitempty"`
 }
 
+// grants applies defaults only as the grants leave the metadata layer. In
+// particular, UpdateSubjects must round-trip a legacy file without adding fields.
+func (m meta) grants() []Grant {
+	for i := range m.Grants {
+		m.Grants[i].Role = m.Grants[i].EffectiveRole()
+	}
+	return m.Grants
+}
+
 // owner returns m's owner as a Ref.
 func (m meta) owner() Ref { return Ref{Subject: m.OwnerSubject, Address: m.Owner} }
 
@@ -1115,7 +1187,7 @@ func readInfo(canvasesDir, metaDir, id string) Info {
 		ModTime:       lastModified(dir),
 		Owner:         m.owner(),
 		PreviousOwner: Ref{Subject: m.PreviousOwnerSubject, Address: m.PreviousOwner},
-		Grants:        m.Grants,
+		Grants:        m.grants(),
 		MetaErr:       metaErr,
 	}
 }

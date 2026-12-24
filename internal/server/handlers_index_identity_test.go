@@ -45,7 +45,8 @@ func TestIndexIdentityChromeUnderOIDC(t *testing.T) {
 		`href="/tokens"`,        // link to the my-tokens page
 		`data-share="alices"`,   // Share control on her owned canvas
 		`>Owned<`,               // owned badge
-		`>Private<`,             // visibility qualifier (no broad grant yet)
+		`title="Your access">Editor<`,
+		`>Private<`, // visibility qualifier (no broad grant yet)
 	}
 	for _, w := range wants {
 		if !strings.Contains(body, w) {
@@ -89,6 +90,52 @@ func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("the gallery still carries %q; Claim was removed", unwanted)
 		}
+	}
+}
+
+// The same session moves down the role ladder as the owner removes each
+// overlapping grant. A content editor never sees the owner's controls.
+func TestGalleryAndShellFollowGrantRevocation(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "notes", "alice@example.com")
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", []string{"eng"})
+	const path = "/api/canvases/notes/grants"
+	for _, body := range []string{
+		`{"kind":"everyone"}`,
+		`{"kind":"group","target":"eng","role":"commenter"}`,
+		`{"kind":"user","target":"bob@example.com","role":"editor"}`,
+	} {
+		if rec := do(t, s, sessionReq(http.MethodPost, path, alice, []byte(body))); rec.Code != http.StatusCreated {
+			t.Fatalf("grant %s = %d (%s)", body, rec.Code, rec.Body)
+		}
+	}
+	for _, tc := range []struct{ role, revoke string }{
+		{"Editor", "bob@example.com?kind=user"},
+		{"Commenter", "eng?kind=group"},
+		{"Viewer", "everyone?kind=everyone"},
+	} {
+		gallery, _ := getIndexHTML(t, s, bob)
+		shell, _ := shellGET(t, s, "notes", bob)
+		for name, page := range map[string]string{"gallery": gallery, "shell": shell} {
+			if !strings.Contains(page, `title="Your access">`+tc.role+`<`) {
+				t.Errorf("%s missing %s badge", name, tc.role)
+			}
+			for _, unwanted := range []string{`data-share=`, `id="share-dialog"`, `data-duplicate=`, `data-delete=`} {
+				if strings.Contains(page, unwanted) {
+					t.Errorf("%s shows %s to %s", name, unwanted, tc.role)
+				}
+			}
+		}
+		if rec := do(t, s, sessionReq(http.MethodDelete, path+"/"+tc.revoke, alice, nil)); rec.Code != http.StatusNoContent {
+			t.Fatalf("revoke %s = %d (%s)", tc.revoke, rec.Code, rec.Body)
+		}
+	}
+	if gallery, _ := getIndexHTML(t, s, bob); strings.Contains(gallery, `data-id="notes"`) {
+		t.Error("last grant revoked but canvas still listed")
+	}
+	if _, code := shellGET(t, s, "notes", bob); code != http.StatusNotFound {
+		t.Errorf("shell after last revocation = %d, want 404", code)
 	}
 }
 

@@ -90,12 +90,21 @@ func (s *Server) handleListCanvasFiles(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	root := canvas.Dir(s.canvasesDir, id)
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
+	unlock, ok := s.lockContentRead(w, r, id)
+	if !ok {
+		return
+	}
+	if !canvas.Exists(s.canvasesDir, id) {
+		unlock()
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return
 	}
 	files, err := canvas.Files(s.canvasesDir, id)
+	if err == nil && !s.setCanvasETag(w, id) {
+		unlock()
+		return
+	}
+	unlock()
 	if err != nil {
 		// Generic on purpose: raw walk/os errors can embed absolute server
 		// paths, and this surface hides paths everywhere else.
@@ -129,33 +138,8 @@ func (s *Server) handleReadCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	root := canvas.Dir(s.canvasesDir, id)
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
-		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
-		return
-	}
-
-	target, err := safeJoin(root, rel)
-	if err != nil {
-		// A traversal/absolute-path attempt: refuse without disclosing the
-		// resolved path.
-		writeJSONError(w, http.StatusBadRequest, "invalid file path")
-		return
-	}
-	if err := verifyResolvedWithin(root, target); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid file path")
-		return
-	}
-
-	f, err := os.Open(target) //nolint:gosec // target is validated by safeJoin to stay within the canvas root
-	if err != nil {
-		if errors.Is(err, os.ErrNotExist) {
-			writeJSONError(w, http.StatusNotFound, "file not found")
-			return
-		}
-		// Generic message on purpose: raw os errors can embed absolute
-		// server-side paths, and this surface hides paths everywhere else.
-		writeJSONError(w, http.StatusInternalServerError, "opening file failed")
+	f := s.openVersionedFile(w, r, id, rel)
+	if f == nil {
 		return
 	}
 	defer f.Close() //nolint:errcheck // read-only handle, close error not actionable
@@ -170,7 +154,7 @@ func (s *Server) handleReadCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if ct := mime.TypeByExtension(filepath.Ext(target)); ct != "" {
+	if ct := mime.TypeByExtension(filepath.Ext(f.Name())); ct != "" {
 		w.Header().Set("Content-Type", ct)
 	} else {
 		w.Header().Set("Content-Type", "application/octet-stream")
@@ -201,6 +185,40 @@ func (s *Server) handleReadCanvasFile(w http.ResponseWriter, r *http.Request) {
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = io.Copy(w, f)
+}
+
+// Hub writers replace files by rename, never in place. Pin the file descriptor
+// and its ETag together, then release the lock before streaming to the client.
+func (s *Server) openVersionedFile(w http.ResponseWriter, r *http.Request, id, rel string) *os.File {
+	unlock, ok := s.lockContentRead(w, r, id)
+	if !ok {
+		return nil
+	}
+	defer unlock()
+	root := canvas.Dir(s.canvasesDir, id)
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return nil
+	}
+	target, err := safeJoin(root, rel)
+	if err != nil || verifyResolvedWithin(root, target) != nil {
+		writeJSONError(w, http.StatusBadRequest, "invalid file path")
+		return nil
+	}
+	f, err := os.Open(target) //nolint:gosec // target is validated by safeJoin to stay within the canvas root
+	if err != nil {
+		if errors.Is(err, os.ErrNotExist) {
+			writeJSONError(w, http.StatusNotFound, "file not found")
+		} else {
+			writeJSONError(w, http.StatusInternalServerError, "opening file failed")
+		}
+		return nil
+	}
+	if !s.setCanvasETag(w, id) {
+		_ = f.Close()
+		return nil
+	}
+	return f
 }
 
 // gzipReadMinBytes is the file-size floor below which handleReadCanvasFile
@@ -273,10 +291,10 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 	// mutating machine-API handlers) on the same canvas id: without the lock
 	// a PUT landing between push's two renames would write into a directory
 	// about to be swapped away, leaving the served canvas holding only the
-	// PUT file (or losing the PUT entirely). lockForWrite also re-checks the
+	// PUT file (or losing the PUT entirely). lockForEdit also re-checks the
 	// gate's authorization under the lock, so a canvas that changed hands while
 	// the body was read is refused rather than written.
-	unlock, ok := s.lockForWrite(w, r, id)
+	unlock, ok := s.lockForEdit(w, r, id)
 	if !ok {
 		return
 	}
@@ -301,6 +319,10 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid file path")
 		return
 	}
+	current, ok := s.checkCanvasVersion(w, r, id, true)
+	if !ok {
+		return
+	}
 	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { //nolint:gosec // parent lives under the canvas working dir, within-root per safeJoin
 		writeJSONError(w, http.StatusInternalServerError, "creating parent directory failed")
 		return
@@ -312,8 +334,7 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := atomicWriteFile(target, filepath.Dir(target), data); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "writing file failed")
+	if s.writeVersionedFile(w, id, current, target, data) == "" {
 		return
 	}
 
@@ -391,8 +412,8 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 	// mutating machine-API handlers) on the same canvas id, so the
 	// read-modify-write below can't interleave with a push swapping the
 	// canvas directory out from under it -- and re-check the gate's
-	// authorization under that lock (lockForWrite).
-	unlock, ok := s.lockForWrite(w, r, id)
+	// authorization under that lock (lockForEdit).
+	unlock, ok := s.lockForEdit(w, r, id)
 	if !ok {
 		return
 	}
@@ -414,6 +435,10 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	current, ok := s.checkCanvasVersion(w, r, id, true)
+	if !ok {
+		return
+	}
 	fi, err := os.Stat(target)
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -462,12 +487,27 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if err := atomicWriteFile(target, filepath.Dir(target), edited); err != nil {
-		writeJSONError(w, http.StatusInternalServerError, "writing file failed")
+	version := s.writeVersionedFile(w, id, current, target, edited)
+	if version == "" {
 		return
 	}
 
-	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "replacements": replacements})
+	writeJSON(w, http.StatusOK, map[string]any{"path": rel, "replacements": replacements, "version": version})
+}
+
+// writeVersionedFile returns the new version, or answers the failure and returns "".
+func (s *Server) writeVersionedFile(w http.ResponseWriter, id, current, target string, data []byte) string {
+	version, ok := s.beginCanvasChange(w, id)
+	if !ok {
+		return ""
+	}
+	if err := atomicWriteFile(target, filepath.Dir(target), data); err != nil {
+		s.restoreCanvasVersion(id, current)
+		writeJSONError(w, http.StatusInternalServerError, "writing file failed")
+		return ""
+	}
+	setVersionHeader(w, version)
+	return version
 }
 
 // editApplyStatus maps a fileedit.Apply failure to its HTTP status: 409 for

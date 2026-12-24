@@ -62,7 +62,7 @@ func TestCanView(t *testing.T) {
 		{"link grant without an id opens nothing", owner, []canvas.Grant{{Kind: canvas.GrantLink, LinkSecretHash: canvas.HashLinkSecret(linkSecret)}}, anon, linkSecret, false},
 
 		{"unknown grant kind is ignored", owner, []canvas.Grant{{Kind: "wat", Target: "bob@example.com"}}, bob, "", false},
-		{"first matching grant wins among several", owner, []canvas.Grant{{Kind: canvas.GrantUser, Target: "nobody@x"}, {Kind: canvas.GrantGroup, Target: "eng"}}, bob, "", true},
+		{"any matching grant allows viewing", owner, []canvas.Grant{{Kind: canvas.GrantUser, Target: "nobody@x"}, {Kind: canvas.GrantGroup, Target: "eng"}}, bob, "", true},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -89,7 +89,7 @@ func TestCanWrite(t *testing.T) {
 		{"owner can write own canvas", owner, Claims{Email: owner, EmailMatch: true}, true},
 		{"non-owner cannot write", owner, Claims{Email: "bob@example.com", EmailMatch: true}, false},
 		{"anonymous cannot write", owner, Claims{}, false},
-		{"a grantee cannot write (grants are view-only)", owner, Claims{Email: "bob@example.com", Groups: []string{"eng"}, EmailMatch: true}, false},
+		{"group membership confers no owner rights", owner, Claims{Email: "bob@example.com", Groups: []string{"eng"}, EmailMatch: true}, false},
 		{"empty owner is not writable by an empty email", "", Claims{}, false},
 	}
 	for _, tc := range tests {
@@ -98,6 +98,47 @@ func TestCanWrite(t *testing.T) {
 				t.Errorf("CanWrite(owner=%q, claims=%+v) = %v, want %v", tc.owner, tc.claims, got, tc.want)
 			}
 		})
+	}
+}
+
+func TestRole(t *testing.T) {
+	owner := canvas.Ref{Address: "alice@example.com", Subject: "alice"}
+	bob := Claims{Subject: "bob", Account: "bob", Email: "bob@example.com", Addresses: []string{"bob@example.com"}, Groups: []string{"eng"}}
+	user := canvas.Grant{Kind: canvas.GrantUser, Target: "Bob@Example.com"}
+	group := canvas.Grant{Kind: canvas.GrantGroup, Target: "eng", Role: canvas.RoleCommenter}
+	everyone := canvas.Grant{Kind: canvas.GrantEveryone, Role: canvas.RoleEditor}
+	link := linkGrant(linkSecret)
+	link.Role = canvas.RoleEditor // even malformed metadata cannot promote a link
+	for _, tc := range []struct {
+		name   string
+		claims Claims
+		grants []canvas.Grant
+		want   string
+	}{
+		{"owner", Claims{Account: "alice"}, nil, "editor"},
+		{"admin", Claims{Admin: true}, nil, "editor"},
+		{"legacy by verified address", bob, []canvas.Grant{user}, "viewer"},
+		{"highest wins", bob, []canvas.Grant{user, group, everyone}, "editor"},
+		{"order independent", bob, []canvas.Grant{everyone, group, user}, "editor"},
+		{"after everyone revoked", bob, []canvas.Grant{group, user}, "commenter"},
+		{"signed in with link only", bob, []canvas.Grant{link}, ""},
+		{"anonymous with link", Claims{}, []canvas.Grant{link, everyone}, ""},
+		{"unverified email", Claims{Account: "other", Email: bob.Email}, []canvas.Grant{user}, ""},
+		{"pinned to someone else", bob, []canvas.Grant{{Kind: canvas.GrantUser, Target: bob.Email, TargetSubject: "other", Role: "editor"}}, ""},
+		{"pinned before email change", bob, []canvas.Grant{{Kind: canvas.GrantUser, Target: "old@example.com", TargetSubject: "bob", Role: "editor"}}, "editor"},
+		{"Open hub exact email", Claims{Email: bob.Email, EmailMatch: true}, []canvas.Grant{{Kind: canvas.GrantUser, Target: bob.Email, Role: "commenter"}}, "commenter"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := Role(owner, tc.grants, tc.claims); got != tc.want {
+				t.Errorf("Role = %q, want %q", got, tc.want)
+			}
+			if got := CanView(owner, tc.grants, tc.claims, ""); got != (tc.want != "") {
+				t.Errorf("CanView without a link = %v for role %q", got, tc.want)
+			}
+		})
+	}
+	if !CanView(owner, []canvas.Grant{link}, bob, linkSecret) || CanWrite(owner, bob) {
+		t.Error("a link must allow viewing, never governance")
 	}
 }
 

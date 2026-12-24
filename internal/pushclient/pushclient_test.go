@@ -145,7 +145,7 @@ func TestPushSuccessReturnsHubURL(t *testing.T) {
 	defer ts.Close()
 
 	data := []byte("fake tar bytes")
-	res, err := Push(t.Context(), ts.URL, "report", "sekret", "My Title", "", "", data)
+	res, err := Push(t.Context(), ts.URL, "report", "sekret", "My Title", "", "", data, "")
 	if err != nil {
 		t.Fatalf("Push() error = %v", err)
 	}
@@ -174,13 +174,28 @@ func TestPushSuccessReturnsHubURL(t *testing.T) {
 	}
 }
 
+func TestPushVersionConflict(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if got := r.Header.Get("If-Match"); got != `"v1"` {
+			t.Errorf("If-Match = %q", got)
+		}
+		w.Header().Set("ETag", `"v2"`)
+		w.WriteHeader(http.StatusConflict)
+	}))
+	defer ts.Close()
+	_, err := Push(t.Context(), ts.URL, "report", "tok", "", "", "", nil, "v1")
+	if err == nil || !bytes.Contains([]byte(err.Error()), []byte("v2")) || !bytes.Contains([]byte(err.Error()), []byte("re-read")) {
+		t.Fatalf("missing conflict recovery information: %v", err)
+	}
+}
+
 func TestPushNon2xxReturnsErrorWithBody(t *testing.T) {
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "unauthorized: missing or invalid push token", http.StatusUnauthorized)
 	}))
 	defer ts.Close()
 
-	_, err := Push(t.Context(), ts.URL, "report", "wrong-token", "", "", "", []byte("x"))
+	_, err := Push(t.Context(), ts.URL, "report", "wrong-token", "", "", "", []byte("x"), "")
 	if err == nil {
 		t.Fatal("Push() error = nil, want an error for a 401 response")
 	}
@@ -218,7 +233,7 @@ func TestPushDecodesOwnership(t *testing.T) {
 				_, _ = io.WriteString(w, tt.body)
 			}))
 			defer ts.Close()
-			res, err := Push(t.Context(), ts.URL, "r", "tok", "", "", "", []byte("x"))
+			res, err := Push(t.Context(), ts.URL, "r", "tok", "", "", "", []byte("x"), "")
 			if err != nil {
 				t.Fatalf("Push() error = %v", err)
 			}

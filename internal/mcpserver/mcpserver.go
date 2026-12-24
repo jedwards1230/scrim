@@ -247,17 +247,17 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleEditFile)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "share_canvas",
-		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Grants give view access only and never make the grantee an owner. In hub mode the hub enforces ownership: you may share a canvas the token's owner owns, to any target they could, and it surfaces an actionable rejection otherwise. In local mode user/group/everyone grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared; link grants are refused outright and nothing is recorded.",
+		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Viewer reads, commenter can also give feedback, and editor can also edit content, take snapshots and manage feedback. Only owners and admins manage grants. Links are viewer only. In hub mode the hub enforces ownership: you may share a canvas the token's owner owns, to any target they could, and it surfaces an actionable rejection otherwise. In local mode user/group/everyone grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared; link grants are refused outright and nothing is recorded.",
 		Annotations: toolAnnotations("share_canvas", "Share canvas", false, true),
 	}, s.handleShareCanvas)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_grants",
-		Description: "List a canvas's owner and current sharing grants (who it is shared with). Never returns share-link secrets or their hashes — only each grant's kind, target, and public link id.",
+		Description: "List a canvas's owner and current sharing grants (who it is shared with). Never returns share-link secrets or their hashes — only each grant's role, kind, target, and public link id.",
 		Annotations: toolAnnotations("list_grants", "List canvas grants", false, true),
 	}, s.handleListGrants)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "unshare_canvas",
-		Description: "Remove a sharing grant from a canvas, named by `grant` as list_grants reports it: a link_id (revokes that share link), a user's email, a group name, or the literal everyone. Pass target_kind too, so a group that shares its name with another grant is never removed by mistake. A revoked link stops working and cannot be restored. To rotate a share link, mint a new one with share_canvas, hand it over, then remove the old link_id here. In hub mode only someone who may write the canvas may do this.",
+		Description: "Remove a sharing grant from a canvas, named by `grant` as list_grants reports it: a link_id (revokes that share link), a user's email, a group name, or the literal everyone. Pass target_kind too, so a group that shares its name with another grant is never removed by mistake. A revoked link stops working and cannot be restored. To rotate a share link, mint a new one with share_canvas, hand it over, then remove the old link_id here. In hub mode only the owner or an admin may do this.",
 		Annotations: toolAnnotations("unshare_canvas", "Unshare canvas", true, true),
 	}, s.handleUnshareCanvas)
 
@@ -479,8 +479,9 @@ func (s *server) handleRm(ctx context.Context, _ *mcp.CallToolRequest, in rmInpu
 // ── tool: snap ───────────────────────────────────────────────────────────--
 
 type snapInput struct {
-	ID    string `json:"id" jsonschema:"canvas id to snapshot (required)"`
-	Label string `json:"label,omitempty" jsonschema:"optional label appended to the snapshot's timestamp"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
+	ID              string `json:"id" jsonschema:"canvas id to snapshot (required)"`
+	Label           string `json:"label,omitempty" jsonschema:"optional label appended to the snapshot's timestamp"`
 }
 
 type snapOutput struct {
@@ -489,6 +490,12 @@ type snapOutput struct {
 }
 
 func (s *server) handleSnap(ctx context.Context, _ *mcp.CallToolRequest, in snapInput) (*mcp.CallToolResult, snapOutput, error) {
+	if in.ExpectedVersion != "" {
+		if s.local {
+			return errorResult("expected_version requires a hub"), snapOutput{}, nil
+		}
+		ctx = context.WithValue(ctx, expectedVersionKey{}, in.ExpectedVersion)
+	}
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), snapOutput{}, nil
 	}
@@ -534,8 +541,9 @@ func (s *server) handleSnaps(ctx context.Context, _ *mcp.CallToolRequest, in sna
 // ── tool: revert ─────────────────────────────────────────────────────────--
 
 type revertInput struct {
-	ID       string `json:"id" jsonschema:"canvas id to revert (required)"`
-	Snapshot string `json:"snapshot,omitempty" jsonschema:"snapshot name to restore; defaults to the latest snapshot"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
+	ID              string `json:"id" jsonschema:"canvas id to revert (required)"`
+	Snapshot        string `json:"snapshot,omitempty" jsonschema:"snapshot name to restore; defaults to the latest snapshot"`
 }
 
 type revertOutput struct {
@@ -544,6 +552,12 @@ type revertOutput struct {
 }
 
 func (s *server) handleRevert(ctx context.Context, _ *mcp.CallToolRequest, in revertInput) (*mcp.CallToolResult, revertOutput, error) {
+	if in.ExpectedVersion != "" {
+		if s.local {
+			return errorResult("expected_version requires a hub"), revertOutput{}, nil
+		}
+		ctx = context.WithValue(ctx, expectedVersionKey{}, in.ExpectedVersion)
+	}
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), revertOutput{}, nil
 	}
@@ -558,9 +572,10 @@ func (s *server) handleRevert(ctx context.Context, _ *mcp.CallToolRequest, in re
 // ── tool: copy_canvas ──────────────────────────────────────────────────────
 
 type copyCanvasInput struct {
-	From      string `json:"from" jsonschema:"source canvas id to copy (required)"`
-	To        string `json:"to" jsonschema:"destination canvas id (required); must not already exist unless overwrite is set"`
-	Overwrite bool   `json:"overwrite,omitempty" jsonschema:"replace an existing destination, snapshotting it first"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted destination version you reviewed from list_files or read_file; required to overwrite a destination with Editor grants; never automatically retry"`
+	From            string `json:"from" jsonschema:"source canvas id to copy (required)"`
+	To              string `json:"to" jsonschema:"destination canvas id (required); must not already exist unless overwrite is set"`
+	Overwrite       bool   `json:"overwrite,omitempty" jsonschema:"replace an existing destination, snapshotting it first"`
 }
 
 type copyCanvasOutput struct {
@@ -571,6 +586,12 @@ type copyCanvasOutput struct {
 }
 
 func (s *server) handleCopyCanvas(ctx context.Context, _ *mcp.CallToolRequest, in copyCanvasInput) (*mcp.CallToolResult, copyCanvasOutput, error) {
+	if in.ExpectedVersion != "" {
+		if s.local {
+			return errorResult("expected_version requires a hub"), copyCanvasOutput{}, nil
+		}
+		ctx = context.WithValue(ctx, expectedVersionKey{}, in.ExpectedVersion)
+	}
 	if err := canvas.ValidateID(in.From); err != nil {
 		return errorResult(err.Error()), copyCanvasOutput{}, nil
 	}
@@ -635,12 +656,17 @@ type listFilesInput struct {
 }
 
 type listFilesOutput struct {
-	Files []FileEntry `json:"files"`
+	Version string      `json:"version,omitempty"`
+	Files   []FileEntry `json:"files"`
 }
 
 func (s *server) handleListFiles(ctx context.Context, _ *mcp.CallToolRequest, in listFilesInput) (*mcp.CallToolResult, listFilesOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), listFilesOutput{}, nil
+	}
+	var version string
+	if !s.local {
+		ctx = context.WithValue(ctx, responseVersionKey{}, &version)
 	}
 	files, err := s.backend.ListFiles(ctx, in.ID)
 	if err != nil {
@@ -649,7 +675,7 @@ func (s *server) handleListFiles(ctx context.Context, _ *mcp.CallToolRequest, in
 	if files == nil {
 		files = []FileEntry{}
 	}
-	return textResult(fmt.Sprintf("%d file(s) in %s", len(files), in.ID)), listFilesOutput{Files: files}, nil
+	return textResult(fmt.Sprintf("%d file(s) in %s", len(files), in.ID)), listFilesOutput{Files: files, Version: version}, nil
 }
 
 // ── tool: read_file ────────────────────────────────────────────────────────
@@ -678,6 +704,10 @@ func (s *server) handleReadFile(ctx context.Context, _ *mcp.CallToolRequest, in 
 	if in.Encoding != "" && in.Encoding != encodingGzipBase64 {
 		return errorResult(unsupportedEncodingMsg(in.Encoding)), nil, nil
 	}
+	var version string
+	if !s.local {
+		ctx = context.WithValue(ctx, responseVersionKey{}, &version)
+	}
 	data, err := s.backend.ReadFile(ctx, in.ID, in.Path)
 	if err != nil {
 		return errorResult(err.Error()), nil, nil
@@ -687,10 +717,10 @@ func (s *server) handleReadFile(ctx context.Context, _ *mcp.CallToolRequest, in 
 	// the encoded bytes as a second text block.
 	if in.Encoding == encodingGzipBase64 {
 		encoded := base64.StdEncoding.EncodeToString(gzipx.Deflate(data))
-		return &mcp.CallToolResult{Content: []mcp.Content{
+		return withReadVersion(&mcp.CallToolResult{Content: []mcp.Content{
 			&mcp.TextContent{Text: fmt.Sprintf("%d bytes (gzip+base64 encoded); the next block is the encoded content", len(data))},
 			&mcp.TextContent{Text: encoded},
-		}}, nil, nil
+		}}, version), nil, nil
 	}
 	// Plain-text path: content rides inline as text; a non-UTF-8 file can't be
 	// represented without corruption, so refuse it (the caller can re-request
@@ -699,7 +729,7 @@ func (s *server) handleReadFile(ctx context.Context, _ *mcp.CallToolRequest, in 
 		return errorResult(fmt.Sprintf("file %q in canvas %q is not UTF-8 text (read_file returns text only; request encoding=gzip+base64 for binary)", in.Path, in.ID)),
 			nil, nil
 	}
-	return textResult(string(data)), nil, nil
+	return withReadVersion(textResult(string(data)), version), nil, nil
 }
 
 // ── content encoding (write_file / read_file) ───────────────────────────────
@@ -746,10 +776,11 @@ func unsupportedEncodingMsg(encoding string) string {
 // ── tool: write_file ───────────────────────────────────────────────────────
 
 type writeFileInput struct {
-	ID       string `json:"id" jsonschema:"canvas id (required); the canvas must already exist"`
-	Path     string `json:"path" jsonschema:"file path within the canvas, e.g. index.html or assets/app.js (required)"`
-	Content  string `json:"content" jsonschema:"file content to write; plain text by default, or base64(gzip(bytes)) when encoding is gzip+base64 (capped at ~2 MiB decoded)"`
-	Encoding string `json:"encoding,omitempty" jsonschema:"content encoding; omit for plain text, or set to gzip+base64 to send content gzip-compressed then base64-encoded"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
+	ID              string `json:"id" jsonschema:"canvas id (required); the canvas must already exist"`
+	Path            string `json:"path" jsonschema:"file path within the canvas, e.g. index.html or assets/app.js (required)"`
+	Content         string `json:"content" jsonschema:"file content to write; plain text by default, or base64(gzip(bytes)) when encoding is gzip+base64 (capped at ~2 MiB decoded)"`
+	Encoding        string `json:"encoding,omitempty" jsonschema:"content encoding; omit for plain text, or set to gzip+base64 to send content gzip-compressed then base64-encoded"`
 }
 
 type writeFileOutput struct {
@@ -759,6 +790,12 @@ type writeFileOutput struct {
 }
 
 func (s *server) handleWriteFile(ctx context.Context, _ *mcp.CallToolRequest, in writeFileInput) (*mcp.CallToolResult, writeFileOutput, error) {
+	if in.ExpectedVersion != "" {
+		if s.local {
+			return errorResult("expected_version requires a hub"), writeFileOutput{}, nil
+		}
+		ctx = context.WithValue(ctx, expectedVersionKey{}, in.ExpectedVersion)
+	}
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), writeFileOutput{}, nil
 	}
@@ -785,12 +822,13 @@ func (s *server) handleWriteFile(ctx context.Context, _ *mcp.CallToolRequest, in
 // ── tool: edit_file ────────────────────────────────────────────────────────
 
 type editFileInput struct {
-	ID         string     `json:"id" jsonschema:"canvas id (required)"`
-	Path       string     `json:"path" jsonschema:"file path within the canvas, e.g. index.html (required); the file must already exist"`
-	OldString  string     `json:"old_string,omitempty" jsonschema:"exact text to replace; must occur exactly once unless replace_all is set. Required for a single edit; omit when using edits"`
-	NewString  string     `json:"new_string,omitempty" jsonschema:"replacement text; must differ from old_string. Pairs with old_string for a single edit"`
-	ReplaceAll bool       `json:"replace_all,omitempty" jsonschema:"replace every occurrence of old_string instead of requiring exactly one"`
-	Edits      []editSpec `json:"edits,omitempty" jsonschema:"a transactional batch of at most 256 edits applied in order (all-or-nothing); mutually exclusive with old_string/new_string/replace_all"`
+	ExpectedVersion string     `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
+	ID              string     `json:"id" jsonschema:"canvas id (required)"`
+	Path            string     `json:"path" jsonschema:"file path within the canvas, e.g. index.html (required); the file must already exist"`
+	OldString       string     `json:"old_string,omitempty" jsonschema:"exact text to replace; must occur exactly once unless replace_all is set. Required for a single edit; omit when using edits"`
+	NewString       string     `json:"new_string,omitempty" jsonschema:"replacement text; must differ from old_string. Pairs with old_string for a single edit"`
+	ReplaceAll      bool       `json:"replace_all,omitempty" jsonschema:"replace every occurrence of old_string instead of requiring exactly one"`
+	Edits           []editSpec `json:"edits,omitempty" jsonschema:"a transactional batch of at most 256 edits applied in order (all-or-nothing); mutually exclusive with old_string/new_string/replace_all"`
 }
 
 // editSpec is one entry in edit_file's batch array -- the same three fields a
@@ -807,6 +845,12 @@ type editFileOutput struct {
 }
 
 func (s *server) handleEditFile(ctx context.Context, _ *mcp.CallToolRequest, in editFileInput) (*mcp.CallToolResult, editFileOutput, error) {
+	if in.ExpectedVersion != "" {
+		if s.local {
+			return errorResult("expected_version requires a hub"), editFileOutput{}, nil
+		}
+		ctx = context.WithValue(ctx, expectedVersionKey{}, in.ExpectedVersion)
+	}
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), editFileOutput{}, nil
 	}
@@ -865,12 +909,14 @@ func (s *server) handleEditFile(ctx context.Context, _ *mcp.CallToolRequest, in 
 // ── tool: share_canvas ──────────────────────────────────────────────────────
 
 type shareCanvasInput struct {
+	Role       string `json:"role,omitempty" jsonschema:"viewer (default and only link role), commenter, or editor; specify to update an existing hub grant"`
 	ID         string `json:"id" jsonschema:"canvas id to share (required)"`
 	TargetKind string `json:"target_kind" jsonschema:"who to share with: user, group, everyone, or link (required)"`
 	Target     string `json:"target,omitempty" jsonschema:"the target email (user kind) or group name (group kind); omit for everyone/link"`
 }
 
 type shareCanvasOutput struct {
+	Role   string `json:"role"`
 	ID     string `json:"id"`
 	Kind   string `json:"kind"`
 	Target string `json:"target,omitempty"`
@@ -907,7 +953,16 @@ func (s *server) handleShareCanvas(ctx context.Context, _ *mcp.CallToolRequest, 
 	default:
 		return errorResult(fmt.Sprintf("invalid target_kind %q (want user, group, everyone, or link)", in.TargetKind)), shareCanvasOutput{}, nil
 	}
-	grant, err := s.backend.ShareCanvas(ctx, in.ID, in.TargetKind, in.Target)
+	switch in.Role {
+	case "", "viewer":
+	case "commenter", "editor":
+		if in.TargetKind == canvas.GrantLink {
+			return errorResult("links only support the viewer role"), shareCanvasOutput{}, nil
+		}
+	default:
+		return errorResult("role must be viewer, commenter, or editor"), shareCanvasOutput{}, nil
+	}
+	grant, err := s.backend.ShareCanvas(ctx, in.ID, in.TargetKind, in.Target, in.Role)
 	if err != nil {
 		return errorResult(err.Error()), shareCanvasOutput{}, nil
 	}
@@ -915,7 +970,7 @@ func (s *server) handleShareCanvas(ctx context.Context, _ *mcp.CallToolRequest, 
 		// Say plainly that nothing was shared. (A link grant never gets here:
 		// localBackend refuses it before writing anything, since a ?k= URL
 		// against the local daemon is a 401 for everyone else.)
-		out := shareCanvasOutput{ID: in.ID, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, NotEnforced: true, Note: localShareNote}
+		out := shareCanvasOutput{ID: in.ID, Role: grant.Role, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, NotEnforced: true, Note: localShareNote}
 		what := grant.Kind
 		if grant.Target != "" {
 			what += " " + grant.Target
@@ -923,8 +978,8 @@ func (s *server) handleShareCanvas(ctx context.Context, _ *mcp.CallToolRequest, 
 		summary := fmt.Sprintf("recorded a %s grant on %s, but it is NOT enforced: %s", what, in.ID, localShareNote)
 		return textResult(summary), out, nil
 	}
-	out := shareCanvasOutput{ID: in.ID, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, LinkSecret: grant.LinkSecret}
-	summary := fmt.Sprintf("shared %s with %s", in.ID, grant.Kind)
+	out := shareCanvasOutput{ID: in.ID, Role: grant.Role, Kind: grant.Kind, Target: grant.Target, LinkID: grant.LinkID, LinkSecret: grant.LinkSecret}
+	summary := fmt.Sprintf("shared %s as %s with %s", in.ID, grant.Role, grant.Kind)
 	if grant.Target != "" {
 		summary += " " + grant.Target
 	}
@@ -941,6 +996,7 @@ type listGrantsInput struct {
 }
 
 type grantSummary struct {
+	Role   string `json:"role"`
 	Kind   string `json:"kind"`
 	Target string `json:"target,omitempty"`
 	LinkID string `json:"link_id,omitempty"`
@@ -1001,9 +1057,10 @@ func (s *server) handleUnshareCanvas(ctx context.Context, _ *mcp.CallToolRequest
 // ── tool: push (local disk → external hub, both modes) ───────────────────────
 
 type pushInput struct {
-	ID    string `json:"id" jsonschema:"local canvas id to push (required)"`
-	To    string `json:"to" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788 (required)"`
-	Token string `json:"token" jsonschema:"hub bearer token (required). It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
+	ID              string `json:"id" jsonschema:"local canvas id to push (required)"`
+	To              string `json:"to" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788 (required)"`
+	Token           string `json:"token" jsonschema:"hub bearer token (required). It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
 }
 
 type pushOutput struct {
@@ -1034,7 +1091,7 @@ func (s *server) handlePush(ctx context.Context, _ *mcp.CallToolRequest, in push
 	if err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
 	}
-	res, err := pushclient.Push(ctx, in.To, in.ID, in.Token, info.Title, info.Description, info.Icon, data)
+	res, err := pushclient.Push(ctx, in.To, in.ID, in.Token, info.Title, info.Description, info.Icon, data, in.ExpectedVersion)
 	if err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
 	}

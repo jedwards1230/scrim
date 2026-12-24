@@ -79,7 +79,15 @@
   .menu-note { padding: 0.1rem 0.55rem 0.4rem; font-size: 0.78rem; color: var(--muted); }
   .menu-note a { color: inherit; }
   .frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--card-bg); }
-{{if .OIDC}}{{template "share-css" .}}{{end}}
+{{if .CanShare}}{{template "share-css" .}}{{end}}
+{{if .OIDC}}
+  .bar-title { display: flex; align-items: center; gap: 0.4rem; }
+  .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
+  @media (max-width: 48rem) {
+    .bar { flex-wrap: wrap; gap: 0.4rem; }
+    .bar-actions { margin-left: auto; flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
+  }
+{{end}}
   @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
   }
@@ -96,6 +104,7 @@
        dialog. -->
   <div class="bar-title menu-wrap">
     <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}"><span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span><span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
+    {{if .OIDC}}<span class="access-badge" title="Your access">{{template "role-label" .Role}}</span>{{end}}
     <div id="canvas-menu" class="menu menu-start" aria-labelledby="menu-btn" hidden>
       {{if .OIDC}}
       <div class="menu-head">
@@ -127,7 +136,7 @@
      and cannot act as the viewer against this hub (#138). See
      handleCanvasShell for the tokens granted and why. -->
 <iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
-{{if .OIDC}}{{template "share-dialog" .}}{{end}}
+{{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
 {{template "menu-js" .}}
@@ -520,7 +529,7 @@
   });
 })();
 {{end}}
-{{if .OIDC}}
+{{if .CanShare}}
 {{template "share-js" .}}
 {{end}}
 </script>

@@ -3,9 +3,8 @@ Shared page partials for the server-rendered HTML pages (index, tokens,
 canvas shell). Every define here is ACTION-FREE -- plain CSS, markup, or JS
 with no {{...}} in it -- so html/template's contextual escaper splices the same
 text into a <style>, a <script>, or the page body without anything to escape.
-The ONE exception is "account-menu", which interpolates the viewer's identity.
-It is invoked from page-body context only, on every page that uses it, and is
-passed its own accountData sub-context rather than the page's data.
+The exceptions are "account-menu" and "role-label", invoked only from page-body
+context and passed the viewer's accountData and role respectively.
 
 Wiring: each page template is parsed on top of a CLONE of this one (see
 templates.go), so a page picks a partial up simply by invoking it, and the
@@ -209,6 +208,9 @@ needs per-page data stays in the page template.
   }
 {{end}}
 
+{{/* A link-only viewer has no independent role but still sees Viewer. */}}
+{{define "role-label"}}{{if eq . "editor"}}Editor{{else if eq . "commenter"}}Commenter{{else}}Viewer{{end}}{{end}}
+
 {{define "share-css"}}  dialog {
     border: 1px solid var(--border); border-radius: 0.75rem;
     background: var(--card-bg); color: var(--fg);
@@ -222,9 +224,9 @@ needs per-page data stays in the page template.
   #grant-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.4rem; }
   .share-summary { margin: 0; font-size: 0.95rem; overflow-wrap: anywhere; }
   #grant-list li { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; font-size: 0.85rem; }
-  #grant-list li span { min-width: 0; overflow-wrap: anywhere; }
+  #grant-list li span:first-child { flex: 1; min-width: 0; overflow-wrap: anywhere; }
   .add-row { display: flex; flex-wrap: wrap; gap: 0.4rem; align-items: center; }
-  .add-row select, .add-row input { font-size: 0.85rem; padding: 0.35rem 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
+  #grant-list select, .add-row select, .add-row input { font-size: 0.85rem; padding: 0.35rem 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); }
   .add-row input { flex: 1; min-width: 8rem; }
   .link-output { margin-top: 0.6rem; }
   .link-output input { width: 100%; font-size: 0.8rem; padding: 0.4rem 0.5rem; border-radius: 0.5rem; border: 1px solid var(--border); background: var(--bg); color: var(--fg); margin-bottom: 0.4rem; }
@@ -259,13 +261,19 @@ needs per-page data stays in the page template.
       </select>
       <input id="grant-target" list="principal-list" aria-label="Email address" aria-describedby="grant-help" placeholder="Email address" autocomplete="off">
       <datalist id="principal-list"></datalist>
+      <select id="grant-role" aria-label="Access level" aria-describedby="role-help">
+        <option value="viewer">Viewer</option>
+        <option value="commenter">Commenter</option>
+        <option value="editor">Editor</option>
+      </select>
       <button id="grant-add" class="btn" type="button">Add</button>
     </div>
     <div id="grant-help" class="grant-help muted" aria-live="polite">
-      <p data-help="user">The person who signs in to this hub with this email. They can view, not edit. If they haven&rsquo;t signed in here yet, access starts once they do and the email is verified.</p>
-      <p data-help="group" hidden>Everyone your sign-in provider puts in this group. They can view, not edit. Enter the group&rsquo;s exact name.</p>
-      <p data-help="everyone" hidden>Everyone who can sign in to this hub. They can view, not edit. It doesn&rsquo;t let in anyone who isn&rsquo;t signed in.</p>
-      <p data-help="link" hidden>Anyone who has the link, without signing in. They can view, not edit. Treat it like a password: it works until you revoke it, or until the canvas is transferred to a new owner.</p>
+      <p data-help="user">The person who signs in to this hub with this email. If they haven&rsquo;t signed in here yet, access starts once they do and the email is verified.</p>
+      <p data-help="group" hidden>Everyone your sign-in provider puts in this group. Enter the group&rsquo;s exact name. Devices use the groups from the last sign-in.</p>
+      <p data-help="everyone" hidden>Everyone who can sign in to this hub. This includes future members.</p>
+      <p data-help="link" hidden>Anyone who has the link, without signing in. Links are view-only. Treat it like a password: it works until you revoke it, or until the canvas is transferred to a new owner.</p>
+      <p id="role-help">Viewers can read. Commenters can also leave feedback. Editors can also change the canvas, manage feedback and send threads to agents. When several grants apply, the highest role wins. Giving Editor access requires everyone, including you, to save against a reviewed version. Unversioned pushes and watch mode will stop.</p>
     </div>
     <div id="link-output" class="link-output" hidden>
       <p id="link-note" class="muted">Copy this link now. It won&rsquo;t be shown again, and anyone who has it can view this canvas.</p>
@@ -296,6 +304,7 @@ needs per-page data stays in the page template.
   var sectionEl = document.getElementById("grant-section");
   var listEl = document.getElementById("grant-list");
   var kindEl = document.getElementById("grant-kind");
+  var roleEl = document.getElementById("grant-role");
   var targetEl = document.getElementById("grant-target");
   var datalistEl = document.getElementById("principal-list");
   var addBtn = document.getElementById("grant-add");
@@ -370,13 +379,29 @@ needs per-page data stays in the page template.
       var li = document.createElement("li");
       var label = document.createElement("span");
       label.textContent = grantLabel(g); // textContent: never parses target as markup
+      li.appendChild(label);
+      if (g.kind === "user" || g.kind === "group" || g.kind === "everyone") {
+        var role = roleEl.cloneNode(true);
+        role.removeAttribute("id");
+        role.setAttribute("aria-label", "Access level for " + label.textContent);
+        role.disabled = false;
+        role.value = g.role;
+        role.addEventListener("change", function () {
+          role.disabled = true;
+          saveGrant({ kind: g.kind, target: g.target, role: role.value }, false);
+        });
+        li.appendChild(role);
+      } else if (g.kind === "link") {
+        var viewer = document.createElement("span");
+        viewer.textContent = "Viewer";
+        li.appendChild(viewer);
+      }
       var revoke = document.createElement("button");
       revoke.className = "card-btn";
       revoke.type = "button";
       revoke.textContent = "Revoke";
-      revoke.setAttribute("aria-label", "Revoke: " + grantLabel(g));
-      revoke.addEventListener("click", function () { revokeGrant(grantRef(g)); });
-      li.appendChild(label);
+      revoke.setAttribute("aria-label", "Revoke: " + label.textContent);
+      revoke.addEventListener("click", function () { revokeGrant(g.kind, grantRef(g)); });
       li.appendChild(revoke);
       listEl.appendChild(li);
     });
@@ -418,24 +443,30 @@ needs per-page data stays in the page template.
     var kind = kindEl.value;
     helpEls.forEach(function (p) { p.hidden = p.getAttribute("data-help") !== kind; });
     targetEl.hidden = kind !== "user" && kind !== "group";
+    roleEl.value = "viewer";
+    roleEl.disabled = kind === "link";
     var label = kind === "group" ? "Group name" : "Email address";
     targetEl.placeholder = label;
     targetEl.setAttribute("aria-label", label);
   }
 
-  // Both changes reload the grants even when they fail: a request that errored
-  // here may still have landed on the hub.
   function addGrant() {
-    clearError();
-    var id = currentId;
     var kind = kindEl.value;
     var target = targetEl.value.trim();
     if ((kind === "user" || kind === "group") && target === "") {
       showError(kind === "group" ? "Enter a group name." : "Enter an email address.");
       return;
     }
-    var body = { kind: kind };
+    var body = { kind: kind, role: roleEl.value };
     if (kind === "user" || kind === "group") body.target = target;
+    saveGrant(body, true);
+  }
+
+  // Reload the grants even on failure: a request that errored here may still
+  // have landed on the hub.
+  function saveGrant(body, adding) {
+    clearError();
+    var id = currentId;
     fetch("/api/canvases/" + encodeURIComponent(id) + "/grants", {
       method: "POST",
       credentials: "same-origin",
@@ -451,7 +482,10 @@ needs per-page data stays in the page template.
       })
       .then(function (g) {
         if (id !== currentId) return;
-        targetEl.value = "";
+        if (adding) {
+          targetEl.value = "";
+          roleEl.value = "viewer";
+        }
         if (g.kind === "link" && g.link_secret) {
           linkUrl.value = canvasBase(id) + "?k=" + encodeURIComponent(g.link_secret);
           linkBox.hidden = false;
@@ -466,17 +500,17 @@ needs per-page data stays in the page template.
       });
   }
 
-  function revokeGrant(ref) {
+  function revokeGrant(kind, ref) {
     clearError();
     if (!ref) return;
     var id = currentId;
-    fetch("/api/canvases/" + encodeURIComponent(id) + "/grants/" + encodeURIComponent(ref), {
+    fetch("/api/canvases/" + encodeURIComponent(id) + "/grants/" + encodeURIComponent(ref) + "?kind=" + encodeURIComponent(kind), {
       method: "DELETE",
       credentials: "same-origin"
     })
       .then(function (resp) {
         if (!resp.ok && resp.status !== 404) throw new Error("HTTP " + resp.status);
-        if (id === currentId && ref === shownLink) linkBox.hidden = true;
+        if (id === currentId && kind === "link" && ref === shownLink) linkBox.hidden = true;
         loadGrants(id);
       })
       .catch(function () {
@@ -514,6 +548,7 @@ needs per-page data stays in the page template.
     linkBox.hidden = true;
     linkUrl.value = "";
     shownLink = null;
+    kindEl.value = "user";
     targetEl.value = "";
     datalistEl.replaceChildren();
     titleEl.textContent = "Share “" + title + "”";

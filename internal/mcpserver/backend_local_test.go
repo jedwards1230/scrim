@@ -304,14 +304,21 @@ func TestLocalBackendShareAndListGrants(t *testing.T) {
 		t.Fatalf("mkdir canvas: %v", err)
 	}
 
-	if _, err := b.ShareCanvas(ctx, "c1", "user", "bob@example.com"); err != nil {
+	if _, err := b.ShareCanvas(ctx, "c1", "user", "bob@example.com", ""); err != nil {
 		t.Fatalf("ShareCanvas user: %v", err)
 	}
-	if _, err := b.ShareCanvas(ctx, "c1", "everyone", ""); err != nil {
+	if _, err := b.ShareCanvas(ctx, "c1", "everyone", "", ""); err != nil {
 		t.Fatalf("ShareCanvas everyone: %v", err)
 	}
-	if _, err := b.ShareCanvas(ctx, "c1", "link", ""); !errors.Is(err, errLocalLinkGrant) {
+	if _, err := b.ShareCanvas(ctx, "c1", "link", "", ""); !errors.Is(err, errLocalLinkGrant) {
 		t.Fatalf("ShareCanvas link: err = %v, want errLocalLinkGrant", err)
+	}
+
+	for _, role := range []string{"editor", ""} {
+		grant, err := b.ShareCanvas(ctx, "c1", "user", "bob@example.com", role)
+		if err != nil || grant.Role != "editor" {
+			t.Fatalf("ShareCanvas role %q: %+v, %v", role, grant, err)
+		}
 	}
 
 	res, err := b.ListGrants(ctx, "c1")
@@ -328,7 +335,7 @@ func TestLocalBackendShareAndListGrants(t *testing.T) {
 	}
 
 	// A missing target for a user grant is rejected before any write.
-	if _, err := b.ShareCanvas(ctx, "missing-canvas", "user", "x@y.z"); err == nil {
+	if _, err := b.ShareCanvas(ctx, "missing-canvas", "user", "x@y.z", ""); err == nil {
 		t.Error("ShareCanvas on a missing canvas: err = nil, want an error")
 	}
 }

@@ -156,7 +156,7 @@ For the device model, every credential, OIDC login, ownership and sharing, see
 
 ## Push
 
-`scrim push <id> --to URL [--token TOKEN] [--watch]` tars a **local** canvas
+`scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]` tars a **local** canvas
 directory (read straight off disk via `--dir`/`SCRIM_DIR` — it never talks to a
 local daemon) and POSTs it to a hub's push endpoint, printing the hub's canvas
 URL on success. The hub extracts it into a staged temp dir (outside the
@@ -168,7 +168,7 @@ The token is, in order: `--token`, else `SCRIM_PUSH_TOKEN`, else the login
 [device token](identity.md#devices-device-tokens) or the admin push token, and
 **it decides who owns the canvas**: a new canvas is owned by the
 principal the token resolves to (a re-push keeps the existing owner). `--watch`
-re-pushes on every local change (200ms debounce) until interrupted. `push` never
+re-pushes on every local change (200ms debounce) until interrupted or the hub requires a version. `push` never
 launches a browser.
 
 stdout carries exactly the canvas URL, so `url=$(scrim push …)` is safe. The
@@ -254,18 +254,50 @@ An older client that pushes with no token gets a `401` whose message says to
 run `scrim login`, and one that pushes a new canvas to an Accounts hub with the
 admin push token gets a `403` saying the same.
 
+### Concurrent editing
+
+**Granting Editor access opts the canvas into guarded writes.** While any
+Editor grant exists (including a pending user or group), everyone must send
+the version they reviewed, including the owner, devices, agents and admin.
+Removing or downgrading the last Editor restores optional guards. New canvases,
+solo work, Viewer/Commenter-only sharing and the local daemon need no new steps.
+
+Read the quoted `ETag` with `GET /api/canvases/{id}/files` or a file GET.
+Keep the version that goes with the content you based the change on. Send it
+as `If-Match` on file PUT/PATCH, push, snapshot, revert or overwrite copy.
+Use the **destination** revision for a copy, and the **current live** revision,
+not the snapshot name, for a rollback. A collaborative target keeps its own
+grants through an overwrite, even between canvases of the same owner.
+
+- Missing required version: `428`. Stale, wildcard or invalid version: `409`.
+  Neither writes content nor creates a safety snapshot. Review the files again
+  and reconcile changes; never just fetch the latest token to resubmit old bytes.
+- With the CLI use `scrim push <id> --to URL --expected-version VERSION`
+  (unquoted value from the reviewed file or MCP `read_file`). `--watch` cannot
+  do that review: an unversioned push stops on `428`, including a running watch.
+- The opaque version covers the whole canvas and survives restarts. Edits,
+  pushes, overwrite copies and reverts issue new versions. Snapshots and grant
+  changes do not. A version identifies content, not an addressable backup.
+  Take a snapshot explicitly to preserve a rollback point. Overwrite copy and
+  revert also snapshot the previous contents before replacing them.
+
+Upgrade the hub before relying on this protection: older hubs can ignore
+`If-Match`. Old writers still work on solo canvases, but must upgrade before
+writing a canvas shared for editing.
+
 ### Sharing from the terminal
 
 ```bash
-scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
+scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--role viewer|commenter|editor] [--hub URL]
 scrim grants <id> [--hub URL]
 scrim unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]
 ```
 
-These manage a canvas's view-only
+These manage a canvas's per-role
 [grants](identity.md#ownership-sharing--tokens), as the share dialog does. They
-use `SCRIM_PUSH_TOKEN` if set, else the stored login, and may change any canvas
-that token may write. `share --link` prints only the share URL on stdout, so a
+use `SCRIM_PUSH_TOKEN` if set, else the stored login, and require ownership or admin
+to make changes. An explicit role updates an existing grant. Omitting it leaves
+an existing role unchanged and creates new grants as Viewer. `share --link` prints only the share URL on stdout, so a
 script can capture it, and the link's id on stderr. The hub keeps only a hash of
 the link, so the URL can't be shown again. Links only open on an Accounts hub.
 
@@ -383,8 +415,11 @@ and a revert also move the old directory aside beside the live canvases before
 the new one lands, and remove it once it has. If the new one cannot land and
 the old one cannot be moved back either (or the hub stops between the two),
 the old directory stays there and the id stays its owner's, record or not:
-the `500` says so, and the owner's next push or create puts it back (a create
-then answers `409`; retry it), while the owner's `DELETE` deletes it. Only a
+the `500` says so, and the owner's create puts it back (then answers `409`),
+while the owner's `DELETE` deletes it. A solo push can restore and replace it
+in one step. If Editor grants survive a missing directory, neither push nor
+copy can restore or replace it. The owner must first use `POST /api/canvases`
+with that id, then review the live files for a fresh `If-Match`. Only a
 record marked by a delete makes those files a delete's leftovers instead. A
 copy to a new id clears what is left under it only once the copy is ready to
 land, so a copy that fails leaves it as it was. A missing directory whose
@@ -692,6 +727,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 |---|---|---|
 | `canvases/<id>/` | Canvas files | That canvas only |
 | `versions/<id>/` | Snapshots | That canvas's snapshots only |
+| `meta/content-versions/<id>` | Live content revision, not a backup | Versioned reads and writes fail for that canvas |
 | `meta/<id>.json` | A canvas's title, icon, owner and grants | That canvas is refused (`500` or a denial), never read as unowned |
 | `meta/accounts.json` | Accounts: disable flags, email bindings | **Store failure**, see below |
 | `meta/tokens.json` | Devices | **Store failure** |

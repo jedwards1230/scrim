@@ -98,7 +98,7 @@
   }
   .card-btn:hover { border-color: var(--muted); }
   /* The share dialog's own styling is shared verbatim with the canvas shell. */
-{{template "share-css" .}}</style>
+{{if .CanShare}}{{template "share-css" .}}{{end}}</style>
 </head>
 <body>
 <header>
@@ -116,7 +116,13 @@
     <div class="icon" style="background:{{.Color}}22;">{{.Icon}}</div>
     <h2>{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</h2>
     <p class="desc">{{.Description}}</p>
-    {{if $.OIDC}}<div class="badges">{{if .Owned}}<span class="pill pill-owned">Owned</span>{{end}}{{if .SharedWithYou}}<span class="pill pill-shared">Shared with you</span>{{end}}{{if .Visibility}}<span class="pill">{{.Visibility}}</span>{{end}}{{if .OwnerLabel}}<span class="pill" title="owner">{{.OwnerLabel}}</span>{{end}}</div>{{end}}
+    {{if $.OIDC}}<div class="badges">
+      {{if .Owned}}<span class="pill pill-owned">Owned</span>{{end}}
+      {{if .SharedWithYou}}<span class="pill pill-shared">Shared with you</span>{{end}}
+      {{if or .SharedWithYou .Role}}<span class="pill" title="Your access">{{template "role-label" .Role}}</span>{{end}}
+      {{if .Visibility}}<span class="pill">{{.Visibility}}</span>{{end}}
+      {{if .OwnerLabel}}<span class="pill" title="owner">{{.OwnerLabel}}</span>{{end}}
+    </div>{{end}}
     <div class="meta">
       <span>{{.ModTime}}</span>
       <span class="viewers" data-viewers>
@@ -132,7 +138,7 @@
 <p class="empty">No canvases yet. Use <code>scrim add &lt;id&gt;</code> to create one.</p>
 {{end}}
 <footer>scrim {{.Version}}</footer>
-{{if .OIDC}}
+{{if .CanShare}}
 {{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
@@ -167,7 +173,7 @@
   }
   setInterval(refresh, POLL_INTERVAL_MS);
 })();
-{{if .OIDC}}
+{{if .CanShare}}
 {{template "share-js" .}}
 {{end}}
 </script>

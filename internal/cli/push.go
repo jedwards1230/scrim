@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"flag"
 	"fmt"
 	"io"
@@ -15,7 +16,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/pushclient"
 )
 
-// cmdPush implements `scrim push <id> --to URL [--token TOKEN] [--watch]`: it
+// cmdPush implements `scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]`: it
 // tars a LOCAL canvas directory and POSTs it to a hub's push endpoint (see
 // internal/server's hub mode). It never talks to a local scrim daemon at
 // all -- the canvas directory and its metadata are read straight off disk
@@ -36,6 +37,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		"SCRIM_PUSH_TOKEN if set, else the login `scrim login --hub URL` stored for this hub. The token decides who OWNS the pushed canvas: "+
 		"use your own device (scrim login, or one minted on the hub's Devices & access page, <hub>/tokens) so the canvas belongs to you. "+
 		"The hub's admin push token makes the canvas owned by \"admin\", which on a hub with sign-in no signed-in person can see")
+	expected := fs.String("expected-version", "", "unquoted destination version you reviewed (required with Editor grants; one-shot only)")
 	watch := fs.Bool("watch", false, "watch the local canvas directory and re-push on every change, until interrupted")
 
 	if err := parseArgs(fs, args); err != nil {
@@ -43,7 +45,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	}
 	pos := fs.Args()
 	if len(pos) != 1 {
-		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--watch]")
+		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]")
 	}
 	id := pos[0]
 	if err := canvas.ValidateID(id); err != nil {
@@ -51,7 +53,10 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *to == "" {
-		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--watch] (--to is required)")
+		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch] (--to is required)")
+	}
+	if *watch && *expected != "" {
+		return usageError(stderr, "--expected-version cannot be combined with --watch; re-read the hub version before each guarded push")
 	}
 	tokenSet := false
 	fs.Visit(func(f *flag.Flag) { tokenSet = tokenSet || f.Name == "token" })
@@ -92,7 +97,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		if err != nil {
 			return err
 		}
-		res, err := pushclient.Push(ctx, *to, id, tok.token, info.Title, info.Description, info.Icon, data)
+		res, err := pushclient.Push(ctx, *to, id, tok.token, info.Title, info.Description, info.Icon, data, *expected)
 		if err != nil {
 			return err
 		}
@@ -111,12 +116,20 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		return 0
 	}
 
+	var stopped bool
 	if err := pushclient.Watch(ctx, canvasDir, func() {
 		if err := pushOnce(ctx); err != nil {
 			errOut(stderr, err)
+			if errors.Is(err, pushclient.ErrVersionRequired) {
+				stopped = true
+				cancel()
+			}
 		}
 	}); err != nil {
 		errOut(stderr, err)
+		return 1
+	}
+	if stopped {
 		return 1
 	}
 	return 0

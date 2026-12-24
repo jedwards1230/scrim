@@ -31,6 +31,11 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	unlock, ok := s.lockContentRead(w, r, id)
+	if !ok {
+		return
+	}
+	defer unlock()
 	if _, err := canvas.Gone(s.canvasesDir, id); err != nil {
 		// A canvas that cannot be inspected is not known to be gone.
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("list snapshots: %w", fsCause(err)))
@@ -85,14 +90,22 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's swap sequence (and the other mutating
 	// machine-API handlers) on the same canvas id: snapshotting walks the
 	// canvas directory, and a concurrent push renaming it aside mid-walk
-	// would yield a torn or empty snapshot. lockForWrite re-checks the gate's
+	// would yield a torn or empty snapshot. lockForEdit re-checks the gate's
 	// authorization under the lock.
-	unlock, ok := s.lockForWrite(w, r, id)
+	unlock, ok := s.lockForEdit(w, r, id)
 	if !ok {
 		return
 	}
 	defer unlock()
 
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return
+	}
+	current, ok := s.checkCanvasVersion(w, r, id, true)
+	if !ok {
+		return
+	}
 	entry, err := snapshot.Create(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, body.Label)
 	if err != nil {
 		// Client errors get client statuses; bodies stay generic (raw
@@ -107,7 +120,9 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
-	writeJSON(w, http.StatusCreated, map[string]string{"name": entry.Name, "dir": entry.Dir})
+	// Snapshotting the files does not change the live content.
+	setVersionHeader(w, current)
+	writeJSON(w, http.StatusCreated, map[string]string{"name": entry.Name, "dir": entry.Dir, "version": current})
 }
 
 // handleRevertSnapshot serves POST /api/canvases/{id}/snapshots/{name}/revert
@@ -133,8 +148,8 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's swap sequence (and the other mutating
 	// machine-API handlers) on the same canvas id: the revert's own
 	// rename-aside/rename-in swap must not interleave with a push's.
-	// lockForWrite re-checks the gate's authorization under the lock.
-	unlock, ok := s.lockForWrite(w, r, id)
+	// lockForEdit re-checks the gate's authorization under the lock.
+	unlock, ok := s.lockForEdit(w, r, id)
 	if !ok {
 		return
 	}
@@ -149,8 +164,17 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	current, ok := s.checkCanvasVersion(w, r, id, true)
+	if !ok {
+		return
+	}
+	version, ok := s.beginCanvasChange(w, id)
+	if !ok {
+		return
+	}
 	entry, err := snapshot.RevertWithSafety(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, name)
 	if err != nil {
+		s.restoreCanvasVersion(id, current)
 		// A missing snapshot is the client's error (404); everything else --
 		// invalid name shapes included -- stays a generic 500 with no server
 		// paths in the body.
@@ -170,5 +194,6 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "revert failed (invalid name?)")
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"reverted": id, "snapshot": entry.Name})
+	setVersionHeader(w, version)
+	writeJSON(w, http.StatusOK, map[string]string{"reverted": id, "snapshot": entry.Name, "version": version})
 }

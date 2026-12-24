@@ -52,7 +52,7 @@ Verbs:
                           dir + port, with a push/read-token + CIDR gate in
                           place of the local daemon's auth (see "scrim hub
                           --help"). Foreground only, like serve.
-  push <id> --to URL [--token TOKEN] [--watch]
+  push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]
                           Tar a LOCAL canvas and POST it to a hub's push
                           endpoint (see "scrim push --help"). The token
                           decides who owns the canvas: --token, else
@@ -62,7 +62,8 @@ Verbs:
                           stderr. Never self-starts or talks to a local
                           daemon.
   share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
-                          Let someone view a canvas on a hub. --link mints a
+                          [--role viewer|commenter|editor] Give access on a hub.
+                          --link is always read-only and mints a
                           share URL and prints it once on stdout, with its
                           link id on stderr
   grants <id> [--hub URL] Show a canvas's owner and who it is shared with

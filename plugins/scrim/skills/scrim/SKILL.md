@@ -88,7 +88,14 @@ so you can discover what to read or edit; `copy_canvas` duplicates a canvas serv
 or binary files, `read_file`/`write_file` accept `encoding: "gzip+base64"` to
 move content compressed.
 
-`share_canvas` adds a **view-only** sharing grant to a canvas. Its
+For concurrent hub edits, pass the version from `list_files` or `read_file`
+as `expected_version` on writes. Every writer needs it when there is an
+Editor grant, including the owner. Use the destination for overwrite copy,
+and the live canvas for revert. On 428 (missing) or 409 (stale), reread and
+reconcile, never automatically retry with a fresh token. `share_canvas` accepts `role`: `viewer` (new grant default),
+`commenter` or `editor`. Repeating a grant with an explicit role updates it.
+Links stay Viewer. Editors can change content and snapshots, not sharing or
+ownership. The grant's
 `target_kind` is `user` (an email address in `target`), `group` (a group name
 in `target`), `everyone` (any authenticated viewer), or `link` (mints an
 unguessable share URL — no `target`). **A link grant's secret is returned
@@ -96,7 +103,7 @@ exactly once**, in that call's result; append it to the canvas URL as
 `?k=<secret>`. Nothing can retrieve it again — only its hash is stored — so
 surface it to the user in the same reply or mint a new link grant.
 `list_grants` reports a canvas's owner plus its current grants (each grant's
-kind, target, and public link id) and deliberately never returns link secrets
+kind, role, target, and public link id) and deliberately never returns link secrets
 or their hashes. `unshare_canvas` removes one grant, named in `grant` by that
 link id, email, group name, or `everyone`, with its kind in `target_kind`. To rotate a share link, mint the new
 one, get it to whoever uses it, then unshare the old link id; confirm with the

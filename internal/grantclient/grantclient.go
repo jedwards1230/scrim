@@ -53,9 +53,13 @@ type List struct {
 	Grants []apiclient.CanvasGrant `json:"grants"`
 }
 
-// Create adds a view-only grant to canvas id.
-func Create(ctx context.Context, hubURL, token, id, kind, target string) (Created, error) {
-	body, err := json.Marshal(map[string]string{"kind": kind, "target": target})
+// Create adds a grant or updates its role when explicitly supplied.
+func Create(ctx context.Context, hubURL, token, id, kind, target, role string) (Created, error) {
+	grant := map[string]string{"kind": kind, "target": target}
+	if role != "" {
+		grant["role"] = role
+	}
+	body, err := json.Marshal(grant)
 	if err != nil {
 		return Created{}, fmt.Errorf("encoding the grant: %w", err)
 	}

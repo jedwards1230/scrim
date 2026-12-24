@@ -288,7 +288,7 @@ func TestUpdateSubjects(t *testing.T) {
 		t.Fatalf("UpdateSubjects = %v, %v", changed, err)
 	}
 	owner, grants, _ := LoadOwnerGrants(metaDir, "c")
-	if owner != (Ref{Subject: "sub-alice", Address: "alice@example.com"}) || grants[0] != (Grant{Kind: GrantUser, Target: "bob@example.com", TargetSubject: "sub-bob"}) {
+	if owner != (Ref{Subject: "sub-alice", Address: "alice@example.com"}) || grants[0] != (Grant{Kind: GrantUser, Role: RoleViewer, Target: "bob@example.com", TargetSubject: "sub-bob"}) {
 		t.Errorf("after UpdateSubjects: owner %+v grants %+v; want only subjects changed", owner, grants)
 	}
 	if info, _ := Get(canvasesDir, metaDir, "c"); info.Title != "T" || info.PreviousOwner.Address != "" {

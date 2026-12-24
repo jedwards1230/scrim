@@ -23,7 +23,18 @@ daemon has no canvas storage).
   present would otherwise never show it the file. With `gzip+base64` the
   result is two text blocks, a size summary and then the encoded file.
 - `copy_canvas` duplicates a canvas server-side.
-- `share_canvas`/`list_grants`/`unshare_canvas` manage a canvas's view-only sharing grants over
+- On a hub, `list_files` returns `version`; `read_file` adds `_meta.version`
+  and a version text block after the file. Pass this opaque value as
+  `expected_version` to `write_file`, `edit_file`, `snap`, `revert`, `push`
+  or `copy_canvas` (target version). With any Editor grant on the destination
+  this is mandatory for everyone, including owners and agents. Missing: `428`;
+  stale: `409`. Reread and reconcile; never automatically substitute the newest
+  version. A rollback checks the live version, not the snapshot's. Without
+  Editor grants the guard remains optional.
+- `share_canvas` accepts `role` (`viewer` by default on creation, `commenter`
+  or `editor`; links are Viewer only). To change a role, share again with the
+  same kind and target. Only the owner or admin can do so.
+  `share_canvas`/`list_grants`/`unshare_canvas` manage sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).
   In local mode `user`/`group`/`everyone` grants are recorded but **not
   enforced** (the local daemon never reads them), so `share_canvas` there says
@@ -49,7 +60,7 @@ daemon has no canvas storage).
   to the hub verbatim and validated there exactly as the HTTP API validates a
   `PUT` body, so a string must be quoted (`"\"hello\""`); `get_canvas_data`
   returns the canonical encoding. Reading needs `scrim:read`, writing
-  `scrim:write` and write access to the canvas. They reach the `shared` scope
+  `scrim:write` and ownership or admin authority. They reach the `shared` scope
   **only**: no tool takes a scope, and the key and canvas id are checked
   against their grammars before a path is built, so no argument can reach a
   viewer's private `viewer` scope or the viewer purge

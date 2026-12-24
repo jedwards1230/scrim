@@ -84,6 +84,10 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusConflict, "target canvas already exists: "+to+" (set overwrite to replace it)")
 		return
 	}
+	current, ok := s.checkCanvasVersion(w, r, to, targetExists)
+	if !ok {
+		return
+	}
 	// A new target is a create, which the admin token may not make on an
 	// Accounts hub.
 	if !targetExists && s.refuseRecoveryCreate(w, r) {
@@ -132,14 +136,28 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// overwrite. The content swap is already committed by then, so a metadata
 	// failure returns 500 with the files already copied; metadata is
 	// non-critical and the overwrite path already snapshotted the old target.
-	var metaErr error
-	if targetExists {
-		if !s.overwriteCopy(w, from, to, staging, stagingRoot, &stagingOwned, &metaErr) {
-			return
-		}
-	} else if !s.copyToNew(w, r, from, to, staging, &stagingOwned, &metaErr) {
+	if !targetExists && !s.clearForCreate(w, to) {
 		return
 	}
+	version, ok := s.beginCanvasChange(w, to)
+	if !ok {
+		return
+	}
+	var metaErr error
+	if targetExists {
+		ok = s.overwriteCopy(w, from, to, staging, stagingRoot, &stagingOwned, &metaErr)
+	} else {
+		ok = s.copyToNew(w, r, from, to, staging, &stagingOwned, &metaErr)
+	}
+	if !ok {
+		// A failed rollback may have left the new bytes in place. Only
+		// restore the old token when the copy is still in staging.
+		if stagingOwned {
+			s.restoreCanvasVersion(to, current)
+		}
+		return
+	}
+	setVersionHeader(w, version)
 	if metaErr != nil {
 		writeJSONError(w, http.StatusInternalServerError, "copying canvas metadata failed")
 		return
@@ -148,7 +166,7 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// The copy carries the source's owner and grants (CopyMeta), so report
 	// them: a copy of an admin-owned canvas is just as invisible as the
 	// original. Additive: from/to/url are unchanged.
-	resp := copyResponse{From: from, To: to, URL: "/c/" + to + "/"}
+	resp := copyResponse{From: from, To: to, URL: "/c/" + to + "/", Version: version}
 	if o, ok := s.ownershipOf(to, claimsFrom(r.Context())); ok {
 		resp.Owner = o.Owner
 		resp.Visibility = &o.Visibility
@@ -163,15 +181,14 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 //
 // A new target must not inherit stored data or snapshots a deleted canvas
 // left under its id (clearForCreate). One whose metadata still names an owner
-// is that owner's stranded canvas (see clearForCreate): the copy lands on it
+// is that owner's stranded canvas (see clearForCreate). A stranded target
+// with Editors cannot get here: checkCanvasVersion refuses both a missing
+// condition and a condition with no live files to match. Otherwise the copy lands on it
 // the way an overwrite does, keeping the recorded owner, and -- as an
 // overwrite from another owner's canvas does (overwriteCopy) -- dropping the
 // stored data its viewers gave the old content, under its data lock and before
 // the new content lands.
 func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, staging string, stagingOwned *bool, metaErr *error) bool {
-	if !s.clearForCreate(w, to) {
-		return false
-	}
 	var strandedOwner, sourceOwner canvas.Ref
 	if s.isHub() {
 		var err error
@@ -204,6 +221,7 @@ func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, sta
 		}
 		if err := d.Purge(); err != nil {
 			if os.Rename(targetDir, staging) != nil {
+				*stagingOwned = false // the new content (and version) are still live
 				d.FailClosed()
 				logging.Error(logging.CategoryConfig, errors.New("copy canvas: the target's stored data could not be removed and the copy could not be undone; its data is closed until the hub restarts"))
 				writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed and the copy could not be undone")
@@ -288,7 +306,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 	err := s.withStorageHeld(to, func(d heldData) error {
 		// Strict: a target owner that cannot be read must fail the copy, not
 		// read as "" and be recorded as admin.
-		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, to)
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, to)
 		if err != nil {
 			writeJSONError(w, http.StatusInternalServerError, "failed to read target canvas owner")
 			return errResponded
@@ -347,7 +365,9 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 		var keepTargetGrants func(canvas.Ref) bool
 		if s.isHub() {
 			keepTargetGrants = func(sourceOwner canvas.Ref) bool {
-				return ownerOrAdmin(sourceOwner).Address != ownerOrAdmin(owner).Address
+				// A content replacement must not silently turn off the target's
+				// collaboration guard or evict its Editors, even for one owner.
+				return hasEditorGrant(grants) || ownerOrAdmin(sourceOwner).Address != ownerOrAdmin(owner).Address
 			}
 		}
 		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner), keepTargetGrants)
@@ -414,6 +434,7 @@ type copyResponse struct {
 	From       string                `json:"from"`
 	To         string                `json:"to"`
 	URL        string                `json:"url"`
+	Version    string                `json:"version"`
 	Owner      string                `json:"owner,omitempty"`
 	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
 }

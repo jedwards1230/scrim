@@ -143,6 +143,12 @@ func (s *Server) withAccount(c identity.Claims, subject string) identity.Claims 
 	}
 	c.Account = rec.Subject
 	c.Addresses = rec.BoundEmails
+	// Devices have no IdP claims of their own. Use the groups last verified
+	// at sign-in, never the autocomplete directory. Sessions and forwarded
+	// actors keep the groups their own credential actually asserted.
+	if c.Subject == "" {
+		c.Groups = rec.Groups
+	}
 	return c
 }
 

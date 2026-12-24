@@ -122,7 +122,7 @@ type Result struct {
 // empty one is simply omitted). It returns the canvas's full URL on the hub
 // plus the owner and visibility the hub reported, or an error including the
 // response body for a non-2xx status.
-func Push(ctx context.Context, hubURL, id, token, title, description, icon string, data []byte) (Result, error) {
+func Push(ctx context.Context, hubURL, id, token, title, description, icon string, data []byte, expectedVersion string) (Result, error) {
 	base := strings.TrimRight(hubURL, "/")
 	u, err := url.Parse(base + "/api/push/" + url.PathEscape(id))
 	if err != nil {
@@ -147,6 +147,9 @@ func Push(ctx context.Context, hubURL, id, token, title, description, icon strin
 	if err != nil {
 		return Result{}, fmt.Errorf("building push request: %w", err)
 	}
+	if err := SetExpectedVersion(req, expectedVersion); err != nil {
+		return Result{}, err
+	}
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+token)
 
@@ -161,6 +164,9 @@ func Push(ctx context.Context, hubURL, id, token, title, description, icon strin
 		return Result{}, fmt.Errorf("reading push response: %w", err)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if err := VersionConflict(resp, body); err != nil {
+			return Result{}, fmt.Errorf("push %s: %w", id, err)
+		}
 		return Result{}, fmt.Errorf("push to %s failed (%d): %s", hubURL, resp.StatusCode, bytes.TrimSpace(body))
 	}
 

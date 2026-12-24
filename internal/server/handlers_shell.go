@@ -63,19 +63,15 @@ type shellData struct {
 	Account    accountData
 	Owned      bool
 	OwnerLabel string
+	// Role is empty for link-only access, even with a signed-in session.
+	Role string
 	// CanShare is the owner-or-admin decision reused verbatim from the
 	// gallery's decorateCanvasIdentity.
 	CanShare bool
-	// CanDuplicate mirrors CanShare rather than merely "OIDC is on": the copy
-	// endpoint authorizes a browser session against CanWrite on the SOURCE
-	// canvas (see serveWrite), so offering Duplicate to a viewer who only has
-	// a view grant would render a button that can do nothing but 403.
+	// Duplicate and Delete also require owner/admin authority, not just Editor.
 	CanDuplicate bool
-	// CanDelete is the same write decision again: DELETE /api/canvases/{id}
-	// from a browser session is authorized against CanWrite on this canvas
-	// (see serveWrite), so a view-only viewer must not be offered it.
-	CanDelete  bool
-	UpdatedAgo string
+	CanDelete    bool
+	UpdatedAgo   string
 }
 
 // handleCanvasShell serves GET /c/{id}/ -- the canvas shell: a slim top bar
@@ -236,12 +232,12 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
 	}
 	if data.OIDC {
-		c := claimsFrom(r.Context())
-		data.Account = accountFrom(c)
+		data.Account = accountFrom(claims)
 		// Reuse the gallery's owner/share decision rather than restating it, so
 		// the two surfaces can't drift on who owns what.
 		var ic indexCanvas
-		decorateCanvasIdentity(&ic, info, c)
+		decorateCanvasIdentity(&ic, info, claims)
+		data.Role = ic.Role
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanShare
 		data.CanDuplicate = ic.CanShare

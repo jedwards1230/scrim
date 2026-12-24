@@ -360,8 +360,7 @@ func TestLockForWriteOrdersAndDedupes(t *testing.T) {
 
 // TestPushLocksOnlyThroughLockForWrite is the lint-style guard the issue asks
 // for: no handler may take a per-canvas lock without the under-lock re-check,
-// because the only code allowed to touch pushLocks.lock is lockAuthorized, the
-// core of lockForWrite, which re-checks under it.
+// because all reads and writes serialize through lockCanvas.
 // A new mutating handler that locks directly fails here.
 func TestPushLocksOnlyThroughLockForWrite(t *testing.T) {
 	files, err := filepath.Glob("*.go")
@@ -391,8 +390,8 @@ func TestPushLocksOnlyThroughLockForWrite(t *testing.T) {
 				if !ok || inner.Sel.Name != "pushLocks" {
 					return true
 				}
-				if fn.Name.Name != "lockAuthorized" {
-					t.Errorf("%s: %s takes pushLocks directly; use lockForWrite so authorization is re-checked under the lock",
+				if fn.Name.Name != "lockCanvas" {
+					t.Errorf("%s: %s takes pushLocks directly; use the shared canvas locking helpers",
 						fset.Position(sel.Pos()), fn.Name.Name)
 				}
 				return true

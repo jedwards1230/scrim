@@ -37,7 +37,7 @@ open browser tab over SSE, so you never re-run anything to see the next version.
 
 **What that URL serves.** The canvas URL (`/c/<id>/`) is scrim's own *canvas
 shell*: a slim bar with the canvas's title and a menu (version history, refresh,
-duplicate/share where identity is configured, back to the gallery), wrapping the
+access level and owner-only duplicate/share where identity is configured, back to the gallery), wrapping the
 canvas itself in a **sandboxed iframe**. The frame runs on an opaque origin, so
 canvas script can't read the shell or call scrim's API as you. The shell holds
 the one live-reload connection and tells the frame to reload, so a sub-page you
@@ -87,8 +87,10 @@ scrim stop                    # Stop the daemon
 scrim serve                   # Run the daemon in the foreground
 scrim mcp [--http ADDR]       # Serve scrim's verbs as MCP tools (see docs/mcp.md)
 scrim push <id> --to URL      # Send a local canvas to a hub (see docs/hub.md)
+scrim push <id> --to URL --expected-version VERSION  # Required when shared for editing
 scrim share <id> --link       # Mint a share link for a canvas on a hub (or --user, --group, --everyone)
-scrim grants <id>             # Show who a hub canvas is shared with
+scrim share <id> --user EMAIL --role editor  # viewer (default), commenter or editor; links stay read-only
+scrim grants <id>             # List grants and their roles
 scrim unshare <id> --link-id ID  # Revoke a share link (or --user, --group, --everyone)
 scrim login --hub URL         # Sign this machine in to a hub as you
 scrim whoami [--hub URL]      # Show who this machine is on a hub

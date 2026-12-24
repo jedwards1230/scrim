@@ -32,6 +32,7 @@ type indexCanvas struct {
 	// output free of any identity chrome.
 	Owned         bool   // the viewer owns this canvas
 	SharedWithYou bool   // a grant admits the viewer, who is not the owner
+	Role          string // the viewer's highest independent role, excluding links
 	Visibility    string // "Private" | "Shared" (owner/admin only; never leaks who)
 	OwnerLabel    string // owner email, shown when the canvas is not the viewer's own
 	CanShare      bool   // the viewer owns it (or is admin) -> show the Share control
@@ -40,6 +41,7 @@ type indexCanvas struct {
 type indexData struct {
 	Canvases []indexCanvas
 	Version  string
+	CanShare bool // at least one card has a Share control
 
 	// OIDC is true only on a hub with OIDC active; it gates every identity
 	// affordance in the template (account menu, badges, share dialog) so a
@@ -91,6 +93,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		if oidcActive {
 			decorateCanvasIdentity(&ic, info, c)
+			data.CanShare = data.CanShare || ic.CanShare
 		}
 		data.Canvases = append(data.Canvases, ic)
 	}
@@ -120,15 +123,13 @@ func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims
 		return
 	}
 	ownerRef := ownerOrAdmin(info.Owner)
-	// Owned is a person's own canvas, decided as CanWrite decides it; the
-	// admin push token is labelled with each canvas's owner instead.
-	owned := !c.Admin && c.Is(ownerRef)
+	ic.Role = identity.Role(ownerRef, info.Grants, c)
+	ic.CanShare = identity.CanWrite(ownerRef, c)
+	ic.Owned = ic.CanShare && !c.Admin
 	owner := ownerRef.Address
-	ic.Owned = owned
-	ic.CanShare = owned || c.Admin
 
 	switch {
-	case owned:
+	case ic.Owned:
 		// The viewer's own canvas: show the coarse visibility qualifier only.
 	case c.Admin:
 		// Admin sees every canvas; label it with its owner rather than a

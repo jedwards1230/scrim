@@ -599,6 +599,50 @@ func TestAddAndRemoveGrant(t *testing.T) {
 	}
 }
 
+func TestLegacyGrantRoleAndSubjectPin(t *testing.T) {
+	canvasesDir, metaDir := t.TempDir(), t.TempDir()
+	if _, err := Create(canvasesDir, metaDir, "c", "", "", "", Ref{}); err != nil {
+		t.Fatal(err)
+	}
+	// A record from before roles. Reads must surface Viewer without adding a
+	// field during an identity migration's apply/revert cycle.
+	g := Grant{Kind: GrantUser, Target: "bob@example.com", CreatedBy: "alice@example.com"}
+	if err := writeMeta(metaDir, "c", meta{Grants: []Grant{g}}); err != nil {
+		t.Fatal(err)
+	}
+	info, err := Get(canvasesDir, metaDir, "c")
+	if err != nil || len(info.Grants) != 1 || info.Grants[0].Role != RoleViewer {
+		t.Fatalf("legacy info grants = %+v, %v", info.Grants, err)
+	}
+	for _, load := range []func(string, string) (Ref, []Grant, error){LoadOwnerGrants, GetOwnerGrants} {
+		_, grants, err := load(metaDir, "c")
+		if err != nil || len(grants) != 1 || grants[0].Role != RoleViewer {
+			t.Fatalf("legacy grants = %+v, %v", grants, err)
+		}
+	}
+	if _, err := UpdateSubjects(metaDir, "c", func(s *Subjects) bool {
+		s.Grants[0].TargetSubject = "original"
+		return true
+	}); err != nil {
+		t.Fatal(err)
+	}
+	m, err := readMetaStrict(metaDir, "c")
+	if err != nil || m.Grants[0].Role != "" {
+		t.Fatalf("subject migration rewrote a legacy role: %+v, %v", m.Grants, err)
+	}
+	// Another grant writer resolving that email differently must not move the
+	// grant (or change who made it) when changing its role.
+	change := Grant{Kind: GrantUser, Target: g.Target, Role: RoleEditor, TargetSubject: "another", CreatedBy: "admin"}
+	if _, created, err := SetGrant(metaDir, "c", change, nil); err != nil || created {
+		t.Fatalf("change role: created = %t, err = %v", created, err)
+	}
+	g.Role, g.TargetSubject = RoleEditor, "original"
+	_, grants, err := LoadOwnerGrants(metaDir, "c")
+	if err != nil || len(grants) != 1 || grants[0] != g {
+		t.Errorf("updated grants = %+v, %v, want only %+v", grants, err, g)
+	}
+}
+
 func TestGetOwnerGrantsMissingMeta(t *testing.T) {
 	canvasesDir := t.TempDir()
 	metaDir := t.TempDir()

@@ -53,14 +53,15 @@ func TestGrantRoutesRoundTrip(t *testing.T) {
 		t.Fatalf("add link grant = %d", rec.Code)
 	}
 	var linkResp struct {
+		Role       string `json:"role"`
 		LinkID     string `json:"link_id"`
 		LinkSecret string `json:"link_secret"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &linkResp); err != nil {
 		t.Fatal(err)
 	}
-	if linkResp.LinkSecret == "" || linkResp.LinkID == "" {
-		t.Fatalf("link grant response missing id/secret: %s", rec.Body.String())
+	if linkResp.LinkSecret == "" || linkResp.LinkID == "" || linkResp.Role != "viewer" {
+		t.Fatal("link grant response must include id, secret and viewer role")
 	}
 
 	// List grants: owner=admin, two grants, and NO secret/hash in the payload.
@@ -79,6 +80,7 @@ func TestGrantRoutesRoundTrip(t *testing.T) {
 		Owner  string `json:"owner"`
 		Grants []struct {
 			Kind   string `json:"kind"`
+			Role   string `json:"role"`
 			LinkID string `json:"link_id"`
 		} `json:"grants"`
 	}
@@ -92,6 +94,12 @@ func TestGrantRoutesRoundTrip(t *testing.T) {
 		t.Fatalf("listed %d grants, want 2 (body %q)", len(listResp.Grants), body)
 	}
 
+	for _, grant := range listResp.Grants {
+		if grant.Role != "viewer" {
+			t.Errorf("%s role = %q, want viewer", grant.Kind, grant.Role)
+		}
+	}
+
 	// Delete the link grant by its public id.
 	if rec := do(t, s, adminReq(http.MethodDelete, "/api/canvases/c1/grants/"+linkResp.LinkID, nil)); rec.Code != http.StatusNoContent {
 		t.Fatalf("delete link grant = %d", rec.Code)
@@ -99,6 +107,66 @@ func TestGrantRoutesRoundTrip(t *testing.T) {
 	// A second delete of the same ref is 404.
 	if rec := do(t, s, adminReq(http.MethodDelete, "/api/canvases/c1/grants/"+linkResp.LinkID, nil)); rec.Code != http.StatusNotFound {
 		t.Errorf("delete missing grant = %d, want 404", rec.Code)
+	}
+}
+
+func TestGrantRoleUpdates(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "notes", "alice@example.com")
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	const path = "/api/canvases/notes/grants"
+	for _, tc := range []struct {
+		body   string
+		status int
+		role   string
+	}{
+		{`{"kind":"group","target":"eng","role":"commenter"}`, 201, "commenter"},
+		{`{"kind":"group","target":"eng","role":"editor"}`, 200, "editor"},
+		{`{"kind":"group","target":"eng"}`, 200, "editor"}, // legacy client
+		{`{"kind":"group","target":"eng","role":"owner"}`, 400, "editor"},
+		{`{"kind":"link","role":"editor"}`, 400, "editor"},
+		{`{"kind":"link","role":"commenter"}`, 400, "editor"},
+		{`{"kind":"group","target":"eng","role":"viewer"}`, 200, "viewer"},
+	} {
+		rec := do(t, s, sessionReq(http.MethodPost, path, alice, []byte(tc.body)))
+		if rec.Code != tc.status {
+			t.Fatalf("POST %s = %d, want %d", tc.body, rec.Code, tc.status)
+		}
+		if rec.Code < 300 {
+			var response struct{ Role string }
+			if err := json.Unmarshal(rec.Body.Bytes(), &response); err != nil || response.Role != tc.role {
+				t.Errorf("POST %s returned role %q, %v; want %q", tc.body, response.Role, err, tc.role)
+			}
+		}
+		list := do(t, s, sessionReq(http.MethodGet, path, alice, nil))
+		var result struct {
+			Grants []struct{ Kind, Target, Role string }
+		}
+		if err := json.Unmarshal(list.Body.Bytes(), &result); err != nil || len(result.Grants) != 1 {
+			t.Fatalf("GET after %s: expected exactly one grant, got %s, %v", tc.body, list.Body, err)
+		}
+		if g := result.Grants[0]; g.Kind != "group" || g.Target != "eng" || g.Role != tc.role {
+			t.Errorf("after %s: got %+v, want group eng %s", tc.body, g, tc.role)
+		}
+	}
+}
+
+func TestGrantCannotOutliveConcurrentDelete(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "notes", "alice@example.com")
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	s.hubCfg.beforeWriteLock = func([]string) {
+		s.hubCfg.beforeWriteLock = nil
+		if err := canvas.Delete(s.canvasesDir, s.metaDir, "notes"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	rec := do(t, s, sessionReq(http.MethodPost, "/api/canvases/notes/grants", alice, []byte(`{"kind":"everyone","role":"editor"}`)))
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("grant after delete = %d, want 404", rec.Code)
+	}
+	if found, err := canvas.HasRecord(s.metaDir, "notes"); err != nil || found {
+		t.Fatalf("a grant recreated the deleted metadata: %v, %v", found, err)
 	}
 }
 
@@ -203,5 +271,46 @@ func TestDeviceSharesAsItsOwner(t *testing.T) {
 				t.Errorf("grant = %d, want %d", code, tt.want)
 			}
 		})
+	}
+}
+
+func TestGrantUserRoleAndRemovalFollowEmailBinding(t *testing.T) {
+	f := newStorageFixture(t)
+	const grants = "/api/canvases/other/grants"
+	const file = "/api/canvases/other/files/index.html"
+	post := func(body string, status int) {
+		t.Helper()
+		mustStatus(t, "grant", f.owner.do(t, f.s, "POST", grants, body), status)
+	}
+	post(`{"kind":"user","target":"   ","role":"editor"}`, 400)
+	post(`{"kind":"user","target":" Bob@Example.COM ","role":"editor"}`, 201)
+	_, rows, err := canvas.LoadOwnerGrants(f.s.metaDir, "other")
+	if err != nil || len(rows) != 1 || rows[0].Target != "bob@example.com" || rows[0].TargetSubject != "sub-bob" {
+		t.Fatalf("unexpected grant: %+v (%v)", rows, err)
+	}
+	bob := f.granteeToken
+	bob.headers = map[string]string{"If-Match": contentETag(t, bob.do(t, f.s, "GET", file, ""))}
+	mustStatus(t, "editor saves", bob.do(t, f.s, "PUT", file, "saved"), 204)
+	post(`{"kind":"user","target":"bOB@example.com","role":"viewer"}`, 200)
+	mustStatus(t, "downgraded", f.granteeToken.do(t, f.s, "PUT", file, "late"), 403)
+	// A second legacy row once could keep Editor access after a downgrade.
+	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "  BOB@example.com", Role: canvas.RoleEditor}); err != nil {
+		t.Fatal(err)
+	}
+	post(`{"kind":"user","target":"bob@example.com","role":"viewer"}`, 200)
+	mustStatus(t, "legacy downgrade", f.granteeToken.do(t, f.s, "PUT", file, "late"), 403)
+	mustStatus(t, "no remaining editor", f.ownerToken.do(t, f.s, "PUT", file, "solo"), 204)
+	post(`{"kind":"user","target":"Bob@example.com","role":"editor"}`, 200)
+	mustStatus(t, "revoke", f.owner.do(t, f.s, "DELETE", grants+"/BOB@EXAMPLE.COM?kind=user", ""), 204)
+	mustStatus(t, "revoked", f.granteeToken.do(t, f.s, "GET", file, ""), 404)
+}
+
+func TestGrantExactLabels(t *testing.T) {
+	s, _ := newHubTestServer(t, nil, "")
+	ownedCanvas(t, s, "c", "admin")
+	const path = "/api/canvases/c/grants"
+	for _, kind := range []string{"group", "user"} {
+		mustStatus(t, "grant", do(t, s, adminReq("POST", path, []byte(`{"kind":"`+kind+`","target":"Bob","role":"editor"}`))), 201)
+		mustStatus(t, "different case", do(t, s, adminReq("DELETE", path+"/bob?kind="+kind, nil)), 404)
 	}
 }

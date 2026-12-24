@@ -98,6 +98,7 @@ type CanvasResponse struct {
 // who a canvas is shared with. It carries no secret -- a link grant's stored
 // hash is never serialized here, only its public id + kind.
 type CanvasGrant struct {
+	Role   string `json:"role,omitempty"`   // viewer (default), commenter or editor
 	Kind   string `json:"kind"`             // "user" | "group" | "everyone" | "link"
 	Target string `json:"target,omitempty"` // email (user) or group name (group)
 	LinkID string `json:"link_id,omitempty"`

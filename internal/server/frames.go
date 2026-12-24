@@ -496,6 +496,13 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 			return false
 		}
 		userTok = &d
+		if s.HubMode() == HubModeAccounts {
+			current := s.withAccount(identity.Claims{Email: d.OwnerEmail}, s.deviceAccount(d))
+			if current.Account == "" || current.Account != g.claims.Account {
+				return false
+			}
+			g.claims = current
+		}
 	}
 	if disabled, err := s.accountDisabled(g.claims, userTok, g.sessionID != "", g.agent != nil); err != nil || disabled {
 		return false

@@ -1075,6 +1075,17 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 		// An unrecognized write target -- fail closed.
 		return false
 	}
+	// Grantees can change content, never ownership, sharing, storage,
+	// copies or lifecycle. Each handler independently chooses its required
+	// permission under the lock, not from the spelling of the URL.
+	base := "/api/canvases/" + id + "/"
+	p := r.URL.Path
+	if ((r.Method == http.MethodPut || r.Method == http.MethodPatch) && strings.HasPrefix(p, base+"files/")) ||
+		(r.Method == http.MethodPost && (p == "/api/push/"+id || p == base+"snapshots" ||
+			(strings.HasPrefix(p, base+"snapshots/") && strings.HasSuffix(p, "/revert")))) {
+		allowed, err := s.canEditIfExists(id, c)
+		return err == nil && allowed
+	}
 	return s.mayWriteIfExists(id, c)
 }
 

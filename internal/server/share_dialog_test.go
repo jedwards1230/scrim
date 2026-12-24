@@ -29,9 +29,11 @@ const (
 // and Lose (the hub handles the request, its answer never arrives) apply to
 // the step's first request.
 type shareOp struct {
-	Open   string `json:"open,omitempty"` // click this canvas's Share button
-	Kind   string `json:"kind,omitempty"` // pick a grant kind
-	Add    bool   `json:"add,omitempty"`  // click Add, with Target typed in
+	Open   string `json:"open,omitempty"`   // click this canvas's Share button
+	Kind   string `json:"kind,omitempty"`   // pick a grant kind
+	Role   string `json:"role,omitempty"`   // pick a role when adding or changing a grant
+	Change string `json:"change,omitempty"` // change the row with this label
+	Add    bool   `json:"add,omitempty"`    // click Add, with Target typed in
 	Target string `json:"target,omitempty"`
 	Revoke string `json:"revoke,omitempty"` // click Revoke on the row with this label
 	Delay  int    `json:"delay,omitempty"`
@@ -45,6 +47,8 @@ type shareState struct {
 	Busy         bool     `json:"busy"`
 	Error        string   `json:"error"`
 	Rows         []string `json:"rows"`
+	Roles        []string `json:"roles"`
+	RoleDisabled bool     `json:"role_disabled"`
 	Help         []string `json:"help"`
 	TargetHidden bool     `json:"target_hidden"`
 	Link         string   `json:"link"`
@@ -220,6 +224,40 @@ func TestShareDialogSummaryFollowsChanges(t *testing.T) {
 	}
 }
 
+// A group and the everyone grant can share the exact same reference. The
+// dialog must change and revoke just the grant whose control was used.
+func TestShareDialogRoles(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "alices", "alice@example.com")
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	page, _ := getIndexHTML(t, s, alice)
+	got := runShareDialog(t, s, page, cookieHeader(alice),
+		shareOp{Open: "alices"},
+		shareOp{Kind: "group", Target: "everyone", Role: "editor", Add: true},
+		shareOp{Kind: "everyone", Add: true},
+		shareOp{Change: "Group: everyone", Role: "commenter"},
+		shareOp{Revoke: "Group: everyone"},
+		shareOp{Kind: "user", Role: "editor"},
+		shareOp{Kind: "link", Add: true},
+		shareOp{Change: "Everyone signed in", Role: "editor"},
+	)
+	for i, want := range map[int][]string{
+		1: {"editor"},
+		2: {"editor", "viewer"},
+		3: {"commenter", "viewer"},
+		4: {"viewer"},
+		6: {"viewer", "Viewer"},
+		7: {"editor", "Viewer"},
+	} {
+		if !slices.Equal(got[i].Roles, want) || got[i].Error != "" {
+			t.Errorf("step %d: %+v, want roles %q", i, got[i], want)
+		}
+	}
+	if !slices.Equal(got[4].Rows, []string{"Everyone signed in"}) || !got[6].RoleDisabled || got[6].Link == "" {
+		t.Errorf("after group revocation and link creation: %+v, %+v", got[4], got[6])
+	}
+}
+
 // TestShareDialogNeverClaimsOwnerOnlyWrongly covers the cases with no grants in
 // hand where "Only you" would be false: the grants couldn't be read, the viewer
 // lost the canvas, the viewer is an admin, or the answer is about another
@@ -301,7 +339,7 @@ func TestShareDialogNeverClaimsOwnerOnlyWrongly(t *testing.T) {
 }
 
 // TestShareDialogHelpText: every grant kind on offer has its own helper line
-// that names who it reaches and says it is view-only, tied to the control. Read
+// that names who it reaches, tied to the control. Links stay view-only. Read
 // from the markup, so it runs without Node.
 func TestShareDialogHelpText(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
@@ -333,22 +371,30 @@ func TestShareDialogHelpText(t *testing.T) {
 		"everyone": "Everyone who can sign in to this hub.",
 		"link":     "Anyone who has the link, without signing in.",
 	}
-	kinds := regexp.MustCompile(`<option value="(\w+)"`).FindAllStringSubmatch(dialog, -1)
+	kindPicker, _, _ := strings.Cut(dialog, "</select>")
+	kinds := regexp.MustCompile(`<option value="(\w+)"`).FindAllStringSubmatch(kindPicker, -1)
 	if len(kinds) != len(reaches) {
 		t.Errorf("%d grant kinds on offer, want %d", len(kinds), len(reaches))
 	}
 	for _, k := range kinds {
-		if want := reaches[k[1]] + " They can view, not edit."; !strings.HasPrefix(help[k[1]], want) {
+		if want := reaches[k[1]]; !strings.HasPrefix(help[k[1]], want) {
 			t.Errorf("%s helper = %q, want it to start %q", k[1], help[k[1]], want)
 		}
 	}
-	for _, want := range []string{"like a password", "until you revoke it", "transferred to a new owner"} {
+	if !strings.Contains(help["group"], "Devices use the groups from the last sign-in.") {
+		t.Errorf("group helper %q does not explain device access", help["group"])
+	}
+	for _, want := range []string{"view-only", "like a password", "until you revoke it", "transferred to a new owner"} {
 		if !strings.Contains(help["link"], want) {
 			t.Errorf("link helper %q does not say %q", help["link"], want)
 		}
 	}
 	for _, want := range []string{
 		`<select id="grant-kind" aria-label="Who to share with" aria-describedby="grant-help">`,
+		`<select id="grant-role" aria-label="Access level" aria-describedby="role-help">`,
+		`<option value="viewer">Viewer</option>`,
+		`<option value="commenter">Commenter</option>`,
+		`<option value="editor">Editor</option>`,
 		`id="grant-help" class="grant-help muted" aria-live="polite"`,
 		`id="share-summary" class="share-summary" role="status"`,
 		`Your own agents and devices don&rsquo;t need sharing.`,

@@ -21,6 +21,8 @@ class El {
   getAttribute(n) { return n in this.attrs ? this.attrs[n] : null; }
   hasAttribute(n) { return n in this.attrs; }
   setAttribute(n, v) { this.attrs[n] = String(v); }
+  removeAttribute(n) { delete this.attrs[n]; }
+  cloneNode() { return new El({ ...this.attrs }); }
   appendChild(c) { this.children.push(c); return c; }
   replaceChildren() { this.children = []; }
   addEventListener(t, f) { this.listeners[t] = f; }
@@ -90,14 +92,23 @@ async function main() {
     next = { delay: op.delay, lose: op.lose };
     if (op.open) els.find((e) => e.attrs["data-share"] === op.open).fire("click");
     if (op.kind) { byID("grant-kind").value = op.kind; byID("grant-kind").fire("change"); }
+    const row = (label) => byID("grant-list").children.find((li) => li.children[0].text === label);
+    if (op.role) {
+      const role = op.change ? row(op.change).children[1] : byID("grant-role");
+      if (role.disabled) throw new Error("cannot change disabled access level");
+      role.value = op.role;
+      role.fire("change");
+    }
     if (op.add) { byID("grant-target").value = op.target || ""; byID("grant-add").fire("click"); }
-    if (op.revoke) byID("grant-list").children.find((li) => li.children[0].text === op.revoke).children[1].fire("click");
+    if (op.revoke) row(op.revoke).children.at(-1).fire("click");
     if (!op.nowait) await settle();
     states.push({
       summary: byID("share-summary").text,
       busy: byID("share-summary").getAttribute("aria-busy") === "true",
       error: byID("share-error").hidden ? "" : byID("share-error").text,
       rows: byID("grant-section").hidden ? [] : byID("grant-list").children.map((li) => li.children[0].text),
+      roles: byID("grant-list").children.map((li) => li.children[1].value || li.children[1].text),
+      role_disabled: byID("grant-role").disabled,
       help: els.filter((e) => "data-help" in e.attrs && !e.hidden).map((e) => e.attrs["data-help"]),
       target_hidden: byID("grant-target").hidden,
       link: byID("link-output").hidden ? "" : byID("link-url").value,
