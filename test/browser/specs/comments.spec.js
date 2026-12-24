@@ -1,4 +1,4 @@
-import { canvasHeading, expect, test } from "../lib/fixtures.js";
+import { canvasHeading, expect, test, waitForLiveStream } from "../lib/fixtures.js";
 
 const files = { "index.html": "<!doctype html><title>Review</title><h1>Original</h1>" };
 
@@ -156,10 +156,9 @@ async function replaceHeading(agent, id) {
 
 test("live reload keeps reply and new-thread drafts tied to the version each reviewed", async ({ hubPage: page, hub }) => {
   const agent = await device(page, hub, "draft-editor");
-  const stream = page.waitForResponse((r) => r.url().includes("/__events") && r.ok());
   const panel = await openComments(page, hub, "draft");
   await expect(canvasHeading(page)).toHaveText("Original");
-  await stream;
+  await waitForLiveStream(page);
   await post(panel, "Old title");
   const draft = panel.getByRole("textbox");
   await draft.fill("Separate topic");
@@ -185,9 +184,8 @@ test("live reload keeps reply and new-thread drafts tied to the version each rev
 
 test("an edit racing submission returns a real 409 and does not silently rebase the draft", async ({ hubPage: page, hub }) => {
   const agent = await device(page, hub, "race-editor");
-  const stream = page.waitForResponse((r) => r.url().includes("/__events") && r.ok());
   const panel = await openComments(page, hub, "conflict");
-  await stream;
+  await waitForLiveStream(page);
   const text = "Check original wording";
   await panel.getByRole("textbox").fill(text);
   // Order two real hub writes, without synthesizing the response or mutating the page.

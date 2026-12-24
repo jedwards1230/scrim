@@ -11,22 +11,77 @@
 # daemon.
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORKDIR="$(mktemp -d)"
-# Both binaries live inside this run's $WORKDIR, not the repo tree: two
-# concurrent runs would otherwise build over -- and then delete -- each
-# other's binary, which no amount of port isolation would fix. It also means
-# an interrupted run leaves nothing behind in the checkout.
-BIN="$WORKDIR/.e2e-scrim"
-BIN2="$WORKDIR/.e2e-scrim-v2"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+ALL_GROUPS=(core idle lifecycle sse canvas hub login)
 
-PASS=0
-FAIL=0
-FAILED_SCENARIOS=()
-SKIPPED=0
-SKIPPED_SCENARIOS=()
+usage() {
+  cat <<'EOF'
+Usage: scripts/e2e.sh [--serial] [GROUP ...]
+Run all groups in parallel, or stream one at a time with --serial.
+Local runs can select groups by name; CI always requires the full suite.
 
-log() { printf '\n=== %s ===\n' "$1"; }
+  core       1-7    add, HTML reload, auth, stop
+  idle       8      idle exit
+  lifecycle  9-12   recovery, racing adds, open/link, version skew
+  sse        13-14  shutdown with live SSE clients
+  canvas     15-21  rendering, Markdown reload, snapshots, privacy
+  hub        22,24  push, grants, OAuth, persistent canvas storage
+  login      23     OIDC login, account and device lifecycle
+
+SCRIM_E2E_PORT_BASE sets the start of the run's 100-port block.
+SCRIM_E2E_BIN and SCRIM_E2E_FAKEIDP accept absolute paths to built executables.
+EOF
+}
+
+usage_error() { echo "e2e: $*" >&2; exit 2; }
+
+serial=false
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  --serial) serial=true; shift ;;
+esac
+if [ "$#" -eq 0 ]; then
+  set -- "${ALL_GROUPS[@]}"
+elif [ -n "${CI:-}" ]; then
+  usage_error "group selection is local only; CI must run the whole suite"
+fi
+seen=" "
+for name in "$@"; do
+  [[ $name =~ ^[a-z]+$ && " ${ALL_GROUPS[*]} " == *" $name "* ]] || usage_error "unknown group '$name' (see --help)"
+  [[ $seen != *" $name "* ]] || usage_error "duplicate group '$name'"
+  seen+="$name "
+done
+selected=("$@")
+
+check_binary() {
+  [[ $2 == /* && -f $2 && -x $2 ]] || usage_error "$1 must be an absolute path to an executable file"
+}
+if [ -n "${SCRIM_E2E_BIN:-}" ]; then check_binary SCRIM_E2E_BIN "$SCRIM_E2E_BIN"; fi
+if [ -n "${SCRIM_E2E_FAKEIDP:-}" ]; then check_binary SCRIM_E2E_FAKEIDP "$SCRIM_E2E_FAKEIDP"; fi
+
+# Each log heading starts a timed section. Bash 5 provides a subsecond clock;
+# older shells (notably macOS bash) still get timings without another dependency.
+clock_ms() {
+  local stamp=${EPOCHREALTIME:-$SECONDS.000000}
+  NOW_MS=$(( ${stamp/[.,]/} / 1000 ))
+}
+
+finish_section() {
+  [ -n "$SECTION" ] || return 0
+  clock_ms
+  local elapsed=$((NOW_MS - SECTION_START))
+  printf '  [TIME] %d ms  %s\n' "$elapsed" "${SECTION%%:*}"
+  printf '%d\t%s\n' "$elapsed" "$SECTION" >>"$WORKDIR/timings" || exit 1
+  SECTION=""
+}
+
+log() {
+  finish_section
+  printf '\n=== %s ===\n' "$1"
+  SECTION=$1
+  clock_ms
+  SECTION_START=$NOW_MS
+}
 
 # --- Port isolation ---------------------------------------------------------
 # Every scenario that starts a daemon, hub, or MCP server takes its port from
@@ -53,7 +108,15 @@ log() { printf '\n=== %s ===\n' "$1"; }
 # only detects listeners.
 E2E_PORT_BLOCK=100
 E2E_PORT_BASE=${SCRIM_E2E_PORT_BASE:-$((20000 + ($$ % 119) * E2E_PORT_BLOCK))}
-E2E_PORT_NEXT=$E2E_PORT_BASE
+if [[ ! $E2E_PORT_BASE =~ ^[1-9][0-9]{0,4}$ ]] || (( E2E_PORT_BASE + E2E_PORT_BLOCK > 65536 )); then
+  usage_error "SCRIM_E2E_PORT_BASE must start a valid 100-port block (1-65436)"
+fi
+if (( E2E_PORT_BASE <= 7788 && E2E_PORT_BASE + E2E_PORT_BLOCK > 7777 )); then
+  usage_error "SCRIM_E2E_PORT_BASE block must exclude the default ports 7777 and 7788"
+fi
+# Worker i owns base+i, base+i+stride, ... even if it skips busy ports.
+# A single selected group still gets the entire block starting at base.
+E2E_PORT_STRIDE=${#selected[@]}
 
 # port_in_use succeeds when something accepts a connection on 127.0.0.1:$1.
 port_in_use() {
@@ -66,7 +129,7 @@ port_in_use() {
 alloc_port() {
   while [ "$E2E_PORT_NEXT" -lt "$((E2E_PORT_BASE + E2E_PORT_BLOCK))" ]; do
     PORT=$E2E_PORT_NEXT
-    E2E_PORT_NEXT=$((E2E_PORT_NEXT + 1))
+    E2E_PORT_NEXT=$((E2E_PORT_NEXT + E2E_PORT_STRIDE))
     port_in_use "$PORT" || return 0
   done
   echo "e2e: exhausted the port block at $E2E_PORT_BASE" >&2
@@ -93,7 +156,7 @@ ok() {
 
 bad() {
   FAIL=$((FAIL + 1))
-  FAILED_SCENARIOS+=("$1")
+  printf '  - %s\n' "$1" >>"$REPORT.failed" || exit 1
   printf '  [FAIL] %s\n' "$1"
 }
 
@@ -105,29 +168,29 @@ bad() {
 # an unrun test suite has.
 skip() {
   SKIPPED=$((SKIPPED + 1))
-  SKIPPED_SCENARIOS+=("$1")
+  printf '  - %s\n' "$1" >>"$REPORT.skipped" || exit 1
   printf '  [SKIP] %s\n' "$1"
 }
 
-cleanup() {
-  # Best-effort: stop any daemons left running by a failed scenario.
-  for d in "$WORKDIR"/*/; do
-    [ -f "${d}daemon.json" ] || continue
-    pid=$(grep -o '"pid": *[0-9]*' "${d}daemon.json" 2>/dev/null | grep -o '[0-9]*' || true)
-    if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-    fi
-  done
-  rm -rf "$WORKDIR"
+# The parent owns the shared build and temp tree. Workers own their background
+# curls, hubs, IdP, etc. On interrupt reap the workers before removing any files.
+stop_jobs() {
+  local pid
+  for pid in $(jobs -pr); do kill -TERM "$pid" 2>/dev/null || true; done
+  wait
 }
-trap cleanup EXIT
 
-log "Building scrim"
-if ! (cd "$REPO_ROOT" && go build -o "$BIN" .); then
-  echo "build failed" >&2
-  exit 1
-fi
-ok "build"
+cleanup() {
+  local state pid
+  stop_jobs
+  # Self-started daemons detach, so they aren't in a worker's job table.
+  for state in "$RUN_DIR"/*/*/daemon.json; do
+    [ -f "$state" ] || continue
+    pid=$(pid_of_state "$state")
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  done
+  rm -rf "$RUN_DIR"
+}
 
 wait_for_file() {
   local path="$1" timeout="$2" waited=0
@@ -255,6 +318,21 @@ sse_client_count() {
   echo "$body" | grep -o '"sse_clients":[0-9]*' | grep -o '[0-9]*$' || echo -1
 }
 
+# A live curl process alone doesn't prove the request reached the hub. Wait
+# for the daemon to report this client before changing a file or stopping it.
+wait_for_sse() {
+  local url=$1 pid=$2 deadline=$((SECONDS + 5))
+  while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do
+    if [ "$(sse_client_count "$url")" = 1 ]; then
+      kill -0 "$pid" 2>/dev/null
+      return
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
+group_core() {
 # --- Scenario 1 + 2: self-start on `add`, HTML served with injected script ---
 log "Scenario 1+2: add self-starts daemon; canvas HTML is served with injected SSE script"
 DIR1="$WORKDIR/s1"
@@ -345,9 +423,9 @@ SSE_OUT="$WORKDIR/sse-out.txt"
 # EventSource connection does too (the injected reload script's SSE URL
 # never carries a token), and it avoids the token-redirect entirely for a
 # long-lived streaming connection.
-curl -fsS -N --max-time 6 -b "$JAR1" "$(strip_query "$EVENTS_URL")" >"$SSE_OUT" 2>/dev/null &
+curl -fsS -N --max-time 12 -b "$JAR1" "$(strip_query "$EVENTS_URL")" >"$SSE_OUT" 2>/dev/null &
 CURL_PID=$!
-sleep 0.5 # let the SSE connection register before we touch the file
+wait_for_sse "$(with_status_path "$CANVAS_URL")" "$CURL_PID" || bad "HTML SSE client did not register before the file change"
 echo '<html><body><h1>Updated</h1></body></html>' >"$CANVAS_DIR/index.html"
 
 SSE_DEADLINE=$((SECONDS + 6))
@@ -454,7 +532,9 @@ else
   bad "canvas files still exist on disk after stop"
 fi
 echo "(stop said: $STOP_OUT)"
+}
 
+group_idle() {
 # --- Scenario 8: idle-exit ---
 log "Scenario 8: daemon exits on its own after --idle-timeout with no SSE clients"
 DIR5="$WORKDIR/s5"
@@ -471,6 +551,9 @@ else
   bad "daemon exited on its own within bounded wait after idle timeout"
 fi
 
+}
+
+group_lifecycle() {
 # --- Scenario 9: stale-pid recovery ---
 log "Scenario 9: stale-pid recovery after a simulated crash"
 DIR6="$WORKDIR/s6"
@@ -546,13 +629,18 @@ else
   bad "double-start race: a daemon came up"
 fi
 
-# Count actually-listening scrim serve processes for this dir to prove
-# convergence on one process, not just "no crash". Matching on --dir (which
-# `daemon.spawn` always passes immediately after `serve`) keeps this scoped to
-# this scenario even when another scrim is running elsewhere on the machine.
-sleep 0.3
-MATCHING_PIDS=$(pgrep -f "scrim serve --dir $DIR7" 2>/dev/null | wc -l | tr -d ' ')
-if [ "$MATCHING_PIDS" = "1" ]; then
+# A losing racer may still be exiting. Wait for convergence on the actual
+# daemon PID, not a fixed settle interval or a particular binary name.
+RACE_PID=$(pid_of_state "$DIR7/daemon.json")
+DEADLINE=$((SECONDS + 5))
+while :; do
+  MATCHES=$(pgrep -f " serve --dir $DIR7( |$)" 2>/dev/null)
+  if [ -n "$RACE_PID" ] && [ "$MATCHES" = "$RACE_PID" ]; then break; fi
+  if [ "$SECONDS" -ge "$DEADLINE" ]; then break; fi
+  sleep 0.1
+done
+MATCHING_PIDS=$(printf '%s\n' "$MATCHES" | grep -c '^[0-9]')
+if [ -n "$RACE_PID" ] && [ "$MATCHES" = "$RACE_PID" ]; then
   ok "exactly one 'scrim serve' process is running for the racing dir (found $MATCHING_PIDS)"
 else
   bad "exactly one 'scrim serve' process is running for the racing dir (found $MATCHING_PIDS)"
@@ -626,9 +714,9 @@ fi
 # stub is never invoked (no "could not open a browser" notice either, since
 # openBrowser is never even called).
 rm -f "$BROWSER_MARKER"
-OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" 2>/tmp/e2e-open-stderr.$$)
+OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" 2>"$WORKDIR/open.stderr")
 OPEN_STATUS=$?
-OPEN_ERR=$(cat /tmp/e2e-open-stderr.$$)
+OPEN_ERR=$(cat "$WORKDIR/open.stderr")
 if [ "$OPEN_STATUS" -eq 0 ]; then
   ok "open (default) exits 0"
 else
@@ -658,7 +746,7 @@ fi
 # (b) --browser opts in: same URL on stdout, plus an actual launch attempt.
 if [ -n "$STUB_CMD_NAME" ]; then
   rm -f "$BROWSER_MARKER"
-  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" --browser 2>/tmp/e2e-open-stderr.$$)
+  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" --browser 2>"$WORKDIR/open.stderr")
   OPEN_STATUS=$?
   if [ "$OPEN_STATUS" -eq 0 ]; then
     ok "open --browser exits 0"
@@ -677,7 +765,7 @@ fi
 # (c) SCRIM_OPEN_BROWSER=1 opts in persistently, without the flag.
 if [ -n "$STUB_CMD_NAME" ]; then
   rm -f "$BROWSER_MARKER"
-  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" open open-test --dir "$DIR_OPEN" 2>/tmp/e2e-open-stderr.$$)
+  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" open open-test --dir "$DIR_OPEN" 2>"$WORKDIR/open.stderr")
   OPEN_STATUS=$?
   if [ "$OPEN_STATUS" -eq 0 ]; then
     ok "SCRIM_OPEN_BROWSER=1 open exits 0"
@@ -693,7 +781,7 @@ else
   skip "Scenario 11(c): no stub command for uname -s=$(uname -s)"
 fi
 
-rm -f /tmp/e2e-open-stderr.$$ "$BROWSER_MARKER"
+rm -f "$WORKDIR/open.stderr" "$BROWSER_MARKER"
 
 # --- Scenario 11b: link is permanently print-only -- no flag, no env var
 # reaches it (it doesn't even parse --browser), so the only thing worth
@@ -702,9 +790,9 @@ rm -f /tmp/e2e-open-stderr.$$ "$BROWSER_MARKER"
 log "Scenario 11b: link prints the canonical URL and never launches a browser"
 if [ -n "$STUB_CMD_NAME" ]; then
   rm -f "$BROWSER_MARKER"
-  LINK_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" link open-test --dir "$DIR_OPEN" 2>/tmp/e2e-link-stderr.$$)
+  LINK_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" link open-test --dir "$DIR_OPEN" 2>"$WORKDIR/link.stderr")
   LINK_STATUS=$?
-  LINK_ERR=$(cat /tmp/e2e-link-stderr.$$)
+  LINK_ERR=$(cat "$WORKDIR/link.stderr")
   if [ "$LINK_STATUS" -eq 0 ]; then
     ok "link <id> exits 0"
   else
@@ -725,7 +813,7 @@ if [ -n "$STUB_CMD_NAME" ]; then
   else
     ok "link <id> prints no opt-in hint"
   fi
-  rm -f /tmp/e2e-link-stderr.$$ "$BROWSER_MARKER"
+  rm -f "$WORKDIR/link.stderr" "$BROWSER_MARKER"
 else
   skip "Scenario 11b: no stub command for uname -s=$(uname -s)"
 fi
@@ -739,6 +827,7 @@ fi
 # internal/openurl/openurl_test.go.
 log "Scenario 12: a CLI built at a different version transparently restarts a mismatched daemon"
 DIR8="$WORKDIR/s8"
+BIN2="$WORKDIR/.e2e-scrim-v2"
 use_port
 "$BIN" add version-test --dir "$DIR8" --idle-timeout 5m >/dev/null
 PID8=$(pid_of_state "$DIR8/daemon.json")
@@ -790,8 +879,9 @@ else
 fi
 
 "$BIN2" stop --dir "$DIR8" >/dev/null 2>&1 || true
-rm -f "$BIN2"
+}
 
+group_sse() {
 # --- Scenario 13: stop succeeds promptly despite an open SSE connection ---
 # Regression test for issue #11: a browser tab left open on a canvas holds
 # its SSE connection open indefinitely, which used to block
@@ -826,22 +916,7 @@ curl -fsS -L -o /dev/null -b "$JAR9" -c "$JAR9" "$CANVAS_URL9"
 curl -fsS -N --max-time 60 -b "$JAR9" "$(strip_query "$EVENTS_URL9")" >"$SSE_OUT9" 2>/dev/null &
 SSE_CURL_PID=$!
 
-# `kill -0` on the backgrounded curl PID only proves the curl *process* is
-# alive -- it doesn't prove the SSE request actually reached the server and
-# got registered in the hub (a curl still stuck in DNS/connect would pass
-# the same check). Poll the daemon's own /api/status sse_clients count
-# instead, which only goes to 1 once hub.register has actually run for
-# this connection.
-REG_DEADLINE=$((SECONDS + 5))
-REGISTERED=0
-while [ $SECONDS -lt $REG_DEADLINE ]; do
-  if [ "$(sse_client_count "$STATUS_URL9")" = "1" ]; then
-    REGISTERED=1
-    break
-  fi
-  sleep 0.1
-done
-if [ "$REGISTERED" -eq 1 ] && kill -0 "$SSE_CURL_PID" 2>/dev/null; then
+if wait_for_sse "$STATUS_URL9" "$SSE_CURL_PID"; then
   ok "sse-stop scenario: SSE connection is open and registered with the hub before stop"
 else
   bad "sse-stop scenario: SSE connection is open and registered with the hub before stop (hub sse_clients never reached 1)"
@@ -902,16 +977,7 @@ curl -fsS -L -o /dev/null -b "$JAR10" -c "$JAR10" "$CANVAS_URL10"
 curl -fsS -N --max-time 60 -b "$JAR10" "$(strip_query "$EVENTS_URL10")" >"$SSE_OUT10" 2>/dev/null &
 SSE_CURL_PID10=$!
 
-REG_DEADLINE=$((SECONDS + 5))
-REGISTERED10=0
-while [ $SECONDS -lt $REG_DEADLINE ]; do
-  if [ "$(sse_client_count "$STATUS_URL10")" = "1" ]; then
-    REGISTERED10=1
-    break
-  fi
-  sleep 0.1
-done
-if [ "$REGISTERED10" -eq 1 ]; then
+if wait_for_sse "$STATUS_URL10" "$SSE_CURL_PID10"; then
   ok "sigterm scenario: SSE connection is open and registered with the hub before signal"
 else
   bad "sigterm scenario: SSE connection is open and registered with the hub before signal (hub sse_clients never reached 1)"
@@ -950,7 +1016,9 @@ fi
 
 kill "$SSE_CURL_PID10" 2>/dev/null || true
 wait "$SSE_CURL_PID10" 2>/dev/null || true
+}
 
+group_canvas() {
 # --- Scenario 15: index.md renders via the skeleton, and SSE live-reload
 # still fires when the markdown file itself is touched ---
 log "Scenario 15: a canvas with only index.md renders via goldmark + the skeleton, and SSE live-reload works when the .md file is touched"
@@ -997,9 +1065,9 @@ fi
 EVENTS_URL11="$(with_events_path "$CANVAS_URL11")"
 SSE_OUT11="$WORKDIR/sse-md-out.txt"
 : >"$SSE_OUT11"
-curl -fsS -N --max-time 6 -b "$JAR11" "$(strip_query "$EVENTS_URL11")" >"$SSE_OUT11" 2>/dev/null &
+curl -fsS -N --max-time 12 -b "$JAR11" "$(strip_query "$EVENTS_URL11")" >"$SSE_OUT11" 2>/dev/null &
 CURL_PID11=$!
-sleep 0.5 # let the SSE connection register before we touch the file
+wait_for_sse "$(with_status_path "$CANVAS_URL11")" "$CURL_PID11" || bad "Markdown SSE client did not register before the file change"
 printf '# Hello Markdown\n\nUpdated *body* text.\n' >"$CANVAS_DIR11/index.md"
 
 SSE_DEADLINE11=$((SECONDS + 6))
@@ -1297,7 +1365,9 @@ run_privacy_scenario() {
 
 run_privacy_scenario 1
 run_privacy_scenario 2
+}
 
+group_hub() {
 # --- Scenario 22: hub central store -- push, curl-served canvas, wrong/
 # missing push token rejected on writes, CIDR-denied hub returns 403 on
 # reads ---
@@ -1726,7 +1796,6 @@ if command -v python3 >/dev/null 2>&1; then
 EOF
   python3 -m http.server "$OAUTH_ISS_PORT" --directory "$OAUTH_DIR" >"$WORKDIR/oauth-issuer.log" 2>&1 &
   OAUTH_ISS_PID=$!
-  disown "$OAUTH_ISS_PID" 2>/dev/null || true
   ISS_UP=0
   for _ in $(seq 1 25); do
     if curl -fsS "$ISS/.well-known/openid-configuration" >/dev/null 2>&1; then ISS_UP=1; break; fi
@@ -1741,7 +1810,6 @@ EOF
   "$BIN" mcp --dir "$WORKDIR/oauth-mcp" --http "127.0.0.1:$OAUTH_MCP_PORT" \
     --oauth-issuer "$ISS" --oauth-audience "scrim-mcp" >"$WORKDIR/oauth-mcp.log" 2>&1 &
   OAUTH_MCP_PID=$!
-  disown "$OAUTH_MCP_PID" 2>/dev/null || true
   MCP_UP=0
   for _ in $(seq 1 25); do
     if curl -fsS "http://127.0.0.1:$OAUTH_MCP_PORT/healthz" >/dev/null 2>&1; then MCP_UP=1; break; fi
@@ -1826,6 +1894,11 @@ else
   bad "hub scenario: hub 2 stopped cleanly on SIGTERM"
 fi
 
+# Scenario 24 pushes the canvas prepared in 22 with the same admin token.
+run_storage
+}
+
+group_login() {
 # --- scrim login / whoami / logout (#189) ---
 # A real OIDC hub against a fake IdP (internal/oidc/oidctest/fakeidp, built
 # here; it signs every authorization in as one fixed person). `scrim login`
@@ -1838,14 +1911,15 @@ log "Scenario 23: scrim login (loopback + PKCE against an OIDC hub), whoami, pus
 LOGIN_ROOT="$WORKDIR/login"
 mkdir -p "$LOGIN_ROOT/home" "$LOGIN_ROOT/xdg"
 CREDS="$LOGIN_ROOT/creds/credentials.json"
-lc() {
-  HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" SCRIM_PUSH_TOKEN="" "$BIN" "$@"
-}
+login_cli=(env HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" SCRIM_PUSH_TOKEN="" "$BIN")
+lc() { "${login_cli[@]}" "$@"; }
 file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 NAV=(-H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: same-origin')
 
-FAKEIDP="$WORKDIR/.e2e-fakeidp"
-if (cd "$REPO_ROOT" && go build -o "$FAKEIDP" ./internal/oidc/oidctest/fakeidp); then
+FAKEIDP=${SCRIM_E2E_FAKEIDP:-$WORKDIR/.e2e-fakeidp}
+if [ -n "${SCRIM_E2E_FAKEIDP:-}" ]; then
+  ok "login scenario: using prebuilt fake IdP"
+elif (cd "$REPO_ROOT" && go build -o "$FAKEIDP" ./internal/oidc/oidctest/fakeidp); then
   ok "login scenario: fake IdP built"
 else
   bad "login scenario: fake IdP built"
@@ -1879,7 +1953,8 @@ else
   bad "login scenario: a non-loopback redirect_uri is refused (400) (got $STATUS)"
 fi
 
-lc login --hub "$LHUB" --no-browser --name "e2e laptop" >"$LOGIN_ROOT/login.out" 2>"$LOGIN_ROOT/login.err" &
+# Launch the CLI directly so the job PID is the listener, not a wrapper shell.
+"${login_cli[@]}" login --hub "$LHUB" --no-browser --name "e2e laptop" >"$LOGIN_ROOT/login.out" 2>"$LOGIN_ROOT/login.err" &
 LOGIN_PID=$!
 AUTH_URL=""
 for _ in $(seq 1 50); do
@@ -2083,7 +2158,9 @@ fi
 kill -TERM "$LHUB_PID" 2>/dev/null || true
 wait_for_file_gone "$LHUB_DATA/daemon.json" 5 || true
 kill -TERM "$IDP_PID" 2>/dev/null || true
+}
 
+run_storage() {
 log "Scenario 24: canvas storage (#200) survives a hub restart and goes with its canvas"
 HUB3_DATA="$WORKDIR/hub3-data"
 alloc_port
@@ -2153,22 +2230,102 @@ else
   bad "storage scenario: hub stopped cleanly"
 fi
 
+}
+
+# --- Group runner -----------------------------------------------------------
+# Always isolate group state in a subshell, even in serial mode. The EXIT trap
+# preserves counts from interrupted groups; only reaching the end marks a group
+# complete. No worker is allowed to remove another worker's files or binaries.
+finish_group() {
+  stop_jobs
+  printf '%d %d %d %d\n' "$PASS" "$FAIL" "$SKIPPED" "$complete" >"$REPORT.counts" || exit 1
+}
+
+run_group() {
+  WORKDIR="$RUN_DIR/$1"
+  REPORT=$WORKDIR
+  E2E_PORT_NEXT=$((E2E_PORT_BASE + $2))
+  PASS=0 FAIL=0 SKIPPED=0 complete=0
+  trap finish_group EXIT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  if ! $serial; then exec >"$REPORT.log" 2>&1 || exit 1; fi
+  mkdir "$WORKDIR" || exit 1
+  "group_$1" || exit "$?"
+  finish_section
+  complete=1
+}
+
+collect_group() {
+  local group=$1 report="$RUN_DIR/$1" rc=0 passed failed skipped complete
+  wait "$2" || rc=$?
+  if ! $serial; then cat "$report.log" || bad "$group: cannot read worker log"; fi
+  if [ -f "$report.counts" ] && read -r passed failed skipped complete <"$report.counts" &&
+    [[ "$passed $failed $skipped" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+    PASS=$((PASS + passed))
+    FAIL=$((FAIL + failed))
+    SKIPPED=$((SKIPPED + skipped))
+  else
+    bad "$group: missing or invalid worker counts (exit $rc)"
+    return
+  fi
+  if [ "$rc" -ne 0 ] || [ "$complete" != 1 ] || (( passed + failed + skipped == 0 )); then
+    bad "$group: worker did not complete (exit $rc)"
+  fi
+}
+
+RUN_DIR=$(mktemp -d) || exit 1
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+WORKDIR=$RUN_DIR
+REPORT="$RUN_DIR/suite"
+PASS=0 FAIL=0 SKIPPED=0 SECTION=""
+BIN=${SCRIM_E2E_BIN:-$RUN_DIR/.e2e-scrim}
+if [ -n "${SCRIM_E2E_BIN:-}" ]; then
+  ok "using prebuilt scrim"
+else
+  log "Building scrim"
+  if ! (cd "$REPO_ROOT" && go build -o "$BIN" .); then
+    echo "build failed" >&2
+    exit 1
+  fi
+  ok "build"
+  finish_section
+fi
+
+printf 'Running groups: %s\n' "${selected[*]}"
+for i in "${!selected[@]}"; do
+  run_group "${selected[i]}" "$i" &
+  pids[i]=$!
+  if $serial; then collect_group "${selected[i]}" "${pids[i]}"; fi
+done
+if ! $serial; then
+  # Replay complete logs in a stable order, without interleaving diagnostics.
+  for i in "${!selected[@]}"; do collect_group "${selected[i]}" "${pids[i]}"; done
+fi
+
 # --- Summary ---
-log "Summary"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo '### Shell e2e: slowest scenarios'
+    echo '```'
+    LC_ALL=C sort -nr "$RUN_DIR"/*/timings | awk 'NR <= 5 { print $1 " ms  " substr($0, index($0, "\t") + 1) }'
+    echo '```'
+  } >>"$GITHUB_STEP_SUMMARY"
+fi
+printf '\n=== Summary ===\n'
 echo "passed: $PASS"
 echo "failed: $FAIL"
 echo "skipped: $SKIPPED"
 if [ "$SKIPPED" -gt 0 ]; then
   echo "skipped scenarios:"
-  for s in "${SKIPPED_SCENARIOS[@]}"; do
-    echo "  - $s"
-  done
+  cat "$RUN_DIR"/*.skipped
 fi
 if [ "$FAIL" -gt 0 ]; then
   echo "failed scenarios:"
-  for s in "${FAILED_SCENARIOS[@]}"; do
-    echo "  - $s"
-  done
+  cat "$RUN_DIR"/*.failed
   exit 1
 fi
 # A skip is a legitimate outcome on a developer's machine (no python3, an

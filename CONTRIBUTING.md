@@ -22,22 +22,29 @@ make run
 # Install globally
 make install
 
-# Test
-go test ./... -count=1
+# Go: cached short loop, uncached full suite, or race detector
+make test-fast
+make test
+make test-race
 
-# End-to-end suite (builds the real binary and drives it as a subprocess).
-# Runs as its own CI job; safe to run while your own daemon is up, since every
-# scenario allocates its own port.
-./scripts/e2e.sh
+# Real CLI and daemon. Run everything, or select groups locally.
+make test-e2e
+./scripts/e2e.sh --help
+./scripts/e2e.sh --serial lifecycle sse
 
-# Browser suite (real Chromium against the real binary). Also its own CI job.
-# It starts its own servers on free ports with temp data dirs.
+# Browser setup (Node 22+): first run and after a Playwright bump
 cd test/browser
 npm ci
-npx playwright install --only-shell chromium   # first run, and after a Playwright bump
-npx playwright test
-npx playwright show-report                     # after a failure
+npx playwright install --only-shell chromium
 cd ../..
+make test-browser
+
+# Parallel vet, lint, race, CLI and Chromium; builds the two shared binaries once
+make qa
+
+# Production-size frame eviction tests and a standalone benchmark
+make test-stress
+make bench
 
 # Vet
 go vet ./...
@@ -48,6 +55,20 @@ golangci-lint run ./...
 # Format
 gofmt -l -w .
 ```
+
+The shell suite runs independent groups in parallel: `core`, `idle`,
+`lifecycle`, `sse`, `canvas`, `hub` and `login`. Use `--serial` for ordered
+output. CI always runs all groups. The suites use temporary directories and
+isolated ports, not your running daemon. For prepared builds, set
+`SCRIM_E2E_BIN` and `SCRIM_E2E_FAKEIDP` to absolute executable paths or
+`SCRIM_BROWSER_BIN_DIR` to an absolute directory containing `scrim` and
+`fakeidp`. Otherwise each suite builds what it needs.
+
+For other engines, install `firefox` or `webkit` with `npx playwright install`
+in `test/browser` and run e.g. `SCRIM_BROWSER=firefox make test-browser` at
+the root. Use `npx playwright show-report` in `test/browser` after a failure.
+[Testing strategy](docs/testing-strategy.md#ci-budget-and-cadence) lists what
+runs on PRs, on main and nightly.
 
 ## Documentation
 

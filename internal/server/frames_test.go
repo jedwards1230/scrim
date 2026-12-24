@@ -35,9 +35,19 @@ type fakeClock struct{ t time.Time }
 
 func (c *fakeClock) now() time.Time { return c.t }
 
+// Each fresh mint scans for expiry. Exercise the same full-store transitions
+// at a smaller scale in the fast lanes, preserving the 16:1 budget ratio.
+// make test-stress runs these assertions unchanged at production capacity.
+func scaleFrameStore(fs *frameStore) {
+	if os.Getenv("SCRIM_TEST_STRESS") != "1" {
+		fs.capacity, fs.principalCap = 64, 4
+	}
+}
+
 func newClockedFrameStore() (*frameStore, *fakeClock) {
 	clk := &fakeClock{t: time.Date(2026, 12, 20, 12, 0, 0, 0, time.UTC)}
 	fs := newFrameStore()
+	scaleFrameStore(fs)
 	fs.now = clk.now
 	return fs, clk
 }
@@ -128,7 +138,7 @@ func TestFrameStoreReusesTokenPerViewer(t *testing.T) {
 }
 
 // TestFrameStoreEvictsLeastRecentlyUsedAtCap pins eviction within one
-// principal: a principal at framePrincipalCap gives up its own
+// principal: a principal at fs.principalCap gives up its own
 // least-recently-used entry to mint another, whichever canvas it is on.
 func TestFrameStoreEvictsLeastRecentlyUsedAtCap(t *testing.T) {
 	fs, clk := newClockedFrameStore()
@@ -140,20 +150,20 @@ func TestFrameStoreEvictsLeastRecentlyUsedAtCap(t *testing.T) {
 	if _, ok := fs.lookup(first, "c0"); !ok { // touch first: second is now sub-a's LRU
 		t.Fatal("first token not live")
 	}
-	for i := 2; i < framePrincipalCap; i++ {
+	for i := 2; i < fs.principalCap; i++ {
 		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), claims: sub}); err != nil {
 			t.Fatal(err)
 		}
 	}
 	key := frameGrant{claims: sub}.principal()
-	if got := fs.counts[key]; got != framePrincipalCap {
-		t.Fatalf("sub-a holds %d grants, want %d", got, framePrincipalCap)
+	if got := fs.counts[key]; got != fs.principalCap {
+		t.Fatalf("sub-a holds %d grants, want %d", got, fs.principalCap)
 	}
 	if _, err := fs.mint(frameGrant{canvasID: "one-too-many", claims: sub}); err != nil {
 		t.Fatal(err)
 	}
-	if got := fs.counts[key]; got != framePrincipalCap {
-		t.Errorf("sub-a holds %d grants after a mint at its cap, want %d", got, framePrincipalCap)
+	if got := fs.counts[key]; got != fs.principalCap {
+		t.Errorf("sub-a holds %d grants after a mint at its cap, want %d", got, fs.principalCap)
 	}
 	if _, ok := fs.lookup(second, "c1"); ok {
 		t.Error("the least-recently-used token survived eviction")
@@ -175,16 +185,16 @@ func TestFrameStoreFullEvictsFromTheHeaviestPrincipal(t *testing.T) {
 	light, _ := fs.mint(frameGrant{canvasID: "light", sessionID: "viewer"})
 	clk.t = clk.t.Add(time.Second)
 	// More principals, each filled to its own cap, than the store holds.
-	for p := range frameStoreCap/framePrincipalCap + 2 {
-		for i := range framePrincipalCap {
+	for p := range fs.capacity/fs.principalCap + 2 {
+		for i := range fs.principalCap {
 			g := frameGrant{canvasID: "c" + strconv.Itoa(i), sessionID: "flood-" + strconv.Itoa(p)}
 			if _, err := fs.mint(g); err != nil {
 				t.Fatal(err)
 			}
 		}
 	}
-	if got := len(fs.grants); got > frameStoreCap {
-		t.Errorf("store holds %d grants, over its cap %d", got, frameStoreCap)
+	if got := len(fs.grants); got > fs.capacity {
+		t.Errorf("store holds %d grants, over its cap %d", got, fs.capacity)
 	}
 	if _, ok := fs.lookup(light, "light"); !ok {
 		t.Error("the light viewer's token was evicted; the heaviest principal should pay")
@@ -197,8 +207,8 @@ func TestFrameStoreFullEvictsFromTheHeaviestPrincipal(t *testing.T) {
 // round, and the entries go oldest first.
 func TestFrameStoreFullBreaksTiesByRecency(t *testing.T) {
 	fs, clk := newClockedFrameStore()
-	toks := make([]string, 0, frameStoreCap)
-	for i := range frameStoreCap - 1 {
+	toks := make([]string, 0, fs.capacity)
+	for i := range fs.capacity - 1 {
 		tok, err := fs.mint(frameGrant{canvasID: "c", sessionID: "single-" + strconv.Itoa(i)})
 		if err != nil {
 			t.Fatal(err)
@@ -242,13 +252,36 @@ func fillFrameStore(t *testing.T, fs *frameStore, n int) {
 	}
 }
 
+// Measure steady-state eviction separately from the cost of filling the store.
+func BenchmarkFrameStoreMintAtCapacity(b *testing.B) {
+	for _, size := range []int{64, 512, frameStoreCap} {
+		b.Run(strconv.Itoa(size), func(b *testing.B) {
+			fs := newFrameStore()
+			fs.capacity = size
+			for i := range size {
+				if _, err := fs.mint(frameGrant{canvasID: "c", sessionID: strconv.Itoa(i)}); err != nil {
+					b.Fatal(err)
+				}
+			}
+			b.ReportAllocs()
+			i := size
+			for b.Loop() {
+				if _, err := fs.mint(frameGrant{canvasID: "c", sessionID: strconv.Itoa(i)}); err != nil {
+					b.Fatal(err)
+				}
+				i++
+			}
+		})
+	}
+}
+
 // TestFrameStoreTiesBreakByUseOrder freezes the clock, so every entry shares
 // one lastUsed instant, and proves a mint at the cap still evicts the entry
 // used longest ago -- the first minted -- and nothing else.
 func TestFrameStoreTiesBreakByUseOrder(t *testing.T) {
 	fs, _ := newClockedFrameStore()
-	toks := make([]string, 0, frameStoreCap)
-	for i := range frameStoreCap {
+	toks := make([]string, 0, fs.capacity)
+	for i := range fs.capacity {
 		tok, err := fs.mint(frameGrant{canvasID: "c", sessionID: "tied-" + strconv.Itoa(i)})
 		if err != nil {
 			t.Fatal(err)
@@ -271,13 +304,13 @@ func TestFrameStoreTiesBreakByUseOrder(t *testing.T) {
 			t.Errorf("entry %d, among the longest unused, survived", i)
 		}
 	}
-	if len(fs.grants) != frameStoreCap {
-		t.Errorf("store holds %d grants, want %d", len(fs.grants), frameStoreCap)
+	if len(fs.grants) != fs.capacity {
+		t.Errorf("store holds %d grants, want %d", len(fs.grants), fs.capacity)
 	}
 }
 
 // TestFrameStoreRechargeAtTheNewPrincipalsCap reuses a token whose canvas now
-// belongs to a principal already at framePrincipalCap: the token moves to that
+// belongs to a principal already at fs.principalCap: the token moves to that
 // principal, which then gives up its own least-recently-used entry, so it
 // stays at its cap, the old principal's count drops by one, nothing new is
 // minted, and the reused token still resolves.
@@ -285,7 +318,7 @@ func TestFrameStoreRechargeAtTheNewPrincipalsCap(t *testing.T) {
 	fs, clk := newClockedFrameStore()
 	p := ownerPrincipal(canvas.Ref{Address: "p@example.com"})
 	q := ownerPrincipal(canvas.Ref{Address: "q@example.com"})
-	for i := range framePrincipalCap {
+	for i := range fs.principalCap {
 		if _, err := fs.mint(frameGrant{canvasID: "p-" + strconv.Itoa(i), ownerPrincipal: p}); err != nil {
 			t.Fatal(err)
 		}
@@ -298,8 +331,8 @@ func TestFrameStoreRechargeAtTheNewPrincipalsCap(t *testing.T) {
 		t.Fatal(err)
 	}
 	before := len(fs.grants)
-	if fs.counts[p] != framePrincipalCap || fs.counts[q] != 2 {
-		t.Fatalf("before: p %d, q %d; want %d, 2", fs.counts[p], fs.counts[q], framePrincipalCap)
+	if fs.counts[p] != fs.principalCap || fs.counts[q] != 2 {
+		t.Fatalf("before: p %d, q %d; want %d, 2", fs.counts[p], fs.counts[q], fs.principalCap)
 	}
 
 	clk.t = clk.t.Add(time.Second)
@@ -311,8 +344,8 @@ func TestFrameStoreRechargeAtTheNewPrincipalsCap(t *testing.T) {
 	if tok != moved {
 		t.Fatal("the reload minted a new token instead of reusing the viewer's")
 	}
-	if fs.counts[p] != framePrincipalCap {
-		t.Errorf("p holds %d entries after the recharge, want its cap %d", fs.counts[p], framePrincipalCap)
+	if fs.counts[p] != fs.principalCap {
+		t.Errorf("p holds %d entries after the recharge, want its cap %d", fs.counts[p], fs.principalCap)
 	}
 	if fs.counts[q] != 1 {
 		t.Errorf("q holds %d entries after the recharge, want 1", fs.counts[q])
@@ -386,9 +419,9 @@ func TestFrameStoreOnePrincipalCannotEvictOthers(t *testing.T) {
 		}
 		mine = append(mine, tok)
 	}
-	fillFrameStore(t, fs, frameStoreCap-4)
-	if got := len(fs.grants); got != frameStoreCap {
-		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
+	fillFrameStore(t, fs, fs.capacity-4)
+	if got := len(fs.grants); got != fs.capacity {
+		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, fs.capacity)
 	}
 	clk.t = clk.t.Add(time.Second)
 	for i, tok := range mine { // in use: the lookup makes them fresher than every filler
@@ -397,7 +430,7 @@ func TestFrameStoreOnePrincipalCannotEvictOthers(t *testing.T) {
 		}
 	}
 	spread := identity.Claims{Subject: "sub-spread"}
-	for i := range frameStoreCap + 16 {
+	for i := range fs.capacity + 16 {
 		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), claims: spread}); err != nil {
 			t.Fatal(err)
 		}
@@ -405,8 +438,8 @@ func TestFrameStoreOnePrincipalCannotEvictOthers(t *testing.T) {
 	if got := fs.counts[frameGrant{claims: spread}.principal()]; got != 2 {
 		t.Errorf("the spread principal holds %d entries, want 2: past that it should pay for itself", got)
 	}
-	if got := len(fs.grants); got > frameStoreCap {
-		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
+	if got := len(fs.grants); got > fs.capacity {
+		t.Errorf("store holds %d grants after the spread, over its cap %d", got, fs.capacity)
 	}
 	for i, tok := range mine {
 		if _, ok := fs.lookup(tok, "busy"); !ok {
@@ -430,9 +463,9 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 		}
 		mine = append(mine, tok)
 	}
-	fillFrameStore(t, fs, frameStoreCap-4)
-	if got := len(fs.grants); got != frameStoreCap {
-		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, frameStoreCap)
+	fillFrameStore(t, fs, fs.capacity-4)
+	if got := len(fs.grants); got != fs.capacity {
+		t.Fatalf("store holds %d grants before the spread, want it full (%d)", got, fs.capacity)
 	}
 	clk.t = clk.t.Add(time.Second)
 	for i, tok := range mine { // in use: the lookup makes them fresher than every filler
@@ -441,7 +474,7 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 		}
 	}
 	owner := ownerPrincipal(canvas.Ref{Address: "mallory@example.com"})
-	for i := range frameStoreCap + 16 {
+	for i := range fs.capacity + 16 {
 		if _, err := fs.mint(frameGrant{canvasID: "c" + strconv.Itoa(i), linkID: "l", ownerPrincipal: owner}); err != nil {
 			t.Fatal(err)
 		}
@@ -449,8 +482,8 @@ func TestFrameStoreOneOwnerCannotEvictAnother(t *testing.T) {
 	if got := fs.counts[owner]; got != 2 {
 		t.Errorf("the owner's anonymous viewers hold %d entries, want 2: past that they should pay for themselves", got)
 	}
-	if got := len(fs.grants); got > frameStoreCap {
-		t.Errorf("store holds %d grants after the spread, over its cap %d", got, frameStoreCap)
+	if got := len(fs.grants); got > fs.capacity {
+		t.Errorf("store holds %d grants after the spread, over its cap %d", got, fs.capacity)
 	}
 	for i, tok := range mine {
 		if _, ok := fs.lookup(tok, "busy"); !ok {
@@ -937,6 +970,8 @@ func TestLinkSecretFromIgnoresOversize(t *testing.T) {
 // leave the first viewer's frame working.
 func TestFrameStoreFloodCannotEvictAnotherViewer(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
+	fs := s.frames
+	scaleFrameStore(fs)
 	ownedCanvas(t, s, "mine", "alice@example.com")
 	if err := canvas.AddGrant(s.metaDir, "mine", canvas.Grant{Kind: canvas.GrantUser, Target: "bob@example.com"}); err != nil {
 		t.Fatal(err)
@@ -945,7 +980,7 @@ func TestFrameStoreFloodCannotEvictAnotherViewer(t *testing.T) {
 	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", nil)
 	src := iframeSrc(t, getAs(t, s, "/c/mine/", alice, "text/html").Body.String())
 
-	for i := range frameStoreCap + 16 {
+	for i := range fs.capacity + 16 {
 		if rec := getAs(t, s, "/c/mine/?k=flood-"+strconv.Itoa(i), bob, "text/html"); rec.Code != http.StatusOK {
 			t.Fatalf("flood load %d = %d", i, rec.Code)
 		}
