@@ -131,9 +131,9 @@ func hasEditorGrant(grants []canvas.Grant) bool {
 // A conditional push or copy must not recreate a deleted canvas.
 func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id string, exists bool) (string, bool) {
 	match := r.Header.Values("If-Match")
-	if exists && len(match) == 0 {
-		// Decide under the same lock as grant changes, after any staged upload.
-		// Never obtain a new version here on behalf of an unversioned writer.
+	if len(match) == 0 {
+		// Grants can survive a missing directory. Check even a proposed
+		// creation before a push or copy can restore or replace anything.
 		_, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			// A damaged record cannot prove the canvas is solo. An admin
@@ -143,7 +143,11 @@ func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id s
 		}
 		if hasEditorGrant(grants) {
 			w.Header().Set("Cache-Control", "no-store")
-			writeJSONError(w, http.StatusPreconditionRequired, "canvas has Editor access: review the destination files and send the ETag you read in If-Match")
+			msg := "canvas has Editor access: review the destination files and send the ETag you read in If-Match"
+			if !exists {
+				msg = "canvas has Editor access but no live files: the owner must recover it with create before reviewing and sending If-Match"
+			}
+			writeJSONError(w, http.StatusPreconditionRequired, msg)
 			return "", false
 		}
 	}

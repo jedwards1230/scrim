@@ -181,7 +181,9 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 //
 // A new target must not inherit stored data or snapshots a deleted canvas
 // left under its id (clearForCreate). One whose metadata still names an owner
-// is that owner's stranded canvas (see clearForCreate): the copy lands on it
+// is that owner's stranded canvas (see clearForCreate). A stranded target
+// with Editors cannot get here: checkCanvasVersion refuses both a missing
+// condition and a condition with no live files to match. Otherwise the copy lands on it
 // the way an overwrite does, keeping the recorded owner, and -- as an
 // overwrite from another owner's canvas does (overwriteCopy) -- dropping the
 // stored data its viewers gave the old content, under its data lock and before

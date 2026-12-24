@@ -175,10 +175,11 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		// its id.
 		exists = restored
 		if exists {
-			// Recovery put existing work back. A push without the reviewed
-			// revision cannot now replace a collaborator's recovered files.
-			current, ok = s.checkCanvasVersion(w, r, id, true)
-			if !ok {
+			// Only an unconditional solo push reaches recovery. Keep the
+			// restored version for a possible rollback of this swap.
+			current, err = s.canvasVersion(id)
+			if err != nil {
+				versionFailed(w, err)
 				return
 			}
 		} else if s.refuseRecoveryCreate(w, r) || !s.clearForCreate(w, id) {
@@ -205,7 +206,7 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 			if rbErr := putCanvasBack(tomb, canvasDir); rbErr != nil {
 				logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: swapping staged canvas into place: %w", fsCause(err)))
 				logging.Error(logging.CategoryHTTP, fmt.Errorf("push canvas: moving the previous canvas back: %w", fsCause(rbErr)))
-				writeJSONError(w, http.StatusInternalServerError, "swapping staged canvas into place failed, and the previous canvas could not be put back; it is kept aside, and its owner's next push or create puts it back")
+				writeJSONError(w, http.StatusInternalServerError, "swapping staged canvas into place failed, and the previous canvas could not be put back; it is kept aside, and its owner can put it back with create")
 				return
 			}
 		}
