@@ -31,7 +31,21 @@ func Watch(ctx context.Context, dir string, onChange func()) error {
 	if err != nil {
 		return fmt.Errorf("creating fsnotify watcher: %w", err)
 	}
+	return watch(ctx, fsw, dir, onChange)
+}
+
+// watch is Watch on a given fsnotify watcher, which it closes.
+func watch(ctx context.Context, fsw *fsnotify.Watcher, dir string, onChange func()) error {
 	defer func() { _ = fsw.Close() }()
+
+	// Errors (e.g. a watch on a since-deleted path) don't stop the watch. They
+	// must not share the loop's goroutine: fsnotify sends an error while holding
+	// the lock that Add needs, so one sent while the loop is in Add would block
+	// both for good, even past ctx. Swapping a folder for a new one does that.
+	go func() {
+		for range fsw.Errors {
+		}
+	}()
 
 	if err := addWatchTree(fsw, dir); err != nil {
 		return err
@@ -68,12 +82,6 @@ func Watch(ctx context.Context, dir string, onChange func()) error {
 			} else {
 				timer.Reset(debounceInterval)
 			}
-		case _, ok := <-fsw.Errors:
-			if !ok {
-				return nil
-			}
-			// Best-effort: an fsnotify error (e.g. a watch on a
-			// since-deleted path) doesn't stop the watch loop.
 		case <-fire:
 			onChange()
 		}
