@@ -19,7 +19,9 @@ every credential, OIDC login, ownership/sharing, agents through scrim mcp),
 [`docs/threat-model.md`](docs/threat-model.md) (the hub's five trade-offs), and
 [`docs/stability.md`](docs/stability.md) (pre-1.0 policy), and
 [`docs/testing-strategy.md`](docs/testing-strategy.md) (test doctrine, coverage gaps, and the
-*proposed* benchmark regime — explicitly a proposal, not a gate). The hub machine-API
+*proposed* benchmark regime — explicitly a proposal, not a gate).
+[`docs/versioning-plan.md`](docs/versioning-plan.md) is the *proposed* plan for versioning, change
+tracking and S3 backup; nothing in it is built. The hub machine-API
 contract is the OpenAPI spec at [`api/openapi.yaml`](api/openapi.yaml).
 
 Kubernetes deployment is the Helm chart at
