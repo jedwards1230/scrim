@@ -7,9 +7,11 @@ export { expect } from "@playwright/test";
 // One local daemon and one hub per worker, started only when a test asks for
 // it. A failed test gets its worker, and so its servers, replaced.
 export const test = base.extend({
+  // The canvases both servers start with; each spec file sets its own.
+  canvases: [{}, { option: true, scope: "worker" }],
   daemon: [
-    async ({}, use) => {
-      const daemon = new LocalDaemon();
+    async ({ canvases }, use) => {
+      const daemon = new LocalDaemon(canvases);
       try {
         await daemon.start();
         await use(daemon);
@@ -20,8 +22,8 @@ export const test = base.extend({
     { scope: "worker" },
   ],
   hub: [
-    async ({ browser }, use) => {
-      const hub = new Hub();
+    async ({ browser, canvases }, use) => {
+      const hub = new Hub(canvases);
       try {
         await hub.start(browser);
         await use(hub);

@@ -37,8 +37,8 @@ const PAGES = {
   },
 };
 
-test.beforeAll(async ({ hub }) => {
-  await hub.addCanvas("pages", { "index.html": "<!doctype html><title>Pages canvas</title><h1>Pages canvas</h1>" });
+test.use({
+  canvases: { pages: { "index.html": "<!doctype html><title>Pages canvas</title><h1>Pages canvas</h1>" } },
 });
 
 for (const [device, viewport] of Object.entries(VIEWPORTS)) {

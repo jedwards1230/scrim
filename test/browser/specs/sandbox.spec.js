@@ -5,6 +5,7 @@ const FILES = {
   "pic.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"></svg>',
   "data.json": '{"answer":42}',
 };
+test.use({ canvases: { sandbox: FILES } });
 
 // attempt runs in the frame and reports the name of what was thrown, or the
 // value if nothing was.
@@ -27,22 +28,19 @@ async function expectOwnFilesWork(page) {
 }
 
 test("a local canvas is isolated from its shell but can load its own files", async ({ page, daemon }) => {
-  await daemon.addCanvas("sandbox", FILES);
   await page.goto(daemon.canvasURL("sandbox"));
   await expectSandboxed(page);
   await expectOwnFilesWork(page);
 });
 
 test("a hub canvas is isolated from its shell but can load its own files", async ({ hubPage, hub }) => {
-  await hub.addCanvas("sandbox", FILES);
   await hubPage.goto(hub.canvasURL("sandbox"));
   await expectSandboxed(hubPage);
   await expectOwnFilesWork(hubPage);
 });
 
 test("a hub canvas can't use the hub's API as the viewer", async ({ hubPage, hub }) => {
-  await hub.addCanvas("sandbox-api", FILES);
-  await hubPage.goto(hub.canvasURL("sandbox-api"));
+  await hubPage.goto(hub.canvasURL("sandbox"));
   const frame = await canvasFrame(hubPage);
 
   const read = (url) =>
@@ -65,7 +63,7 @@ test("a hub canvas can't use the hub's API as the viewer", async ({ hubPage, hub
       credentials: "include",
       body: JSON.stringify({ kind: "everyone" }),
     }).then(() => "sent");
-  const grants = `${canvases}/sandbox-api/grants`;
+  const grants = `${canvases}/sandbox/grants`;
   const listGrants = () => hubPage.evaluate((url) => fetch(url).then((r) => r.json()).then((b) => b.grants ?? []), grants);
   expect(await frame.evaluate(share, grants)).toBe("sent");
   expect(await listGrants()).toEqual([]);

@@ -1,7 +1,8 @@
 import { canvasFrame, expect, test } from "../lib/fixtures.js";
 
+test.use({ canvases: { storage: { "index.html": "<!doctype html><title>Storage</title><h1>Storage</h1>" } } });
+
 test("scrim.storage keeps viewer and shared values across a reload and a hub restart", async ({ hubPage: page, hub }) => {
-  await hub.addCanvas("storage", { "index.html": "<!doctype html><title>Storage</title><h1>Storage</h1>" });
   await page.goto(hub.canvasURL("storage"));
 
   const readBoth = async () =>

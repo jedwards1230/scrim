@@ -14,10 +14,6 @@ import path from "node:path";
 const PERSON = "person@browser.example";
 const ADMIN_TOKEN = "browser-test-admin";
 
-// Twice the server's file-watch debounce: with no reload event for this long,
-// none is still on its way.
-const QUIET_MS = 400;
-
 // Ports come from 10000-19999: above 7777/7788, below scripts/e2e.sh's block
 // and below the ephemeral range, so a client socket can't take a server's port
 // while it restarts. The pid gives each worker its own block of 100.
@@ -104,39 +100,22 @@ class Process {
 }
 
 class Server {
-  constructor() {
+  // canvases maps an id to its files ({name: content}). They are on disk before
+  // the server starts: writing them later would trigger a live reload that
+  // could replace the frame under a test.
+  constructor(canvases) {
     this.root = mkdtempSync(path.join(tmpdir(), "scrim-browser-"));
     this.dataDir = path.join(this.root, "data");
+    this.canvases = canvases;
+    for (const [id, files] of Object.entries(canvases)) {
+      for (const [name, content] of Object.entries(files)) this.writeFile(id, name, content);
+    }
   }
 
   writeFile(id, name, content) {
     const dir = path.join(this.dataDir, "canvases", id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, name), content);
-  }
-
-  // settle returns once the server has announced everything written to the
-  // canvas so far: a reload event, then a quiet spell. Without it, the reload
-  // for a canvas's own creation arrives just after a test opens it and
-  // replaces the frame under the test.
-  async settle(id) {
-    const abort = new AbortController();
-    try {
-      const stream = await fetch(`${this.url}/c/${id}/__events`, { headers: this.headers, signal: abort.signal });
-      if (!stream.ok) throw new Error(`event stream for ${id}: HTTP ${stream.status}`);
-      let lastReload = 0;
-      const decoder = new TextDecoder();
-      (async () => {
-        for await (const chunk of stream.body) {
-          if (decoder.decode(chunk).includes("event: reload")) lastReload = Date.now();
-        }
-      })().catch(() => {}); // aborted below
-      // The first event may already have gone out, so cause one to wait for.
-      this.writeFile(id, "settled.txt", "settled");
-      await waitFor(`${id} to settle`, () => lastReload && Date.now() - lastReload >= QUIET_MS);
-    } finally {
-      abort.abort();
-    }
   }
 
   async stop() {
@@ -163,15 +142,6 @@ export class LocalDaemon extends Server {
       }
       return responds(`${this.url}/api/status?t=${this.token}`);
     });
-  }
-
-  async addCanvas(id, files) {
-    for (const [name, content] of Object.entries(files)) this.writeFile(id, name, content);
-    await this.settle(id);
-  }
-
-  get headers() {
-    return { Cookie: `scrim_token=${this.token}` };
   }
 
   // The URL a person is handed: it carries the token, which the daemon swaps
@@ -212,6 +182,7 @@ export class Hub extends Server {
     await page.locator("#account-btn").waitFor();
     this.storageState = await context.storageState();
     await context.close();
+    for (const id of Object.keys(this.canvases)) await this.giveToPerson(id);
   }
 
   async run() {
@@ -227,21 +198,14 @@ export class Hub extends Server {
     await this.run();
   }
 
-  // The canvas is handed to the signed-in person, who can't see one they
-  // don't own.
-  async addCanvas(id, files) {
-    for (const [name, content] of Object.entries(files)) this.writeFile(id, name, content);
+  // Hands a canvas to the signed-in person, who can't see one they don't own.
+  async giveToPerson(id) {
     const resp = await fetch(`${this.url}/api/canvases/${id}/transfer`, {
       method: "POST",
-      headers: { ...this.headers, "Content-Type": "application/json" },
+      headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
       body: JSON.stringify({ to: PERSON, from: "admin" }),
     });
     if (!resp.ok) throw new Error(`transfer of ${id}: HTTP ${resp.status} ${await resp.text()}`);
-    await this.settle(id);
-  }
-
-  get headers() {
-    return { Authorization: `Bearer ${ADMIN_TOKEN}` };
   }
 
   canvasURL(id) {
