@@ -433,7 +433,9 @@ and on the gallery's own render context.
 - **Reload:** `event: reload\ndata: reload\n\n`, emitted after the per-canvas 200ms debounce fires.
 - **State:** `event: state\ndata: <value>\n\n`, always the first event on a connection and sent again
   after every `reload`. The value is opaque and random: it is the same until the canvas changes or
-  the server restarts, and says nothing else. A client that does not know the event can ignore it.
+  the server restarts, and says nothing else. The server remembers the states of up to 4096 changed
+  canvases, then starts over with new values for all of them, which costs a reconnecting viewer one
+  extra reload. A client that does not know the event can ignore it.
 - **Heartbeat:** comment-only `: heartbeat` every 15s.
 - **Reconnect:** client-driven. The browser's `EventSource` retries a dropped connection; the canvas
   shell also reopens one that an error answer closed (a proxy's `502` during a hub restart, a cap

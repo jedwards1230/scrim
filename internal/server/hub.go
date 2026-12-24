@@ -5,6 +5,10 @@ import (
 	"sync"
 )
 
+// maxChanges caps how many canvases' states the hub remembers (see
+// hub.changes), so creating and deleting canvases can't grow it forever.
+const maxChanges = 4096
+
 // hub tracks connected SSE clients per canvas ID and broadcasts reload
 // signals to them. It also backs the idle reaper's "any SSE client
 // connected" liveness signal.
@@ -25,13 +29,14 @@ type hub struct {
 	maxPerCanvas int
 
 	// instance and changes are what a canvas's state is made of (see
-	// stateLocked): one random value for this process, and another for each
-	// canvas that has changed since it started, replaced on every change.
+	// stateLocked): one random value shared by every canvas without an entry,
+	// and another for each canvas that has changed, replaced on every change.
 	// Random rather than a counter, so the value a viewer gets says only
 	// "same" or "different". A deleted canvas keeps its entry: dropping it
 	// would bring back instance, which a shell may have seen before the
-	// change, for a later canvas of the same id. An entry is about 100 bytes,
-	// and a restart clears them.
+	// change, for a later canvas of the same id. At maxChanges entries they are
+	// all dropped and instance is replaced with them, so no old state comes
+	// back; the cost is one needless frame reload per viewer that reconnects.
 	instance string
 	changes  map[string]string
 
@@ -88,7 +93,7 @@ func (h *hub) register(id string) (ch chan struct{}, state string, unregister fu
 }
 
 // stateLocked returns canvas id's state: an opaque value that stays the same
-// until the canvas changes or the process restarts.
+// until the canvas changes, the process restarts, or changes fills up.
 func (h *hub) stateLocked(id string) string {
 	if state, ok := h.changes[id]; ok {
 		return state
@@ -110,6 +115,10 @@ func (h *hub) state(id string) string {
 func (h *hub) broadcast(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	if _, ok := h.changes[id]; !ok && len(h.changes) >= maxChanges {
+		h.instance = rand.Text()
+		clear(h.changes)
+	}
 	h.changes[id] = rand.Text()
 	for ch := range h.clients[id] {
 		select {

@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -143,6 +144,39 @@ func TestHubState(t *testing.T) {
 	}
 	if one, two := newHub(), newHub(); one.state("a") == two.state("a") {
 		t.Error("two processes give the same state")
+	}
+}
+
+// TestHubStatesAreBounded: the hub remembers at most maxChanges states, and
+// dropping them never returns a canvas to one it had before.
+func TestHubStatesAreBounded(t *testing.T) {
+	h := newHub()
+	unchanged := h.state("edited")
+	h.broadcast("edited")
+	edited, quiet := h.state("edited"), h.state("quiet")
+	for i := range maxChanges - 1 {
+		h.broadcast(strconv.Itoa(i))
+	}
+	if got := h.state("edited"); got != edited {
+		t.Errorf("state = %q with the hub just full, want %q still", got, edited)
+	}
+	h.broadcast("0") // already remembered, so nothing has to go
+	if got := h.state("edited"); got != edited {
+		t.Errorf("state = %q after a repeat change, want %q still", got, edited)
+	}
+
+	h.broadcast("one more")
+	if n := len(h.changes); n > maxChanges {
+		t.Errorf("%d states remembered, want at most %d", n, maxChanges)
+	}
+	if got := h.state("edited"); got == edited || got == unchanged {
+		t.Errorf("state = %q after the drop, want one never seen before", got)
+	}
+	if got := h.state("quiet"); got == quiet {
+		t.Error("a canvas without an entry kept the replaced shared state")
+	}
+	if h.state("one more") == h.state("quiet") {
+		t.Error("the change that caused the drop was itself lost")
 	}
 }
 
