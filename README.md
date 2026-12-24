@@ -265,7 +265,7 @@ daemon reports on `/api/status`. A mismatch is treated the same as a stale/dead
 daemon: the old one is stopped gracefully and a fresh one is started
 transparently — canvases are untouched, since they live on disk independent of
 the daemon process. A release binary and `go install ...@vX.Y.Z` both report
-their release tag. This check is skipped for an unversioned "dev" build (neither
+that release's version. This check is skipped for an unversioned "dev" build (neither
 of those, and no VCS revision), so a `go run`/`go test` build doesn't
 restart a real daemon on every invocation. See [docs/stability.md](docs/stability.md).
 

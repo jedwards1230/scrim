@@ -12,7 +12,7 @@ import (
 // ensureBuildInfo fills in where the Go toolchain recorded it, so read them
 // through Short and Info.
 var (
-	Version string // Release tag, e.g. "v0.1.0"
+	Version string // Release version, e.g. "0.1.0"
 	Commit  string // Git short SHA, e.g. "a1b2c3d"
 	Date    string // ISO 8601 build timestamp
 )
@@ -24,7 +24,9 @@ var once sync.Once
 var releasePattern = regexp.MustCompile(`^v(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$`)
 
 // installedRelease returns the release that `go install <module>@vX.Y.Z` built,
-// or "" for any other build.
+// or "" for any other build. It is written the way release.yml stamps it, without
+// the tag's "v": the daemon version check compares the strings, so any difference
+// would have a release binary and an installed one restart each other's daemon.
 //
 // A binary built from a checkout never counts, even on a clean release tag,
 // where Go stamps that tag as the module version too. Such a build is told apart
@@ -39,7 +41,7 @@ func installedRelease(info *debug.BuildInfo) string {
 	if !releasePattern.MatchString(info.Main.Version) {
 		return ""
 	}
-	return info.Main.Version
+	return strings.TrimPrefix(info.Main.Version, "v")
 }
 
 // ensureBuildInfo populates whichever of Version and Commit was not injected via

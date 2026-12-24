@@ -86,8 +86,8 @@ func TestApplyBuildInfo(t *testing.T) {
 		wantShort       string
 		wantInfo        string
 	}{
-		{name: "go install at a release", mainVersion: "v0.45.1", wantShort: "v0.45.1", wantInfo: "v0.45.1"},
-		{name: "ldflags win", version: "v9.9.9", commit: "fedcba9", mainVersion: "v0.45.1", settings: checkout("false"), wantShort: "v9.9.9", wantInfo: "v9.9.9 (fedcba9)"},
+		{name: "go install at a release", mainVersion: "v0.45.1", wantShort: "0.45.1", wantInfo: "0.45.1"},
+		{name: "ldflags win", version: "9.9.9", commit: "fedcba9", mainVersion: "v0.45.1", settings: checkout("false"), wantShort: "9.9.9", wantInfo: "9.9.9 (fedcba9)"},
 		{name: "go run, go test or -buildvcs=false", mainVersion: "(devel)", wantShort: "dev", wantInfo: "dev"},
 		{name: "no module version", wantShort: "dev", wantInfo: "dev"},
 		{name: "checkout on a release tag", mainVersion: "v0.45.1", settings: checkout("false"), wantShort: "abcdef1", wantInfo: "dev (abcdef1)"},
