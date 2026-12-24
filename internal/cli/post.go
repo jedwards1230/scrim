@@ -190,6 +190,11 @@ func postLocal(ctx context.Context, cf *commonFlags, req postRequest, stdout io.
 	}
 	client := apiclient.NewWithToken(fmt.Sprintf("http://%s:%d", st.Host, st.Port), st.Token)
 
+	release, err := filepost.Lock(ctx, cfg.Dir)
+	if err != nil {
+		return err
+	}
+	defer release()
 	title, desc, icon := req.title, "", ""
 	if canvas.Exists(cfg.CanvasesDir(), req.id) {
 		files, err := canvas.Files(cfg.CanvasesDir(), req.id)

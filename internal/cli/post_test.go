@@ -2,12 +2,15 @@ package cli
 
 import (
 	"bytes"
+	"fmt"
+	"io"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
 	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -256,4 +259,41 @@ func TestCmdPostErrors(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(dir, "scrim")); err == nil {
 		t.Error("a failed or hub post created local state")
 	}
+}
+
+// Posts of different files racing for one new canvas: one wins, the rest are
+// refused, and the canvas holds only the winner's file.
+func TestConcurrentPostsToOneCanvas(t *testing.T) {
+	postRigs(t, func(t *testing.T, r postRig) {
+		const posts = 8
+		for round := range 10 {
+			id := "race-" + strconv.Itoa(round)
+			var codes [posts]int
+			var stderrs [posts]bytes.Buffer
+			var wg sync.WaitGroup
+			for i := range posts {
+				wg.Go(func() {
+					args := append([]string{"-", "--name", fmt.Sprintf("f%d.md", i), "--id", id}, r.args...)
+					codes[i] = cmdPost(args, strings.NewReader("x"), io.Discard, &stderrs[i])
+				})
+			}
+			wg.Wait()
+
+			var won []string
+			for i, code := range codes {
+				if code == 0 {
+					won = append(won, fmt.Sprintf("f%d.md", i))
+				} else if !strings.Contains(stderrs[i].String(), id) {
+					t.Errorf("%s: f%d.md refused with %q, want the canvas named", id, i, stderrs[i].String())
+				}
+			}
+			files, err := canvas.Files(r.cfg.CanvasesDir(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(won) != 1 || len(files) != 1 || files[0].Path != won[0] {
+				t.Fatalf("%s: posts that succeeded = %v, files = %v; want the same single file", id, won, files)
+			}
+		}
+	})
 }

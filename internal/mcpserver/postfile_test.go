@@ -2,11 +2,13 @@ package mcpserver
 
 import (
 	"context"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"regexp"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -220,6 +222,42 @@ func TestPostFileFailureNamesTheCanvas(t *testing.T) {
 		res, _, err := s.handlePostFile(ctx, nil, postFileInput{Name: "notes.md", Content: "x"})
 		if err != nil || !res.IsError || !id.MatchString(mustText(t, res)) || !strings.Contains(mustText(t, res), "empty") {
 			t.Errorf("failed post = %v, %q", err, mustText(t, res))
+		}
+	})
+}
+
+// post_file calls racing for one new canvas: one wins, the rest are refused,
+// and the canvas holds only the winner's file.
+func TestConcurrentPostFilesToOneCanvas(t *testing.T) {
+	postFileBackends(t, func(t *testing.T, s *server) {
+		const posts = 8
+		for round := range 10 {
+			id := fmt.Sprintf("race-%d", round)
+			var results [posts]*mcp.CallToolResult
+			var wg sync.WaitGroup
+			for i := range posts {
+				wg.Go(func() {
+					in := postFileInput{ID: id, Name: fmt.Sprintf("f%d.md", i), Content: "x"}
+					results[i], _, _ = s.handlePostFile(t.Context(), nil, in)
+				})
+			}
+			wg.Wait()
+
+			var won []string
+			for i, res := range results {
+				if msg := mustText(t, res); !res.IsError {
+					won = append(won, fmt.Sprintf("f%d.md", i))
+				} else if !strings.Contains(msg, id) {
+					t.Errorf("%s: f%d.md refused with %q, want the canvas named", id, i, msg)
+				}
+			}
+			files, err := s.backend.ListFiles(t.Context(), id)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if len(won) != 1 || len(files) != 1 || files[0].Path != won[0] {
+				t.Fatalf("%s: posts that succeeded = %v, files = %v; want the same single file", id, won, files)
+			}
 		}
 	})
 }

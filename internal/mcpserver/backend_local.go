@@ -231,6 +231,15 @@ func (b *localBackend) WriteFile(_ context.Context, id, path string, content []b
 }
 
 func (b *localBackend) PostFile(ctx context.Context, id, name string, content []byte, title string) (CanvasInfo, bool, error) {
+	// Starts the daemon if needed, which also creates the data directory.
+	if _, _, _, err := resolveDaemon(b.cfg, true); err != nil {
+		return CanvasInfo{}, false, err
+	}
+	release, err := filepost.Lock(ctx, b.cfg.Dir)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	defer release()
 	canvases, err := b.List(ctx)
 	if err != nil {
 		return CanvasInfo{}, false, err
