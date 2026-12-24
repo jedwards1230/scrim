@@ -2,11 +2,14 @@ package pushclient
 
 import (
 	"context"
+	"errors"
 	"os"
 	"path/filepath"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestWatchFiresOnFileChange(t *testing.T) {
@@ -96,5 +99,37 @@ func TestWatchStopsOnContextCancel(t *testing.T) {
 		}
 	case <-time.After(5 * time.Second):
 		t.Fatal("Watch() did not return within 5s of context cancellation")
+	}
+}
+
+// fsnotify sends an error while holding the lock its Add takes, so an error
+// left waiting while the loop is busy can stop both, and push --watch with them.
+func TestWatchTakesErrorsWhileBusy(t *testing.T) {
+	fsw, err := fsnotify.NewWatcher()
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	busy, release, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+	ctx, cancel := context.WithCancel(t.Context())
+	go func() {
+		defer close(done)
+		_ = watch(ctx, fsw, dir, func() {
+			close(busy)
+			<-release
+		})
+	}()
+	defer func() {
+		close(release)
+		cancel()
+		<-done
+	}()
+
+	fsw.Events <- fsnotify.Event{Name: filepath.Join(dir, "index.html"), Op: fsnotify.Write}
+	<-busy
+	select {
+	case fsw.Errors <- errors.New("a watch is gone"):
+	case <-time.After(5 * time.Second):
+		t.Fatal("an error waits for the loop")
 	}
 }

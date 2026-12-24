@@ -304,6 +304,12 @@ it.
   confirmation form needs a same-origin top-level navigation (so neither a
   script nor another site's auto-submitted form can skip the confirmation
   page) and the IdP asks for a fresh sign-in.
+- **The confirmation page's `form-action`.** It names the hub, the origin of the
+  IdP's authorization endpoint and the CLI's `127.0.0.1` port, because Chromium
+  applies it to every redirect that follows Continue. The IdP's origin comes
+  from its discovery document and is left out unless it is a plain scheme, host
+  and port. The listener's is rebuilt from the validated port. No other
+  `/cli/login` response allows more than `'self'`.
 - **The stored device token.** The CLI keeps it in a `0600` file under the
   user config dir and refuses a file whose permissions were loosened. Anything
   running as that user can read it, as with any CLI credential file; there is

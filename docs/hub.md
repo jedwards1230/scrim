@@ -243,7 +243,9 @@ plus `scrim cli` unless `--name` says otherwise, and it appears on your Devices
 
 `--token-stdin` stores a device token you minted on the Devices & access page
 instead, for SSH sessions and other places without a browser on the same
-machine. It also works against an Open hub (with an admin-minted device). The
+machine. It is also the way in when Continue does nothing in Chrome: that
+happens if the identity provider redirects to another site before showing a page
+of its own. It also works against an Open hub (with an admin-minted device). The
 hub is asked about the token first: one it refuses, or the admin push token, is
 not stored.
 

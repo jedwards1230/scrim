@@ -7,6 +7,8 @@ import (
 	"net/http/httptest"
 	"testing"
 	"time"
+
+	"golang.org/x/oauth2"
 )
 
 // TestExpiredStepUpIsRefused proves a step-up whose callback arrives after
@@ -106,4 +108,30 @@ func TestStepUpStoreBounds(t *testing.T) {
 			t.Fatalf("put into a full store error = %v, want ErrStepUpBusy", err)
 		}
 	})
+}
+
+// The origin goes into a CSP header, so an endpoint that could add a source or
+// a directive there gives none.
+func TestAuthorizationOrigin(t *testing.T) {
+	for authURL, want := range map[string]string{
+		"https://idp.example/realms/x/auth?a=b":   "https://idp.example",
+		"http://127.0.0.1:9000/authorize":         "http://127.0.0.1:9000",
+		"https://user:pass@idp.example/authorize": "https://idp.example",
+		"https://idp.example;script-src/auth":     "",
+		"https://idp.example,evil.example/auth":   "",
+		"https://*.example/auth":                  "",
+		"https://*/auth":                          "",
+		"https://idp.example:/auth":               "",
+		"https://'self'/auth":                     "",
+		"https://[::1]:9000/auth":                 "",
+		"javascript://idp.example/auth":           "",
+		"https:///auth":                           "",
+		"/auth":                                   "",
+		"":                                        "",
+	} {
+		a := &Authenticator{oauth2: oauth2.Config{Endpoint: oauth2.Endpoint{AuthURL: authURL}}}
+		if got := a.AuthorizationOrigin(); got != want {
+			t.Errorf("AuthorizationOrigin for %q = %q, want %q", authURL, got, want)
+		}
+	}
 }
