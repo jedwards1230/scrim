@@ -151,7 +151,7 @@ func TestSoleFileIsTheCanvasPage(t *testing.T) {
 		{"one html file", map[string]string{"page.html": "<p>frag</p>"}, "<p>frag</p>"},
 		{"one nested file", map[string]string{"sub/a b.txt": "x"}, `href="./sub/a%20b.txt"`},
 		{"dotfiles don't count", map[string]string{"a.txt": "shown", ".env": "hidden", ".git/config": "hidden"}, "shown"},
-		{"only a dotfile", map[string]string{".env": "hidden"}, ""},
+		{"only a dotfile", map[string]string{".env": "hidden"}, waitingHeading},
 		{"two files", map[string]string{"a.txt": "a", "b.txt": "b"}, ""},
 		{"an index wins", map[string]string{"index.html": "<p>app</p>", "a.txt": "a"}, "<p>app</p>"},
 		{"index.md wins", map[string]string{"index.md": "# App", "a.md": "a"}, `<h1 id="app">`},

@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrim &mdash; waiting for your agent</title>
+<style>
+{{template "theme-css"}}
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, sans-serif;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+  }
+  main {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2rem 2.25rem;
+    max-width: 30rem;
+  }
+  h1 { font-size: 1.25rem; margin: 0 0 .75rem; letter-spacing: -.01em; }
+  p { color: var(--muted); font-size: .9rem; line-height: 1.55; margin: 0; }
+</style>
+</head>
+<body>
+  <main>
+    <h1>Waiting for your agent</h1>
+    <p>This canvas is empty. It will appear here as soon as its first file is written, with no need to refresh.</p>
+  </main>
+</body>
+</html>

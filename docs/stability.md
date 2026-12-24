@@ -95,8 +95,10 @@ independent of the daemon process).
 This is deliberate: after `go install`-ing a new scrim, the very next verb
 transparently retires the old daemon, so you never silently keep talking to a
 process built from last week's code. The check is skipped for an unversioned
-"dev" build (no `-ldflags` version and no VCS revision), so a `go run`/`go test`
-build doesn't restart a real daemon on every invocation.
+"dev" build (no `-ldflags` version, no VCS revision, and not installed at a
+release tag), so a `go run`/`go test` build doesn't restart a real daemon on
+every invocation. Up to v0.45.1, `go install` builds counted as "dev" too, so
+they left an older daemon running.
 
 ## OpenAPI document version
 
@@ -107,8 +109,8 @@ The checked-in [`api/openapi.yaml`](../api/openapi.yaml) always says
 `0.0.0-dev`, a placeholder that names no release (a test fails if a real version
 is put there). A hub serves that placeholder when:
 
-- the build is not a release: it has no version stamp (`go build`,
-  `go install`), or its stamp is not a plain `vX.Y.Z` (`make build` between tags
+- the build is not a release: it has no version stamp (`go build`, or
+  `go install` at a branch or commit rather than `@vX.Y.Z`), or its stamp is not a plain `vX.Y.Z` (`make build` between tags
   or with local changes, which stamps `git describe` output; a prerelease tag; a
   container image built without `VERSION`).
 - the hub has no OIDC and the request carries no valid bearer (the read token is

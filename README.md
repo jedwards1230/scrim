@@ -174,7 +174,8 @@ URL still returns the raw file, unchanged.
 
 `?view` does nothing on an HTML file, which already is a page. A canvas with no
 `index.html` or `index.md` and exactly one file opens to that file's view. With
-several files and no index it stays a 404 until you add one.
+several files and no index it stays a 404 until you add one. With no files at
+all it opens to a waiting page, which the first file replaces.
 
 Rendering happens on the server, in light and dark, with no framework, fonts or
 outside requests, and each page carries only what it uses: an HTML canvas gets
@@ -263,8 +264,9 @@ the daemon) compares this CLI binary's own version against the version a running
 daemon reports on `/api/status`. A mismatch is treated the same as a stale/dead
 daemon: the old one is stopped gracefully and a fresh one is started
 transparently — canvases are untouched, since they live on disk independent of
-the daemon process. This check is skipped for an unversioned "dev" build (no
-`-ldflags` version and no VCS revision), so a `go run`/`go test` build doesn't
+the daemon process. A release binary and `go install ...@vX.Y.Z` both report
+their release tag. This check is skipped for an unversioned "dev" build (neither
+of those, and no VCS revision), so a `go run`/`go test` build doesn't
 restart a real daemon on every invocation. See [docs/stability.md](docs/stability.md).
 
 ## Hub & remote access

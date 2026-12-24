@@ -1,4 +1,4 @@
-import { canvasHeading, expect, mark, marked, test, waitForLiveStream } from "../lib/fixtures.js";
+import { canvasHeading, expect, mark, marked, test, trackErrors, waitForLiveStream } from "../lib/fixtures.js";
 import { FlakyProxy } from "../lib/servers.js";
 
 const html = (heading) => `<!doctype html><title>Live</title><h1>${heading}</h1>`;
@@ -10,6 +10,7 @@ test.describe.configure({ mode: "parallel" });
 test.use({
   canvases: {
     live: { "index.html": html("first") },
+    "live-new": {},
     "live-restart": { "index.html": html("before") },
     "live-502": { "index.html": html("before") },
   },
@@ -25,6 +26,29 @@ async function expectEditReloadsOnlyTheFrame(page, server, url) {
   await expect(canvasHeading(page)).toHaveText("second");
   expect(await marked(page), "the shell did not reload").toBe(true);
 }
+
+// The link is handed out before anything is written, so this is what a person
+// sees first.
+async function expectFirstFileReplacesTheWaitingPage(page, server) {
+  const errors = trackErrors(page);
+  await page.goto(server.canvasURL("live-new"));
+  await expect(canvasHeading(page)).toHaveText("Waiting for your agent");
+  await waitForLiveStream(page);
+  await mark(page);
+
+  server.writeFile("live-new", "index.html", html("arrived"));
+  await expect(canvasHeading(page)).toHaveText("arrived");
+  expect(await marked(page), "the shell did not reload").toBe(true);
+  expect(errors).toEqual([]);
+}
+
+test("an empty local canvas waits for its first file", async ({ page, daemon }) => {
+  await expectFirstFileReplacesTheWaitingPage(page, daemon);
+});
+
+test("an empty hub canvas waits for its first file", async ({ hubPage, hub }) => {
+  await expectFirstFileReplacesTheWaitingPage(hubPage, hub);
+});
 
 test("an open canvas catches up and keeps updating after the hub restarts", async ({ hubPage: page, hub, browserName }) => {
   await page.goto(hub.canvasURL("live-restart"));

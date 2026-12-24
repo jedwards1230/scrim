@@ -163,9 +163,9 @@ func healthyState(cfg config.Config) (*state.State, bool) {
 }
 
 // isDevVersion reports whether v is version.Short()'s fallback sentinel for
-// a build with no version information at all -- neither an -ldflags -X
-// ...Version stamp nor a VCS revision picked up via debug.ReadBuildInfo
-// (e.g. a binary built outside a git checkout, or with -buildvcs=false).
+// a build with no version information at all: no -ldflags -X ...Version stamp,
+// no release from `go install <module>@vX.Y.Z`, and no VCS revision (e.g. a
+// binary built outside a git checkout, or with -buildvcs=false).
 func isDevVersion(v string) bool {
 	return v == "" || v == "dev"
 }

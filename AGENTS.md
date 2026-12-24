@@ -36,7 +36,7 @@ Key packages under `internal/`:
 
 | Package | Responsibility |
 |---------|---------------|
-| `version` | Build-time version stamping via ldflags |
+| `version` | Build-time version stamping via ldflags, falling back to the build info of a `go install`ed release |
 | `config` | Resolves --dir/--host/--port/--idle-timeout/--no-auth/--no-mdns from flags/env/defaults; derives on-disk paths; enforces owner-only filesystem permissions on --dir/state file/log file (`harden.go`: 0700/0600 mode bits). Exports `HardenDir`/`RequireOwnerOnly` for other owner-only files (the CLI's credential store): the latter refuses a file looser than 0600 |
 | `state` | Daemon state file (`daemon.json`): atomic read/write, corruption handling |
 | `canvas` | Canvas directory CRUD, ID validation, per-canvas metadata (title, description, icon) stored externally under `config.Config.MetaDir()`, and deterministic default icon/color derivation from a canvas's ID. On a hub the metadata also records, beside each address, the account `sub` it resolved to (#208: `owner_subject`, `previous_owner_subject`, a user grant's `target_subject`); `canvas.Ref{Subject, Address}` carries an owner through every reader and writer, every writer preserves the subject fields, a copy to a different owner takes that owner's subject and never the source's, and `UpdateSubjects` rewrites only those fields (the identity migration's write). A hub reads the owner and grants strictly (`LoadOwnerGrants`, `GetStrict`, or `Info.MetaErr` from `Get`/`List`): a missing file means the admin's canvas, an unreadable one denies everyone but the bare admin token. `TestLenientMetadataReadsAreListed` in `server` fails on a new lenient read there until it is listed with its reason |
@@ -72,8 +72,9 @@ Key packages under `internal/`:
 every self-start check; a mismatch stops that daemon and starts a fresh one
 transparently (canvases are untouched -- they live on disk, independent of
 the daemon process). The comparison is skipped entirely when the CLI's own
-version is the "dev" sentinel (unset `Version` and no VCS revision, e.g. a
-binary built outside a git checkout) -- otherwise every unversioned dev
+version is the "dev" sentinel (unset `Version`, no VCS revision, and not a
+`go install <module>@vX.Y.Z` build, e.g. a binary built outside a git
+checkout) -- otherwise every unversioned dev
 build would restart any real daemon it found on every single invocation.
 
 Data flow: `main.go` dispatches a verb → `cli` either talks to a
@@ -198,6 +199,9 @@ it at all.
 ## Build Variables
 
 Version info (`Version`, `Commit`, `Date`) is injected into `internal/version`
-via `-ldflags` at build time. `make build` handles this automatically. Use
+via `-ldflags` at build time. `make build` handles this automatically. A
+`go install <module>@vX.Y.Z` binary gets no ldflags and takes that release from
+its build info instead; a build from a checkout never does, and goes by its
+commit. Use
 `internal/version.Short()` / `version.Info()` — never hardcode a version
 string.
