@@ -39,7 +39,10 @@ Three things are true and worth stating plainly before any plan:
    / `:206 spawnAndWait` / `spawn.go:11 detach` (the entire self-start path,
    which the PRD itself calls "the main defect surface"), and
    `mcpserver.go:813 handleShareCanvas` / `:861 handleListGrants`.
-3. **There are zero benchmarks, zero fuzz targets, and no `t.Parallel()` anywhere.**
+3. `BenchmarkFrameStoreMintAtCapacity` measures steady-state eviction at
+   three sizes. `FuzzNormalizeValue` checks that stored JSON stays canonical
+   on reload, and `FuzzANSI` feeds the log renderer hostile text. The broader
+   benchmark regime below remains a proposal.
 
 ## Integration testing
 
@@ -59,13 +62,10 @@ restart, idle-timeout self-exit, SIGTERM handling, browser-launch opt-in, and
 enforcement, SSE payloads, the machine API, MCP tool behavior — belongs in Go,
 where it is faster, debuggable, and race-detected.
 
-Do **not** duplicate what shell already covers well. `e2e.sh` numbers scenarios
-only through 22; everything after it — user-minted tokens (#50), actor
-attribution (#51), grants and devices (#52, #188), principal autocomplete (#53),
-ownership moves and the recovery-only admin token (#192), OAuth protected-resource mode (#33) — runs
-under unnumbered section headers rather than scenario numbers. Those sections are
-thorough and correct; the answer to them is to *run* them in CI, not to
-re-implement them in Go.
+Do **not** duplicate what shell already covers well. `scripts/e2e.sh --help`
+lists the independently runnable groups. Keep scenarios that share state in
+one group: for example, storage recovery uses the hub setup. Selecting groups
+is a local convenience; CI requires the whole suite and rejects skips.
 
 ### The in-process trio
 
@@ -130,16 +130,27 @@ sandboxed frame, and only a browser enforces the sandbox. And #253 was a reload
 bug the other suites missed, because it depended on how the browser's
 `EventSource` treats an error answer.
 
-`test/browser` drives the built binary with Playwright and Chromium, as its own
-gating `browser` job. It covers the canvas sandbox, live reload (including
-across a hub restart and a 502), `scrim.storage` persistence, and the main
-pages at desktop and phone width. The comments suite checks role-dependent
+`test/browser` drives the built binary with Playwright. Chromium gates PRs;
+nightly runs add Firefox and WebKit. It covers the canvas sandbox, live reload,
+`scrim.storage` persistence, and the main pages at desktop and phone width.
+The restart and 502 recovery cases run concurrently on separate workers so
+neither can interrupt the other's server. The comments suite checks role-dependent
 controls, thread moderation, agent delivery and replies, literal text rendering,
 and unsent drafts when the canvas changes.
+
+The posted-files suite runs `scrim post` against a local daemon and a hub. It
+checks that a markdown, code and log file display at both widths without errors
+or a page that scrolls sideways, that line links and the copy button work in the
+sandboxed frame, that a repost reloads the file and not the shell, that an HTML
+canvas gets none of the file view's CSS or script, that HTML in a code or log
+file is text, and that a file's comments stay usable and turn stale after a
+repost.
 
 The flakiness worry still stands, so it sets the rules for that suite:
 
 - Wait on something observable, never on a fixed sleep.
+- Change files through `post` or before the servers start. A page opened between
+  a change and its reload event has its frame replaced under the test.
 - `retries: 0`. A test that needs a retry has a bug; fix it.
 - Each worker runs its own servers, on its own ports and data dirs.
 - Test only what needs a browser. Anything a Go test can assert belongs in Go.
@@ -242,22 +253,11 @@ complexity assertions are what will actually catch a regression.
 
 ## Flake resistance
 
-The repo has one known flake (issue #8) and it is instructive, because the bug
-is most likely in the *assertion*, not the lock. Scenario 10 does
-`wait_for_file daemon.json`, then a bare `sleep 0.3`, then
-`pgrep -f "scrim serve --dir $DIR7" | wc -l` and requires exactly `1` — a fixed
-300 ms settle window that also counts a losing racer that hasn't exited yet
-(`scripts/e2e.sh:512`). Meanwhile, some 280 lines further down (`:794`), the
-same script does this correctly, polling server-observable truth with a
-deadline:
-
-```sh
-REG_DEADLINE=$((SECONDS + 5))
-while [ $SECONDS -lt $REG_DEADLINE ]; do
-  if [ "$(sse_client_count "$STATUS_URL9")" = "1" ]; then REGISTERED=1; break; fi
-  sleep 0.1
-done
-```
+Scenario 10 waits for both racing adds, then polls for a single daemon process
+matching the PID in the isolated state file and checks that both canvases are
+served. The SSE scenarios wait for the server to register a listener before
+writing or requesting shutdown. Browser tests also use the per-canvas listener
+count: Firefox can withhold the stream's response until the first heartbeat.
 
 Five rules, all derived from what's already in the tree:
 
@@ -297,27 +297,29 @@ skips and fails when `CI` is set and anything was skipped.
 
 ## CI budget and cadence
 
-Today's per-PR wall clock is ~3m45s, and **tests are not the critical path** —
-`spec-lint` alone is 3m35s, almost all of it `go install vacuum` pulling a
-toolchain. `test` is 59-71s. So there is roughly 2.5 minutes of headroom in
-parallel with `spec-lint` before anything gets slower.
+| Cadence | Checks |
+|---|---|
+| Every PR, main push, manual and scheduled run | Separate race and cross-package coverage jobs, vet/lint, CLI E2E, Chromium, native and static builds, OpenAPI lint, Helm and vulnerability checks |
+| Main push, manual and scheduled run | `make test-stress` repeats the frame-store tests at production limits with the race detector |
+| Nightly (06:23 UTC) | Also Firefox, WebKit, repeated watcher races, 30 seconds of JSON normalization fuzzing, and `make bench` |
 
-That headroom makes the most important item on this list free:
+The CI gate requires success from every job except the deliberately omitted
+extended checks on PRs. Build starts alongside tests. Race and coverage have
+separate caches for compiled packages; neither reuses test results. Coverage
+still counts cross-package calls. OpenAPI lint uses a checksum-pinned Vacuum
+release, not a source build.
 
-| Cadence | What | Cost |
-|---|---|---|
-| **Per-PR** | Existing `go test -race` + the new Go integration tests | ~90s (grows to ~2m) |
-| **Per-PR** | `scripts/e2e.sh` as a parallel job | 60-120s, hidden under `spec-lint` |
-| **Per-PR** | `test/browser` as a parallel job | under a minute of tests, plus the browser install |
-| **Per-PR** | Allocation + complexity assertions (ordinary `Test` funcs) | negligible |
-| **Nightly** | `-bench=. -benchmem -count=6` + `benchstat` vs. previous | ~5m, advisory |
-| **Nightly** | `scripts/e2e.sh` ×20, reporting a flake rate | ~30m, characterizes #8 |
-| **Nightly** | `macos-latest` test run | ~3m |
-| **Manual** | Nothing. If a case is worth writing, it is worth scheduling. |  |
+The eviction tests fill and overflow a 64-entry store with four slots per
+principal in the normal lanes. `make test-stress` uses the same assertions
+with the real 4096/256 limits. This keeps the full-store cases in the PR gate
+without paying for thousands of full expiry scans in each instrumented job.
+`make bench` reports allocations and time per mint into a full store; timing
+is advisory, never a pass/fail threshold.
 
-One adjacent note: caching the `vacuum` binary (or pinning
-`GOTOOLCHAIN`) would cut ~3 minutes off every PR — the single largest CI win
-available, and it costs one workflow edit.
+Use the Actions summary to compare the last prerequisite, slowest Go tests,
+shell scenarios, browser cases and Go cache hits. Compare like-for-like warm
+runs before changing worker counts. The local `make qa` shares binaries;
+CI jobs build independently so neither suite waits on an artifact producer.
 
 ## Phasing
 
@@ -325,9 +327,7 @@ available, and it costs one workflow edit.
 every scenario is port-isolated; that took ~124 existing assertions from
 unenforced to enforced, which was the best value-per-hour in this document.
 
-**Still outstanding: scenario 10's assertion.** It remains a fixed `sleep 0.3`
-followed by `pgrep … | wc -l` requiring exactly 1. Diagnostics were added around
-it, but the assertion itself was not converted to deadline polling per rule 2.
+**Scenario 10 now uses deadline polling** and retains its failure diagnostics.
 
 Note the original rationale for this item no longer holds: it was expected to
 resolve #8 without touching `internal/daemon/lock.go`. It will not. The recovered
@@ -335,8 +335,7 @@ failure output shows this assertion **passed** (`found 1`) — the lock worked, 
 #8 was never the double-start race its title claimed. The real bug is a negative
 timeout margin (worst-case spawn-lock hold ~15.4s against a 15s
 `spawnLockTimeout`, with `cmdAdd` calling `daemon.Ensure` before creating the
-canvas). Converting the assertion is still correct hygiene — a fixed sleep plus a
-process count is the wrong shape regardless — but it is not a fix for #8.
+canvas). Polling for convergence does not fix that timeout margin.
 
 **Phase 1 — close the 0% seams (1-2 days).** Build `internal/testenv` by
 consolidating the three existing wire-ups, then use it for SSE delivery, the

@@ -4,20 +4,23 @@
 // Isolation (AGENTS.md, Test Isolation): every server gets its own temp data
 // dir and port, and an environment built from scratch, so nothing here can
 // reach a developer's ~/.scrim, stored login, or daemon on 7777.
-import { spawn } from "node:child_process";
+import { execFile, spawn } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 const PERSON = "person@browser.example";
 const ADMIN_TOKEN = "browser-test-admin";
 
 // Ports come from 10000-19999: above 7777/7788, below scripts/e2e.sh's block
 // and below the ephemeral range, so a client socket can't take a server's port
-// while it restarts. The pid gives each worker its own block of 100.
-let nextPort = 10000 + (process.pid % 100) * 100;
+// while it restarts. Each run gets a block of 400 by its pid, and each of its
+// (at most 4) concurrent workers its own 100 of those.
+const workerIndex = Number(process.env.TEST_PARALLEL_INDEX);
+let nextPort = 10000 + (process.ppid % 25) * 400 + (workerIndex % 4) * 100;
 
 async function freePort() {
   for (let tries = 0; tries < 100; tries++) {
@@ -48,6 +51,15 @@ const responds = (url) =>
     () => false,
   );
 
+const binary = (name) => path.join(process.env.SCRIM_BROWSER_BIN_DIR, name);
+
+const environment = (home) => ({
+  PATH: process.env.PATH,
+  HOME: home,
+  XDG_CONFIG_HOME: path.join(home, "xdg"),
+  SCRIM_CREDENTIALS_FILE: path.join(home, "credentials.json"),
+});
+
 // Children still running, killed if the worker dies before its teardown.
 const running = new Set();
 process.on("exit", () => running.forEach((child) => child.kill("SIGKILL")));
@@ -56,15 +68,10 @@ class Process {
   constructor(name, args, home) {
     this.name = name;
     this.output = "";
-    this.child = spawn(path.join(process.env.SCRIM_BROWSER_BIN_DIR, name), args, {
+    this.child = spawn(binary(name), args, {
       cwd: home,
       stdio: ["ignore", "pipe", "pipe"],
-      env: {
-        PATH: process.env.PATH,
-        HOME: home,
-        XDG_CONFIG_HOME: path.join(home, "xdg"),
-        SCRIM_CREDENTIALS_FILE: path.join(home, "credentials.json"),
-      },
+      env: environment(home),
     });
     running.add(this.child);
     for (const stream of [this.child.stdout, this.child.stderr]) {
@@ -118,6 +125,42 @@ class Server {
     writeFileSync(path.join(dir, name), content);
   }
 
+  // runPost runs `scrim post` on a file with this content, as a person would,
+  // and waits for the live reload it causes: a page opened before that went out
+  // would have its frame replaced under the test.
+  async runPost(id, name, content, ...args) {
+    const dir = path.join(this.root, "posted", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(path.join(dir, name), content);
+    await this.runCLI(["post", path.join(dir, name), "--id", id, ...args]);
+    await this.reloadSent(id);
+  }
+
+  // reloadSent waits for a canvas's next reload event. The server sends it 200ms
+  // after a change, so none in a second means it went out before this listened.
+  async reloadSent(id) {
+    const resp = await fetch(`${this.url}/c/${id}/__events`, {
+      headers: this.auth(),
+      signal: AbortSignal.timeout(1000),
+    });
+    if (!resp.ok) throw new Error(`events of ${id}: HTTP ${resp.status}`);
+    try {
+      for await (const chunk of resp.body) {
+        if (Buffer.from(chunk).includes("event: reload")) return;
+      }
+    } catch (err) {
+      if (err.name !== "TimeoutError") throw err;
+    }
+  }
+
+  // runCLI runs scrim to its end, with input on its stdin.
+  async runCLI(args, input = "") {
+    const options = { cwd: this.root, env: environment(this.root), timeout: 20_000 };
+    const done = promisify(execFile)(binary("scrim"), args, options);
+    done.child.stdin.end(input);
+    await done;
+  }
+
   async stop() {
     await this.scrim?.stop();
     await this.idp?.stop();
@@ -127,11 +170,11 @@ class Server {
 
 export class LocalDaemon extends Server {
   async start() {
-    const port = await freePort();
-    this.url = `http://127.0.0.1:${port}`;
+    this.port = await freePort();
+    this.url = `http://127.0.0.1:${this.port}`;
     this.scrim = new Process(
       "scrim",
-      ["serve", "--dir", this.dataDir, "--port", String(port), "--no-mdns", "--idle-timeout", "0"],
+      ["serve", "--dir", this.dataDir, "--port", String(this.port), "--no-mdns", "--idle-timeout", "0"],
       this.root,
     );
     await this.scrim.waitUntil(async () => {
@@ -142,6 +185,15 @@ export class LocalDaemon extends Server {
       }
       return responds(`${this.url}/api/status?t=${this.token}`);
     });
+  }
+
+  // post makes or updates a canvas from one file.
+  post(id, name, content) {
+    return this.runPost(id, name, content, "--dir", this.dataDir, "--port", String(this.port));
+  }
+
+  auth() {
+    return { Cookie: `scrim_token=${this.token}` };
   }
 
   // The URL a person is handed: it carries the token, which the daemon swaps
@@ -201,6 +253,10 @@ export class Hub extends Server {
     await this.run();
   }
 
+  auth() {
+    return { Authorization: `Bearer ${ADMIN_TOKEN}` };
+  }
+
   // Exercise the same grant/transfer routes an operator would use.
   async grantPerson(id, role) {
     await this.adminPost(id, "grants", { kind: "user", target: PERSON, role });
@@ -213,10 +269,31 @@ export class Hub extends Server {
   async adminPost(id, action, body) {
     const resp = await fetch(`${this.url}/api/canvases/${id}/${action}`, {
       method: "POST",
-      headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
+      headers: { ...this.auth(), "Content-Type": "application/json" },
       body: JSON.stringify(body),
     });
     if (!resp.ok) throw new Error(`${action} for ${id}: HTTP ${resp.status} ${await resp.text()}`);
+  }
+
+  // mintToken creates a device on the Devices page and returns its token.
+  async mintToken(page, name) {
+    await page.goto(`${this.url}/tokens`);
+    await page.locator("#mint-name").fill(name);
+    await page.getByRole("button", { name: "Sign in again & create" }).click();
+    return page.locator("#secret-value").inputValue();
+  }
+
+  // login signs this machine's CLI in as the person.
+  async login(browser) {
+    const context = await browser.newContext({ storageState: this.storageState });
+    const token = await this.mintToken(await context.newPage(), "posting CLI");
+    await context.close();
+    await this.runCLI(["login", "--hub", this.url, "--token-stdin"], token);
+  }
+
+  // post makes or updates a canvas from one file, as the person login signed in.
+  post(id, name, content) {
+    return this.runPost(id, name, content, "--to", this.url);
   }
 
   canvasURL(id) {

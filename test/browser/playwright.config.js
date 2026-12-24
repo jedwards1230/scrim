@@ -1,5 +1,14 @@
 import { defineConfig, devices } from "@playwright/test";
 
+const browserName = process.env.SCRIM_BROWSER ?? "chromium";
+const desktop = { chromium: "Desktop Chrome", firefox: "Desktop Firefox", webkit: "Desktop Safari" };
+if (!Object.hasOwn(desktop, browserName)) {
+  throw new Error("SCRIM_BROWSER must be chromium, firefox or webkit");
+}
+
+const reporter = [["list"], ["html", { open: "never" }]];
+if (process.env.GITHUB_STEP_SUMMARY) reporter.push(["./lib/timings.js", { browserName }]);
+
 export default defineConfig({
   testDir: "./specs",
   globalSetup: "./lib/build.js",
@@ -10,9 +19,10 @@ export default defineConfig({
   forbidOnly: !!process.env.CI,
   timeout: 45_000,
   expect: { timeout: 10_000 },
-  reporter: [["list"], ["html", { open: "never" }]],
+  reporter,
   use: {
-    ...devices["Desktop Chrome"],
+    ...devices[desktop[browserName]],
+    browserName,
     trace: "retain-on-failure",
   },
 });

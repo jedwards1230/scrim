@@ -55,6 +55,11 @@ type backend interface {
 	ListFiles(ctx context.Context, id string) ([]FileEntry, error)
 	ReadFile(ctx context.Context, id, path string) ([]byte, error)
 	WriteFile(ctx context.Context, id, path string, content []byte) error
+	// PostFile makes this file the whole content of canvas id, creating the
+	// canvas if it is new. It refuses a canvas that holds anything but an
+	// earlier file of that name (filepost.CheckUpdate). An empty title keeps
+	// the canvas's title, or is the file name for a new canvas.
+	PostFile(ctx context.Context, id, name string, content []byte, title string) (info CanvasInfo, updated bool, err error)
 	// EditFile applies an exact-string replacement (fileedit.Apply semantics)
 	// to one existing file server-side -- the token-efficient alternative to
 	// WriteFile: only the changed strings cross the wire in hub mode, never
@@ -118,14 +123,16 @@ type GrantsResult struct {
 // canvas's on-disk directory on whichever machine hosts the store -- local in
 // local mode, the hub's own filesystem in hub mode (informational only).
 type CanvasInfo struct {
-	ID         string
-	Title      string
-	URL        string
-	Dir        string
-	Icon       string
-	Color      string
-	ModifiedAt time.Time
-	SSEClients int
+	ID    string
+	Title string
+	// Description is the authored description, set by List only.
+	Description string
+	URL         string
+	Dir         string
+	Icon        string
+	Color       string
+	ModifiedAt  time.Time
+	SSEClients  int
 	// Owner and Visibility are what a hub reports about the canvas's ownership
 	// and who can see it (hub mode only; empty/nil in local mode, which has no
 	// owners). Descriptive -- the hub, not this field, enforces visibility.

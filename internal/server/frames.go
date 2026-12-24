@@ -153,6 +153,8 @@ type frameStore struct {
 	counts map[string]int         // principal -> live entries
 	seq    uint64                 // use counter, see frameGrant.seq
 	now    func() time.Time
+
+	capacity, principalCap int
 }
 
 // touchLocked marks g used now.
@@ -163,10 +165,12 @@ func (fs *frameStore) touchLocked(g *frameGrant, now time.Time) {
 
 func newFrameStore() *frameStore {
 	return &frameStore{
-		grants: make(map[string]*frameGrant),
-		byKey:  make(map[string]string),
-		counts: make(map[string]int),
-		now:    time.Now,
+		grants:       make(map[string]*frameGrant),
+		byKey:        make(map[string]string),
+		counts:       make(map[string]int),
+		now:          time.Now,
+		capacity:     frameStoreCap,
+		principalCap: framePrincipalCap,
 	}
 }
 
@@ -282,7 +286,7 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 				fs.uncountLocked(existing.principalKey)
 				existing.principalKey = p
 				fs.counts[p]++
-				if fs.counts[p] > framePrincipalCap {
+				if fs.counts[p] > fs.principalCap {
 					fs.evictLRULocked(p)
 				}
 			}
@@ -294,9 +298,9 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	fs.pruneLocked(now)
 	g.principalKey = g.principal()
 	switch {
-	case fs.counts[g.principalKey] >= framePrincipalCap:
+	case fs.counts[g.principalKey] >= fs.principalCap:
 		fs.evictLRULocked(g.principalKey)
-	case len(fs.grants) >= frameStoreCap:
+	case len(fs.grants) >= fs.capacity:
 		fs.evictHeaviestLocked()
 	}
 

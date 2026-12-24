@@ -52,6 +52,12 @@ read (`GET /api/canvases/<id>/files/<path>`, which a browser session may also
 call) are sandboxed the same way. The local daemon keeps serving deep paths directly.
 Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
+The [rendered view of a file](../README.md#file-views) (`?view`) follows the same
+rules. Opening `/c/<id>/notes.md?view` in a browser redirects into the shell,
+which frames the rendered page, so it works for anyone who may see the canvas,
+including through a share link. Any other request gets the rendered page with the
+same sandbox and `nosniff` headers.
+
 ## Hub modes
 
 A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes
@@ -198,6 +204,22 @@ person with the [operator migration](#operator-migration)). Without OIDC,
 visibility is not enforced and every canvas is visible to anyone past the
 CIDR/read-token gate, whoever owns it.
 
+`scrim post <file|-> --to URL` publishes a single file the same way, with the
+same token order and the same ownership report on stderr, without making a local
+canvas first. Updating a canvas takes the same role as a push (owner or Editor),
+and with any Editor grant the same `--expected-version`.
+
+It is one request, `PUT /api/push/{id}`. The hub refuses it with `409` when the
+canvas holds anything other than that file, and decides this while the canvas is
+locked, so a file someone adds at the same moment is never lost. Like a push, it
+needs write access only: a device can post to an Open hub whose `--allow` or
+`--read-token` keeps it from reading.
+
+**Posting needs a hub with this request.** An older hub answers `405`, and scrim
+reports that the hub is too old and changes nothing. It never falls back to a
+push, which would replace the whole canvas. See
+[Posting a file](../README.md#posting-a-file).
+
 ### Signing in: scrim login
 
 ```bash
@@ -274,7 +296,8 @@ grants through an overwrite, even between canvases of the same owner.
 - Missing required version: `428`. Stale, wildcard or invalid version: `409`.
   Neither writes content nor creates a safety snapshot. Review the files again
   and reconcile changes; never just fetch the latest token to resubmit old bytes.
-- With the CLI use `scrim push <id> --to URL --expected-version VERSION`
+- With the CLI use `scrim push <id> --to URL --expected-version VERSION`, or the
+  same flag on `scrim post --to URL`
   (unquoted value from the reviewed file or MCP `read_file`). `--watch` cannot
   do that review: an unversioned push stops on `428`, including a running watch.
 - The opaque version covers the whole canvas and survives restarts. Edits,
@@ -438,7 +461,7 @@ the old one cannot be moved back either (or the hub stops between the two),
 the old directory stays there and the id stays its owner's, record or not:
 the `500` says so, and the owner's create puts it back (then answers `409`),
 while the owner's `DELETE` deletes it. A solo push can restore and replace it
-in one step. If Editor grants survive a missing directory, neither push nor
+in one step. A post restores it too, and is then refused if it holds other files. If Editor grants survive a missing directory, neither push nor
 copy can restore or replace it. The owner must first use `POST /api/canvases`
 with that id, then review the live files for a fresh `If-Match`. Only a
 record marked by a delete makes those files a delete's leftovers instead. A

@@ -2,9 +2,11 @@ package server
 
 import (
 	"archive/tar"
+	"cmp"
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/filepost"
 	"github.com/jedwards1230/scrim/internal/logging"
 )
 
@@ -72,6 +75,24 @@ var errPushBadEntry = errors.New("push: unsafe or unsupported tar entry")
 // mid-extraction, and never a stranded/empty canvas if the critical rename
 // fails. Concurrent pushes to the SAME id are serialized by a per-id lock.
 func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
+	s.servePush(w, r, false)
+}
+
+// handlePost serves PUT /api/push/{id}: a push of one file that may only make
+// a new canvas, or replace one that is empty or holds nothing but a file of
+// that name (filepost.CheckUpdate). That is decided under the canvas lock, so
+// no file added meanwhile can be lost. A title, description or icon left out
+// keeps the one the canvas has.
+//
+// It is a method of its own, not an option on POST, because a hub that predates
+// it answers 405. An option would be ignored there, and the push would replace
+// whatever the canvas held.
+func (s *Server) handlePost(w http.ResponseWriter, r *http.Request) {
+	s.servePush(w, r, true)
+}
+
+// servePush is the shared body of handlePush and handlePost.
+func (s *Server) servePush(w http.ResponseWriter, r *http.Request, post bool) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -112,6 +133,14 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		}
 		writeJSONError(w, status, err.Error())
 		return
+	}
+
+	postName := ""
+	if post {
+		if postName, err = postedFile(staging); err != nil {
+			writeJSONError(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 
 	if err := os.MkdirAll(s.canvasesDir, 0o755); err != nil { //nolint:gosec // canvases dir is a user-owned working directory
@@ -186,7 +215,19 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	change, ok := s.startChange(w, r, id, current, "push")
+	q := r.URL.Query()
+	title, description, icon := q.Get("title"), q.Get("description"), q.Get("icon")
+	if post {
+		if exists {
+			info, ok := s.checkPost(w, id, postName, current)
+			if !ok {
+				return
+			}
+			title, description, icon = cmp.Or(title, info.Title), cmp.Or(description, info.Description), cmp.Or(icon, info.Icon)
+		}
+		title = cmp.Or(title, postName)
+	}
+	version, ok := s.beginCanvasChange(w, id)
 	if !ok {
 		return
 	}
@@ -228,9 +269,6 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	title := r.URL.Query().Get("title")
-	description := r.URL.Query().Get("description")
-	icon := r.URL.Query().Get("icon")
 	// Attribute ownership to the pushing principal (admin for the bare push
 	// token, or the forwarded actor) only for a new canvas. A legacy canvas
 	// with no recorded owner is the admin's, not the editor pushing it.
@@ -255,7 +293,54 @@ func (s *Server) handlePush(w http.ResponseWriter, r *http.Request) {
 		resp.Owner = o.Owner
 		resp.Visibility = &o.Visibility
 	}
-	writeJSON(w, http.StatusOK, resp)
+	status := http.StatusOK
+	if post && !exists {
+		status = http.StatusCreated
+	}
+	writeJSON(w, status, resp)
+}
+
+// postedFile returns the name of the one file a post's archive holds.
+func postedFile(staging string) (string, error) {
+	entries, err := os.ReadDir(staging)
+	if err != nil || len(entries) != 1 || !entries[0].Type().IsRegular() {
+		return "", errors.New("a post's archive must hold exactly one file, and no directory")
+	}
+	name := entries[0].Name()
+	return name, filepost.CheckName(name)
+}
+
+// checkPost decides whether a post of name may replace canvas id, which exists
+// at version current, and returns the canvas's metadata. Otherwise it answers
+// the request. The caller holds the canvas lock.
+func (s *Server) checkPost(w http.ResponseWriter, id, name, current string) (canvas.Info, bool) {
+	root := canvas.Dir(s.canvasesDir, id)
+	var held []string
+	// Everything the swap would remove counts, not only what a listing shows.
+	err := filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(root, p)
+		held = append(held, filepath.ToSlash(rel))
+		return err
+	})
+	if err != nil {
+		pushFailed(w, "checking existing canvas", err)
+		return canvas.Info{}, false
+	}
+	if err := filepost.CheckUpdate(id, name, held); err != nil {
+		// The version tells a client that sent one that it was not the problem.
+		setVersionHeader(w, current)
+		writeJSONError(w, http.StatusConflict, err.Error())
+		return canvas.Info{}, false
+	}
+	info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
+	if err != nil {
+		pushFailed(w, "reading canvas metadata", err)
+		return canvas.Info{}, false
+	}
+	return info, true
 }
 
 // pushFailed answers a push whose file operation failed with a generic 500

@@ -100,8 +100,11 @@ func TestHandleCanvasNoDirectoryListing(t *testing.T) {
 	if err := os.MkdirAll(canvasDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(canvasDir, "notes.txt"), []byte("secret notes"), 0o644); err != nil {
-		t.Fatal(err)
+	// Two files: a canvas holding exactly one opens as that file's page.
+	for _, name := range []string{"notes.txt", "other.txt"} {
+		if err := os.WriteFile(filepath.Join(canvasDir, name), []byte("secret notes"), 0o644); err != nil {
+			t.Fatal(err)
+		}
 	}
 
 	resp, err := http.Get(ts.URL + "/c/empty/")

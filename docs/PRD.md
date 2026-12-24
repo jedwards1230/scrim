@@ -202,7 +202,7 @@ fully usable as a standalone binary, chart or no chart.
    from hub mode — a hard invariant with a test that enforces it.
 6. **Agent-native, not agent-adapted.** The MCP surface is a first-class transport for the same
    operations, not a wrapper bolted onto a CLI.
-7. **Small and cross-compilable.** Six direct dependencies, no CGO, four release platforms (linux and darwin, amd64 and arm64).
+7. **Small and cross-compilable.** Seven direct dependencies, no CGO, four release platforms (linux and darwin, amd64 and arm64).
 8. **The human's reply is as cheap as the agent's push. (Not built.)** A person who opens a shared
    canvas can respond to it — in place, on the page, in a form the agent that made it can read —
    without leaving the canvas or opening another tool. A feedback surface the human must exit the
@@ -218,14 +218,14 @@ fully usable as a standalone binary, chart or no chart.
 | A reverse-tunnel relay to live local daemons | **Firm — and reaffirmed by construction.** The hub is a *central store* clients push to, not a proxy. This dissolved the URL-rewriting, token-vault, and node-spoofing problems a relay carried. |
 | Public-internet exposure by default | **Firm, reaffirmed 2026-09-05** (§13.8). LAN/Tailscale + IdP. Anything wider is the environment's job. |
 | An anonymous `public` grant kind | **Firm** (§13.8). `everyone` means every *authenticated* principal; `link` is the widest anonymous reach and stays a bearer secret rather than an open door. A canvas readable with no credential at all makes the hub a publishing platform, which is a different product with a different threat model. |
-| Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a six-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
+| Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a seven-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
 | Deployment manifests (K8s, ingress) in this repo | **Reversed, narrowly.** A Helm chart ships at `deploy/charts/scrim` — two workloads (`hub`, `mcp`), their ingresses, and a NetworkPolicy, with Secrets referenced by name — CI-gated by `chart-lint` (§10) and published to `oci://ghcr.io/jedwards1230/charts` on every release (§9). What stays out is the cluster-*specific* wiring. The chart is optional packaging: the hub is still fully usable standalone. |
 | A Windows build | **Dropped 2026-12-22** (§13.1). It shipped without ever being run in CI. Linux and macOS are the supported platforms. |
 | Generated OpenAPI / client codegen | **Firm.** The spec is hand-authored and CI-linted. |
 | Browser-driven tests of the reload script | **Firm.** Four statements of JS, already exercised end-to-end (`scripts/e2e.sh` scenarios 3 and 15 assert a real `event: reload` reaches a real client; 17 and the hub scenario assert the injection itself); a real browser would be the flakiest thing in the repo. |
 | Load-generation harness (`k6`/`vegeta`) | **Firm.** It would measure GitHub's runners, not scrim. |
 | Auto-issue-filing from benchmark results | **Firm.** Conditional on the benchmark regime in §10 ever being built — **it is not today**. If it is, it reports to a human and never opens issues: the machinery would outlive the signal. |
-| Markdown rendering | **Reversed, narrowly.** `index.md` renders as a directory-index fallback via goldmark. Per-file `.md` rendering is proposed, not shipped (`jedwards1230/scrim#101`). |
+| Markdown and file rendering | **Reversed.** `index.md` renders as a directory index, and any file has a rendered view at `?view` (§7.10). The plain URL still returns the raw file (`jedwards1230/scrim#101`). Editing, search, and paging through very large files stay out. |
 | Snapshot/versioning | **Reversed.** `snap`/`snaps`/`revert` shipped as filesystem versioning. |
 | Cross-network sharing | **Reversed.** The hub shipped and is deployed. |
 | A trusted-proxy layer consuming validated forwarded addresses | **Deferred**, not refused. Today CIDR is checked on `RemoteAddr` only (§12). |
@@ -236,11 +236,11 @@ fully usable as a standalone binary, chart or no chart.
 | Decision | Choice | Why |
 |---|---|---|
 | Language | Go, stdlib `net/http` + `embed`, no CGO | Must cross-compile without a C toolchain; single static binary is the whole distribution story. |
-| Dependencies | 6 direct, and adding one needs a real justification | Every dependency is supply-chain surface on a tool that serves agent-authored content. |
+| Dependencies | 7 direct, and adding one needs a real justification | Every dependency is supply-chain surface on a tool that serves agent-authored content. |
 | Process model | Shared self-starting daemon per machine, fixed default port `7777`, canvases at `/c/<id>/` | The agent must never pick a port or manage a process. |
 | Lifecycle | Idle spindown is a hard requirement; canvas files persist | No week-old orphan daemons holding ports. An open kiosk tab (live SSE) counts as in-use and prevents reaping. |
 | Reload | fsnotify → SSE → full `location.reload()` | No WebSocket, no HMR, no build step. Debounced 200ms, coalesced. |
-| Content | Raw HTML/CSS/JS; bare fragments auto-wrapped in a themed skeleton; `index.md` renders | An agent should be able to write a `<div>` and get a readable page. |
+| Content | Raw HTML/CSS/JS; bare fragments auto-wrapped in a themed skeleton; `index.md` renders; one posted file renders as its own page (§7.10) | An agent should be able to write a `<div>` and get a readable page. |
 | Bind | `127.0.0.1` default; `--host` opts into LAN | Secure by default. |
 | Auth (local) | Capability token always minted, embedded in printed URLs (`?t=` → cookie), constant-time compared; `--no-auth` opts out | Trusted-LAN kiosk use is real, but must be the exception you asked for. |
 | Auth (hub) | Push token required — the hub refuses to start without one | Write access places content on a trusted domain. Fail closed. |
@@ -300,6 +300,7 @@ The complete intended contract. This is the lookup section.
 | Verb | Purpose | Self-starts daemon |
 |---|---|---|
 | `add <id> [--title T] [--desc D] [--icon I]` | Register a canvas; print its directory + URL | yes |
+| `post <file\|-> [--name N] [--title T] [--id ID] [--to URL [--token T] [--expected-version VERSION]]` | Put one file in a canvas of its own, which opens as its rendered page (§7.10); print the URL. Never launches a browser | yes (no with `--to`) |
 | `path <id>` | Print a canvas's on-disk directory | no (pure filesystem) |
 | `list` | List canvases and their URLs | yes |
 | `link [<id>]` | Print a canvas URL, or the gallery URL. **Never launches a browser** | yes |
@@ -373,7 +374,7 @@ Registered on every daemon, local and hub:
 | GET | `/c/{id}/favicon.ico` | Static or generated favicon |
 | GET | `/c/{id}/` | The canvas shell (§7.9) |
 | GET | `/c/{id}/__raw/{token}/{rest...}` | The framed canvas, authorized by a frame token |
-| GET | `/c/{id}/{rest...}` | Static canvas serving + reload injection |
+| GET | `/c/{id}/{rest...}` | Static canvas serving + reload injection; `?view` returns the file's rendered page (§7.10) |
 | GET | `/api/status` | Health/status JSON |
 | GET/POST | `/api/canvases` | List / create |
 | DELETE | `/api/canvases/{id}` | Delete |
@@ -385,7 +386,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | Group | Routes |
 |---|---|
 | files | `GET .../files`, `GET`/`PUT`/`PATCH .../files/{path...}` |
-| push/copy | `POST /api/push/{id}`, `POST /api/canvases/{id}/copy` |
+| push/post/copy | `POST /api/push/{id}`, `PUT /api/push/{id}`, `POST /api/canvases/{id}/copy` |
 | snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
 | canvas storage | `GET .../data/{scope}`, `GET`/`PUT`/`DELETE .../data/{scope}/{key}`, `DELETE .../data/viewers` |
@@ -441,7 +442,7 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-18 tools in local mode and 28 in hub mode: `path` is local only; the four storage and seven feedback tools
+19 tools in local mode and 29 in hub mode: `path` is local only; the four storage and seven feedback tools
 are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
@@ -463,6 +464,7 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `read_file` | read | One file inline (≤2 MiB UTF-8), or `gzip+base64` |
 | `write_file` | write | Write one file (plain or `gzip+base64`) |
 | `edit_file` | write | Exact-string replacement; single or transactional `edits` batch |
+| `post_file` | write | One text file (≤2 MiB) into a canvas of its own; returns the URL of its rendered page (§7.10) |
 | `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode a user/group/everyone grant is recorded but not enforced and the result says so; a link grant is refused and nothing is recorded |
 | `list_grants` | read | Owner + current grants, no secrets |
 | `unshare_canvas` | write | Remove one grant by link id, email, group name or `everyone` (destructive) |
@@ -762,6 +764,36 @@ can start threads or reply independently of assignment (§7.5).
 markup — the same rule the existing share dialog already follows for grant targets and owner
 labels. A comment is not a second way to inject script into a page.
 
+### 7.10 File posting and rendered views
+
+Canvases stay the product. A posted file is a small canvas, not a second kind of object, so
+ownership, sharing, live reload, snapshots and the gallery apply to it with no extra system.
+
+- **URLs.** A file's URL returns the raw file; `?view` returns its rendered page. A canvas with no
+  index and exactly one file opens to that file's view. On a hub both go through the shell and the
+  sandboxed frame (§7.9), so a share-link viewer sees them too.
+- **Kinds.** Markdown (GFM), code, logs (ANSI colors), images, and a download link for the rest.
+- **Collision rule.** A post updates an existing canvas only if it is empty or holds exactly one
+  file with the same name; anything else is refused with nothing changed. The derived id is the
+  name plus a hash of host and path, so a repost finds its own canvas.
+- **Roles and versions.** On a hub a post is an ordinary write: updating takes the owner or an
+  Editor, and with any Editor grant the reviewed version (§7.3). The hub applies the collision
+  rule itself, under the canvas lock, so the client reads nothing first and never supplies a
+  version nobody reviewed. The request is a method of its own (`PUT /api/push/{id}`): an older
+  hub refuses it, where it would have ignored an option on the push. A rendered view is readable by exactly those who can read the raw file.
+- **Page weight is a contract.** An HTML canvas gains no bytes from any of this. A rendered page
+  carries only the CSS and script its content uses, with no framework, fonts or outside requests.
+  Tests enforce both, the second as a size budget per page kind.
+- **Limits.** Highlighting up to 512 KiB; the first 2 MiB is rendered, with a notice and a raw
+  link; 50 MiB per CLI post and 2 MiB per MCP post. Each render has a time budget and a small
+  shared pool, and falls back to plain text ([threat model](threat-model.md)).
+- **Why chroma.** Highlighting on the server is what lets a page arrive finished, with no
+  highlighter script in it. chroma is the pure-Go one (no CGO) and covers the languages agents
+  produce. It costs about 4 MB of binary. A client-side highlighter would put that weight on every
+  viewer instead.
+
+Not planned here: editing, search, or paging through very large files.
+
 ## 8. Architecture
 
 ```
@@ -887,7 +919,7 @@ as a step of `test` and module hygiene as a step of `lint`.
 | Vet | `go vet ./...` |
 | Tests, race-detected, cross-package coverage | `go test -race -coverprofile -covermode=atomic -coverpkg=./internal/...` |
 | End-to-end | `./scripts/e2e.sh` (own parallel job, port-isolated, loud skips) |
-| Real browser | `npx playwright test` in `test/browser` (own parallel job, no retries): canvas sandbox, live reload, canvas storage, main pages without errors |
+| Real browser | `npx playwright test` in `test/browser` (own parallel job, no retries): canvas sandbox, live reload, canvas storage, comments, posted files, main pages without errors |
 | Lint | `golangci-lint` (standard set + `gosec`) |
 | Module hygiene | `go mod tidy` + `git diff --exit-code` |
 | API spec validity | `vacuum lint --fail-severity error api/openapi.yaml` |
@@ -962,7 +994,7 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | Snapshot retention | `--prune keep=N`, `snap diff` — today snapshots grow unbounded | not started | `jedwards1230/scrim#45` |
 | Canvas discovery | Query/filter/paginate on `list` and `GET /api/canvases` | not started | `jedwards1230/scrim#102` |
 | Archive tier / opt-in TTL | **Deferred by decision** (§13.4) — not part of the end state until the collection is large | deferred | `jedwards1230/scrim#104`, `#103` |
-| Markdown rendering | Every `.md` gets a styled rendered URL (today: `index.md` only) | partial | `jedwards1230/scrim#101` |
+| File rendering and posting | Markdown, code and log files get a rendered URL, and `scrim post` / `post_file` publish one (§7.10) | shipped | `jedwards1230/scrim#101` |
 | Diagrams | Native mermaid in the goldmark pipeline | not started | `jedwards1230/scrim#100` |
 | Observability | Opt-in Prometheus `/metrics`, counts/gauges only, separate bind | not started | `jedwards1230/scrim#44` |
 | Test coverage of load-bearing seams | Cover the five functions still at 0%: `server.hub.broadcast` (SSE fan-out), `daemon.spawnAndWait` + `daemon.detach` (self-start), and the `handleShareCanvas`/`handleListGrants` MCP handlers. Their surrounding code is well covered — `handleSSE` 84%, `withSpawnLock` 86%, the grant backends 86-89%, 79% overall — so this is five specific holes, not an untested subsystem (§12) | not started | `jedwards1230/scrim#78`, `#79`, `#80` |
@@ -1130,7 +1162,7 @@ reflected in the sections it touches.
 | 7 | Where does human-facing chrome live? (`#126`) | **A scrim-owned wrapper page at `/c/<id>/` with the canvas in a sandboxed iframe** | §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the agent's document would be readable, tamperable, and hideable by that document — a canvas could misreport its own owner. The iframe protects *scrim's statements*, not the viewer. Rejected: injecting a toolbar like the reload script (untrustworthy for exactly that reason) and gallery-only controls (invisible to a recipient arriving from a link, who has never seen the gallery). |
 | 8 | Should there be an anonymous `public` grant? (§5) | **No — `link` is the widest anonymous reach** | A canvas readable with no credential makes the hub a publishing platform, with a threat model scrim has not written. It is also unbuildable behind an IdP reachable only on a private network, since widening the grant without widening the login yields a canvas people can be pointed at but not admitted to (§12). The §5 non-goal is reaffirmed rather than reversed. |
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
-| 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a six-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
+| 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a seven-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
 | 11 | Fate of the Authentik grantee directory (`#132`) | **Delete it, with no replacement** (revised 2026-12-22; the 2026-09-05 choice was an IdP-neutral replacement) | It named the IdP scrim migrated off and nothing configured it, so it was removed (`#221`). Autocomplete stays on the observed-principal registry, and a first share to someone the hub has never seen takes a full email address. That cost, the reason deletion was first rejected, is accepted: no IdP-neutral source was ever built. One can still be proposed, display-only and never read by enforcement. |
 | 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **Canvas threads stamped per message with the reviewed version. An independent Viewer grant or stronger is required.** | DOM anchors break on rewrite. Links disclose no feedback; agents participate through the same role checks. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
@@ -1142,9 +1174,9 @@ Recorded deliberately: the built product wins, but the reversals should be visib
 |---|---|---|
 | "Relay / cross-network: out of scope **forever**" | The hub shipped and is deployed | **Partial reversal.** A *relay* — a reverse tunnel proxying live local daemons — remains firmly out of scope and was rejected on its merits. The hub is a central store clients push to, which is a different design that avoids the problems the relay had. The "forever" applied to the mechanism; the goal was met another way. |
 | "Snapshot/verify: out of scope" | `snap`/`snaps`/`revert` shipped | **Split.** Snapshotting shipped as filesystem versioning. *Verification* stayed out of scope exactly as planned — agents still use their own headless tooling. |
-| "Raw HTML/CSS/JS only. No markdown" | `index.md` renders via goldmark | **Narrow reversal.** Only as a directory-index fallback; a direct `.md` request still returns raw source. Broader rendering is proposed (`#101`), not assumed. |
+| "Raw HTML/CSS/JS only. No markdown" | `index.md` renders via goldmark | **Narrow reversal.** Only as a directory-index fallback; a direct `.md` request still returns raw source. Broader rendering came later, as an explicit `?view` (§7.10, `#101`). |
 | "Plugin is a thin skill wrapper. No MCP" | An MCP server ships in the binary (§7.5); the skill tells agents to prefer it | **Reversal, and the most consequential one.** MCP turned out to be the better agent transport than shelling out. The plugin stayed thin — the MCP server lives in the tool, not the plugin. |
 | Plugin home: `repos/claude-plugins/plugins/scrim/` | The scrim repo hosts its own marketplace `jedwards1230-scrim` | **Changed.** Versioning the skill with the tool it documents beat versioning it with an unrelated plugin fleet. |
-| "deps ≈ fsnotify + mDNS lib only" | 6 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus four that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), and goldmark (`index.md`). The minimalism *policy* held. |
+| "deps ≈ fsnotify + mDNS lib only" | 7 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus five that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), goldmark (markdown), and chroma (syntax highlighting, §7.10). The minimalism *policy* held. |
 | `scrim open` as the URL verb | `link` (print-only) split from `open` (opt-in `--browser`) | **Refined.** The agent-safe path became structurally incapable of launching a browser rather than merely discouraged from it. |
 | No identity model | OIDC login, ownership, grants, devices, agent connections, OAuth resource mode | **Additive.** Entirely absent from the plan; the largest single body of work in the repo. |

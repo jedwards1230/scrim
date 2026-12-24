@@ -1,6 +1,7 @@
 package canvasdata
 
 import (
+	"bytes"
 	"encoding/json"
 	"errors"
 	"io/fs"
@@ -49,6 +50,26 @@ func writeRaw(t *testing.T, meta, id, content string) {
 	if err := os.WriteFile(dataFile(meta, id), []byte(content), 0o600); err != nil {
 		t.Fatal(err)
 	}
+}
+
+// A value accepted on write must survive the strict read path unchanged.
+func FuzzNormalizeValue(f *testing.F) {
+	for _, seed := range []string{`{"z": [1.25e-3, true, null], "a": "<&>"}`, `"\ud83d\ude00"`, `{"a":1,"\u0061":2}`, `1e400`, `"\ud800"`} {
+		f.Add([]byte(seed))
+	}
+	f.Fuzz(func(t *testing.T, raw []byte) {
+		canonical, err := normalizeValue(raw)
+		if err != nil {
+			if !errors.Is(err, ErrInvalidValue) {
+				t.Fatal(err)
+			}
+			return
+		}
+		again, err := normalizeValue(canonical)
+		if err != nil || !bytes.Equal(canonical, again) {
+			t.Fatalf("canonical value changed on reload: %q -> %q (%v)", canonical, again, err)
+		}
+	})
 }
 
 func TestMissingFileIsEmpty(t *testing.T) {

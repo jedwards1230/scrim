@@ -49,6 +49,9 @@ type Server struct {
 	// frames canvases exactly like a hub does.
 	frames *frameStore
 
+	// render bounds the work rendered file and markdown pages may take.
+	render *renderLimits
+
 	stopCh   chan struct{}
 	stopOnce sync.Once
 
@@ -146,6 +149,7 @@ func New(cfg config.Config) *Server {
 		startedAt:   time.Now(),
 		hub:         newHub(),
 		frames:      newFrameStore(),
+		render:      newRenderLimits(),
 		activity:    newActivityTracker(),
 		stopCh:      make(chan struct{}),
 		port:        cfg.Port,

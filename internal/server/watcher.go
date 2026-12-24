@@ -64,8 +64,9 @@ func newCanvasWatcher(root string, debounce time.Duration, onReload func(string)
 		return nil, err
 	}
 
-	w.wg.Add(1)
+	w.wg.Add(2)
 	go w.loop()
+	go w.drainErrors()
 	return w, nil
 }
 
@@ -92,15 +93,20 @@ func (w *canvasWatcher) loop() {
 				return
 			}
 			w.handleEvent(ev)
-		case _, ok := <-w.fsw.Errors:
-			if !ok {
-				return
-			}
-			// Best-effort: fsnotify errors (e.g. a watch on a since-deleted
-			// path) don't stop the watcher.
 		case <-w.done:
 			return
 		}
+	}
+}
+
+// drainErrors discards fsnotify errors (e.g. a watch on a since-deleted path),
+// which don't stop the watcher. It must not share loop's goroutine: fsnotify
+// sends an error while holding the lock that Add needs, so an error sent while
+// loop is in Add would block both for good, and no canvas would reload again
+// until a restart. Replacing a canvas (push, post) causes both at once.
+func (w *canvasWatcher) drainErrors() {
+	defer w.wg.Done()
+	for range w.fsw.Errors {
 	}
 }
 
@@ -190,7 +196,7 @@ func (w *canvasWatcher) scheduleReload(id string) {
 // joining wg makes loop()'s exit a hard fact before fireWG is ever touched.
 func (w *canvasWatcher) Close() error {
 	close(w.done)
-	err := w.fsw.Close() // closes Events/Errors: unblocks loop()'s select
+	err := w.fsw.Close() // closes Events/Errors: ends loop() and drainErrors()
 	w.wg.Wait()          // loop() has now returned; no more scheduleReload calls possible
 
 	w.mu.Lock()

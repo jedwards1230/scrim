@@ -9,47 +9,69 @@ on:
   pull_request:
     branches: [main, 'integration/**']
   workflow_dispatch:
+  schedule:
+    - cron: '23 6 * * *'
 
 concurrency:
-  group: ci-${{ github.event.pull_request.number || github.ref }}
+  group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 jobs:
   test:
-    name: Test
+    name: Test (${{ matrix.mode }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [race, coverage]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+      # The first job to save a shared immutable setup-go cache used to win,
+      # even when it had built none of the instrumented packages.
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        id: go
         with:
           go-version-file: go.mod
-          cache-dependency-path: go.sum
-
-      - name: Vet
-        run: go vet ./...
+          cache: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        id: cache
+        with:
+          path: |
+            ${{ steps.go.outputs.GOCACHE }}
+            ${{ steps.go.outputs.GOMODCACHE }}
+          key: test-${{ runner.os }}-${{ runner.arch }}-${{ steps.go.outputs.go-version }}-${{ matrix.mode }}-${{ hashFiles('go.mod', 'go.sum') }}
 
       - name: Run tests
-        # -coverpkg=./internal/... instruments every internal package across all
-        # test binaries, so the reported total reflects cross-package coverage
-        # (e.g. a cli test that exercises server code) honestly, not just each
-        # package's coverage of its own in-package tests.
-        run: go test -v -race -coverprofile=coverage.out -covermode=atomic -coverpkg=./internal/... ./...
+        shell: bash
+        run: |
+          flags=(-race)
+          if [[ '${{ matrix.mode }}' == coverage ]]; then
+            # Count calls into other packages, not just same-package tests.
+            flags=(-coverprofile=coverage.out -coverpkg=./internal/...)
+          fi
+          go test -count=1 -v "${flags[@]}" ./... | tee "$RUNNER_TEMP/tests.log"
+
+      - name: Slowest top-level tests
+        if: always()
+        run: |
+          {
+            echo '## ${{ matrix.mode }} — Go cache hit: ${{ steps.cache.outputs.cache-hit == 'true' }}'
+            echo '```'
+            awk '/^--- (PASS|FAIL): Test/ {print substr($4,2,length($4)-3), $3}' "$RUNNER_TEMP/tests.log" | sort -nr | sed -n '1,10p'
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Check coverage
+        if: matrix.mode == 'coverage'
+        shell: bash
         run: |
-          coverage=$(go tool cover -func=coverage.out | grep total | awk '{print $3}' | sed 's/%//')
-          echo "Coverage: ${coverage}%"
-          echo "## Test Coverage: ${coverage}%" >> $GITHUB_STEP_SUMMARY
+          coverage=$(go tool cover -func=coverage.out | grep total | awk '{print $3}')
+          echo "## Test Coverage: ${coverage}" | tee -a "$GITHUB_STEP_SUMMARY"
 
   e2e:
     name: E2E
     runs-on: ubuntu-latest
-    # Its own job rather than a step on `test`: it needs nothing that job
-    # produces, and CI's wall clock is set by the slowest job (spec-lint, which
-    # pulls a toolchain), so running in parallel costs close to nothing.
-    #
     # The suite takes well under a minute; the timeout bounds a hung daemon,
     # not the normal run. Without it a scenario that waits on a process that
     # never exits would burn the full 6h job default.
@@ -85,8 +107,14 @@ jobs:
         run: ./scripts/e2e.sh
 
   browser:
-    name: Browser
+    name: Browser (${{ matrix.browser }})
     runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        browser: ${{ fromJSON(github.event_name == 'schedule' && '["chromium","firefox","webkit"]' || '["chromium"]') }}
+    env:
+      SCRIM_BROWSER: ${{ matrix.browser }}
     # Real Chromium against the real binary (test/browser). The suite takes
     # well under a minute; the timeout bounds a hung server or browser.
     timeout-minutes: 10
@@ -106,11 +134,15 @@ jobs:
           cache: npm
           cache-dependency-path: test/browser/package-lock.json
 
-      - name: Install Playwright and Chromium
+      - name: Install Playwright and browser
         working-directory: test/browser
         run: |
           npm ci
-          npx playwright install --with-deps --only-shell chromium
+          if [[ "$SCRIM_BROWSER" == chromium ]]; then
+            npx playwright install --with-deps --only-shell chromium
+          else
+            npx playwright install --with-deps "$SCRIM_BROWSER"
+          fi
 
       - name: Run browser suite
         working-directory: test/browser
@@ -120,7 +152,7 @@ jobs:
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report
+          name: playwright-report-${{ matrix.browser }}
           path: |
             test/browser/playwright-report/
             test/browser/test-results/
@@ -138,6 +170,9 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Vet
+        run: go vet ./...
+
       - name: golangci-lint
         uses: golangci/golangci-lint-action@7ea8a6a1a5d2fe712d3dd4b2c555144a110eb5b6 # v10.0.0
         with:
@@ -152,26 +187,18 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
-      - name: Set up Go
-        uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
-        with:
-          go-version-file: go.mod
-
-      # vacuum is a single Go binary, matching the repo's no-extra-toolchain
-      # posture; pinned to a fixed version like golangci-lint above.
-      # GOTOOLCHAIN=auto is scoped to just this step: vacuum's module requires a
-      # newer Go patch than go.mod pins, so `go install` must be allowed to
-      # fetch the toolchain vacuum names (deterministic — fixed by the version
-      # pin above). The build/test jobs keep the runner's default GOTOOLCHAIN.
+      # Pin the linux/x86_64 release digest here, not in a second download.
       - name: Install vacuum
-        env:
-          GOTOOLCHAIN: auto
-        run: go install github.com/daveshanley/vacuum@v0.29.9
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl -fsSL -o vacuum.tar.gz https://github.com/daveshanley/vacuum/releases/download/v0.29.9/vacuum_0.29.9_linux_x86_64.tar.gz
+          echo 'd1b9618493a12a30390719b0af88bfc57a8c2074d900134983cd358c1f38b8b9  vacuum.tar.gz' | sha256sum -c -
+          tar -xzf vacuum.tar.gz vacuum
 
       # Fails on any error-severity finding (vacuum's default fail behavior),
       # so a spec that drifts from a valid OpenAPI 3.1 document blocks the PR.
       - name: Lint api/openapi.yaml
-        run: vacuum lint --details --fail-severity error api/openapi.yaml
+        run: '"$RUNNER_TEMP/vacuum" lint --details --fail-severity error api/openapi.yaml'
 
   govulncheck:
     name: Vulnerability scan
@@ -203,7 +230,6 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
-    needs: [test, lint]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -457,10 +483,36 @@ jobs:
           fi
           echo "empty peers render deny-all"
 
+  # Extra pressure at production limits, outside the PR gate. Scheduled runs
+  # also exercise repeated concurrency, fuzz seeds/mutations and benchmarks.
+  stress:
+    name: Extended QA
+    if: github.event_name != 'pull_request'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: actions/setup-go@d8cbb8045d7f43706b9177cceb36c1f91a6644d5 # v7.1.0
+        with:
+          go-version-file: go.mod
+      - run: make test-stress
+      - name: Nightly concurrency and JSON round trips
+        if: github.event_name == 'schedule'
+        run: |
+          go test -race -count=20 -run '^Test(CloseDuringEventBurst|ScheduleReloadConcurrentSameID)$' ./internal/server
+          go test -run '^$' -fuzz '^FuzzNormalizeValue$' -fuzztime=30s ./internal/canvasdata
+      - name: Frame store benchmarks
+        if: github.event_name == 'schedule'
+        shell: bash
+        run: |
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+          make bench | tee -a "$GITHUB_STEP_SUMMARY"
+          echo '```' >> "$GITHUB_STEP_SUMMARY"
+
   ci:
     name: CI
     if: always()
-    needs: [test, e2e, browser, lint, spec-lint, govulncheck, build, chart-lint]
+    needs: [test, e2e, browser, lint, spec-lint, govulncheck, build, chart-lint, stress]
     runs-on: ubuntu-latest
     steps:
       # Fails closed: anything but "success" fails the gate, including a
@@ -477,11 +529,15 @@ jobs:
             govulncheck=${{ needs.govulncheck.result }}
             build=${{ needs.build.result }}
             chart-lint=${{ needs.chart-lint.result }}
+            stress=${{ needs.stress.result }}
         run: |
           failed=0
           while IFS='=' read -r job result; do
             [ -n "$job" ] || continue
             echo "$job: ${result:-<none>}"
+            if [[ "$job" == stress && "$GITHUB_EVENT_NAME" == pull_request && "$result" == skipped ]]; then
+              continue
+            fi
             if [ "$result" != "success" ]; then
               echo "::error::$job did not succeed (result: ${result:-<none>})"
               failed=1
@@ -492,3 +548,16 @@ jobs:
             exit 1
           fi
           echo "All checks passed"
+
+      - name: Job timings
+        if: always()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$GITHUB_RUN_ATTEMPT/jobs" |
+            jq -r '([.jobs[] | select(.completed_at and .started_at and .conclusion != "skipped")] | sort_by(.completed_at)) as $jobs |
+              ($jobs | map(.created_at | fromdate) | min) as $start |
+              "## CI: \(($jobs[-1].completed_at|fromdate) - $start)s to last prerequisite", "Job | Start offset (s) | Duration (s)", "---|---:|---:",
+              ($jobs[] | [.name, ((.started_at|fromdate) - $start), ((.completed_at|fromdate) - (.started_at|fromdate))] | join(" | "))' >> "$GITHUB_STEP_SUMMARY" ||
+            echo '::warning::Job timings unavailable'

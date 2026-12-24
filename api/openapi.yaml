@@ -508,6 +508,97 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+    put:
+      tags: [push]
+      operationId: postFile
+      summary: Put one file in a canvas of its own.
+      description: >-
+        A push that cannot overwrite other content. The body is an uncompressed tar archive holding
+        exactly one regular file at its root (`400` otherwise; `index.html`, `index.md` and dotfiles
+        are refused too). It makes a new canvas, or replaces one that is empty or holds nothing but a
+        file of that name. Anything else is `409` with nothing changed. The hub decides this under the
+        canvas's lock, after putting back any files an interrupted change had moved aside. Roles,
+        versions and caps are those of the push. A title, description or icon left out keeps the
+        canvas's own; a new canvas is titled with the file name. A hub that predates this operation
+        answers `405`. A client must not fall back to the push then, since it replaces the canvas
+        whatever it holds.
+      parameters:
+        - $ref: '#/components/parameters/ExpectedVersion'
+        - $ref: '#/components/parameters/CanvasId'
+        - name: title
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Canvas title to set.
+        - name: description
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Canvas description to set.
+        - name: icon
+          in: query
+          required: false
+          schema:
+            type: string
+          description: Canvas emoji icon to set.
+      requestBody:
+        required: true
+        content:
+          application/x-tar:
+            schema:
+              type: string
+              format: binary
+              description: Uncompressed tar archive of the one file.
+      responses:
+        '200':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
+          description: An existing canvas was updated.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostedCanvas'
+        '201':
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
+          description: A new canvas was made.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PostedCanvas'
+        '409':
+          description: >-
+            The canvas holds something other than an earlier file of this name (`error` only; the
+            ETag is the current version), or If-Match is stale (`error`, `version` and `path`).
+          headers:
+            ETag:
+              $ref: '#/components/headers/CanvasVersion'
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  error: {type: string}
+                  version: {type: string}
+                  path: {type: string}
+                required: [error]
+        '428':
+          $ref: '#/components/responses/VersionRequired'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/canvases/{id}/files:
     get:
       tags: [files]
@@ -2865,6 +2956,24 @@ components:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    PostedCanvas:
+      type: object
+      description: The canvas a posted file is in. The fields are those of the push response.
+      properties:
+        id:
+          type: string
+        url:
+          type: string
+          description: Canvas-relative URL, e.g. "/c/<id>/".
+        version:
+          type: string
+          description: The canvas's new version, unquoted.
+        owner:
+          type: string
+          description: The canvas's owning principal. Omitted under the push response's conditions.
+        visibility:
+          $ref: '#/components/schemas/Visibility'
+      required: [id, url, version]
     CanvasComments:
       type: object
       required: [version, can_comment, can_manage, threads, agents]

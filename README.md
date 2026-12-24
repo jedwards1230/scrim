@@ -5,7 +5,9 @@ A projection surface for coding agents.
 `scrim` is a single Go binary: a shared, self-starting daemon serves
 agent-authored HTML canvases with live reload over SSE, and a human views them
 in a browser. An agent writes (or updates) an HTML file; `scrim` makes it
-reachable at a stable URL and pushes reload events when the file changes.
+reachable at a stable URL and pushes reload events when the file changes. The
+same goes for a single markdown, code or log file: [post it](#posting-a-file)
+and it opens as a rendered page.
 
 The default experience is entirely local — a loopback daemon on your own
 machine, zero setup. An optional [hub](docs/hub.md) adds a shared, remote store
@@ -74,6 +76,7 @@ agent, since it can *never* trigger a browser launch on the user's machine. Use
 
 ```bash
 scrim add <id> [--title T] [--desc D] [--icon I]  # Register a canvas
+scrim post <file|->           # Post one markdown, code or log file as a page; prints its URL
 scrim path <id>               # Print the filesystem path for a canvas
 scrim list                    # List registered canvases
 scrim link [<id>]             # Print a canvas's (or the dashboard's) URL; never opens a browser
@@ -97,11 +100,11 @@ scrim whoami [--hub URL]      # Show who this machine is on a hub
 scrim logout [--hub URL]      # Revoke this machine's device on a hub and forget it
 ```
 
-The daemon self-starts on first use of any verb that needs it (`add`, `list`,
-`link`, `open`) and idles down after `--idle-timeout` of inactivity. `scrim mcp`
+The daemon self-starts on first use of any verb that needs it (`add`, `post`,
+`list`, `link`, `open`) and idles down after `--idle-timeout` of inactivity. `scrim mcp`
 in local mode self-starts it too, but not at invocation — launching the MCP
-server touches no daemon; the first tool call that needs one (`add`, `list`,
-`link`) is what starts it.
+server touches no daemon; the first tool call that needs one (`add`,
+`post_file`, `list`, `link`) is what starts it.
 `snap`/`snaps`/`revert` (and `path`/`rm`'s fallback) are pure filesystem
 operations and never self-start the daemon. Run `scrim --help` (or
 `scrim <verb> --help`) for the full reference.
@@ -121,10 +124,69 @@ directory, under `~/.scrim/meta/<id>.json` — not as a sidecar file inside the
 canvas directory — since anything under the canvas directory is servable and
 filesystem-watched, and metadata must be neither.
 
+## Posting a file
+
+Canvases are for pages you design. When you just want someone to read a file,
+post it:
+
+```bash
+scrim post notes.md                          # rendered markdown
+scrim post internal/server/server.go         # highlighted code, line numbers
+make 2>&1 | scrim post - --name build.log    # a log, with its terminal colors
+scrim post notes.md --to https://scrim.example   # the same, on a hub
+```
+
+It prints the page's URL and never opens a browser. A posted file is a small
+canvas holding that one file, so sharing, live reload, snapshots and the gallery
+work as they do for any other.
+
+**Posting again updates the same page.** The canvas id comes from the file's
+name plus a hash of this machine's name and the file's full path, so the same
+file always goes to the same URL and open tabs reload. `--id` picks the id
+yourself. Piped content with no `--name` gets a new id every time.
+
+**A post never overwrites something else.** An existing canvas is updated only
+if it is empty or holds exactly one file with the same name. Otherwise the post
+is refused and nothing changes; choose another `--id`, or remove that canvas
+first. `index.html`, `index.md` and dotfiles can't be posted.
+
+`--title` sets the title (the file name by default); a repost without it keeps
+the title the canvas has.
+
+**On a hub, the canvas's roles apply.** Only its owner and Editors can update a
+posted file. Once anyone has Editor access, every update, the owner's included,
+needs `--expected-version` with the
+[version you reviewed](docs/hub.md#concurrent-editing). scrim never fills that in
+for you. The hub has to be new enough to take posts; an older one is left alone.
+
+### File views
+
+Any file in any canvas has a rendered view: add `?view` to its URL. The plain
+URL still returns the raw file, unchanged.
+
+| File | View |
+|---|---|
+| Markdown (`.md`) | GitHub-flavored: tables, task lists, strikethrough, autolinks, highlighted code blocks with copy buttons. Relative links to other `.md` files open their rendered view |
+| Code and other text | Syntax highlighting, line numbers that stay out of copied text, linkable lines (`#L40`), a wrap toggle |
+| Logs (`.log`, or text with ANSI colors) | Terminal colors, other escape sequences removed, line numbers, wrapped by default |
+| Images | The image |
+| Anything else | A download link |
+
+`?view` does nothing on an HTML file, which already is a page. A canvas with no
+`index.html` or `index.md` and exactly one file opens to that file's view. With
+several files and no index it stays a 404 until you add one.
+
+Rendering happens on the server, in light and dark, with no framework, fonts or
+outside requests, and each page carries only what it uses: an HTML canvas gets
+none of this. Files over 512 KiB are shown without highlighting, and only the
+first 2 MiB of a file is shown, with a notice and a link to the raw file. A post
+can be up to 50 MiB.
+
 ## Markdown rendering
 
-An `index.md` is rendered to HTML at serve time; raw HTML embedded in it is
-passed through unsanitized, the same trust model as a `.html` canvas.
+An `index.md` is rendered the same way as a markdown [file view](#file-views);
+raw HTML embedded in it is passed through unsanitized, the same trust model as a
+`.html` canvas.
 
 ## Snapshots
 
@@ -261,7 +323,9 @@ See:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Use `make test-fast` for the cached Go loop and `make qa` for the parallel
+pre-PR checks, including the CLI and real browser suites. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for browser setup and focused runs.
 
 ## License
 

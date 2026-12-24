@@ -11,22 +11,78 @@
 # daemon.
 set -uo pipefail
 
-REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
-WORKDIR="$(mktemp -d)"
-# Both binaries live inside this run's $WORKDIR, not the repo tree: two
-# concurrent runs would otherwise build over -- and then delete -- each
-# other's binary, which no amount of port isolation would fix. It also means
-# an interrupted run leaves nothing behind in the checkout.
-BIN="$WORKDIR/.e2e-scrim"
-BIN2="$WORKDIR/.e2e-scrim-v2"
+REPO_ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)" || exit 1
+ALL_GROUPS=(core idle lifecycle sse canvas hub login post)
 
-PASS=0
-FAIL=0
-FAILED_SCENARIOS=()
-SKIPPED=0
-SKIPPED_SCENARIOS=()
+usage() {
+  cat <<'EOF'
+Usage: scripts/e2e.sh [--serial] [GROUP ...]
+Run all groups in parallel, or stream one at a time with --serial.
+Local runs can select groups by name; CI always requires the full suite.
 
-log() { printf '\n=== %s ===\n' "$1"; }
+  core       1-7    add, HTML reload, auth, stop
+  idle       8      idle exit
+  lifecycle  9-12   recovery, racing adds, open/link, version skew
+  sse        13-14  shutdown with live SSE clients
+  canvas     15-21  rendering, Markdown reload, snapshots, privacy
+  hub        22,24  push, grants, OAuth, persistent canvas storage
+  login      23     OIDC login, account and device lifecycle
+  post       25     posted files, ?view pages, posting to a hub
+
+SCRIM_E2E_PORT_BASE sets the start of the run's 100-port block.
+SCRIM_E2E_BIN and SCRIM_E2E_FAKEIDP accept absolute paths to built executables.
+EOF
+}
+
+usage_error() { echo "e2e: $*" >&2; exit 2; }
+
+serial=false
+case ${1:-} in
+  -h|--help) usage; exit 0 ;;
+  --serial) serial=true; shift ;;
+esac
+if [ "$#" -eq 0 ]; then
+  set -- "${ALL_GROUPS[@]}"
+elif [ -n "${CI:-}" ]; then
+  usage_error "group selection is local only; CI must run the whole suite"
+fi
+seen=" "
+for name in "$@"; do
+  [[ $name =~ ^[a-z]+$ && " ${ALL_GROUPS[*]} " == *" $name "* ]] || usage_error "unknown group '$name' (see --help)"
+  [[ $seen != *" $name "* ]] || usage_error "duplicate group '$name'"
+  seen+="$name "
+done
+selected=("$@")
+
+check_binary() {
+  [[ $2 == /* && -f $2 && -x $2 ]] || usage_error "$1 must be an absolute path to an executable file"
+}
+if [ -n "${SCRIM_E2E_BIN:-}" ]; then check_binary SCRIM_E2E_BIN "$SCRIM_E2E_BIN"; fi
+if [ -n "${SCRIM_E2E_FAKEIDP:-}" ]; then check_binary SCRIM_E2E_FAKEIDP "$SCRIM_E2E_FAKEIDP"; fi
+
+# Each log heading starts a timed section. Bash 5 provides a subsecond clock;
+# older shells (notably macOS bash) still get timings without another dependency.
+clock_ms() {
+  local stamp=${EPOCHREALTIME:-$SECONDS.000000}
+  NOW_MS=$(( ${stamp/[.,]/} / 1000 ))
+}
+
+finish_section() {
+  [ -n "$SECTION" ] || return 0
+  clock_ms
+  local elapsed=$((NOW_MS - SECTION_START))
+  printf '  [TIME] %d ms  %s\n' "$elapsed" "${SECTION%%:*}"
+  printf '%d\t%s\n' "$elapsed" "$SECTION" >>"$WORKDIR/timings" || exit 1
+  SECTION=""
+}
+
+log() {
+  finish_section
+  printf '\n=== %s ===\n' "$1"
+  SECTION=$1
+  clock_ms
+  SECTION_START=$NOW_MS
+}
 
 # --- Port isolation ---------------------------------------------------------
 # Every scenario that starts a daemon, hub, or MCP server takes its port from
@@ -53,7 +109,15 @@ log() { printf '\n=== %s ===\n' "$1"; }
 # only detects listeners.
 E2E_PORT_BLOCK=100
 E2E_PORT_BASE=${SCRIM_E2E_PORT_BASE:-$((20000 + ($$ % 119) * E2E_PORT_BLOCK))}
-E2E_PORT_NEXT=$E2E_PORT_BASE
+if [[ ! $E2E_PORT_BASE =~ ^[1-9][0-9]{0,4}$ ]] || (( E2E_PORT_BASE + E2E_PORT_BLOCK > 65536 )); then
+  usage_error "SCRIM_E2E_PORT_BASE must start a valid 100-port block (1-65436)"
+fi
+if (( E2E_PORT_BASE <= 7788 && E2E_PORT_BASE + E2E_PORT_BLOCK > 7777 )); then
+  usage_error "SCRIM_E2E_PORT_BASE block must exclude the default ports 7777 and 7788"
+fi
+# Worker i owns base+i, base+i+stride, ... even if it skips busy ports.
+# A single selected group still gets the entire block starting at base.
+E2E_PORT_STRIDE=${#selected[@]}
 
 # port_in_use succeeds when something accepts a connection on 127.0.0.1:$1.
 port_in_use() {
@@ -66,7 +130,7 @@ port_in_use() {
 alloc_port() {
   while [ "$E2E_PORT_NEXT" -lt "$((E2E_PORT_BASE + E2E_PORT_BLOCK))" ]; do
     PORT=$E2E_PORT_NEXT
-    E2E_PORT_NEXT=$((E2E_PORT_NEXT + 1))
+    E2E_PORT_NEXT=$((E2E_PORT_NEXT + E2E_PORT_STRIDE))
     port_in_use "$PORT" || return 0
   done
   echo "e2e: exhausted the port block at $E2E_PORT_BASE" >&2
@@ -93,7 +157,7 @@ ok() {
 
 bad() {
   FAIL=$((FAIL + 1))
-  FAILED_SCENARIOS+=("$1")
+  printf '  - %s\n' "$1" >>"$REPORT.failed" || exit 1
   printf '  [FAIL] %s\n' "$1"
 }
 
@@ -105,29 +169,29 @@ bad() {
 # an unrun test suite has.
 skip() {
   SKIPPED=$((SKIPPED + 1))
-  SKIPPED_SCENARIOS+=("$1")
+  printf '  - %s\n' "$1" >>"$REPORT.skipped" || exit 1
   printf '  [SKIP] %s\n' "$1"
 }
 
-cleanup() {
-  # Best-effort: stop any daemons left running by a failed scenario.
-  for d in "$WORKDIR"/*/; do
-    [ -f "${d}daemon.json" ] || continue
-    pid=$(grep -o '"pid": *[0-9]*' "${d}daemon.json" 2>/dev/null | grep -o '[0-9]*' || true)
-    if [ -n "${pid:-}" ] && kill -0 "$pid" 2>/dev/null; then
-      kill "$pid" 2>/dev/null || true
-    fi
-  done
-  rm -rf "$WORKDIR"
+# The parent owns the shared build and temp tree. Workers own their background
+# curls, hubs, IdP, etc. On interrupt reap the workers before removing any files.
+stop_jobs() {
+  local pid
+  for pid in $(jobs -pr); do kill -TERM "$pid" 2>/dev/null || true; done
+  wait
 }
-trap cleanup EXIT
 
-log "Building scrim"
-if ! (cd "$REPO_ROOT" && go build -o "$BIN" .); then
-  echo "build failed" >&2
-  exit 1
-fi
-ok "build"
+cleanup() {
+  local state pid
+  stop_jobs
+  # Self-started daemons detach, so they aren't in a worker's job table.
+  for state in "$RUN_DIR"/*/*/daemon.json; do
+    [ -f "$state" ] || continue
+    pid=$(pid_of_state "$state")
+    if [ -n "$pid" ]; then kill "$pid" 2>/dev/null || true; fi
+  done
+  rm -rf "$RUN_DIR"
+}
 
 wait_for_file() {
   local path="$1" timeout="$2" waited=0
@@ -255,6 +319,21 @@ sse_client_count() {
   echo "$body" | grep -o '"sse_clients":[0-9]*' | grep -o '[0-9]*$' || echo -1
 }
 
+# A live curl process alone doesn't prove the request reached the hub. Wait
+# for the daemon to report this client before changing a file or stopping it.
+wait_for_sse() {
+  local url=$1 pid=$2 deadline=$((SECONDS + 5))
+  while (( SECONDS < deadline )) && kill -0 "$pid" 2>/dev/null; do
+    if [ "$(sse_client_count "$url")" = 1 ]; then
+      kill -0 "$pid" 2>/dev/null
+      return
+    fi
+    sleep 0.05
+  done
+  return 1
+}
+
+group_core() {
 # --- Scenario 1 + 2: self-start on `add`, HTML served with injected script ---
 log "Scenario 1+2: add self-starts daemon; canvas HTML is served with injected SSE script"
 DIR1="$WORKDIR/s1"
@@ -300,22 +379,24 @@ echo '<html><body><h1>Hello E2E</h1></body></html>' >"$CANVAS_DIR/index.html"
 JAR1="$WORKDIR/jar1.txt"
 SHELL_BODY=$(curl -fsS -L -b "$JAR1" -c "$JAR1" "$CANVAS_URL" || true)
 
+# Feed grep -q directly: with pipefail an early match on a large page can
+# otherwise give the writer SIGPIPE and invert the assertion.
 # The canvas ROOT now serves the shell (#126): scrim's own chrome around an
 # iframe pointing at the canvas through a frame token (#138).
-if echo "$SHELL_BODY" | grep -q 'id="menu-btn"' && echo "$SHELL_BODY" | grep -Eq 'src="/c/[^/]+/__raw/[A-Za-z0-9_-]{43}/"'; then
+if grep -q 'id="menu-btn"' <<<"$SHELL_BODY" && grep -Eq 'src="/c/[^/]+/__raw/[A-Za-z0-9_-]{43}/"' <<<"$SHELL_BODY"; then
   ok "canvas root serves the shell (menu + iframe pointing at __raw/<frame token>/)"
 else
   bad "canvas root serves the shell (menu + iframe pointing at __raw/<frame token>/)"
 fi
 # The iframe is sandboxed onto an opaque origin: scripts yes, same-origin never.
-if echo "$SHELL_BODY" | grep -q 'sandbox="allow-scripts' && ! echo "$SHELL_BODY" | grep -q "allow-same-origin"; then
+if grep -q 'sandbox="allow-scripts' <<<"$SHELL_BODY" && ! grep -q "allow-same-origin" <<<"$SHELL_BODY"; then
   ok "shell iframe is sandboxed without allow-same-origin"
 else
   bad "shell iframe is sandboxed without allow-same-origin"
 fi
 # The shell holds the canvas's ONE EventSource and relays reloads into the
 # frame; the frame itself must not open a second one.
-if [ "$(echo "$SHELL_BODY" | grep -c "new EventSource(")" = "1" ] && echo "$SHELL_BODY" | grep -q 'data-events-url="/c/'; then
+if [ "$(grep -c "new EventSource(" <<<"$SHELL_BODY")" = "1" ] && grep -q 'data-events-url="/c/' <<<"$SHELL_BODY"; then
   ok "shell holds the canvas's one live-reload EventSource"
 else
   bad "shell holds the canvas's one live-reload EventSource"
@@ -324,12 +405,12 @@ fi
 # The canvas's own content is served on the framed path, authorized by the
 # frame token alone (fetch_frame sends no cookie, like the sandboxed frame).
 BODY=$(fetch_frame "$JAR1" "$CANVAS_URL")
-if echo "$BODY" | grep -q "Hello E2E"; then
+if grep -q "Hello E2E" <<<"$BODY"; then
   ok "served HTML contains original content"
 else
   bad "served HTML contains original content"
 fi
-if echo "$BODY" | grep -q 'scrim: "ready"' && ! echo "$BODY" | grep -q "__events"; then
+if grep -q 'scrim: "ready"' <<<"$BODY" && ! grep -q "__events" <<<"$BODY"; then
   ok "served HTML contains the injected postMessage reload listener, not an EventSource"
 else
   bad "served HTML contains the injected postMessage reload listener, not an EventSource"
@@ -345,9 +426,9 @@ SSE_OUT="$WORKDIR/sse-out.txt"
 # EventSource connection does too (the injected reload script's SSE URL
 # never carries a token), and it avoids the token-redirect entirely for a
 # long-lived streaming connection.
-curl -fsS -N --max-time 6 -b "$JAR1" "$(strip_query "$EVENTS_URL")" >"$SSE_OUT" 2>/dev/null &
+curl -fsS -N --max-time 12 -b "$JAR1" "$(strip_query "$EVENTS_URL")" >"$SSE_OUT" 2>/dev/null &
 CURL_PID=$!
-sleep 0.5 # let the SSE connection register before we touch the file
+wait_for_sse "$(with_status_path "$CANVAS_URL")" "$CURL_PID" || bad "HTML SSE client did not register before the file change"
 echo '<html><body><h1>Updated</h1></body></html>' >"$CANVAS_DIR/index.html"
 
 SSE_DEADLINE=$((SECONDS + 6))
@@ -417,7 +498,7 @@ if [ -f "$DIR_NOAUTH/daemon.json" ]; then
 else
   bad "--no-auth: daemon started"
 fi
-if echo "$NOAUTH_CANVAS_URL" | grep -q '?t='; then
+if grep -q '?t=' <<<"$NOAUTH_CANVAS_URL"; then
   bad "--no-auth: printed canvas URL should carry no token query param (got $NOAUTH_CANVAS_URL)"
 else
   ok "--no-auth: printed canvas URL carries no token query param"
@@ -454,7 +535,9 @@ else
   bad "canvas files still exist on disk after stop"
 fi
 echo "(stop said: $STOP_OUT)"
+}
 
+group_idle() {
 # --- Scenario 8: idle-exit ---
 log "Scenario 8: daemon exits on its own after --idle-timeout with no SSE clients"
 DIR5="$WORKDIR/s5"
@@ -471,6 +554,9 @@ else
   bad "daemon exited on its own within bounded wait after idle timeout"
 fi
 
+}
+
+group_lifecycle() {
 # --- Scenario 9: stale-pid recovery ---
 log "Scenario 9: stale-pid recovery after a simulated crash"
 DIR6="$WORKDIR/s6"
@@ -546,20 +632,25 @@ else
   bad "double-start race: a daemon came up"
 fi
 
-# Count actually-listening scrim serve processes for this dir to prove
-# convergence on one process, not just "no crash". Matching on --dir (which
-# `daemon.spawn` always passes immediately after `serve`) keeps this scoped to
-# this scenario even when another scrim is running elsewhere on the machine.
-sleep 0.3
-MATCHING_PIDS=$(pgrep -f "scrim serve --dir $DIR7" 2>/dev/null | wc -l | tr -d ' ')
-if [ "$MATCHING_PIDS" = "1" ]; then
+# A losing racer may still be exiting. Wait for convergence on the actual
+# daemon PID, not a fixed settle interval or a particular binary name.
+RACE_PID=$(pid_of_state "$DIR7/daemon.json")
+DEADLINE=$((SECONDS + 5))
+while :; do
+  MATCHES=$(pgrep -f " serve --dir $DIR7( |$)" 2>/dev/null)
+  if [ -n "$RACE_PID" ] && [ "$MATCHES" = "$RACE_PID" ]; then break; fi
+  if [ "$SECONDS" -ge "$DEADLINE" ]; then break; fi
+  sleep 0.1
+done
+MATCHING_PIDS=$(printf '%s\n' "$MATCHES" | grep -c '^[0-9]')
+if [ -n "$RACE_PID" ] && [ "$MATCHES" = "$RACE_PID" ]; then
   ok "exactly one 'scrim serve' process is running for the racing dir (found $MATCHING_PIDS)"
 else
   bad "exactly one 'scrim serve' process is running for the racing dir (found $MATCHING_PIDS)"
 fi
 
 LIST_OUT=$("$BIN" list --dir "$DIR7" 2>&1)
-if echo "$LIST_OUT" | grep -q "race-a" && echo "$LIST_OUT" | grep -q "race-b"; then
+if grep -q "race-a" <<<"$LIST_OUT" && grep -q "race-b" <<<"$LIST_OUT"; then
   ok "both racing canvases exist against the single converged daemon"
 else
   bad "both racing canvases exist against the single converged daemon"
@@ -626,15 +717,15 @@ fi
 # stub is never invoked (no "could not open a browser" notice either, since
 # openBrowser is never even called).
 rm -f "$BROWSER_MARKER"
-OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" 2>/tmp/e2e-open-stderr.$$)
+OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" 2>"$WORKDIR/open.stderr")
 OPEN_STATUS=$?
-OPEN_ERR=$(cat /tmp/e2e-open-stderr.$$)
+OPEN_ERR=$(cat "$WORKDIR/open.stderr")
 if [ "$OPEN_STATUS" -eq 0 ]; then
   ok "open (default) exits 0"
 else
   bad "open (default) exits 0 (got $OPEN_STATUS)"
 fi
-if echo "$OPEN_OUT" | grep -q "^http://"; then
+if grep -q "^http://" <<<"$OPEN_OUT"; then
   ok "open (default) prints the canvas URL to stdout"
 else
   bad "open (default) prints the canvas URL to stdout"
@@ -644,12 +735,12 @@ if [ -f "$BROWSER_MARKER" ]; then
 else
   ok "open (default) does not launch a browser"
 fi
-if echo "$OPEN_ERR" | grep -q "could not open a browser"; then
+if grep -q "could not open a browser" <<<"$OPEN_ERR"; then
   bad "open (default) must not print the auto-open notice (browser launch was never attempted)"
 else
   ok "open (default) prints no auto-open notice"
 fi
-if echo "$OPEN_ERR" | grep -q "browser launch is opt-in"; then
+if grep -q "browser launch is opt-in" <<<"$OPEN_ERR"; then
   ok "open (default) prints the opt-in hint on stderr"
 else
   bad "open (default) prints the opt-in hint on stderr"
@@ -658,7 +749,7 @@ fi
 # (b) --browser opts in: same URL on stdout, plus an actual launch attempt.
 if [ -n "$STUB_CMD_NAME" ]; then
   rm -f "$BROWSER_MARKER"
-  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" --browser 2>/tmp/e2e-open-stderr.$$)
+  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" "$BIN" open open-test --dir "$DIR_OPEN" --browser 2>"$WORKDIR/open.stderr")
   OPEN_STATUS=$?
   if [ "$OPEN_STATUS" -eq 0 ]; then
     ok "open --browser exits 0"
@@ -677,7 +768,7 @@ fi
 # (c) SCRIM_OPEN_BROWSER=1 opts in persistently, without the flag.
 if [ -n "$STUB_CMD_NAME" ]; then
   rm -f "$BROWSER_MARKER"
-  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" open open-test --dir "$DIR_OPEN" 2>/tmp/e2e-open-stderr.$$)
+  OPEN_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" open open-test --dir "$DIR_OPEN" 2>"$WORKDIR/open.stderr")
   OPEN_STATUS=$?
   if [ "$OPEN_STATUS" -eq 0 ]; then
     ok "SCRIM_OPEN_BROWSER=1 open exits 0"
@@ -693,7 +784,7 @@ else
   skip "Scenario 11(c): no stub command for uname -s=$(uname -s)"
 fi
 
-rm -f /tmp/e2e-open-stderr.$$ "$BROWSER_MARKER"
+rm -f "$WORKDIR/open.stderr" "$BROWSER_MARKER"
 
 # --- Scenario 11b: link is permanently print-only -- no flag, no env var
 # reaches it (it doesn't even parse --browser), so the only thing worth
@@ -702,15 +793,15 @@ rm -f /tmp/e2e-open-stderr.$$ "$BROWSER_MARKER"
 log "Scenario 11b: link prints the canonical URL and never launches a browser"
 if [ -n "$STUB_CMD_NAME" ]; then
   rm -f "$BROWSER_MARKER"
-  LINK_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" link open-test --dir "$DIR_OPEN" 2>/tmp/e2e-link-stderr.$$)
+  LINK_OUT=$(PATH="$STUB_BIN_DIR:$PATH" SCRIM_OPEN_BROWSER=1 "$BIN" link open-test --dir "$DIR_OPEN" 2>"$WORKDIR/link.stderr")
   LINK_STATUS=$?
-  LINK_ERR=$(cat /tmp/e2e-link-stderr.$$)
+  LINK_ERR=$(cat "$WORKDIR/link.stderr")
   if [ "$LINK_STATUS" -eq 0 ]; then
     ok "link <id> exits 0"
   else
     bad "link <id> exits 0 (got $LINK_STATUS)"
   fi
-  if echo "$LINK_OUT" | grep -q "^http://"; then
+  if grep -q "^http://" <<<"$LINK_OUT"; then
     ok "link <id> prints the canvas URL to stdout"
   else
     bad "link <id> prints the canvas URL to stdout"
@@ -720,12 +811,12 @@ if [ -n "$STUB_CMD_NAME" ]; then
   else
     ok "link <id> does not launch a browser, even with SCRIM_OPEN_BROWSER=1 set"
   fi
-  if echo "$LINK_ERR" | grep -q "browser launch is opt-in"; then
+  if grep -q "browser launch is opt-in" <<<"$LINK_ERR"; then
     bad "link <id> must not print open's opt-in hint (link has no launch path to hint about)"
   else
     ok "link <id> prints no opt-in hint"
   fi
-  rm -f /tmp/e2e-link-stderr.$$ "$BROWSER_MARKER"
+  rm -f "$WORKDIR/link.stderr" "$BROWSER_MARKER"
 else
   skip "Scenario 11b: no stub command for uname -s=$(uname -s)"
 fi
@@ -739,6 +830,7 @@ fi
 # internal/openurl/openurl_test.go.
 log "Scenario 12: a CLI built at a different version transparently restarts a mismatched daemon"
 DIR8="$WORKDIR/s8"
+BIN2="$WORKDIR/.e2e-scrim-v2"
 use_port
 "$BIN" add version-test --dir "$DIR8" --idle-timeout 5m >/dev/null
 PID8=$(pid_of_state "$DIR8/daemon.json")
@@ -790,8 +882,9 @@ else
 fi
 
 "$BIN2" stop --dir "$DIR8" >/dev/null 2>&1 || true
-rm -f "$BIN2"
+}
 
+group_sse() {
 # --- Scenario 13: stop succeeds promptly despite an open SSE connection ---
 # Regression test for issue #11: a browser tab left open on a canvas holds
 # its SSE connection open indefinitely, which used to block
@@ -826,22 +919,7 @@ curl -fsS -L -o /dev/null -b "$JAR9" -c "$JAR9" "$CANVAS_URL9"
 curl -fsS -N --max-time 60 -b "$JAR9" "$(strip_query "$EVENTS_URL9")" >"$SSE_OUT9" 2>/dev/null &
 SSE_CURL_PID=$!
 
-# `kill -0` on the backgrounded curl PID only proves the curl *process* is
-# alive -- it doesn't prove the SSE request actually reached the server and
-# got registered in the hub (a curl still stuck in DNS/connect would pass
-# the same check). Poll the daemon's own /api/status sse_clients count
-# instead, which only goes to 1 once hub.register has actually run for
-# this connection.
-REG_DEADLINE=$((SECONDS + 5))
-REGISTERED=0
-while [ $SECONDS -lt $REG_DEADLINE ]; do
-  if [ "$(sse_client_count "$STATUS_URL9")" = "1" ]; then
-    REGISTERED=1
-    break
-  fi
-  sleep 0.1
-done
-if [ "$REGISTERED" -eq 1 ] && kill -0 "$SSE_CURL_PID" 2>/dev/null; then
+if wait_for_sse "$STATUS_URL9" "$SSE_CURL_PID"; then
   ok "sse-stop scenario: SSE connection is open and registered with the hub before stop"
 else
   bad "sse-stop scenario: SSE connection is open and registered with the hub before stop (hub sse_clients never reached 1)"
@@ -902,16 +980,7 @@ curl -fsS -L -o /dev/null -b "$JAR10" -c "$JAR10" "$CANVAS_URL10"
 curl -fsS -N --max-time 60 -b "$JAR10" "$(strip_query "$EVENTS_URL10")" >"$SSE_OUT10" 2>/dev/null &
 SSE_CURL_PID10=$!
 
-REG_DEADLINE=$((SECONDS + 5))
-REGISTERED10=0
-while [ $SECONDS -lt $REG_DEADLINE ]; do
-  if [ "$(sse_client_count "$STATUS_URL10")" = "1" ]; then
-    REGISTERED10=1
-    break
-  fi
-  sleep 0.1
-done
-if [ "$REGISTERED10" -eq 1 ]; then
+if wait_for_sse "$STATUS_URL10" "$SSE_CURL_PID10"; then
   ok "sigterm scenario: SSE connection is open and registered with the hub before signal"
 else
   bad "sigterm scenario: SSE connection is open and registered with the hub before signal (hub sse_clients never reached 1)"
@@ -950,7 +1019,9 @@ fi
 
 kill "$SSE_CURL_PID10" 2>/dev/null || true
 wait "$SSE_CURL_PID10" 2>/dev/null || true
+}
 
+group_canvas() {
 # --- Scenario 15: index.md renders via the skeleton, and SSE live-reload
 # still fires when the markdown file itself is touched ---
 log "Scenario 15: a canvas with only index.md renders via goldmark + the skeleton, and SSE live-reload works when the .md file is touched"
@@ -967,24 +1038,24 @@ printf '# Hello Markdown\n\nSome *body* text.\n' >"$CANVAS_DIR11/index.md"
 # (-b/-c a jar), just like a real browser would.
 JAR11="$WORKDIR/jar11.txt"
 SHELL11=$(curl -fsS -L -b "$JAR11" -c "$JAR11" "$CANVAS_URL11" || true)
-if echo "$SHELL11" | grep -q 'id="menu-btn"'; then
+if grep -q 'id="menu-btn"' <<<"$SHELL11"; then
   ok "index.md scenario: the canvas root serves the shell"
 else
   bad "index.md scenario: the canvas root serves the shell"
 fi
 # Content assertions run against the framed canvas the shell points at.
 BODY11=$(fetch_frame "$JAR11" "$CANVAS_URL11")
-if echo "$BODY11" | grep -q "<h1>Hello Markdown</h1>"; then
+if grep -q "<h1 id=\"hello-markdown\">Hello Markdown</h1>" <<<"$BODY11"; then
   ok "index.md scenario: response contains goldmark-rendered heading"
 else
   bad "index.md scenario: response contains goldmark-rendered heading"
 fi
-if echo "$BODY11" | grep -q "scrim:skeleton"; then
+if grep -q "scrim:skeleton" <<<"$BODY11"; then
   ok "index.md scenario: response is wrapped in scrim's skeleton"
 else
   bad "index.md scenario: response is wrapped in scrim's skeleton"
 fi
-if echo "$BODY11" | grep -q 'scrim: "ready"' && echo "$BODY11" | grep -q "<script>"; then
+if grep -q 'scrim: "ready"' <<<"$BODY11" && grep -q "<script>" <<<"$BODY11"; then
   ok "index.md scenario: response contains the injected reload listener <script>"
 else
   bad "index.md scenario: response contains the injected reload listener <script>"
@@ -997,9 +1068,9 @@ fi
 EVENTS_URL11="$(with_events_path "$CANVAS_URL11")"
 SSE_OUT11="$WORKDIR/sse-md-out.txt"
 : >"$SSE_OUT11"
-curl -fsS -N --max-time 6 -b "$JAR11" "$(strip_query "$EVENTS_URL11")" >"$SSE_OUT11" 2>/dev/null &
+curl -fsS -N --max-time 12 -b "$JAR11" "$(strip_query "$EVENTS_URL11")" >"$SSE_OUT11" 2>/dev/null &
 CURL_PID11=$!
-sleep 0.5 # let the SSE connection register before we touch the file
+wait_for_sse "$(with_status_path "$CANVAS_URL11")" "$CURL_PID11" || bad "Markdown SSE client did not register before the file change"
 printf '# Hello Markdown\n\nUpdated *body* text.\n' >"$CANVAS_DIR11/index.md"
 
 SSE_DEADLINE11=$((SECONDS + 6))
@@ -1034,12 +1105,12 @@ printf '<h1>Just a fragment</h1>\n<p>no doctype or html tag here</p>\n' >"$CANVA
 # Load the shell (following the token-stripping redirect with a jar, same as
 # Scenario 15), then read the canvas itself through its frame URL.
 BODY12=$(fetch_frame "$WORKDIR/jar12.txt" "$CANVAS_URL12")
-if echo "$BODY12" | grep -q "Just a fragment"; then
+if grep -q "Just a fragment" <<<"$BODY12"; then
   ok "fragment scenario: response contains the fragment's original content"
 else
   bad "fragment scenario: response contains the fragment's original content"
 fi
-if echo "$BODY12" | grep -q 'name="viewport"' && echo "$BODY12" | grep -q "scrim:skeleton"; then
+if grep -q 'name="viewport"' <<<"$BODY12" && grep -q "scrim:skeleton" <<<"$BODY12"; then
   ok "fragment scenario: response contains the skeleton's viewport meta tag and marker"
 else
   bad "fragment scenario: response contains the skeleton's viewport meta tag and marker"
@@ -1060,12 +1131,12 @@ printf '<!doctype html>\n<html><head><title>e2e complete</title></head><body><h1
 # is NOT skeleton-wrapped" invariant lives with the canvas content, which the
 # shell frames rather than rewrites.
 BODY13=$(fetch_frame "$WORKDIR/jar13.txt" "$CANVAS_URL13")
-if echo "$BODY13" | grep -q "<title>e2e complete</title>" && echo "$BODY13" | grep -q "<h1>Complete Doc</h1>"; then
+if grep -q "<title>e2e complete</title>" <<<"$BODY13" && grep -q "<h1>Complete Doc</h1>" <<<"$BODY13"; then
   ok "complete-document scenario: original document content is present verbatim"
 else
   bad "complete-document scenario: original document content is present verbatim"
 fi
-if echo "$BODY13" | grep -q "scrim:skeleton"; then
+if grep -q "scrim:skeleton" <<<"$BODY13"; then
   bad "complete-document scenario: skeleton must NOT be applied to a complete document (found scrim:skeleton marker)"
 else
   ok "complete-document scenario: skeleton is not applied (no scrim:skeleton marker)"
@@ -1077,12 +1148,12 @@ if [ "$DOCTYPE_COUNT13" = "1" ] && [ "$HTML_TAG_COUNT13" = "1" ]; then
 else
   bad "complete-document scenario: no double-wrapping (found $DOCTYPE_COUNT13 <!doctype>, $HTML_TAG_COUNT13 <html> tags)"
 fi
-if echo "$BODY13" | grep -q 'name="viewport"'; then
+if grep -q 'name="viewport"' <<<"$BODY13"; then
   bad "complete-document scenario: no duplicate viewport tag introduced by the skeleton (found one, original had none)"
 else
   ok "complete-document scenario: no viewport tag introduced by the skeleton (original had none)"
 fi
-if echo "$BODY13" | grep -q 'scrim: "ready"' && echo "$BODY13" | grep -q "<script>"; then
+if grep -q 'scrim: "ready"' <<<"$BODY13" && grep -q "<script>" <<<"$BODY13"; then
   ok "complete-document scenario: reload-script injection still applies"
 else
   bad "complete-document scenario: reload-script injection still applies"
@@ -1113,17 +1184,17 @@ fi
 DASHBOARD_URL14=$("$BIN" open --dir "$DIR14" 2>/dev/null | head -1)
 JAR14="$WORKDIR/jar14.txt"
 BODY14=$(curl -fsS -L -b "$JAR14" -c "$JAR14" "$DASHBOARD_URL14" || true)
-if echo "$BODY14" | grep -q "Gallery Title"; then
+if grep -q "Gallery Title" <<<"$BODY14"; then
   ok "gallery scenario: dashboard HTML contains the canvas title"
 else
   bad "gallery scenario: dashboard HTML contains the canvas title"
 fi
-if echo "$BODY14" | grep -q "Gallery Desc"; then
+if grep -q "Gallery Desc" <<<"$BODY14"; then
   ok "gallery scenario: dashboard HTML contains the canvas description"
 else
   bad "gallery scenario: dashboard HTML contains the canvas description"
 fi
-if echo "$BODY14" | grep -q "🎨"; then
+if grep -q "🎨" <<<"$BODY14"; then
   ok "gallery scenario: dashboard HTML contains the canvas icon"
 else
   bad "gallery scenario: dashboard HTML contains the canvas icon"
@@ -1144,14 +1215,14 @@ if [ -f "$DIR15/daemon.json" ]; then
 else
   ok "snap scenario: snap did not self-start the daemon"
 fi
-if echo "$SNAP_OUT" | grep -q "mysnap"; then
+if grep -q "mysnap" <<<"$SNAP_OUT"; then
   ok "snap scenario: snap reports the label"
 else
   bad "snap scenario: snap reports the label"
 fi
 
 SNAPS_OUT=$("$BIN" snaps snaptest --dir "$DIR15" 2>&1)
-if echo "$SNAPS_OUT" | grep -q "mysnap"; then
+if grep -q "mysnap" <<<"$SNAPS_OUT"; then
   ok "snaps scenario: snaps lists the snapshot"
 else
   bad "snaps scenario: snaps lists the snapshot"
@@ -1190,7 +1261,7 @@ fi
 # revert takes its own "prerevert" safety snapshot of the pre-revert state
 # before restoring -- confirm it actually did.
 PREREVERT_SNAPS=$("$BIN" snaps reverttest --dir "$DIR16" 2>&1)
-if echo "$PREREVERT_SNAPS" | grep -q "prerevert"; then
+if grep -q "prerevert" <<<"$PREREVERT_SNAPS"; then
   ok "revert scenario: a prerevert safety snapshot was taken automatically"
 else
   bad "revert scenario: a prerevert safety snapshot was taken automatically"
@@ -1236,7 +1307,7 @@ run_privacy_scenario() {
   # The content itself is framed by the shell (#126); fetch_frame loads the
   # shell with the jar and then the frame on its frame token alone.
   body=$(fetch_frame "$jar" "$canvas_url")
-  if echo "$body" | grep -q "privacy e2e content"; then
+  if grep -q "privacy e2e content" <<<"$body"; then
     ok "privacy run $n: successful canvas request serves real content"
   else
     bad "privacy run $n: successful canvas request serves real content"
@@ -1297,7 +1368,9 @@ run_privacy_scenario() {
 
 run_privacy_scenario 1
 run_privacy_scenario 2
+}
 
+group_hub() {
 # --- Scenario 22: hub central store -- push, curl-served canvas, wrong/
 # missing push token rejected on writes, CIDR-denied hub returns 403 on
 # reads ---
@@ -1345,28 +1418,28 @@ fi
 # An admin-token push to a hub with no OIDC: owned by admin, visible to anyone
 # past the read gate, and no "nobody can see this" warning (visibility is not
 # enforced here, so it would be false).
-if echo "$PUSH_ERR" | grep -q "^owner: admin$" &&
-  echo "$PUSH_ERR" | grep -q "^visible to: anyone allowed to browse this hub" &&
-  ! echo "$PUSH_ERR" | grep -q "^warning:"; then
+if grep -q "^owner: admin$" <<<"$PUSH_ERR" &&
+  grep -q "^visible to: anyone allowed to browse this hub" <<<"$PUSH_ERR" &&
+  ! grep -q "^warning:" <<<"$PUSH_ERR"; then
   ok "hub scenario: push reports owner + visibility on stderr, no warning without OIDC"
 else
   bad "hub scenario: push reports owner + visibility on stderr, no warning without OIDC (got: $PUSH_ERR)"
 fi
 
 HUB_SHELL=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" || true)
-if echo "$HUB_SHELL" | grep -q 'id="menu-btn"'; then
+if grep -q 'id="menu-btn"' <<<"$HUB_SHELL"; then
   ok "hub scenario: hub serves the canvas shell at the canvas root"
 else
   bad "hub scenario: hub serves the canvas shell at the canvas root"
 fi
 # The pushed canvas itself is framed by the shell (#126) on a frame token (#138).
 HUB_BODY=$(fetch_frame "$WORKDIR/hub1-jar.txt" "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/")
-if echo "$HUB_BODY" | grep -q "hub e2e content"; then
+if grep -q "hub e2e content" <<<"$HUB_BODY"; then
   ok "hub scenario: hub serves the pushed canvas HTML"
 else
   bad "hub scenario: hub serves the pushed canvas HTML"
 fi
-if echo "$HUB_BODY" | grep -q 'scrim: "ready"' && echo "$HUB_BODY" | grep -q "<script>"; then
+if grep -q 'scrim: "ready"' <<<"$HUB_BODY" && grep -q "<script>" <<<"$HUB_BODY"; then
   ok "hub scenario: hub-served framed canvas has the injected reload listener"
 else
   bad "hub scenario: hub-served framed canvas has the injected reload listener"
@@ -1384,28 +1457,28 @@ fi
 # that page; any other request (here, curl with no Fetch Metadata) still gets
 # the bytes, but only under a CSP sandbox with nosniff.
 DEEP_HDRS=$(curl -s -o /dev/null -D - -H 'Sec-Fetch-Dest: document' "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/index.html" | tr -d '\r')
-if echo "$DEEP_HDRS" | grep -q '^HTTP/1.1 302' && echo "$DEEP_HDRS" | grep -qi '^location: /c/hub-push-test/?page=index.html$'; then
+if grep -q '^HTTP/1.1 302' <<<"$DEEP_HDRS" && grep -qi '^location: /c/hub-push-test/?page=index.html$' <<<"$DEEP_HDRS"; then
   ok "hub scenario: a page navigation to a deep HTML path is redirected into the shell"
 else
   bad "hub scenario: a page navigation to a deep HTML path is redirected into the shell (got: $DEEP_HDRS)"
 fi
 DEEP_SHELL=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/?page=index.html" || true)
-if echo "$DEEP_SHELL" | grep -Eq 'src="/c/hub-push-test/__raw/[A-Za-z0-9_-]{43}/index.html"'; then
+if grep -Eq 'src="/c/hub-push-test/__raw/[A-Za-z0-9_-]{43}/index.html"' <<<"$DEEP_SHELL"; then
   ok "hub scenario: the shell frames the requested deep page"
 else
   bad "hub scenario: the shell frames the requested deep page"
 fi
 DEEP_RAW_HDRS=$(curl -s -o /dev/null -D - "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/index.html" | tr -d '\r')
-if echo "$DEEP_RAW_HDRS" | grep -q '^HTTP/1.1 200' &&
-  echo "$DEEP_RAW_HDRS" | grep -qi '^content-security-policy: sandbox allow-scripts' &&
-  ! echo "$DEEP_RAW_HDRS" | grep -qi 'allow-same-origin' &&
-  echo "$DEEP_RAW_HDRS" | grep -qi '^x-content-type-options: nosniff$'; then
+if grep -q '^HTTP/1.1 200' <<<"$DEEP_RAW_HDRS" &&
+  grep -qi '^content-security-policy: sandbox allow-scripts' <<<"$DEEP_RAW_HDRS" &&
+  ! grep -qi 'allow-same-origin' <<<"$DEEP_RAW_HDRS" &&
+  grep -qi '^x-content-type-options: nosniff$' <<<"$DEEP_RAW_HDRS"; then
   ok "hub scenario: a deep path fetched without navigation is served sandboxed"
 else
   bad "hub scenario: a deep path fetched without navigation is served sandboxed (got: $DEEP_RAW_HDRS)"
 fi
 SHELL_HDRS=$(curl -s -o /dev/null -D - "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" | tr -d '\r')
-if echo "$SHELL_HDRS" | grep -qi "^content-security-policy: frame-src 'self'"; then
+if grep -qi "^content-security-policy: frame-src 'self'" <<<"$SHELL_HDRS"; then
   ok "hub scenario: the shell restricts its frame to this origin"
 else
   bad "hub scenario: the shell restricts its frame to this origin (got: $SHELL_HDRS)"
@@ -1467,7 +1540,7 @@ fi
 # Alice's token creates a canvas -> owned by alice (owner echoed in the response).
 CREATE_RESP=$(curl -fsS -X POST -H "Authorization: Bearer $ALICE_TOK" -H "Content-Type: application/json" \
   -d '{"id":"alice-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" || true)
-if echo "$CREATE_RESP" | grep -q '"owner":"alice@example.com"'; then
+if grep -q '"owner":"alice@example.com"' <<<"$CREATE_RESP"; then
   ok "token scenario: canvas created with alice's token is owned by alice"
 else
   bad "token scenario: canvas created with alice's token is owned by alice (got: $CREATE_RESP)"
@@ -1517,7 +1590,7 @@ ACTOR_CREATE=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_ATTESTOR_TOKEN" 
   -H "X-Scrim-Actor-Email: carol@example.com" -H "X-Scrim-Actor-Id: sub-carol" \
   -H "Content-Type: application/json" -d '{"id":"carol-canvas"}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases" || true)
-if echo "$ACTOR_CREATE" | grep -q '"owner":"carol@example.com"'; then
+if grep -q '"owner":"carol@example.com"' <<<"$ACTOR_CREATE"; then
   ok "actor scenario: attestor + X-Scrim-Actor-* attributes the canvas to the actor"
 else
   bad "actor scenario: attestor + actor headers attributes to the actor (got: $ACTOR_CREATE)"
@@ -1595,7 +1668,7 @@ fi
 
 # list_grants shows the granted target and never leaks a secret/hash.
 GRANTS=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
-if echo "$GRANTS" | grep -q 'erin@example.com' && ! echo "$GRANTS" | grep -q 'link_secret'; then
+if grep -q 'erin@example.com' <<<"$GRANTS" && ! grep -q 'link_secret' <<<"$GRANTS"; then
   ok "grant scenario: list_grants shows the grant and leaks no secret"
 else
   bad "grant scenario: list_grants shows the grant, no secret (got: $GRANTS)"
@@ -1628,7 +1701,7 @@ esac
 curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"id":"legacy-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" >/dev/null 2>&1 || true
 LEGACY_GRANTS=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/grants" || true)
-if echo "$LEGACY_GRANTS" | grep -q '"owner":"admin"'; then
+if grep -q '"owner":"admin"' <<<"$LEGACY_GRANTS"; then
   ok "ownership scenario: an admin-created canvas on an Open hub is admin-owned"
 else
   bad "ownership scenario: admin-created canvas is admin-owned (got: $LEGACY_GRANTS)"
@@ -1667,7 +1740,7 @@ STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Beare
   -H "Content-Type: application/json" -d '{"id":"dave-canvas","title":"taken"}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases")
 DAVE_OWNER=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
-if [ "$STATUS" = "403" ] && echo "$DAVE_OWNER" | grep -q '"owner":"dave@example.com"'; then
+if [ "$STATUS" = "403" ] && grep -q '"owner":"dave@example.com"' <<<"$DAVE_OWNER"; then
   ok "takeover scenario: creating an existing canvas you cannot write is refused (403), owner unchanged"
 else
   bad "takeover scenario: create over another's canvas refused (got $STATUS, $DAVE_OWNER)"
@@ -1680,7 +1753,7 @@ STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Beare
   -H "Content-Type: application/json" -d '{"to":"dave-canvas","overwrite":true}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases/erin-canvas/copy")
 DAVE_OWNER=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
-if [ "$STATUS" = "403" ] && echo "$DAVE_OWNER" | grep -q '"owner":"dave@example.com"'; then
+if [ "$STATUS" = "403" ] && grep -q '"owner":"dave@example.com"' <<<"$DAVE_OWNER"; then
   ok "takeover scenario: copying over a canvas you cannot write is refused (403), owner unchanged"
 else
   bad "takeover scenario: copy over another's canvas refused (got $STATUS, $DAVE_OWNER)"
@@ -1726,7 +1799,6 @@ if command -v python3 >/dev/null 2>&1; then
 EOF
   python3 -m http.server "$OAUTH_ISS_PORT" --directory "$OAUTH_DIR" >"$WORKDIR/oauth-issuer.log" 2>&1 &
   OAUTH_ISS_PID=$!
-  disown "$OAUTH_ISS_PID" 2>/dev/null || true
   ISS_UP=0
   for _ in $(seq 1 25); do
     if curl -fsS "$ISS/.well-known/openid-configuration" >/dev/null 2>&1; then ISS_UP=1; break; fi
@@ -1741,7 +1813,6 @@ EOF
   "$BIN" mcp --dir "$WORKDIR/oauth-mcp" --http "127.0.0.1:$OAUTH_MCP_PORT" \
     --oauth-issuer "$ISS" --oauth-audience "scrim-mcp" >"$WORKDIR/oauth-mcp.log" 2>&1 &
   OAUTH_MCP_PID=$!
-  disown "$OAUTH_MCP_PID" 2>/dev/null || true
   MCP_UP=0
   for _ in $(seq 1 25); do
     if curl -fsS "http://127.0.0.1:$OAUTH_MCP_PORT/healthz" >/dev/null 2>&1; then MCP_UP=1; break; fi
@@ -1755,7 +1826,7 @@ EOF
 
   # Metadata endpoint: 200, unauthenticated, advertising the AS + scopes.
   META=$(curl -fsS "http://127.0.0.1:$OAUTH_MCP_PORT/.well-known/oauth-protected-resource" || true)
-  if echo "$META" | grep -q '"authorization_servers"' && echo "$META" | grep -q 'scrim:write'; then
+  if grep -q '"authorization_servers"' <<<"$META" && grep -q 'scrim:write' <<<"$META"; then
     ok "oauth scenario: protected-resource metadata is served 200 unauthenticated"
   else
     bad "oauth scenario: protected-resource metadata served unauthenticated (got: $META)"
@@ -1826,6 +1897,11 @@ else
   bad "hub scenario: hub 2 stopped cleanly on SIGTERM"
 fi
 
+# Scenario 24 pushes the canvas prepared in 22 with the same admin token.
+run_storage
+}
+
+group_login() {
 # --- scrim login / whoami / logout (#189) ---
 # A real OIDC hub against a fake IdP (internal/oidc/oidctest/fakeidp, built
 # here; it signs every authorization in as one fixed person). `scrim login`
@@ -1838,14 +1914,15 @@ log "Scenario 23: scrim login (loopback + PKCE against an OIDC hub), whoami, pus
 LOGIN_ROOT="$WORKDIR/login"
 mkdir -p "$LOGIN_ROOT/home" "$LOGIN_ROOT/xdg"
 CREDS="$LOGIN_ROOT/creds/credentials.json"
-lc() {
-  HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" SCRIM_PUSH_TOKEN="" "$BIN" "$@"
-}
+login_cli=(env HOME="$LOGIN_ROOT/home" XDG_CONFIG_HOME="$LOGIN_ROOT/xdg" SCRIM_CREDENTIALS_FILE="$CREDS" SCRIM_PUSH_TOKEN="" "$BIN")
+lc() { "${login_cli[@]}" "$@"; }
 file_mode() { stat -c %a "$1" 2>/dev/null || stat -f %Lp "$1"; }
 NAV=(-H 'Sec-Fetch-Mode: navigate' -H 'Sec-Fetch-Dest: document' -H 'Sec-Fetch-Site: same-origin')
 
-FAKEIDP="$WORKDIR/.e2e-fakeidp"
-if (cd "$REPO_ROOT" && go build -o "$FAKEIDP" ./internal/oidc/oidctest/fakeidp); then
+FAKEIDP=${SCRIM_E2E_FAKEIDP:-$WORKDIR/.e2e-fakeidp}
+if [ -n "${SCRIM_E2E_FAKEIDP:-}" ]; then
+  ok "login scenario: using prebuilt fake IdP"
+elif (cd "$REPO_ROOT" && go build -o "$FAKEIDP" ./internal/oidc/oidctest/fakeidp); then
   ok "login scenario: fake IdP built"
 else
   bad "login scenario: fake IdP built"
@@ -1879,7 +1956,8 @@ else
   bad "login scenario: a non-loopback redirect_uri is refused (400) (got $STATUS)"
 fi
 
-lc login --hub "$LHUB" --no-browser --name "e2e laptop" >"$LOGIN_ROOT/login.out" 2>"$LOGIN_ROOT/login.err" &
+# Launch the CLI directly so the job PID is the listener, not a wrapper shell.
+"${login_cli[@]}" login --hub "$LHUB" --no-browser --name "e2e laptop" >"$LOGIN_ROOT/login.out" 2>"$LOGIN_ROOT/login.err" &
 LOGIN_PID=$!
 AUTH_URL=""
 for _ in $(seq 1 50); do
@@ -2043,13 +2121,19 @@ OHUB_PID=$!
 wait_for_file "$OHUB_DATA/daemon.json" 10 || true
 OTOK=$(curl -s -H 'Authorization: Bearer e2e-open-admin' -H 'Content-Type: application/json' \
   -d '{"name":"ci box","owner_email":"person@e2e.example"}' "$OHUB/api/tokens" | grep -o '"token": *"[^"]*"' | sed 's/.*"\([^"]*\)"$/\1/')
-if printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 \
-  && [ "$(grep -c '"token"' "$CREDS")" = "2" ] \
-  && lc whoami --hub "$OHUB" 2>/dev/null | grep -q 'device:  ci box' \
-  && lc whoami --hub "$LHUB" 2>/dev/null | grep -q 'device:  e2e laptop'; then
+RC=0
+printf '%s\n' "$OTOK" | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1 || RC=$?
+LOGINS=$(grep -c '"token"' "$CREDS")
+# Captured, not piped: grep -q stops at the device line, and whoami dies of
+# SIGPIPE if it still has lines to write.
+OPEN_WHO=$(lc whoami --hub "$OHUB" 2>&1)
+LOGIN_WHO=$(lc whoami --hub "$LHUB" 2>&1)
+if [ "$RC" = 0 ] && [ "$LOGINS" = "2" ] \
+  && grep -q 'device:  ci box' <<<"$OPEN_WHO" \
+  && grep -q 'device:  e2e laptop' <<<"$LOGIN_WHO"; then
   ok "login scenario: --token-stdin adds a second hub's login alongside the first"
 else
-  bad "login scenario: --token-stdin adds a second hub's login alongside the first"
+  bad "login scenario: --token-stdin adds a second hub's login alongside the first (rc=$RC, logins=$LOGINS: $OPEN_WHO / $LOGIN_WHO)"
 fi
 if printf 'not-a-token\n' | lc login --hub "$OHUB" --token-stdin >/dev/null 2>&1; then
   bad "login scenario: --token-stdin refuses a token the hub rejects"
@@ -2083,7 +2167,9 @@ fi
 kill -TERM "$LHUB_PID" 2>/dev/null || true
 wait_for_file_gone "$LHUB_DATA/daemon.json" 5 || true
 kill -TERM "$IDP_PID" 2>/dev/null || true
+}
 
+run_storage() {
 log "Scenario 24: canvas storage (#200) survives a hub restart and goes with its canvas"
 HUB3_DATA="$WORKDIR/hub3-data"
 alloc_port
@@ -2120,7 +2206,7 @@ else
   bad "storage scenario: a browser with no credential cannot write shared data on an Open hub (got $STATUS)"
 fi
 FRAME=$(fetch_frame "$WORKDIR/hub3-jar.txt" "$HUB3/c/hub-push-test/")
-if echo "$FRAME" | grep -q "window.scrim.storage"; then
+if grep -q "window.scrim.storage" <<<"$FRAME"; then
   ok "storage scenario: the hub's framed canvas carries the scrim.storage client"
 else
   bad "storage scenario: the hub's framed canvas carries the scrim.storage client"
@@ -2142,7 +2228,7 @@ fi
 curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $HUB_PUSH_TOKEN" "$HUB3/api/canvases/hub-push-test"
 "$BIN" push hub-push-test --to "$HUB3" --token "$HUB_PUSH_TOKEN" --dir "$DIR_PUSH_SRC" >/dev/null 2>&1 || true
 BODY=$(curl -s "$DATA_URL" || true)
-if echo "$BODY" | grep -q '"code":"key_not_found"'; then
+if grep -q '"code":"key_not_found"' <<<"$BODY"; then
   ok "storage scenario: deleting a canvas deletes its data (a recreated id starts empty)"
 else
   bad "storage scenario: deleting a canvas deletes its data (got: $BODY)"
@@ -2153,22 +2239,221 @@ else
   bad "storage scenario: hub stopped cleanly"
 fi
 
+}
+
+group_post() {
+# --- Scenario 25: scrim post, ?view, and the same through a hub ---
+log "Post scenario: a file becomes a rendered page, reposts in place, and never overwrites another canvas"
+use_port
+DIR_POST="$WORKDIR/post"
+POST_SRC="$WORKDIR/post-src"
+mkdir -p "$POST_SRC"
+printf 'package main\n\nfunc main() { println("one") }\n' >"$POST_SRC/main.go"
+POST_JAR="$WORKDIR/post-jar.txt"
+
+# expect asserts that text $2 does ("has") or does not ("no") contain $3.
+expect() {
+  local label="$1" body="$2" mode="$3" want="$4"
+  if [ "$mode" = has ] && grep -qF -- "$want" <<<"$body"; then
+    ok "post scenario: $label"
+  elif [ "$mode" = no ] && [ -n "$body" ] && ! grep -qF -- "$want" <<<"$body"; then
+    ok "post scenario: $label"
+  else
+    bad "post scenario: $label"
+  fi
+}
+
+POST_URL=$("$BIN" post "$POST_SRC/main.go" --dir "$DIR_POST" 2>"$WORKDIR/post.err")
+case "$POST_URL" in
+  http://127.0.0.1:"$PORT"/c/main-go-*) ok "post scenario: post self-starts the daemon and prints the page's URL" ;;
+  *) bad "post scenario: post self-starts the daemon and prints the page's URL (stderr: $(redact_secrets <"$WORKDIR/post.err"))" ;;
+esac
+BODY=$(fetch_frame "$POST_JAR" "$POST_URL")
+expect "the canvas opens as highlighted code" "$BODY" has '>func</span>'
+
+POST_BASE="$(strip_query "$POST_URL")"
+if curl -fsS -b "$POST_JAR" "${POST_BASE}main.go" | cmp -s - "$POST_SRC/main.go"; then
+  ok "post scenario: the file's own URL still returns the raw bytes"
+else
+  bad "post scenario: the file's own URL still returns the raw bytes"
+fi
+BODY=$(curl -fsS -b "$POST_JAR" "${POST_BASE}main.go?view" || true)
+expect "?view returns the rendered page" "$BODY" has '>func</span>'
+
+printf 'package main\n\nfunc main() { println("two") }\n' >"$POST_SRC/main.go"
+POST_URL2=$("$BIN" post "$POST_SRC/main.go" --dir "$DIR_POST" 2>/dev/null)
+if [ -n "$POST_URL" ] && [ "$POST_URL2" = "$POST_URL" ]; then
+  ok "post scenario: posting the same file again keeps its URL"
+else
+  bad "post scenario: posting the same file again keeps its URL"
+fi
+BODY=$(fetch_frame "$POST_JAR" "$POST_URL")
+expect "the repost replaced the content" "$BODY" has 'two'
+
+printf '\033[31mred <script>alert(1)</script>\033[0m\n' |
+  "$BIN" post - --name build.log --id post-log --dir "$DIR_POST" >"$WORKDIR/post-log.url" 2>/dev/null
+BODY=$(fetch_frame "$POST_JAR" "$(cat "$WORKDIR/post-log.url")")
+expect "stdin posts a log, escaped" "$BODY" has 'red &lt;script&gt;'
+expect "a posted log carries no raw escape byte" "$BODY" no $'\033'
+
+"$BIN" add post-canvas --dir "$DIR_POST" >/dev/null 2>&1
+printf '<h1>mine</h1>' >"$DIR_POST/canvases/post-canvas/index.html"
+"$BIN" post "$POST_SRC/main.go" --id post-canvas --dir "$DIR_POST" >"$WORKDIR/post-refused.out" 2>/dev/null
+RC=$?
+if [ "$RC" -eq 1 ] && [ ! -s "$WORKDIR/post-refused.out" ] &&
+  [ "$(ls -A "$DIR_POST/canvases/post-canvas")" = index.html ]; then
+  ok "post scenario: a canvas with other content is refused and left alone"
+else
+  bad "post scenario: a canvas with other content is refused and left alone (rc=$RC)"
+fi
+mkfifo "$WORKDIR/post-stdin"
+"$BIN" post - --dir "$DIR_POST" <>"$WORKDIR/post-stdin" >/dev/null 2>&1 &
+POST_WAIT_PID=$!
+sleep 0.5
+kill -TERM "$POST_WAIT_PID" 2>/dev/null || true
+for _ in $(seq 25); do
+  kill -0 "$POST_WAIT_PID" 2>/dev/null || break
+  sleep 0.2
+done
+if kill -0 "$POST_WAIT_PID" 2>/dev/null; then
+  bad "post scenario: a signal ends a post waiting on stdin"
+  kill -KILL "$POST_WAIT_PID" 2>/dev/null || true
+else
+  ok "post scenario: a signal ends a post waiting on stdin"
+fi
+stop_and_verify "$DIR_POST" "post scenario"
+
+alloc_port
+HUB4_DATA="$WORKDIR/hub4"
+HUB_PUSH_TOKEN="e2e-post-token"
+HUB4="http://127.0.0.1:$PORT"
+"$BIN" hub --data "$HUB4_DATA" --port "$PORT" --push-token "$HUB_PUSH_TOKEN" --allow 127.0.0.0/8 >"$WORKDIR/hub4.log" 2>&1 &
+HUB4_PID=$!
+if wait_for_file "$HUB4_DATA/daemon.json" 10; then
+  ok "post scenario: hub started"
+else
+  bad "post scenario: hub started"
+fi
+POST_HUB_URL=$("$BIN" post "$POST_SRC/main.go" --id posted --to "$HUB4" --token "$HUB_PUSH_TOKEN" --dir "$WORKDIR/post-unused" 2>/dev/null)
+if [ "$POST_HUB_URL" = "$HUB4/c/posted/" ]; then
+  ok "post scenario: --to prints exactly the hub's URL"
+else
+  bad "post scenario: --to prints exactly the hub's URL (got: $POST_HUB_URL)"
+fi
+if [ ! -e "$WORKDIR/post-unused" ]; then
+  ok "post scenario: --to keeps nothing locally"
+else
+  bad "post scenario: --to keeps nothing locally"
+fi
+BODY=$(fetch_frame "$WORKDIR/hub4-jar.txt" "$HUB4/c/posted/")
+expect "the hub frames the rendered page" "$BODY" has '>func</span>'
+HEADERS=$(curl -sS -D - -o /dev/null "$HUB4/c/posted/main.go?view" || true)
+expect "a hub's ?view is sandboxed" "$HEADERS" has 'Content-Security-Policy: sandbox'
+expect "a hub's ?view is nosniff" "$HEADERS" has 'X-Content-Type-Options: nosniff'
+LOCATION=$(curl -sS -o /dev/null -w '%{redirect_url}' -H 'Sec-Fetch-Dest: document' "$HUB4/c/posted/main.go?view" || true)
+expect "opening ?view in a browser tab goes through the shell" "$LOCATION" has '/c/posted/?page=main.go'
+kill -TERM "$HUB4_PID" 2>/dev/null || true
+if wait_for_file_gone "$HUB4_DATA/daemon.json" 5; then
+  ok "post scenario: hub stopped cleanly"
+else
+  bad "post scenario: hub stopped cleanly"
+fi
+}
+
+# --- Group runner -----------------------------------------------------------
+# Always isolate group state in a subshell, even in serial mode. The EXIT trap
+# preserves counts from interrupted groups; only reaching the end marks a group
+# complete. No worker is allowed to remove another worker's files or binaries.
+finish_group() {
+  stop_jobs
+  printf '%d %d %d %d\n' "$PASS" "$FAIL" "$SKIPPED" "$complete" >"$REPORT.counts" || exit 1
+}
+
+run_group() {
+  WORKDIR="$RUN_DIR/$1"
+  REPORT=$WORKDIR
+  E2E_PORT_NEXT=$((E2E_PORT_BASE + $2))
+  PASS=0 FAIL=0 SKIPPED=0 complete=0
+  trap finish_group EXIT
+  trap 'exit 143' TERM
+  trap 'exit 129' HUP
+  if ! $serial; then exec >"$REPORT.log" 2>&1 || exit 1; fi
+  mkdir "$WORKDIR" || exit 1
+  "group_$1" || exit "$?"
+  finish_section
+  complete=1
+}
+
+collect_group() {
+  local group=$1 report="$RUN_DIR/$1" rc=0 passed failed skipped complete
+  wait "$2" || rc=$?
+  if ! $serial; then cat "$report.log" || bad "$group: cannot read worker log"; fi
+  if [ -f "$report.counts" ] && read -r passed failed skipped complete <"$report.counts" &&
+    [[ "$passed $failed $skipped" =~ ^[0-9]+\ [0-9]+\ [0-9]+$ ]]; then
+    PASS=$((PASS + passed))
+    FAIL=$((FAIL + failed))
+    SKIPPED=$((SKIPPED + skipped))
+  else
+    bad "$group: missing or invalid worker counts (exit $rc)"
+    return
+  fi
+  if [ "$rc" -ne 0 ] || [ "$complete" != 1 ] || (( passed + failed + skipped == 0 )); then
+    bad "$group: worker did not complete (exit $rc)"
+  fi
+}
+
+RUN_DIR=$(mktemp -d) || exit 1
+trap cleanup EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
+trap 'exit 129' HUP
+WORKDIR=$RUN_DIR
+REPORT="$RUN_DIR/suite"
+PASS=0 FAIL=0 SKIPPED=0 SECTION=""
+BIN=${SCRIM_E2E_BIN:-$RUN_DIR/.e2e-scrim}
+if [ -n "${SCRIM_E2E_BIN:-}" ]; then
+  ok "using prebuilt scrim"
+else
+  log "Building scrim"
+  if ! (cd "$REPO_ROOT" && go build -o "$BIN" .); then
+    echo "build failed" >&2
+    exit 1
+  fi
+  ok "build"
+  finish_section
+fi
+
+printf 'Running groups: %s\n' "${selected[*]}"
+for i in "${!selected[@]}"; do
+  run_group "${selected[i]}" "$i" &
+  pids[i]=$!
+  if $serial; then collect_group "${selected[i]}" "${pids[i]}"; fi
+done
+if ! $serial; then
+  # Replay complete logs in a stable order, without interleaving diagnostics.
+  for i in "${!selected[@]}"; do collect_group "${selected[i]}" "${pids[i]}"; done
+fi
+
 # --- Summary ---
-log "Summary"
+if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
+  {
+    echo '### Shell e2e: slowest scenarios'
+    echo '```'
+    LC_ALL=C sort -nr "$RUN_DIR"/*/timings | awk 'NR <= 5 { print $1 " ms  " substr($0, index($0, "\t") + 1) }'
+    echo '```'
+  } >>"$GITHUB_STEP_SUMMARY"
+fi
+printf '\n=== Summary ===\n'
 echo "passed: $PASS"
 echo "failed: $FAIL"
 echo "skipped: $SKIPPED"
 if [ "$SKIPPED" -gt 0 ]; then
   echo "skipped scenarios:"
-  for s in "${SKIPPED_SCENARIOS[@]}"; do
-    echo "  - $s"
-  done
+  cat "$RUN_DIR"/*.skipped
 fi
 if [ "$FAIL" -gt 0 ]; then
   echo "failed scenarios:"
-  for s in "${FAILED_SCENARIOS[@]}"; do
-    echo "  - $s"
-  done
+  cat "$RUN_DIR"/*.failed
   exit 1
 fi
 # A skip is a legitimate outcome on a developer's machine (no python3, an

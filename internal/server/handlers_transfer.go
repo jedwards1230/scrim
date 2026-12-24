@@ -77,7 +77,8 @@ func (s *Server) recoveryRefusals(r *http.Request) (create, mint string) {
 // (refuseRecoveryCreate), since the id can disappear in between. A body the
 // gate cannot read counts as a create: it fails closed.
 func (s *Server) recoveryOnlyRefusal(r *http.Request) (string, bool) {
-	if r.Method != http.MethodPost {
+	isPush := strings.HasPrefix(r.URL.Path, "/api/push/")
+	if r.Method != http.MethodPost && (r.Method != http.MethodPut || !isPush) {
 		return "", false
 	}
 	createMsg, mintMsg := s.recoveryRefusals(r)
@@ -96,7 +97,7 @@ func (s *Server) recoveryOnlyRefusal(r *http.Request) (string, bool) {
 			return createMsg, true
 		}
 		target = id
-	case strings.HasPrefix(r.URL.Path, "/api/push/"):
+	case isPush:
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
 			return "", false

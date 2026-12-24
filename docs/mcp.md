@@ -4,8 +4,8 @@
 tools, so an agent drives scrim natively instead of shelling out.
 
 Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
-`status`, `list_files`, `read_file`, `write_file`, `edit_file`, `share_canvas`,
-`list_grants`, `unshare_canvas`, `push` (plus `path` in local mode only — a server-local
+`status`, `list_files`, `read_file`, `write_file`, `edit_file`, `post_file`,
+`share_canvas`, `list_grants`, `unshare_canvas`, `push` (plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage). Seven [feedback tools](#reviewing-feedback) are also hub-only.
@@ -36,11 +36,21 @@ daemon has no canvas storage). Seven [feedback tools](#reviewing-feedback) are a
   result: a client that shows the model only a structured result when one is
   present would otherwise never show it the file. With `gzip+base64` the
   result is two text blocks, a size summary and then the encoded file.
+- `post_file` puts one markdown, code or log file (`name`, `content`, optional
+  `title`, `id` and `expected_version`) in a canvas of its own and returns the URL of its
+  [rendered page](../README.md#posting-a-file). Without `id` every call makes a
+  new canvas; pass the returned `id` to update it in place. It refuses to touch
+  a canvas that holds anything but one file with that name. `content` is plain
+  text up to 2 MiB; for a binary file, use `add` and `write_file` with
+  `gzip+base64`. It needs the write scope, and on a hub updating a canvas takes
+  the owner or an Editor. There a post is one request, so a refused or failed one
+  leaves no empty canvas behind and changes neither file nor title; a hub too old
+  to have that request is reported as such. A failure names the canvas id.
 - `copy_canvas` duplicates a canvas server-side.
 - On a hub, `list_files` returns `version`; `read_file` adds `_meta.version`
   and a version text block after the file. Pass this opaque value as
-  `expected_version` to `write_file`, `edit_file`, `snap`, `revert`, `push`
-  or `copy_canvas` (target version). With any Editor grant on the destination
+  `expected_version` to `write_file`, `edit_file`, `post_file` (with `id`),
+  `snap`, `revert`, `push` or `copy_canvas` (target version). With any Editor grant on the destination
   this is mandatory for everyone, including owners and agents. Missing: `428`;
   stale: `409`. Reread and reconcile; never automatically substitute the newest
   version. A rollback checks the live version, not the snapshot's. Without
@@ -254,8 +264,8 @@ hundreds of MiB:
   must arrive within 10 seconds before it gets the 30-second allowance.
 - At most 16 requests are served at once, and at most 2 of them with a body
   over 256 KiB. A body of unknown length (chunked) is classed by what arrives.
-- At most 2 calls to `list_comments`, `read_file`, `write_file`, `edit_file` or `push` run at
-  once. A call to one takes that slot before its general slot, so a call
+- At most 2 calls to `list_comments`, `read_file`, `write_file`, `edit_file`,
+  `post_file` or `push` run at once. A call to one takes that slot before its general slot, so a call
   waiting for one does not block lighter calls, and holds it until the
   response has been written. A waiting call still holds its body, so at most
   16 may wait at once; one more is refused `503` with `Retry-After: 2`

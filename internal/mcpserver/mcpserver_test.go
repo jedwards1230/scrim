@@ -617,13 +617,13 @@ func TestNewServerRegistersAllTools(t *testing.T) {
 		got[tool.Name] = true
 	}
 	// Local mode registers every tool, including path (local-only).
-	for _, want := range []string{"add", "list", "link", "copy_canvas", "path", "rm", "snap", "snaps", "revert", "status", "list_files", "read_file", "write_file", "edit_file", "push", "share_canvas", "list_grants", "unshare_canvas"} {
+	for _, want := range []string{"add", "list", "link", "copy_canvas", "path", "rm", "snap", "snaps", "revert", "status", "list_files", "read_file", "write_file", "edit_file", "post_file", "push", "share_canvas", "list_grants", "unshare_canvas"} {
 		if !got[want] {
 			t.Errorf("tool %q not registered", want)
 		}
 	}
-	if len(got) != 18 {
-		t.Errorf("registered %d tools, want 18: %v", len(got), got)
+	if len(got) != 19 {
+		t.Errorf("registered %d tools, want 19: %v", len(got), got)
 	}
 }
 
@@ -654,7 +654,7 @@ func TestToolSurfacePerMode(t *testing.T) {
 			if got["path"] != tc.wantPath {
 				t.Errorf("path present = %v, want %v (%s mode)", got["path"], tc.wantPath, tc.name)
 			}
-			for _, want := range []string{"read_file", "write_file", "edit_file"} {
+			for _, want := range []string{"read_file", "write_file", "edit_file", "post_file"} {
 				if !got[want] {
 					t.Errorf("tool %q missing in %s mode", want, tc.name)
 				}

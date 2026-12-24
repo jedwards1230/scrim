@@ -1,12 +1,15 @@
 package server
 
 import (
+	"errors"
 	"os"
 	"path/filepath"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/fsnotify/fsnotify"
 )
 
 func TestCanvasIDFromPath(t *testing.T) {
@@ -269,4 +272,25 @@ func waitForCount(t *testing.T, rec *recordingReloader, want int, timeout time.D
 		time.Sleep(2 * time.Millisecond)
 	}
 	t.Fatalf("timed out waiting for reload count = %d, got %d", want, rec.count())
+}
+
+// TestWatcherTakesErrorsWhileHandlingAnEvent: fsnotify sends an error while
+// holding the lock its Add takes, so an error left waiting while an event is
+// handled stops both, and with them live reload for every canvas.
+func TestWatcherTakesErrorsWhileHandlingAnEvent(t *testing.T) {
+	w, err := newCanvasWatcher(t.TempDir(), time.Millisecond, func(string) {})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = w.Close() }()
+
+	// Handling this event stops at the lock held here, as it would in Add.
+	w.mu.Lock()
+	defer w.mu.Unlock()
+	w.fsw.Events <- fsnotify.Event{Name: filepath.Join(w.root, "c", "index.html"), Op: fsnotify.Write}
+	select {
+	case w.fsw.Errors <- errors.New("a watch is gone"):
+	case <-time.After(5 * time.Second):
+		t.Fatal("an error waits for the event being handled")
+	}
 }

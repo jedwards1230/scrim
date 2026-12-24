@@ -11,7 +11,7 @@
 //
 // The two modes are unified behind the unexported backend interface; the tool
 // handlers are transport-agnostic. The tool surface is self-describing per
-// mode: read_file/write_file (inline content) and edit_file (server-side
+// mode: read_file/write_file/post_file (inline content) and edit_file (server-side
 // exact-string replacement) exist in both, `path` (a server-local directory
 // lookup) is local-only, and the canvas-storage tools (storage.go:
 // list/get/set/delete_canvas_data, a canvas's shared data) are hub-only.
@@ -43,6 +43,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/daemon"
 	"github.com/jedwards1230/scrim/internal/fileedit"
+	"github.com/jedwards1230/scrim/internal/filepost"
 	"github.com/jedwards1230/scrim/internal/gzipx"
 	"github.com/jedwards1230/scrim/internal/pushclient"
 	"github.com/jedwards1230/scrim/internal/snapshot"
@@ -247,6 +248,11 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 		Annotations: toolAnnotations("edit_file", "Edit canvas file", false, false),
 	}, s.handleEditFile)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "post_file",
+		Description: "Post one markdown, source code or log file from inline text content and return its URL, which opens as a rendered page: markdown as a document, code highlighted with line numbers, a log with its ANSI colors. Use it to show someone a file; to build a page of your own, use add and write_file. The file gets a canvas to itself, so sharing, live reload and snapshots work as for any canvas. Without an id every call makes a new canvas; pass the returned id, with the same name, to update that page in place. An id whose canvas holds anything else is refused, and on a hub so is one you can only view, or one shared for editing without expected_version. Content is capped at ~2 MiB.",
+		Annotations: toolAnnotations("post_file", "Post file", false, false),
+	}, s.handlePostFile)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "share_canvas",
 		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Viewer reads, commenter can also give feedback, and editor can also edit content, take snapshots and manage feedback. Only owners and admins manage grants. Links are viewer only. In hub mode the hub enforces ownership: you may share a canvas the token's owner owns, to any target they could, and it surfaces an actionable rejection otherwise. In local mode user/group/everyone grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared; link grants are refused outright and nothing is recorded.",
 		Annotations: toolAnnotations("share_canvas", "Share canvas", false, true),
@@ -331,7 +337,7 @@ type addOutput struct {
 }
 
 // ownershipOutput is the owner + visibility a hub reports for a canvas a tool
-// just created (add, copy_canvas, push). Every field is omitted in local mode
+// just created (add, copy_canvas, post_file, push). Every field is omitted in local mode
 // and against a hub that predates ownership reporting.
 type ownershipOutput struct {
 	Owner      string                `json:"owner,omitempty"`
@@ -376,14 +382,15 @@ func (s *server) handleAdd(ctx context.Context, _ *mcp.CallToolRequest, in addIn
 type listInput struct{}
 
 type canvasSummary struct {
-	ID         string    `json:"id"`
-	Title      string    `json:"title,omitempty"`
-	URL        string    `json:"url"`
-	Dir        string    `json:"dir"`
-	Icon       string    `json:"icon"`
-	Color      string    `json:"color"`
-	ModifiedAt time.Time `json:"modified_at"`
-	SSEClients int       `json:"sse_clients"`
+	ID          string    `json:"id"`
+	Title       string    `json:"title,omitempty"`
+	Description string    `json:"-"` // for post_file; not part of list's output
+	URL         string    `json:"url"`
+	Dir         string    `json:"dir"`
+	Icon        string    `json:"icon"`
+	Color       string    `json:"color"`
+	ModifiedAt  time.Time `json:"modified_at"`
+	SSEClients  int       `json:"sse_clients"`
 	// Owner and Visibility are reported by a hub (omitted in local mode).
 	Owner      string                `json:"owner,omitempty"`
 	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
@@ -827,6 +834,62 @@ func (s *server) handleWriteFile(ctx context.Context, _ *mcp.CallToolRequest, in
 	}
 	out := writeFileOutput{ID: in.ID, Path: in.Path, BytesWritten: len(content)}
 	return textResult(fmt.Sprintf("wrote %d bytes to %s/%s", len(content), in.ID, in.Path)), out, nil
+}
+
+// ── tool: post_file ────────────────────────────────────────────────────────
+
+type postFileInput struct {
+	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"with id: unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
+	Name            string `json:"name" jsonschema:"file name, e.g. notes.md, main.go or build.log (required); its extension decides how the file is rendered"`
+	Content         string `json:"content" jsonschema:"the file's text (capped at ~2 MiB)"`
+	Title           string `json:"title,omitempty" jsonschema:"canvas title; defaults to the file name, or to the title the canvas already has"`
+	ID              string `json:"id,omitempty" jsonschema:"canvas id; omit to make a new canvas, or pass an earlier post's id to update it"`
+}
+
+type postFileOutput struct {
+	ID      string `json:"id"`
+	URL     string `json:"url"`
+	Updated bool   `json:"updated" jsonschema:"true when an existing canvas was updated, false when a new one was made"`
+	ownershipOutput
+}
+
+func (s *server) handlePostFile(ctx context.Context, _ *mcp.CallToolRequest, in postFileInput) (*mcp.CallToolResult, postFileOutput, error) {
+	fail := func(err error) (*mcp.CallToolResult, postFileOutput, error) {
+		return errorResult(err.Error()), postFileOutput{}, nil
+	}
+	if in.ExpectedVersion != "" {
+		if s.local {
+			return errorResult("expected_version requires a hub"), postFileOutput{}, nil
+		}
+		if in.ID == "" {
+			return errorResult("expected_version goes with the id of the canvas you reviewed"), postFileOutput{}, nil
+		}
+		ctx = context.WithValue(ctx, expectedVersionKey{}, in.ExpectedVersion)
+	}
+	if err := filepost.CheckName(in.Name); err != nil {
+		return fail(err)
+	}
+	if len(in.Content) > maxFileBytes {
+		return fail(fmt.Errorf("content is %d bytes, over the %d-byte (2 MiB) per-file limit", len(in.Content), maxFileBytes))
+	}
+	id := in.ID
+	if id == "" {
+		var err error
+		if id, err = filepost.NewID(in.Name); err != nil {
+			return fail(err)
+		}
+	} else if err := canvas.ValidateID(id); err != nil {
+		return fail(err)
+	}
+	info, updated, err := s.backend.PostFile(ctx, id, in.Name, []byte(in.Content), in.Title)
+	if err != nil {
+		// Name the canvas: the id may be one the caller has never seen.
+		return fail(fmt.Errorf("posting %s to canvas %s: %w", in.Name, id, err))
+	}
+
+	own, note := ownership(info.Owner, info.Visibility, s.hubLinkBase)
+	out := postFileOutput{ID: id, URL: info.URL, Updated: updated, ownershipOutput: own}
+	return textResult(info.URL + "\nid: " + id + note), out, nil
 }
 
 // ── tool: edit_file ────────────────────────────────────────────────────────

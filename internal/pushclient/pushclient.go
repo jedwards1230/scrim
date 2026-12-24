@@ -2,7 +2,7 @@
 // local canvas directory into an uncompressed tar archive, POSTing it to a
 // hub's /api/push/<id> endpoint (see internal/server's hub mode), and
 // (optionally, via Watch) re-pushing on every local change. It is imported
-// only by internal/cli's push verb -- the default `scrim add`/`serve` path
+// only by the push and post verbs and the MCP push tool -- the default `scrim add`/`serve` path
 // never touches this package.
 package pushclient
 
@@ -11,6 +11,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -75,6 +76,20 @@ func Pack(dir string) ([]byte, error) {
 	return buf.Bytes(), nil
 }
 
+// PackFile returns the archive of a canvas that holds only this file.
+func PackFile(name string, content []byte) ([]byte, error) {
+	var buf bytes.Buffer
+	tw := tar.NewWriter(&buf)
+	err := tw.WriteHeader(&tar.Header{Name: name, Mode: 0o644, Size: int64(len(content))})
+	if err == nil {
+		_, err = tw.Write(content)
+	}
+	if err = errors.Join(err, tw.Close()); err != nil {
+		return nil, fmt.Errorf("packing %s: %w", name, err)
+	}
+	return buf.Bytes(), nil
+}
+
 func packFile(tw *tar.Writer, path, rel string, info os.FileInfo) error {
 	hdr, err := tar.FileInfoHeader(info, "")
 	if err != nil {
@@ -123,6 +138,36 @@ type Result struct {
 // plus the owner and visibility the hub reported, or an error including the
 // response body for a non-2xx status.
 func Push(ctx context.Context, hubURL, id, token, title, description, icon string, data []byte, expectedVersion string) (Result, error) {
+	return send(ctx, http.MethodPost, hubURL, id, token, title, description, icon, data, expectedVersion)
+}
+
+// Post puts one file in a canvas of its own on hubURL. The hub refuses it when
+// canvas id holds anything but an earlier file of that name. An empty title
+// keeps the canvas's title, or is the file name for a new canvas. See Push for
+// the rest.
+func Post(ctx context.Context, hubURL, id, token, name string, content []byte, title, expectedVersion string) (Result, error) {
+	data, err := PackFile(name, content)
+	if err != nil {
+		return Result{}, err
+	}
+	return send(ctx, http.MethodPut, hubURL, id, token, title, "", "", data, expectedVersion)
+}
+
+// ErrPostUnsupported is a post refused because the hub has no such request.
+// The post must not fall back to a push, which would replace the whole canvas
+// whatever it held.
+var ErrPostUnsupported = errors.New("this hub is too old to take posted files, and nothing was changed; upgrade scrim on the hub, or use push to replace a whole canvas")
+
+// PostUnsupported returns ErrPostUnsupported when resp, the answer to a post,
+// means the hub predates posting.
+func PostUnsupported(resp *http.Response) error {
+	if resp.StatusCode == http.StatusMethodNotAllowed && resp.Request.Method == http.MethodPut {
+		return ErrPostUnsupported
+	}
+	return nil
+}
+
+func send(ctx context.Context, method, hubURL, id, token, title, description, icon string, data []byte, expectedVersion string) (Result, error) {
 	base := strings.TrimRight(hubURL, "/")
 	u, err := url.Parse(base + "/api/push/" + url.PathEscape(id))
 	if err != nil {
@@ -143,7 +188,7 @@ func Push(ctx context.Context, hubURL, id, token, title, description, icon strin
 	reqCtx, cancel := context.WithTimeout(ctx, pushTimeout)
 	defer cancel()
 
-	req, err := http.NewRequestWithContext(reqCtx, http.MethodPost, u.String(), bytes.NewReader(data))
+	req, err := http.NewRequestWithContext(reqCtx, method, u.String(), bytes.NewReader(data))
 	if err != nil {
 		return Result{}, fmt.Errorf("building push request: %w", err)
 	}
@@ -163,9 +208,26 @@ func Push(ctx context.Context, hubURL, id, token, title, description, icon strin
 	if err != nil {
 		return Result{}, fmt.Errorf("reading push response: %w", err)
 	}
+	if method == http.MethodPut && resp.Request.Method != method {
+		// Following a 301 or 302 made it a GET without the file, and the hub's
+		// 405 to that would read as "too old".
+		return Result{}, fmt.Errorf("%s redirects elsewhere, so nothing was posted; use the hub's own URL", hubURL)
+	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if err := PostUnsupported(resp); err != nil {
+			return Result{}, err
+		}
 		if err := VersionConflict(resp, body); err != nil {
 			return Result{}, fmt.Errorf("push %s: %w", id, err)
+		}
+		if method == http.MethodPut {
+			var refusal struct {
+				Error string `json:"error"`
+			}
+			if json.Unmarshal(body, &refusal) == nil && refusal.Error != "" {
+				body = []byte(refusal.Error)
+			}
+			return Result{}, fmt.Errorf("%s answered %d: %s", hubURL, resp.StatusCode, bytes.TrimSpace(body))
 		}
 		return Result{}, fmt.Errorf("push to %s failed (%d): %s", hubURL, resp.StatusCode, bytes.TrimSpace(body))
 	}

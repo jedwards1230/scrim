@@ -129,6 +129,7 @@ var heavyTools = map[string]bool{
 	"read_file":     true,
 	"write_file":    true,
 	"edit_file":     true,
+	"post_file":     true,
 	"push":          true,
 }
 
@@ -447,7 +448,7 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 				// This request already holds the account's one file-tool
 				// slot: a batch can carry only one such call.
 				a.log.note(refusedHeavyPer)
-				return toolBusy("this account may run one file operation (read_file, write_file, edit_file, push, list_comments) at a time, so a batch can carry only one; send the others separately"), nil
+				return toolBusy("this account may run one file operation (read_file, write_file, edit_file, post_file, push, list_comments) at a time, so a batch can carry only one; send the others separately"), nil
 			}
 			release, ok := a.heavySubjects.acquire(wctx, sub)
 			if !ok {
@@ -461,7 +462,7 @@ func (a *admission) heavyToolMiddleware(next mcp.MethodHandler) mcp.MethodHandle
 		if !acquire(wctx, a.heavy) {
 			a.log.note(refusedHeavy)
 			return toolBusy(fmt.Sprintf(
-				"server busy: %d file operations (read_file, write_file, edit_file, push, list_comments) are already running, the most at once; retry in %d seconds",
+				"server busy: %d file operations (read_file, write_file, edit_file, post_file, push, list_comments) are already running, the most at once; retry in %d seconds",
 				cap(a.heavy), retryAfterSeconds)), nil
 		}
 		if !hasHold || !h.add() {

@@ -105,8 +105,9 @@ type canvasWire struct {
 
 func (c canvasWire) toInfo(linkBase string) CanvasInfo {
 	return CanvasInfo{
-		ID:    c.ID,
-		Title: c.Title,
+		ID:          c.ID,
+		Title:       c.Title,
+		Description: c.Description,
 		// Always rebuild the URL from the configured link base, never the
 		// hub's self-reported host:port (which is its bind address --
 		// 0.0.0.0 or a container address -- and reaches nobody).
@@ -427,6 +428,46 @@ func (b *hubBackend) WriteFile(ctx context.Context, id, path string, content []b
 		return hubStatusError(resp.StatusCode, respBody)
 	}
 	return nil
+}
+
+func (b *hubBackend) PostFile(ctx context.Context, id, name string, content []byte, title string) (CanvasInfo, bool, error) {
+	data, err := pushclient.PackFile(name, content)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	// The hub checks the canvas and replaces it under one lock (its handlePost).
+	q := url.Values{}
+	if title != "" {
+		q.Set("title", title)
+	}
+	req, err := b.newRequest(ctx, http.MethodPut, b.baseURL+"/api/push/"+url.PathEscape(id)+"?"+q.Encode(), data)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	req.Header.Set("Content-Type", "application/x-tar")
+	resp, err := b.http.Do(req)
+	if err != nil {
+		return CanvasInfo{}, false, fmt.Errorf("writing file to hub: %w", transportError(err))
+	}
+	defer func() { _ = resp.Body.Close() }()
+	body, err := readHubBody(resp)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		if err := pushclient.PostUnsupported(resp); err != nil {
+			return CanvasInfo{}, false, err
+		}
+		if err := pushclient.VersionConflict(resp, body); err != nil {
+			return CanvasInfo{}, false, err
+		}
+		return CanvasInfo{}, false, hubStatusError(resp.StatusCode, body)
+	}
+	var wire canvasWire
+	if err := json.Unmarshal(body, &wire); err != nil {
+		return CanvasInfo{}, false, fmt.Errorf("decoding hub response: %w", err)
+	}
+	return wire.toInfo(b.linkBase()), resp.StatusCode != http.StatusCreated, nil
 }
 
 func (b *hubBackend) EditFile(ctx context.Context, id, path, oldStr, newStr string, replaceAll bool) (EditInfo, error) {

@@ -100,13 +100,13 @@ func TestWrapInSkeleton(t *testing.T) {
 func TestRenderMarkdown(t *testing.T) {
 	source := "# Title\n\nSome text with a [link](https://example.com).\n\n```go\nfmt.Println(\"hi\")\n```\n"
 
-	rendered, err := renderMarkdown([]byte(source))
+	rendered, err := renderMarkdown(t.Context(), []byte(source))
 	if err != nil {
 		t.Fatalf("renderMarkdown() error = %v", err)
 	}
 	html := string(rendered)
 
-	if !strings.Contains(html, "<h1>Title</h1>") {
+	if !strings.Contains(html, `<h1 id="title">Title</h1>`) {
 		t.Errorf("rendered markdown missing heading: %s", html)
 	}
 	if !strings.Contains(html, `<a href="https://example.com">link</a>`) {
@@ -115,20 +115,20 @@ func TestRenderMarkdown(t *testing.T) {
 	if !strings.Contains(html, "<pre><code") {
 		t.Errorf("rendered markdown missing code block: %s", html)
 	}
-	if !strings.Contains(html, "fmt.Println") {
+	if !strings.Contains(html, "Println") {
 		t.Errorf("rendered markdown missing code block content: %s", html)
 	}
 }
 
 func TestRenderMarkdownThenWrapInSkeleton(t *testing.T) {
 	source := "# Notes\n\nHello from markdown."
-	rendered, err := renderMarkdown([]byte(source))
+	rendered, err := renderMarkdown(t.Context(), []byte(source))
 	if err != nil {
 		t.Fatalf("renderMarkdown() error = %v", err)
 	}
 	wrapped := string(wrapInSkeleton(rendered))
 
-	if !strings.Contains(wrapped, "<h1>Notes</h1>") {
+	if !strings.Contains(wrapped, `<h1 id="notes">Notes</h1>`) {
 		t.Errorf("wrapped rendered markdown missing heading: %s", wrapped)
 	}
 	if !strings.Contains(wrapped, "Hello from markdown.") {
