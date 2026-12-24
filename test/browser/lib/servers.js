@@ -291,6 +291,15 @@ export class Hub extends Server {
     await this.runCLI(["login", "--hub", this.url, "--token-stdin"], token);
   }
 
+  // startLogin runs `scrim login` on a machine of its own and returns the
+  // process and the URL it asks the person to open.
+  async startLogin(name) {
+    const home = mkdtempSync(path.join(this.root, "machine-"));
+    const cli = new Process("scrim", ["login", "--hub", this.url, "--name", name, "--no-browser"], home);
+    const url = await cli.waitUntil(() => cli.output.match(/^\s+(http\S+\/cli\/login\?\S+)$/m)?.[1]);
+    return { cli, url };
+  }
+
   // post makes or updates a canvas from one file, as the person login signed in.
   post(id, name, content) {
     return this.runPost(id, name, content, "--to", this.url);

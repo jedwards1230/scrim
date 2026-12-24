@@ -435,3 +435,34 @@ func TestCLILoginRoutesOnlyOnAccountsHubs(t *testing.T) {
 		}
 	}
 }
+
+// The confirmation page's form may lead only to the hub, the IdP and the CLI's
+// own listener. No other response from the route allows more than the hub.
+func TestCLILoginFormAction(t *testing.T) {
+	s, _, idp := newOIDCHub(t)
+	const base = "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
+	get := func(redirectURI string) *httptest.ResponseRecorder {
+		q := newCLIPKCE(redirectURI).params("laptop")
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, cliLoginPath+"?"+q.Encode(), nil))
+		return rec
+	}
+	start := cliLoginStart(t, s, newCLIPKCE("http://127.0.0.1:53682/callback").params("laptop"), nil)
+	for name, tc := range map[string]struct {
+		rec  *httptest.ResponseRecorder
+		code int
+		want string
+	}{
+		"page": {get("http://127.0.0.1:53682/callback"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
+		// The path is the CLI's to choose and never reaches the header.
+		"odd path": {get("http://127.0.0.1:53682/a; script-src *"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
+		// CSP cannot name an IPv6 address.
+		"IPv6 listener": {get("http://[::1]:53682/callback"), http.StatusOK, base + " " + idp.Issuer()},
+		"other host":    {get("http://evil.example:53682/callback"), http.StatusBadRequest, base},
+		"Continue":      {start, http.StatusSeeOther, base},
+	} {
+		if got := tc.rec.Header().Get("Content-Security-Policy"); tc.rec.Code != tc.code || got != tc.want {
+			t.Errorf("%s: %d with CSP %q, want %d with %q", name, tc.rec.Code, got, tc.code, tc.want)
+		}
+	}
+}

@@ -26,6 +26,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/url"
+	"regexp"
 	"strings"
 	"time"
 
@@ -408,6 +409,22 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		now:                   time.Now,
 	}, nil
 }
+
+// AuthorizationOrigin is the origin (scheme://host[:port]) of the IdP's
+// authorization endpoint, for a page whose form is redirected there to allow in
+// its Content-Security-Policy. It comes from the discovery document, so it is
+// returned only when it is plain enough to be one CSP source and nothing more:
+// http(s), and a host of letters, digits, dots, hyphens and underscores. (Go
+// accepts ";" and "," in a URL's host.) Otherwise it is "".
+func (a *Authenticator) AuthorizationOrigin() string {
+	u, err := url.Parse(a.oauth2.Endpoint.AuthURL)
+	if err != nil || !cspOrigin.MatchString(u.Scheme+"://"+u.Host) {
+		return ""
+	}
+	return u.Scheme + "://" + u.Host
+}
+
+var cspOrigin = regexp.MustCompile(`^https?://[A-Za-z0-9._-]+(:[0-9]+)?$`)
 
 // withOpenID returns scopes with "openid" guaranteed present (it is mandatory
 // for an OIDC request) and, when the caller passed nothing, a sensible
