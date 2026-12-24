@@ -1,17 +1,20 @@
 package mcpserver
 
 import (
+	"cmp"
 	"context"
 	"errors"
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/dircopy"
 	"github.com/jedwards1230/scrim/internal/fileedit"
+	"github.com/jedwards1230/scrim/internal/filepost"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -37,14 +40,15 @@ func (b *localBackend) List(ctx context.Context) ([]CanvasInfo, error) {
 	out := make([]CanvasInfo, 0, len(canvases))
 	for _, c := range canvases {
 		out = append(out, CanvasInfo{
-			ID:         c.ID,
-			Title:      c.Title,
-			URL:        c.URL,
-			Dir:        c.Dir,
-			Icon:       c.Icon,
-			Color:      c.Color,
-			ModifiedAt: c.ModifiedAt,
-			SSEClients: c.SSEClients,
+			ID:          c.ID,
+			Title:       c.Title,
+			Description: c.Description,
+			URL:         c.URL,
+			Dir:         c.Dir,
+			Icon:        c.Icon,
+			Color:       c.Color,
+			ModifiedAt:  c.ModifiedAt,
+			SSEClients:  c.SSEClients,
 		})
 	}
 	return out, nil
@@ -224,6 +228,42 @@ func (b *localBackend) WriteFile(_ context.Context, id, path string, content []b
 		return fmt.Errorf("creating parent directory: %w", err)
 	}
 	return atomicWriteFileLocal(target, dir, content)
+}
+
+func (b *localBackend) PostFile(ctx context.Context, id, name string, content []byte, title string) (CanvasInfo, bool, error) {
+	canvases, err := b.List(ctx)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	i := slices.IndexFunc(canvases, func(c CanvasInfo) bool { return c.ID == id })
+	if i < 0 {
+		info, err := b.Add(ctx, id, cmp.Or(title, name), "", "")
+		if err != nil {
+			return CanvasInfo{}, false, err
+		}
+		if err := b.WriteFile(ctx, id, name, content); err != nil {
+			return CanvasInfo{}, false, fmt.Errorf("the canvas was made but is empty: %w", err)
+		}
+		return info, false, nil
+	}
+	info := canvases[i]
+	files, err := b.ListFiles(ctx, id)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	names := make([]string, len(files))
+	for i, f := range files {
+		names[i] = f.Path
+	}
+	if err := filepost.CheckUpdate(id, name, names); err != nil {
+		return CanvasInfo{}, false, err
+	}
+	if title != "" {
+		if info, err = b.Add(ctx, id, title, info.Description, info.Icon); err != nil {
+			return CanvasInfo{}, false, err
+		}
+	}
+	return info, true, b.WriteFile(ctx, id, name, content)
 }
 
 func (b *localBackend) EditFile(_ context.Context, id, path, oldStr, newStr string, replaceAll bool) (EditInfo, error) {

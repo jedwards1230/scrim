@@ -33,7 +33,7 @@ func Version(resp *http.Response) string {
 
 // ErrVersionRequired also tells a running watch to stop publishing: the
 // destination was shared for editing while this client was watching.
-var ErrVersionRequired = errors.New("canvas version required (428): review the destination with list_files or read_file and use its version as expected_version (scrim push --expected-version); watch cannot overwrite a shared editing session")
+var ErrVersionRequired = errors.New("canvas version required (428): review the destination with list_files or read_file and use its version as expected_version (--expected-version on scrim push and scrim post); watch cannot overwrite a shared editing session")
 
 // VersionConflict distinguishes stale or unguarded writes from ordinary edit conflicts.
 func VersionConflict(resp *http.Response, body []byte) error {

@@ -518,6 +518,7 @@ var toolScopes = map[string]string{
 	"copy_canvas":    scopeWrite,
 	"write_file":     scopeWrite,
 	"edit_file":      scopeWrite,
+	"post_file":      scopeWrite,
 	"share_canvas":   scopeWrite,
 	"unshare_canvas": scopeWrite,
 	"push":           scopeWrite,

@@ -1,0 +1,7 @@
+body{width:max-content;min-width:100%}
+pre{counter-reset:l;position:relative;margin:0;padding:.5rem .75rem .5rem calc(var(--d)*1ch + 1.75rem);font:12px/1.6 ui-monospace,SFMono-Regular,Menlo,monospace;tab-size:4}
+pre a{user-select:none;-webkit-user-select:none;scroll-margin-top:4rem}
+pre a::before{counter-increment:l;content:counter(l);display:inline-block;width:calc(var(--d)*1ch);margin:0 1rem 0 calc(var(--d)*-1ch - 1rem);text-align:right;color:var(--m);cursor:pointer}
+pre a:target::after{content:"";position:absolute;left:0;right:0;height:1.6em;background:light-dark(#d4a72c33,#bb800933);pointer-events:none}
+body:has(#w:checked){width:auto}
+body:has(#w:checked) pre{white-space:pre-wrap;overflow-wrap:anywhere}

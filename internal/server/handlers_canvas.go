@@ -7,7 +7,6 @@ import (
 	"net/http"
 	"net/url"
 	"os"
-	"path/filepath"
 	"strings"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -163,7 +162,7 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		return
 	}
 
-	target, viaIndex, err := resolveServablePath(root, r.PathValue("rest"))
+	sv, err := resolveServable(root, r.PathValue("rest"), wantsView(r))
 	if err != nil {
 		if os.IsNotExist(err) || errors.Is(err, errOutsideRoot) {
 			http.NotFound(w, r)
@@ -179,28 +178,24 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		w.Header().Set("X-Content-Type-Options", "nosniff")
 	}
 
-	ext := strings.ToLower(filepath.Ext(target))
-	isHTML := ext == ".html" || ext == ".htm" || (viaIndex && ext == ".md")
-	if mode == serveHubDeep && isHTML && isDocumentNavigation(r) {
+	if mode == serveHubDeep && sv.isPage() && isDocumentNavigation(r) {
 		//nolint:gosec // G710 false positive: shellPageURL builds a same-origin path from a validated canvas id; the page and query ride only in its query string.
 		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
 		return
 	}
-	switch {
-	case ext == ".html" || ext == ".htm":
+	target := sv.target
+	if isHTMLFile(target) {
 		s.serveHTML(w, r, id, target, mode)
 		return
-	case viaIndex && ext == ".md":
-		// Only the index.md-as-directory-index case renders markdown; a
-		// directly-requested notes.md falls through to raw static serving
-		// below, same as any other non-HTML file. indexFileNames (see
-		// staticpath.go) only ever yields "index.html"/"index.md", never
-		// "index.markdown", so there's no ".markdown" case to handle here.
-		s.serveMarkdownIndex(w, r, id, target, mode)
+	}
+	if sv.isPage() {
+		// An index.md, a file asked for with ?view, or a canvas's only file. A
+		// plain request for a file falls through to its raw bytes below.
+		s.serveFileView(w, r, id, sv, mode)
 		return
 	}
 
-	f, err := os.Open(target) //nolint:gosec // target is resolved+validated by resolveServablePath
+	f, err := os.Open(target) //nolint:gosec // target is resolved+validated by resolveServable
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -225,7 +220,7 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 // injection; a bare fragment is first wrapped in scrim's default skeleton
 // (see wrapInSkeleton) so it gets a sensible presentation.
 func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
-	data, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
+	data, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServable
 	if err != nil {
 		http.NotFound(w, r)
 		return
@@ -236,29 +231,24 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	s.writeHTML(w, r, id, data, mode)
 }
 
-// serveMarkdownIndex renders an index.md (reached via directory-index
-// fallback, never a direct .md request -- see resolveServablePath) to HTML
-// via goldmark and wraps it in scrim's default skeleton.
-func (s *Server) serveMarkdownIndex(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
-	source, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServablePath
-	if err != nil {
-		http.NotFound(w, r)
-		return
-	}
-	rendered, err := renderMarkdown(source)
-	if err != nil {
-		http.Error(w, "internal error", http.StatusInternalServerError)
-		return
-	}
-	s.writeHTML(w, r, id, wrapInSkeleton(rendered), mode)
+// writeHTML injects the live-reload script into html and writes it as the
+// response body.
+func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, html []byte, mode canvasServeMode) {
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	// no-store rather than no-cache: canvas content is agent-authored and
+	// potentially sensitive, so it shouldn't be retained by any cache at
+	// all, not just revalidated before reuse.
+	w.Header().Set("Cache-Control", "no-store")
+	w.WriteHeader(http.StatusOK)
+	_, _ = w.Write(s.injectScripts(r, id, html, mode))
 }
 
-// writeHTML injects the live-reload script into html and writes it as the
-// response body. Only the local daemon's deep path can hold an EventSource of
-// its own: a framed page and a hub's sandboxed deep page both run on an opaque
-// origin, where one would carry no cookie and fail CORS, so they get the inert
-// postMessage listener instead (see handleCanvasFrame).
-func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, html []byte, mode canvasServeMode) {
+// injectScripts adds the scripts a canvas page gets in mode. Only the local
+// daemon's deep path can hold an EventSource of its own: a framed page and a
+// hub's sandboxed deep page both run on an opaque origin, where one would carry
+// no cookie and fail CORS, so they get the inert postMessage listener instead
+// (see handleCanvasFrame).
+func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode canvasServeMode) []byte {
 	var injected []byte
 	if mode != serveDirect {
 		injected = injectFrameScript(html)
@@ -276,13 +266,7 @@ func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, ht
 	} else {
 		injected = injectReloadScript(html, id)
 	}
-	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	// no-store rather than no-cache: canvas content is agent-authored and
-	// potentially sensitive, so it shouldn't be retained by any cache at
-	// all, not just revalidated before reuse.
-	w.Header().Set("Cache-Control", "no-store")
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(injected)
+	return injected
 }
 
 // injectReloadScript appends a small <script> that opens an EventSource

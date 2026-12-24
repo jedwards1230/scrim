@@ -26,7 +26,7 @@ or grab a release binary from
 
 ## What it does
 
-A `scrim` skill teaches Claude the current CLI surface (`add`, `path`, `list`,
+A `scrim` skill teaches Claude the current CLI surface (`add`, `post`, `path`, `list`,
 `link`, `open`, `rm`, `snap`, `snaps`, `revert`, `status`, `stop`, `serve`,
 `mcp`) and the core loop: `scrim add <id>` → Write/Edit files in the printed
 directory → the browser reloads itself → always surface the canvas URL back to
@@ -45,6 +45,8 @@ human/CI concern.
 It also covers:
 
 - The card-gallery dashboard and per-canvas metadata (`--title`/`--desc`/`--icon`).
+- Posting a markdown, code or log file as a rendered page (`post`, the
+  `post_file` tool, and `?view`).
 - Snapshots (`snap`/`snaps`/`revert`) as pure filesystem operations.
 - The capability-token auth model and the token-stripping redirect.
 - `--no-mdns` / LAN-binding behavior.

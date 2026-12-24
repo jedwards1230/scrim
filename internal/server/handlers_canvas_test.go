@@ -36,7 +36,7 @@ func TestHandleCanvasRendersIndexMarkdown(t *testing.T) {
 		t.Fatalf("GET framed notes status = %d, want 200", resp.StatusCode)
 	}
 	body := readBody(t, resp)
-	if !strings.Contains(body, "<h1>Hello Markdown</h1>") {
+	if !strings.Contains(body, `<h1 id="hello-markdown">Hello Markdown</h1>`) {
 		t.Errorf("response missing rendered markdown heading: %s", body)
 	}
 	if !strings.Contains(body, "<em>body</em>") {

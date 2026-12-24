@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"reflect"
 	"strings"
 	"testing"
 
@@ -314,5 +315,44 @@ func TestCommentInboxIsolatesBrokenDiscussion(t *testing.T) {
 			t.Fatal("disclosed another editor's inbox failure")
 		}
 		mustStatus(t, "broken discussion", f.owner.do(t, f.s, "GET", notesComments, ""), 500)
+	}
+}
+
+// TestCommentsOutliveARepost: replacing a posted file, by a post or by a push,
+// keeps its discussion, and each comment keeps the version it was written on.
+func TestCommentsOutliveARepost(t *testing.T) {
+	for _, method := range []string{"PUT", "POST"} {
+		t.Run(method, func(t *testing.T) {
+			f := newStorageFixture(t)
+			s, c := f.s, f.ownerToken
+			const push, comments = "/api/push/posted", "/api/canvases/posted/comments"
+			archive := func(name, content string) string { return string(postArchive(t, name, content)) }
+			mustStatus(t, "first post", c.do(t, s, "PUT", push, archive("main.go", "package one\n")), 201)
+			open := startReview(t, s, c, comments, "Rename the package")
+			done := startReview(t, s, c, comments, "Settled")
+			mustStatus(t, "resolve", c.do(t, s, "POST", comments+"/"+done+"/resolve", ""), 204)
+			before := reviewGet[commentPage](t, s, c, comments)
+
+			// A refused post changes neither the discussion nor the version.
+			mustStatus(t, "another file", c.do(t, s, "PUT", push, archive("other.go", "package other\n")), 409)
+			if after := reviewGet[commentPage](t, s, c, comments); !reflect.DeepEqual(after, before) {
+				t.Fatalf("a refused post changed the discussion: %+v, was %+v", after, before)
+			}
+
+			mustStatus(t, "repost", c.do(t, s, method, push, archive("main.go", "package two\n")), 200)
+			after := reviewGet[commentPage](t, s, c, comments)
+			if !reflect.DeepEqual(after.Threads, before.Threads) {
+				t.Fatalf("threads after a repost: %+v, were %+v", after.Threads, before.Threads)
+			}
+			if after.Version == before.Version || after.Threads[0].Messages[0].Version != before.Version {
+				t.Fatalf("version %q after %q, comment on %q", after.Version, before.Version, after.Threads[0].Messages[0].Version)
+			}
+			reply := func(version string) string {
+				b, _ := json.Marshal(commentInput{Body: "Done", Version: version, ThreadID: open})
+				return string(b)
+			}
+			mustStatus(t, "reply on the old version", c.do(t, s, "POST", comments, reply(before.Version)), 409)
+			mustStatus(t, "reply on the new version", c.do(t, s, "POST", comments, reply(after.Version)), 201)
+		})
 	}
 }

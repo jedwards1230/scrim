@@ -69,6 +69,7 @@ func (s *Server) routes() http.Handler {
 	gate := s.withAuth
 	if s.isHub() {
 		mux.HandleFunc("POST /api/push/{id}", s.handlePush)
+		mux.HandleFunc("PUT /api/push/{id}", s.handlePost)
 
 		// Machine-API surface for a remote MCP client (see mcpserver's
 		// hubBackend): per-file read/write and per-canvas snapshot control,
