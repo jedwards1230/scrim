@@ -31,9 +31,10 @@ export const test = base.extend({
     },
     { scope: "worker" },
   ],
-  // A page signed in to the hub.
-  hubPage: async ({ hub, browser, contextOptions }, use) => {
-    const context = await browser.newContext({ ...contextOptions, storageState: hub.storageState });
+  // A page signed in to the hub. Playwright applies the config's `use` options
+  // and tracing to contexts made this way too.
+  hubPage: async ({ hub, browser }, use) => {
+    const context = await browser.newContext({ storageState: hub.storageState });
     await use(await context.newPage());
     await context.close();
   },

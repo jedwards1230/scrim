@@ -14,9 +14,9 @@ import path from "node:path";
 const PERSON = "person@browser.example";
 const ADMIN_TOKEN = "browser-test-admin";
 
-// Matches the server's file watcher: a reload goes out this long after the
-// last write.
-const WATCH_DEBOUNCE_MS = 200;
+// Twice the server's file-watch debounce: with no reload event for this long,
+// none is still on its way.
+const QUIET_MS = 400;
 
 // Ports come from 10000-19999: above 7777/7788, below scripts/e2e.sh's block
 // and below the ephemeral range, so a client socket can't take a server's port
@@ -116,25 +116,25 @@ class Server {
   }
 
   // settle returns once the server has announced everything written to the
-  // canvas so far. Without it, the reload for a canvas's own creation arrives
-  // about 200ms after a test opens it and replaces the frame under the test.
+  // canvas so far: a reload event, then a quiet spell. Without it, the reload
+  // for a canvas's own creation arrives just after a test opens it and
+  // replaces the frame under the test.
   async settle(id) {
     const abort = new AbortController();
-    const timer = setTimeout(() => abort.abort(new Error(`no reload event for ${id}`)), 10_000);
     try {
       const stream = await fetch(`${this.url}/c/${id}/__events`, { headers: this.headers, signal: abort.signal });
       if (!stream.ok) throw new Error(`event stream for ${id}: HTTP ${stream.status}`);
-      // The first event may already have gone out, so cause one to wait for.
-      const written = Date.now();
-      this.writeFile(id, "settled.txt", "settled");
+      let lastReload = 0;
       const decoder = new TextDecoder();
-      for await (const chunk of stream.body) {
-        // A sooner event was for the earlier writes; this one's is still due.
-        if (decoder.decode(chunk).includes("event: reload") && Date.now() - written >= WATCH_DEBOUNCE_MS) return;
-      }
-      throw new Error(`event stream for ${id} ended early`);
+      (async () => {
+        for await (const chunk of stream.body) {
+          if (decoder.decode(chunk).includes("event: reload")) lastReload = Date.now();
+        }
+      })().catch(() => {}); // aborted below
+      // The first event may already have gone out, so cause one to wait for.
+      this.writeFile(id, "settled.txt", "settled");
+      await waitFor(`${id} to settle`, () => lastReload && Date.now() - lastReload >= QUIET_MS);
     } finally {
-      clearTimeout(timer);
       abort.abort();
     }
   }
