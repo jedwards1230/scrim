@@ -1,17 +1,29 @@
 # scrim
 
-**Give your coding agent a browser tab.**
+**See what your coding agent is building, one save at a time.**
 
-Your agent writes a file. You see it as a live page that updates as it works.
-It's one binary that runs locally, with no account or build step.
+Ask for a chart instead of a table in chat. Your agent writes HTML and CSS
+into a folder. scrim serves it locally and updates the same browser tab on
+every save. One binary, no account, no build step.
 
 ![Files being saved on the left while the browser page on the right goes from "Waiting for your agent" to a finished report with a chart, without a refresh](docs/assets/demo.gif)
 
+*Watch a bakery report take shape. A script simulates the agent’s edits on the
+left; the browser on the right is running scrim. [Get the report files](docs/examples/bakery).*
+
 ## Install
 
-scrim runs on Linux and macOS, on amd64 and arm64. Download the
-[latest release](https://github.com/jedwards1230/scrim/releases/latest), check it
-and put it on your `PATH` (if you don't have `shasum`, use `sha256sum -c`):
+[Download a binary](https://github.com/jedwards1230/scrim/releases/latest) for
+Linux or macOS (amd64 or arm64) and put it on your `PATH`. Or, with Go:
+
+```bash
+go install github.com/jedwards1230/scrim@latest
+```
+
+<details>
+<summary>Download, verify and install the binary with Bash</summary>
+
+Run in a fresh directory. If you don't have `shasum`, use `sha256sum -c`.
 
 ```bash
 file=scrim-$(uname -s | tr A-Z a-z)-$(uname -m | sed 's/x86_64/amd64/; s/aarch64/arm64/')
@@ -20,11 +32,26 @@ grep "$file" SHA256SUMS | shasum -a 256 -c &&
   sudo mkdir -p /usr/local/bin && sudo install "$file" /usr/local/bin/scrim
 ```
 
-Or, with Go:
+</details>
+
+## Try it without an agent
+
+Run `scrim add hello` and open the URL it prints. Leave that tab open and run:
 
 ```bash
-go install github.com/jedwards1230/scrim@latest
+printf '# First draft\n' > "$(scrim path hello)/index.md"
 ```
+
+The waiting page becomes a Markdown preview. Edit the file and save again.
+That folder is a **canvas**. To try the demo from a clone of this repo:
+
+```bash
+scrim add bakery --title "Bakery week"
+cp docs/examples/bakery/{index.html,style.css} "$(scrim path bakery)/"
+```
+
+Keep the `?t=…` link private. If you see **401**, run `scrim link bakery`
+(or `scrim link hello`) for a fresh link.
 
 ## Connect your agent
 
@@ -45,21 +72,13 @@ config like this ([more on the tools](docs/mcp.md)):
 **Anything else** that can run a command and write a file works too. Tell it to
 run `scrim --help`.
 
-To try it by hand, run the first line, open the link it prints, then run the
-second and watch the page:
-
-```bash
-scrim add hello --title "Hello"
-echo '<h1>It works</h1>' > "$(scrim path hello)/index.html"
-```
-
-The `?t=…` in the link is normal: it's a token that keeps others out, and your
-browser remembers it. A **401** means it is missing or out of date, so run
-`scrim link hello` for a fresh link.
-
 ## Try asking for…
 
-> Read signups.csv and show me in scrim how the quarter went, with a chart.
+These examples use sample data. The agent designs the report and diagram;
+scrim formats the log itself.
+
+> Plot the 12 weeks in signups.csv in scrim. Compare the first and last weeks
+> and mark the two-day outage in week 9.
 
 <img src="docs/assets/example-report.png" width="640" alt="A report page: a headline, three key numbers and a line chart of weekly signups with the one bad week labelled">
 
@@ -71,10 +90,9 @@ browser remembers it. A **401** means it is missing or out of date, so run
 
 <img src="docs/assets/example-log.png" width="640" alt="A test log shown as a dark page with line numbers and its terminal colors, one failing test in red">
 
-The first two are canvases: folders of HTML, CSS, JavaScript or markdown. The
-last is `scrim post`, which turns a single markdown, code or log file into a
-readable page. All of them show up in a gallery at the address `scrim link`
-prints.
+For an existing file, skip the agent: `scrim post test.log` prints a URL.
+Post the same file again to update that tab. This also works with Markdown
+and source code. Run `scrim link` without a name to find everything in the gallery.
 
 ## Why not a dev server, or Artifacts?
 
@@ -92,8 +110,8 @@ machine can see them.
 
 When pages should outlive your laptop or reach other people, the same binary can
 run as a **hub**: a server you host, which other machines push canvases to. Add a
-sign-in provider and each person gets private canvases, share links and comments.
-It's optional, and nothing above needs it. See [Running a hub](docs/hub.md).
+sign-in provider to invite someone to view, comment or edit. Your agent can
+pick up comments in its inbox and revise the same page. See [Running a hub](docs/hub.md).
 
 ## Docs
 
