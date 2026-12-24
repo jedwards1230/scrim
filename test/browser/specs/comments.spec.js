@@ -1,4 +1,4 @@
-import { canvasHeading, expect, test, waitForLiveStream } from "../lib/fixtures.js";
+import { canvasHeading, expect, openComments, postComment, test, waitForLiveStream } from "../lib/fixtures.js";
 
 const files = { "index.html": "<!doctype html><title>Review</title><h1>Original</h1>" };
 
@@ -7,27 +7,10 @@ test.use({
   hubRoles: { roles: "commenter", inbox: "editor", draft: "editor" },
 });
 
-async function openComments(page, hub, id) {
-  await page.goto(hub.canvasURL(id));
-  await page.getByRole("button", { name: "Comments", exact: true }).click();
-  const panel = page.getByRole("complementary", { name: "Comments" });
-  await expect(panel).toBeVisible();
-  return panel;
-}
-
-async function post(panel, text) {
-  await panel.getByRole("textbox").fill(text);
-  await panel.getByRole("button", { name: /^Post (comment|reply)$/ }).click();
-  await expect(panel.getByRole("article").getByText(text, { exact: true })).toBeVisible();
-}
-
 // Sign in a distinct device for each test. Its API calls carry no browser
 // cookies, even though the device and the human belong to the same account.
 async function device(page, hub, name) {
-  await page.goto(`${hub.url}/tokens`);
-  await page.locator("#mint-name").fill(name);
-  await page.getByRole("button", { name: "Sign in again & create" }).click();
-  const token = await page.locator("#secret-value").inputValue();
+  const token = await hub.mintToken(page, name);
   return async (path, { method = "GET", body, headers } = {}) => {
     const response = await fetch(hub.url + path, {
       method,
@@ -44,7 +27,7 @@ test("thread replies survive resolution, reopening and removal of the original",
   const panel = await openComments(page, hub, "thread");
   const thread = panel.getByRole("article");
   const literal = '<img alt="draft"> <b>Keep this literal</b>';
-  await post(panel, literal);
+  await postComment(panel, literal);
   await expect(thread.locator("p")).toHaveText(literal);
   await expect(thread.locator("p img, p b")).toHaveCount(0);
   await thread.getByRole("button", { name: "Reply" }).click();
@@ -82,7 +65,7 @@ test("a grantee can moderate a device's thread only as Editor, never as Commente
   await expect(thread.getByText("From the device")).toBeVisible();
   await expect(moderation).toHaveCount(0);
   await thread.getByRole("button", { name: "Reply" }).click();
-  await post(panel, "Human reply");
+  await postComment(panel, "Human reply");
   await expect(thread.getByRole("button", { name: "Delete" })).toHaveCount(1);
 
   await hub.grantPerson("roles", "editor");
@@ -109,7 +92,7 @@ test("an Editor sends to one agent and sees its acknowledgement and reply", asyn
   const agent = await device(page, hub, "proofreader");
   const other = await device(page, hub, "another-device");
   const panel = await openComments(page, hub, "inbox");
-  await post(panel, "Check the title");
+  await postComment(panel, "Check the title");
   const send = panel.getByRole("button", { name: "Send to agent" });
   await expect(send).toBeDisabled();
   const picker = panel.getByLabel("Send thread to agent");
@@ -136,7 +119,7 @@ test("an Editor sends to one agent and sees its acknowledgement and reply", asyn
   await expect(thread.locator("p")).toHaveText(["Check the title", "Title checked"]);
   await expect(thread.locator(".comment-by strong")).toHaveText([/^Human · /, /^Agent · Device: proofreader for /]);
   await thread.getByRole("button", { name: "Reply" }).click();
-  await post(panel, "One more question");
+  await postComment(panel, "One more question");
   await expect(panel.getByText(/Sent to .*proofreader.*Unread/)).toBeVisible();
   const [redelivered] = await inbox(agent);
   expect(redelivered).toMatchObject({ acknowledged: false, preview: "One more question" });
@@ -159,7 +142,7 @@ test("live reload keeps reply and new-thread drafts tied to the version each rev
   const panel = await openComments(page, hub, "draft");
   await expect(canvasHeading(page)).toHaveText("Original");
   await waitForLiveStream(page);
-  await post(panel, "Old title");
+  await postComment(panel, "Old title");
   const draft = panel.getByRole("textbox");
   await draft.fill("Separate topic");
   await panel.getByRole("button", { name: "Reply" }).click();
@@ -212,7 +195,7 @@ test("a long comment and device name fit a phone drawer without hiding the compo
   await device(page, hub, "phone-reviewer-with-a-long-device-name");
   await page.setViewportSize({ width: 360, height: 720 });
   const panel = await openComments(page, hub, "phone");
-  await post(panel, "unbroken".repeat(80));
+  await postComment(panel, "unbroken".repeat(80));
   await expect(page.locator("#canvas-frame")).toBeHidden();
   const picker = panel.getByLabel("Send thread to agent");
   const option = picker.locator("option").filter({ hasText: "phone-reviewer" });
