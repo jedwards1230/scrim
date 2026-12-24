@@ -1,8 +1,8 @@
-import { test as base } from "@playwright/test";
+import { expect, test as base } from "@playwright/test";
 
 import { Hub, LocalDaemon } from "./servers.js";
 
-export { expect } from "@playwright/test";
+export { expect };
 
 // One local daemon and one hub per worker, started only when a test asks for
 // it. A failed test gets its worker, and so its servers, replaced.
@@ -49,6 +49,19 @@ export const test = base.extend({
 export async function canvasFrame(page) {
   await page.frameLocator("#canvas-frame").locator("h1").waitFor();
   return (await page.locator("#canvas-frame").elementHandle()).contentFrame();
+}
+
+// Firefox doesn't reliably expose an open EventSource as a Playwright
+// response. Wait for the server to register this canvas's actual listener
+// before writing. Each test has its own canvas and one page viewing it.
+export async function waitForLiveStream(page) {
+  const url = new URL(page.url());
+  const id = url.pathname.split("/")[2];
+  await expect.poll(async () => {
+    const response = await page.request.get(`${url.origin}/api/canvases`, { failOnStatusCode: true });
+    const canvases = await response.json();
+    return canvases.find((canvas) => canvas.id === id)?.sse_clients;
+  }, "the live reload stream is registered").toBe(1);
 }
 
 export function canvasHeading(page) {

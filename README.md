@@ -255,7 +255,9 @@ See:
 
 ## Contributing
 
-See [CONTRIBUTING.md](CONTRIBUTING.md).
+Use `make test-fast` for the cached Go loop and `make qa` for the parallel
+pre-PR checks, including the CLI and real browser suites. See
+[CONTRIBUTING.md](CONTRIBUTING.md) for browser setup and focused runs.
 
 ## License
 
