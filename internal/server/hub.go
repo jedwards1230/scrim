@@ -1,6 +1,9 @@
 package server
 
-import "sync"
+import (
+	"crypto/rand"
+	"sync"
+)
 
 // hub tracks connected SSE clients per canvas ID and broadcasts reload
 // signals to them. It also backs the idle reaper's "any SSE client
@@ -21,33 +24,46 @@ type hub struct {
 	maxGlobal    int
 	maxPerCanvas int
 
+	// instance and changes are what a canvas's state is made of (see
+	// stateLocked): one random value for this process, and another for each
+	// canvas that has changed since it started, replaced on every change.
+	// Random rather than a counter, so the value a viewer gets says only
+	// "same" or "different", and so forget can drop a deleted canvas's entry
+	// without a later canvas of the same id ever repeating a state.
+	instance string
+	changes  map[string]string
+
 	closeOnce sync.Once
 	closed    chan struct{}
 }
 
 func newHub() *hub {
 	return &hub{
-		clients: make(map[string]map[chan struct{}]struct{}),
-		closed:  make(chan struct{}),
+		clients:  make(map[string]map[chan struct{}]struct{}),
+		instance: rand.Text(),
+		changes:  make(map[string]string),
+		closed:   make(chan struct{}),
 	}
 }
 
 // register adds a new client for canvas id and returns its notification
-// channel plus an unregister func the caller must call (typically deferred)
-// when the connection closes. ok is false (with nil ch/unregister) when a
-// configured cap is already at its ceiling -- the caller must reject the
-// connection (503) and MUST NOT call unregister in that case. Both caps are
-// checked under the same lock as the insert, so the count can't race past
-// the ceiling between the check and the add.
-func (h *hub) register(id string) (ch chan struct{}, unregister func(), ok bool) {
+// channel, the canvas's state, and an unregister func the caller must call
+// (typically deferred) when the connection closes. The state is read under the
+// same lock as the insert, so a change is either already in it or still to be
+// signaled on ch, never both and never neither. ok is false (with nil
+// ch/unregister) when a configured cap is already at its ceiling -- the caller
+// must reject the connection (503) and MUST NOT call unregister in that case.
+// Both caps are checked under the same lock as the insert, so the count can't
+// race past the ceiling between the check and the add.
+func (h *hub) register(id string) (ch chan struct{}, state string, unregister func(), ok bool) {
 	h.mu.Lock()
 	if h.maxGlobal > 0 && h.total >= h.maxGlobal {
 		h.mu.Unlock()
-		return nil, nil, false
+		return nil, "", nil, false
 	}
 	if h.maxPerCanvas > 0 && len(h.clients[id]) >= h.maxPerCanvas {
 		h.mu.Unlock()
-		return nil, nil, false
+		return nil, "", nil, false
 	}
 	ch = make(chan struct{}, 1)
 	if h.clients[id] == nil {
@@ -55,9 +71,10 @@ func (h *hub) register(id string) (ch chan struct{}, unregister func(), ok bool)
 	}
 	h.clients[id][ch] = struct{}{}
 	h.total++
+	state = h.stateLocked(id)
 	h.mu.Unlock()
 
-	return ch, func() {
+	return ch, state, func() {
 		h.mu.Lock()
 		delete(h.clients[id], ch)
 		if len(h.clients[id]) == 0 {
@@ -68,12 +85,38 @@ func (h *hub) register(id string) (ch chan struct{}, unregister func(), ok bool)
 	}, true
 }
 
-// broadcast notifies every currently-connected client of canvas id. It never
-// blocks: a client whose channel is already full (a reload it hasn't
-// consumed yet) just gets its pending reload coalesced.
+// stateLocked returns canvas id's state: an opaque value that stays the same
+// until the canvas changes or the process restarts.
+func (h *hub) stateLocked(id string) string {
+	if state, ok := h.changes[id]; ok {
+		return state
+	}
+	return h.instance
+}
+
+// state returns canvas id's current state (see stateLocked).
+func (h *hub) state(id string) string {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	return h.stateLocked(id)
+}
+
+// forget drops what the hub remembers of a deleted canvas's changes, so
+// changes holds only canvases that still exist.
+func (h *hub) forget(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	delete(h.changes, id)
+}
+
+// broadcast gives canvas id a new state, whether or not anyone is connected,
+// and notifies every currently-connected client of it. It never blocks: a
+// client whose channel is already full (a reload it hasn't consumed yet) just
+// gets its pending reload coalesced.
 func (h *hub) broadcast(id string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
+	h.changes[id] = rand.Text()
 	for ch := range h.clients[id] {
 		select {
 		case ch <- struct{}{}:

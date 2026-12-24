@@ -203,10 +203,14 @@ func TestViewDeadlineEndsWithItsResponse(t *testing.T) {
 		if err != nil || resp.StatusCode != http.StatusOK {
 			t.Fatalf("events: %v, %v", resp, err)
 		}
+		events := bufio.NewReader(resp.Body)
+		if ev := readSSEEvent(t, events); ev.name != "state" {
+			t.Fatalf("first event = %+v, want the state", ev)
+		}
 		time.Sleep(3 * stall)
 		s.hub.broadcast("doc")
-		if line, err := bufio.NewReader(resp.Body).ReadString('\n'); err != nil || line == "" {
-			t.Errorf("event after the view's deadline = %q, %v", line, err)
+		if ev := readSSEEvent(t, events); ev.name != "reload" {
+			t.Errorf("event after the view's deadline = %+v, want a reload", ev)
 		}
 		_ = c.Close()
 	})

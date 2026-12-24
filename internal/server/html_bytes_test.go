@@ -11,11 +11,13 @@ import (
 )
 
 // volatileBytes are the parts of an HTML canvas's responses that differ on
-// every run: the frame token and the storage bridge nonce derived from it.
+// every run: the frame token, the storage bridge nonce derived from it, and the
+// canvas's state.
 var volatileBytes = []*regexp.Regexp{
 	regexp.MustCompile(`(/__raw/)[A-Za-z0-9_-]{43}`),
 	regexp.MustCompile(`(data-storage-bridge=")[^"]*`),
 	regexp.MustCompile(`(var BRIDGE = ")[^"]*`),
+	regexp.MustCompile(`(data-events-state=")[^"]*`),
 }
 
 // TestHTMLCanvasResponsesAreByteIdentical compares every response an HTML

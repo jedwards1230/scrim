@@ -43,9 +43,10 @@ import (
 //     canvas script that can read its own URL learns nothing about the viewer.
 //
 // Tokens live in memory only. A restarted daemon has forgotten them, which the
-// shell recovers from on its own: its reload handshake (see shell.html.tmpl)
-// gets no "ready" from a frame that failed to load and reloads the whole shell,
-// which mints a fresh token.
+// shell recovers from on its own (see shell.html.tmpl). When its event stream
+// comes back it reloads the frame if the daemon restarted, and otherwise asks
+// whether the token still works. A frame that then fails to load sends no
+// "ready", so the shell reloads itself, which mints a fresh token.
 const (
 	// framePathSegment is the literal path segment that marks a framed-canvas
 	// request: /c/{id}/__raw/{token}/{rest...}. The name predates frame tokens

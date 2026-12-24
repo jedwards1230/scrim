@@ -1,0 +1,188 @@
+package server
+
+import (
+	"bufio"
+	"context"
+	"net/http"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type sseEvent struct{ name, data string }
+
+// readSSEEvent returns the stream's next named event, past any heartbeat.
+func readSSEEvent(t *testing.T, br *bufio.Reader) sseEvent {
+	t.Helper()
+	var ev sseEvent
+	for {
+		line, err := br.ReadString('\n')
+		if err != nil {
+			t.Fatalf("reading the event stream: %v", err)
+		}
+		line = strings.TrimSuffix(line, "\n")
+		switch {
+		case line == "" && ev.name != "":
+			return ev
+		case strings.HasPrefix(line, "event: "):
+			ev.name = strings.TrimPrefix(line, "event: ")
+		case strings.HasPrefix(line, "data: "):
+			ev.data = strings.TrimPrefix(line, "data: ")
+		}
+	}
+}
+
+// openSSE connects to a canvas's stream. The returned func disconnects and
+// waits until the hub has noticed.
+func openSSE(t *testing.T, s *Server, base, id string) (*bufio.Reader, func()) {
+	t.Helper()
+	ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+	t.Cleanup(cancel)
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, base+"/c/"+id+"/__events", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = resp.Body.Close() })
+	if resp.StatusCode != http.StatusOK {
+		t.Fatalf("GET __events = %d, want 200", resp.StatusCode)
+	}
+	return bufio.NewReader(resp.Body), func() {
+		t.Helper()
+		cancel()
+		for deadline := time.Now().Add(5 * time.Second); s.hub.canvasClientCount(id) != 0; {
+			if time.Now().After(deadline) {
+				t.Fatal("the hub still counts a closed connection")
+			}
+			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+func openingState(t *testing.T, br *bufio.Reader) string {
+	t.Helper()
+	ev := readSSEEvent(t, br)
+	if ev.name != "state" || ev.data == "" {
+		t.Fatalf("first event = %+v, want a state", ev)
+	}
+	return ev.data
+}
+
+// TestSSEState: every stream opens with the canvas's state, which is the same
+// for every connection until the canvas changes, and follows every reload.
+func TestSSEState(t *testing.T) {
+	s, ts := newTestServer(t)
+	for _, id := range []string{"doc", "other"} {
+		writeCanvas(t, s, id, "<p>x")
+	}
+	connect := func(id string) string {
+		t.Helper()
+		br, stop := openSSE(t, s, ts.URL, id)
+		defer stop()
+		return openingState(t, br)
+	}
+
+	first, other := connect("doc"), connect("other")
+	if again := connect("doc"); again != first {
+		t.Errorf("state after a reconnect = %q, want %q", again, first)
+	}
+	if want := `data-events-state="` + first + `"`; !strings.Contains(getWithHeaders(t, s, "/c/doc/", nil, nil).Body.String(), want) {
+		t.Errorf("the shell does not carry %s", want)
+	}
+
+	s.hub.broadcast("doc") // with nobody connected
+	missed := connect("doc")
+	if missed == first {
+		t.Error("state unchanged by an edit nobody was connected for")
+	}
+	if got := connect("other"); got != other {
+		t.Errorf("another canvas's state = %q after the edit, want %q", got, other)
+	}
+
+	br, stop := openSSE(t, s, ts.URL, "doc")
+	if got := openingState(t, br); got != missed {
+		t.Errorf("state = %q, want %q", got, missed)
+	}
+	s.hub.broadcast("doc")
+	if ev := readSSEEvent(t, br); ev != (sseEvent{"reload", "reload"}) {
+		t.Fatalf("event after an edit = %+v, want a reload", ev)
+	}
+	ev := readSSEEvent(t, br)
+	if ev.name != "state" || ev.data == missed {
+		t.Fatalf("event after the reload = %+v, want a new state", ev)
+	}
+	stop()
+	if got := connect("doc"); got != ev.data {
+		t.Errorf("state after a reconnect = %q, want %q, the one that followed the reload", got, ev.data)
+	}
+}
+
+// TestHubState: a state is opaque, belongs to this process, and is never
+// repeated, not even by a canvas recreated under a deleted one's id.
+func TestHubState(t *testing.T) {
+	h := newHub()
+	opaque := regexp.MustCompile(`^[A-Z2-7]{26,}$`)
+	seen := map[string]bool{}
+	for range 3 {
+		if st := h.state("a"); !opaque.MatchString(st) || seen[st] {
+			t.Errorf("state = %q, want a new opaque value", st)
+		} else {
+			seen[st] = true
+		}
+		h.broadcast("a")
+	}
+	h.forget("a")
+	if len(h.changes) != 0 {
+		t.Errorf("changes = %v after forget, want none", h.changes)
+	}
+	h.broadcast("a")
+	if st := h.state("a"); seen[st] {
+		t.Errorf("a recreated canvas repeats state %q", st)
+	}
+	if one, two := newHub(), newHub(); one.state("a") == two.state("a") {
+		t.Error("two processes give the same state")
+	}
+}
+
+// TestHubRegisterStateIsAtomic: a change around a connection's start is either
+// in the state it opens with or signaled to it, never both and never neither.
+func TestHubRegisterStateIsAtomic(t *testing.T) {
+	for range 500 {
+		h := newHub()
+		before := h.state("a")
+		var wg sync.WaitGroup
+		wg.Go(func() { h.broadcast("a") })
+		ch, state, unregister, _ := h.register("a")
+		wg.Wait()
+		signaled := len(ch) == 1
+		if inState := state != before; inState == signaled {
+			t.Fatalf("change in the opening state: %t, signaled: %t, want exactly one", inState, signaled)
+		}
+		unregister()
+	}
+}
+
+// TestCanvasChangedForgetsDeletedCanvas: what the hub remembers of changes is
+// bounded by the canvases that exist.
+func TestCanvasChangedForgetsDeletedCanvas(t *testing.T) {
+	s, _ := newTestServer(t)
+	writeCanvas(t, s, "doc", "<p>x")
+	s.canvasChanged("doc")
+	if len(s.hub.changes) != 1 {
+		t.Fatalf("changes = %v, want the changed canvas", s.hub.changes)
+	}
+	if err := os.RemoveAll(filepath.Join(s.canvasesDir, "doc")); err != nil {
+		t.Fatal(err)
+	}
+	s.canvasChanged("doc")
+	if len(s.hub.changes) != 0 {
+		t.Errorf("changes = %v after the canvas was deleted, want none", s.hub.changes)
+	}
+}

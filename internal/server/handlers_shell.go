@@ -46,6 +46,10 @@ type shellData struct {
 	// the viewer arrived with one: the stream is gated per-canvas exactly like
 	// the shell request was.
 	EventsURL string
+	// EventsState is the canvas's state (see hub.stateLocked) from before the
+	// frame loads, for the shell to compare with the one that opens the stream:
+	// an edit landing between the two would otherwise reach neither.
+	EventsState string
 	// StorageURL is the base of the canvas's storage API,
 	// /api/canvases/{id}/data/, which the shell's scrim.storage bridge calls
 	// for the frame (#200). Empty on the default daemon, which has no storage:
@@ -100,7 +104,9 @@ type shellData struct {
 //     of the canvas the viewer had navigated to. One connection per viewer, as
 //     before, so the gallery's viewer count and the hub's per-canvas SSE caps
 //     are unchanged. The shell page itself is never reloaded by an edit, so an
-//     open menu survives one.
+//     open menu survives one. A browser drops the stream of a page left in
+//     the background, so a reconnect alone reloads nothing: the shell reloads
+//     the frame only if the canvas's state changed or the frame's token died.
 //   - Subresources and fetch(). Requests from an opaque origin carry no
 //     SameSite=Lax cookie, so the frame URL carries a frame token in its path
 //     instead: every relative URL the canvas resolves (images, scripts, CSS, a
@@ -240,6 +246,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		Color:         info.Color,
 		RawURL:        rawURL,
 		EventsURL:     eventsURL,
+		EventsState:   s.hub.state(id),
 		StorageURL:    storageURL,
 		StorageQuery:  storageQuery,
 		StorageBridge: storageBridge,

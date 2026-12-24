@@ -91,7 +91,8 @@ minutes for no fidelity gain.
 ### What to add, in priority order
 
 **1. SSE delivery (Go).** `broadcast` is the mechanism the entire product rests
-on and it has no Go coverage. Test: connect N `httptest` SSE clients to one
+on, and Go covers it for one client only (`TestSSEState`: reload, state, and a
+change nobody was connected for). Test: connect N `httptest` SSE clients to one
 canvas, write a file, assert every client receives exactly one `event: reload`
 after the 200ms debounce, and that a client on a *different* canvas receives
 nothing. Also assert coalescing: ten rapid writes produce one reload, not ten
@@ -133,8 +134,10 @@ bug the other suites missed, because it depended on how the browser's
 `test/browser` drives the built binary with Playwright. Chromium gates PRs;
 nightly runs add Firefox and WebKit. It covers the canvas sandbox, live reload,
 `scrim.storage` persistence, and the main pages at desktop and phone width.
-The restart and 502 recovery cases run concurrently on separate workers so
-neither can interrupt the other's server. The comments suite checks role-dependent
+The restart, 502 and dropped-connection recovery cases run concurrently on
+separate workers so none can interrupt another's server. The last two also check
+that a canvas nobody edited keeps its in-page state across the reconnect that
+coming back to a background tab causes. The comments suite checks role-dependent
 controls, thread moderation, agent delivery and replies, literal text rendering,
 and unsent drafts when the canvas changes.
 
