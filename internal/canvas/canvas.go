@@ -124,12 +124,21 @@ func (g Grant) EffectiveRole() string {
 	return RoleViewer
 }
 
+// Accounts hubs compare user labels as bound addresses, even on grants
+// written before roles. Open hubs and local tools use exact labels (nil).
+func (g Grant) matchesTarget(target string, userKey func(string) string) bool {
+	if g.Kind == GrantUser && userKey != nil {
+		return userKey(g.Target) == userKey(target)
+	}
+	return g.Target == target
+}
+
 // MatchesRef reports whether ref addresses g: a link grant by its public link
 // id, a user or group grant by its target, and the everyone grant by the
 // literal "everyone". It is how a caller names a grant to remove. A bare ref can
 // name grants of more than one kind (a group may be called "everyone"); a
 // non-empty kind limits the match to that kind.
-func (g Grant) MatchesRef(kind, ref string) bool {
+func (g Grant) MatchesRef(kind, ref string, userKey func(string) string) bool {
 	if kind != "" && g.Kind != kind {
 		return false
 	}
@@ -139,7 +148,7 @@ func (g Grant) MatchesRef(kind, ref string) bool {
 	case GrantEveryone:
 		return ref == GrantEveryone
 	default:
-		return g.Target == ref
+		return g.matchesTarget(ref, userKey)
 	}
 }
 
@@ -526,7 +535,7 @@ var ErrInvalidGrantRole = errors.New("role must be viewer, commenter or editor; 
 
 // AddGrant records g when the caller does not need SetGrant's result.
 func AddGrant(metaDir, id string, g Grant) error {
-	_, _, err := SetGrant(metaDir, id, g)
+	_, _, err := SetGrant(metaDir, id, g, nil)
 	return err
 }
 
@@ -535,7 +544,7 @@ func AddGrant(metaDir, id string, g Grant) error {
 // Omitting the role preserves an existing grant (old clients) and defaults to
 // Viewer on creation. Changing roles never rebinds a user to another account.
 // Every link is a new grant, subject to MaxLinkGrants.
-func SetGrant(metaDir, id string, g Grant) (role string, created bool, err error) {
+func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role string, created bool, err error) {
 	if err := ValidateID(id); err != nil {
 		return "", false, err
 	}
@@ -558,16 +567,28 @@ func SetGrant(metaDir, id string, g Grant) (role string, created bool, err error
 			return "", false, ErrTooManyLinks
 		}
 	} else {
+		// Legacy rows can spell one address several ways. Update every
+		// match in one write, preserving the original subject pins.
+		changed := false
 		for i := range m.Grants {
 			existing := &m.Grants[i]
-			if existing.Kind != g.Kind || existing.Target != g.Target {
+			if existing.Kind != g.Kind || !existing.matchesTarget(g.Target, userKey) {
 				continue
 			}
-			if g.Role == "" || g.Role == existing.EffectiveRole() {
-				return existing.EffectiveRole(), false, nil
+			if g.Role != "" && existing.EffectiveRole() != g.Role {
+				existing.Role = g.Role
+				changed = true
 			}
-			existing.Role = g.Role
-			return g.Role, false, writeMeta(metaDir, id, m)
+			// With no requested role, report the strongest retained role.
+			if r := existing.EffectiveRole(); role == "" || r == RoleEditor || (r == RoleCommenter && role == RoleViewer) {
+				role = r
+			}
+		}
+		if changed {
+			return role, false, writeMeta(metaDir, id, m)
+		}
+		if role != "" {
+			return role, false, nil
 		}
 	}
 	g.Role = g.EffectiveRole()

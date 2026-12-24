@@ -633,7 +633,7 @@ func TestLegacyGrantRoleAndSubjectPin(t *testing.T) {
 	// Another grant writer resolving that email differently must not move the
 	// grant (or change who made it) when changing its role.
 	change := Grant{Kind: GrantUser, Target: g.Target, Role: RoleEditor, TargetSubject: "another", CreatedBy: "admin"}
-	if _, created, err := SetGrant(metaDir, "c", change); err != nil || created {
+	if _, created, err := SetGrant(metaDir, "c", change, nil); err != nil || created {
 		t.Fatalf("change role: created = %t, err = %v", created, err)
 	}
 	g.Role, g.TargetSubject = RoleEditor, "original"

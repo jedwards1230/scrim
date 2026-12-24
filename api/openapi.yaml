@@ -1150,7 +1150,9 @@ paths:
       operationId: createGrant
       summary: Add a sharing grant to a canvas.
       description: >-
-        Adds a grant or updates the role for a matching kind and target. Only the canvas owner, the admin push token, or a
+        Adds a grant or updates the role for a matching kind and target. Accounts hubs trim and
+        lowercase user addresses, updating every matching grant. Group names and Open hub user
+        labels match exactly. Only the canvas owner, the admin push token, or a
         forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
         as its owner could, with no allowance of its own. For a `link`
         grant the hub mints a fresh link id + secret and returns the raw secret ONCE — append it to
@@ -1202,7 +1204,8 @@ paths:
       operationId: deleteGrant
       summary: Remove a sharing grant.
       description: >-
-        Removes matching grants. `grantRef` addresses a link grant by its public `link_id`, a
+        Removes all matching grants, including older case variants of a user address on an Accounts
+        hub. `grantRef` addresses a link grant by its public `link_id`, a
         user/group grant by its `target`, and the everyone grant by the literal `everyone`. Owner or
         admin only. No matching grant is `404`. A browser session that OWNS the canvas may call this
         directly (the share dialog does); `SameSite=Lax` is what makes that CSRF-safe.
