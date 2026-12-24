@@ -378,22 +378,24 @@ echo '<html><body><h1>Hello E2E</h1></body></html>' >"$CANVAS_DIR/index.html"
 JAR1="$WORKDIR/jar1.txt"
 SHELL_BODY=$(curl -fsS -L -b "$JAR1" -c "$JAR1" "$CANVAS_URL" || true)
 
+# Feed grep -q directly: with pipefail an early match on a large page can
+# otherwise give the writer SIGPIPE and invert the assertion.
 # The canvas ROOT now serves the shell (#126): scrim's own chrome around an
 # iframe pointing at the canvas through a frame token (#138).
-if echo "$SHELL_BODY" | grep -q 'id="menu-btn"' && echo "$SHELL_BODY" | grep -Eq 'src="/c/[^/]+/__raw/[A-Za-z0-9_-]{43}/"'; then
+if grep -q 'id="menu-btn"' <<<"$SHELL_BODY" && grep -Eq 'src="/c/[^/]+/__raw/[A-Za-z0-9_-]{43}/"' <<<"$SHELL_BODY"; then
   ok "canvas root serves the shell (menu + iframe pointing at __raw/<frame token>/)"
 else
   bad "canvas root serves the shell (menu + iframe pointing at __raw/<frame token>/)"
 fi
 # The iframe is sandboxed onto an opaque origin: scripts yes, same-origin never.
-if echo "$SHELL_BODY" | grep -q 'sandbox="allow-scripts' && ! echo "$SHELL_BODY" | grep -q "allow-same-origin"; then
+if grep -q 'sandbox="allow-scripts' <<<"$SHELL_BODY" && ! grep -q "allow-same-origin" <<<"$SHELL_BODY"; then
   ok "shell iframe is sandboxed without allow-same-origin"
 else
   bad "shell iframe is sandboxed without allow-same-origin"
 fi
 # The shell holds the canvas's ONE EventSource and relays reloads into the
 # frame; the frame itself must not open a second one.
-if [ "$(echo "$SHELL_BODY" | grep -c "new EventSource(")" = "1" ] && echo "$SHELL_BODY" | grep -q 'data-events-url="/c/'; then
+if [ "$(grep -c "new EventSource(" <<<"$SHELL_BODY")" = "1" ] && grep -q 'data-events-url="/c/' <<<"$SHELL_BODY"; then
   ok "shell holds the canvas's one live-reload EventSource"
 else
   bad "shell holds the canvas's one live-reload EventSource"
@@ -402,12 +404,12 @@ fi
 # The canvas's own content is served on the framed path, authorized by the
 # frame token alone (fetch_frame sends no cookie, like the sandboxed frame).
 BODY=$(fetch_frame "$JAR1" "$CANVAS_URL")
-if echo "$BODY" | grep -q "Hello E2E"; then
+if grep -q "Hello E2E" <<<"$BODY"; then
   ok "served HTML contains original content"
 else
   bad "served HTML contains original content"
 fi
-if echo "$BODY" | grep -q 'scrim: "ready"' && ! echo "$BODY" | grep -q "__events"; then
+if grep -q 'scrim: "ready"' <<<"$BODY" && ! grep -q "__events" <<<"$BODY"; then
   ok "served HTML contains the injected postMessage reload listener, not an EventSource"
 else
   bad "served HTML contains the injected postMessage reload listener, not an EventSource"
@@ -495,7 +497,7 @@ if [ -f "$DIR_NOAUTH/daemon.json" ]; then
 else
   bad "--no-auth: daemon started"
 fi
-if echo "$NOAUTH_CANVAS_URL" | grep -q '?t='; then
+if grep -q '?t=' <<<"$NOAUTH_CANVAS_URL"; then
   bad "--no-auth: printed canvas URL should carry no token query param (got $NOAUTH_CANVAS_URL)"
 else
   ok "--no-auth: printed canvas URL carries no token query param"
@@ -647,7 +649,7 @@ else
 fi
 
 LIST_OUT=$("$BIN" list --dir "$DIR7" 2>&1)
-if echo "$LIST_OUT" | grep -q "race-a" && echo "$LIST_OUT" | grep -q "race-b"; then
+if grep -q "race-a" <<<"$LIST_OUT" && grep -q "race-b" <<<"$LIST_OUT"; then
   ok "both racing canvases exist against the single converged daemon"
 else
   bad "both racing canvases exist against the single converged daemon"
@@ -722,7 +724,7 @@ if [ "$OPEN_STATUS" -eq 0 ]; then
 else
   bad "open (default) exits 0 (got $OPEN_STATUS)"
 fi
-if echo "$OPEN_OUT" | grep -q "^http://"; then
+if grep -q "^http://" <<<"$OPEN_OUT"; then
   ok "open (default) prints the canvas URL to stdout"
 else
   bad "open (default) prints the canvas URL to stdout"
@@ -732,12 +734,12 @@ if [ -f "$BROWSER_MARKER" ]; then
 else
   ok "open (default) does not launch a browser"
 fi
-if echo "$OPEN_ERR" | grep -q "could not open a browser"; then
+if grep -q "could not open a browser" <<<"$OPEN_ERR"; then
   bad "open (default) must not print the auto-open notice (browser launch was never attempted)"
 else
   ok "open (default) prints no auto-open notice"
 fi
-if echo "$OPEN_ERR" | grep -q "browser launch is opt-in"; then
+if grep -q "browser launch is opt-in" <<<"$OPEN_ERR"; then
   ok "open (default) prints the opt-in hint on stderr"
 else
   bad "open (default) prints the opt-in hint on stderr"
@@ -798,7 +800,7 @@ if [ -n "$STUB_CMD_NAME" ]; then
   else
     bad "link <id> exits 0 (got $LINK_STATUS)"
   fi
-  if echo "$LINK_OUT" | grep -q "^http://"; then
+  if grep -q "^http://" <<<"$LINK_OUT"; then
     ok "link <id> prints the canvas URL to stdout"
   else
     bad "link <id> prints the canvas URL to stdout"
@@ -808,7 +810,7 @@ if [ -n "$STUB_CMD_NAME" ]; then
   else
     ok "link <id> does not launch a browser, even with SCRIM_OPEN_BROWSER=1 set"
   fi
-  if echo "$LINK_ERR" | grep -q "browser launch is opt-in"; then
+  if grep -q "browser launch is opt-in" <<<"$LINK_ERR"; then
     bad "link <id> must not print open's opt-in hint (link has no launch path to hint about)"
   else
     ok "link <id> prints no opt-in hint"
@@ -1035,24 +1037,24 @@ printf '# Hello Markdown\n\nSome *body* text.\n' >"$CANVAS_DIR11/index.md"
 # (-b/-c a jar), just like a real browser would.
 JAR11="$WORKDIR/jar11.txt"
 SHELL11=$(curl -fsS -L -b "$JAR11" -c "$JAR11" "$CANVAS_URL11" || true)
-if echo "$SHELL11" | grep -q 'id="menu-btn"'; then
+if grep -q 'id="menu-btn"' <<<"$SHELL11"; then
   ok "index.md scenario: the canvas root serves the shell"
 else
   bad "index.md scenario: the canvas root serves the shell"
 fi
 # Content assertions run against the framed canvas the shell points at.
 BODY11=$(fetch_frame "$JAR11" "$CANVAS_URL11")
-if echo "$BODY11" | grep -q "<h1>Hello Markdown</h1>"; then
+if grep -q "<h1>Hello Markdown</h1>" <<<"$BODY11"; then
   ok "index.md scenario: response contains goldmark-rendered heading"
 else
   bad "index.md scenario: response contains goldmark-rendered heading"
 fi
-if echo "$BODY11" | grep -q "scrim:skeleton"; then
+if grep -q "scrim:skeleton" <<<"$BODY11"; then
   ok "index.md scenario: response is wrapped in scrim's skeleton"
 else
   bad "index.md scenario: response is wrapped in scrim's skeleton"
 fi
-if echo "$BODY11" | grep -q 'scrim: "ready"' && echo "$BODY11" | grep -q "<script>"; then
+if grep -q 'scrim: "ready"' <<<"$BODY11" && grep -q "<script>" <<<"$BODY11"; then
   ok "index.md scenario: response contains the injected reload listener <script>"
 else
   bad "index.md scenario: response contains the injected reload listener <script>"
@@ -1102,12 +1104,12 @@ printf '<h1>Just a fragment</h1>\n<p>no doctype or html tag here</p>\n' >"$CANVA
 # Load the shell (following the token-stripping redirect with a jar, same as
 # Scenario 15), then read the canvas itself through its frame URL.
 BODY12=$(fetch_frame "$WORKDIR/jar12.txt" "$CANVAS_URL12")
-if echo "$BODY12" | grep -q "Just a fragment"; then
+if grep -q "Just a fragment" <<<"$BODY12"; then
   ok "fragment scenario: response contains the fragment's original content"
 else
   bad "fragment scenario: response contains the fragment's original content"
 fi
-if echo "$BODY12" | grep -q 'name="viewport"' && echo "$BODY12" | grep -q "scrim:skeleton"; then
+if grep -q 'name="viewport"' <<<"$BODY12" && grep -q "scrim:skeleton" <<<"$BODY12"; then
   ok "fragment scenario: response contains the skeleton's viewport meta tag and marker"
 else
   bad "fragment scenario: response contains the skeleton's viewport meta tag and marker"
@@ -1128,12 +1130,12 @@ printf '<!doctype html>\n<html><head><title>e2e complete</title></head><body><h1
 # is NOT skeleton-wrapped" invariant lives with the canvas content, which the
 # shell frames rather than rewrites.
 BODY13=$(fetch_frame "$WORKDIR/jar13.txt" "$CANVAS_URL13")
-if echo "$BODY13" | grep -q "<title>e2e complete</title>" && echo "$BODY13" | grep -q "<h1>Complete Doc</h1>"; then
+if grep -q "<title>e2e complete</title>" <<<"$BODY13" && grep -q "<h1>Complete Doc</h1>" <<<"$BODY13"; then
   ok "complete-document scenario: original document content is present verbatim"
 else
   bad "complete-document scenario: original document content is present verbatim"
 fi
-if echo "$BODY13" | grep -q "scrim:skeleton"; then
+if grep -q "scrim:skeleton" <<<"$BODY13"; then
   bad "complete-document scenario: skeleton must NOT be applied to a complete document (found scrim:skeleton marker)"
 else
   ok "complete-document scenario: skeleton is not applied (no scrim:skeleton marker)"
@@ -1145,12 +1147,12 @@ if [ "$DOCTYPE_COUNT13" = "1" ] && [ "$HTML_TAG_COUNT13" = "1" ]; then
 else
   bad "complete-document scenario: no double-wrapping (found $DOCTYPE_COUNT13 <!doctype>, $HTML_TAG_COUNT13 <html> tags)"
 fi
-if echo "$BODY13" | grep -q 'name="viewport"'; then
+if grep -q 'name="viewport"' <<<"$BODY13"; then
   bad "complete-document scenario: no duplicate viewport tag introduced by the skeleton (found one, original had none)"
 else
   ok "complete-document scenario: no viewport tag introduced by the skeleton (original had none)"
 fi
-if echo "$BODY13" | grep -q 'scrim: "ready"' && echo "$BODY13" | grep -q "<script>"; then
+if grep -q 'scrim: "ready"' <<<"$BODY13" && grep -q "<script>" <<<"$BODY13"; then
   ok "complete-document scenario: reload-script injection still applies"
 else
   bad "complete-document scenario: reload-script injection still applies"
@@ -1181,17 +1183,17 @@ fi
 DASHBOARD_URL14=$("$BIN" open --dir "$DIR14" 2>/dev/null | head -1)
 JAR14="$WORKDIR/jar14.txt"
 BODY14=$(curl -fsS -L -b "$JAR14" -c "$JAR14" "$DASHBOARD_URL14" || true)
-if echo "$BODY14" | grep -q "Gallery Title"; then
+if grep -q "Gallery Title" <<<"$BODY14"; then
   ok "gallery scenario: dashboard HTML contains the canvas title"
 else
   bad "gallery scenario: dashboard HTML contains the canvas title"
 fi
-if echo "$BODY14" | grep -q "Gallery Desc"; then
+if grep -q "Gallery Desc" <<<"$BODY14"; then
   ok "gallery scenario: dashboard HTML contains the canvas description"
 else
   bad "gallery scenario: dashboard HTML contains the canvas description"
 fi
-if echo "$BODY14" | grep -q "🎨"; then
+if grep -q "🎨" <<<"$BODY14"; then
   ok "gallery scenario: dashboard HTML contains the canvas icon"
 else
   bad "gallery scenario: dashboard HTML contains the canvas icon"
@@ -1212,14 +1214,14 @@ if [ -f "$DIR15/daemon.json" ]; then
 else
   ok "snap scenario: snap did not self-start the daemon"
 fi
-if echo "$SNAP_OUT" | grep -q "mysnap"; then
+if grep -q "mysnap" <<<"$SNAP_OUT"; then
   ok "snap scenario: snap reports the label"
 else
   bad "snap scenario: snap reports the label"
 fi
 
 SNAPS_OUT=$("$BIN" snaps snaptest --dir "$DIR15" 2>&1)
-if echo "$SNAPS_OUT" | grep -q "mysnap"; then
+if grep -q "mysnap" <<<"$SNAPS_OUT"; then
   ok "snaps scenario: snaps lists the snapshot"
 else
   bad "snaps scenario: snaps lists the snapshot"
@@ -1258,7 +1260,7 @@ fi
 # revert takes its own "prerevert" safety snapshot of the pre-revert state
 # before restoring -- confirm it actually did.
 PREREVERT_SNAPS=$("$BIN" snaps reverttest --dir "$DIR16" 2>&1)
-if echo "$PREREVERT_SNAPS" | grep -q "prerevert"; then
+if grep -q "prerevert" <<<"$PREREVERT_SNAPS"; then
   ok "revert scenario: a prerevert safety snapshot was taken automatically"
 else
   bad "revert scenario: a prerevert safety snapshot was taken automatically"
@@ -1304,7 +1306,7 @@ run_privacy_scenario() {
   # The content itself is framed by the shell (#126); fetch_frame loads the
   # shell with the jar and then the frame on its frame token alone.
   body=$(fetch_frame "$jar" "$canvas_url")
-  if echo "$body" | grep -q "privacy e2e content"; then
+  if grep -q "privacy e2e content" <<<"$body"; then
     ok "privacy run $n: successful canvas request serves real content"
   else
     bad "privacy run $n: successful canvas request serves real content"
@@ -1415,28 +1417,28 @@ fi
 # An admin-token push to a hub with no OIDC: owned by admin, visible to anyone
 # past the read gate, and no "nobody can see this" warning (visibility is not
 # enforced here, so it would be false).
-if echo "$PUSH_ERR" | grep -q "^owner: admin$" &&
-  echo "$PUSH_ERR" | grep -q "^visible to: anyone allowed to browse this hub" &&
-  ! echo "$PUSH_ERR" | grep -q "^warning:"; then
+if grep -q "^owner: admin$" <<<"$PUSH_ERR" &&
+  grep -q "^visible to: anyone allowed to browse this hub" <<<"$PUSH_ERR" &&
+  ! grep -q "^warning:" <<<"$PUSH_ERR"; then
   ok "hub scenario: push reports owner + visibility on stderr, no warning without OIDC"
 else
   bad "hub scenario: push reports owner + visibility on stderr, no warning without OIDC (got: $PUSH_ERR)"
 fi
 
 HUB_SHELL=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" || true)
-if echo "$HUB_SHELL" | grep -q 'id="menu-btn"'; then
+if grep -q 'id="menu-btn"' <<<"$HUB_SHELL"; then
   ok "hub scenario: hub serves the canvas shell at the canvas root"
 else
   bad "hub scenario: hub serves the canvas shell at the canvas root"
 fi
 # The pushed canvas itself is framed by the shell (#126) on a frame token (#138).
 HUB_BODY=$(fetch_frame "$WORKDIR/hub1-jar.txt" "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/")
-if echo "$HUB_BODY" | grep -q "hub e2e content"; then
+if grep -q "hub e2e content" <<<"$HUB_BODY"; then
   ok "hub scenario: hub serves the pushed canvas HTML"
 else
   bad "hub scenario: hub serves the pushed canvas HTML"
 fi
-if echo "$HUB_BODY" | grep -q 'scrim: "ready"' && echo "$HUB_BODY" | grep -q "<script>"; then
+if grep -q 'scrim: "ready"' <<<"$HUB_BODY" && grep -q "<script>" <<<"$HUB_BODY"; then
   ok "hub scenario: hub-served framed canvas has the injected reload listener"
 else
   bad "hub scenario: hub-served framed canvas has the injected reload listener"
@@ -1454,28 +1456,28 @@ fi
 # that page; any other request (here, curl with no Fetch Metadata) still gets
 # the bytes, but only under a CSP sandbox with nosniff.
 DEEP_HDRS=$(curl -s -o /dev/null -D - -H 'Sec-Fetch-Dest: document' "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/index.html" | tr -d '\r')
-if echo "$DEEP_HDRS" | grep -q '^HTTP/1.1 302' && echo "$DEEP_HDRS" | grep -qi '^location: /c/hub-push-test/?page=index.html$'; then
+if grep -q '^HTTP/1.1 302' <<<"$DEEP_HDRS" && grep -qi '^location: /c/hub-push-test/?page=index.html$' <<<"$DEEP_HDRS"; then
   ok "hub scenario: a page navigation to a deep HTML path is redirected into the shell"
 else
   bad "hub scenario: a page navigation to a deep HTML path is redirected into the shell (got: $DEEP_HDRS)"
 fi
 DEEP_SHELL=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/?page=index.html" || true)
-if echo "$DEEP_SHELL" | grep -Eq 'src="/c/hub-push-test/__raw/[A-Za-z0-9_-]{43}/index.html"'; then
+if grep -Eq 'src="/c/hub-push-test/__raw/[A-Za-z0-9_-]{43}/index.html"' <<<"$DEEP_SHELL"; then
   ok "hub scenario: the shell frames the requested deep page"
 else
   bad "hub scenario: the shell frames the requested deep page"
 fi
 DEEP_RAW_HDRS=$(curl -s -o /dev/null -D - "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/index.html" | tr -d '\r')
-if echo "$DEEP_RAW_HDRS" | grep -q '^HTTP/1.1 200' &&
-  echo "$DEEP_RAW_HDRS" | grep -qi '^content-security-policy: sandbox allow-scripts' &&
-  ! echo "$DEEP_RAW_HDRS" | grep -qi 'allow-same-origin' &&
-  echo "$DEEP_RAW_HDRS" | grep -qi '^x-content-type-options: nosniff$'; then
+if grep -q '^HTTP/1.1 200' <<<"$DEEP_RAW_HDRS" &&
+  grep -qi '^content-security-policy: sandbox allow-scripts' <<<"$DEEP_RAW_HDRS" &&
+  ! grep -qi 'allow-same-origin' <<<"$DEEP_RAW_HDRS" &&
+  grep -qi '^x-content-type-options: nosniff$' <<<"$DEEP_RAW_HDRS"; then
   ok "hub scenario: a deep path fetched without navigation is served sandboxed"
 else
   bad "hub scenario: a deep path fetched without navigation is served sandboxed (got: $DEEP_RAW_HDRS)"
 fi
 SHELL_HDRS=$(curl -s -o /dev/null -D - "http://127.0.0.1:$HUB1_PORT/c/hub-push-test/" | tr -d '\r')
-if echo "$SHELL_HDRS" | grep -qi "^content-security-policy: frame-src 'self'"; then
+if grep -qi "^content-security-policy: frame-src 'self'" <<<"$SHELL_HDRS"; then
   ok "hub scenario: the shell restricts its frame to this origin"
 else
   bad "hub scenario: the shell restricts its frame to this origin (got: $SHELL_HDRS)"
@@ -1537,7 +1539,7 @@ fi
 # Alice's token creates a canvas -> owned by alice (owner echoed in the response).
 CREATE_RESP=$(curl -fsS -X POST -H "Authorization: Bearer $ALICE_TOK" -H "Content-Type: application/json" \
   -d '{"id":"alice-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" || true)
-if echo "$CREATE_RESP" | grep -q '"owner":"alice@example.com"'; then
+if grep -q '"owner":"alice@example.com"' <<<"$CREATE_RESP"; then
   ok "token scenario: canvas created with alice's token is owned by alice"
 else
   bad "token scenario: canvas created with alice's token is owned by alice (got: $CREATE_RESP)"
@@ -1587,7 +1589,7 @@ ACTOR_CREATE=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_ATTESTOR_TOKEN" 
   -H "X-Scrim-Actor-Email: carol@example.com" -H "X-Scrim-Actor-Id: sub-carol" \
   -H "Content-Type: application/json" -d '{"id":"carol-canvas"}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases" || true)
-if echo "$ACTOR_CREATE" | grep -q '"owner":"carol@example.com"'; then
+if grep -q '"owner":"carol@example.com"' <<<"$ACTOR_CREATE"; then
   ok "actor scenario: attestor + X-Scrim-Actor-* attributes the canvas to the actor"
 else
   bad "actor scenario: attestor + actor headers attributes to the actor (got: $ACTOR_CREATE)"
@@ -1665,7 +1667,7 @@ fi
 
 # list_grants shows the granted target and never leaks a secret/hash.
 GRANTS=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
-if echo "$GRANTS" | grep -q 'erin@example.com' && ! echo "$GRANTS" | grep -q 'link_secret'; then
+if grep -q 'erin@example.com' <<<"$GRANTS" && ! grep -q 'link_secret' <<<"$GRANTS"; then
   ok "grant scenario: list_grants shows the grant and leaks no secret"
 else
   bad "grant scenario: list_grants shows the grant, no secret (got: $GRANTS)"
@@ -1698,7 +1700,7 @@ esac
 curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Content-Type: application/json" \
   -d '{"id":"legacy-canvas"}' "http://127.0.0.1:$HUB1_PORT/api/canvases" >/dev/null 2>&1 || true
 LEGACY_GRANTS=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/legacy-canvas/grants" || true)
-if echo "$LEGACY_GRANTS" | grep -q '"owner":"admin"'; then
+if grep -q '"owner":"admin"' <<<"$LEGACY_GRANTS"; then
   ok "ownership scenario: an admin-created canvas on an Open hub is admin-owned"
 else
   bad "ownership scenario: admin-created canvas is admin-owned (got: $LEGACY_GRANTS)"
@@ -1737,7 +1739,7 @@ STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Beare
   -H "Content-Type: application/json" -d '{"id":"dave-canvas","title":"taken"}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases")
 DAVE_OWNER=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
-if [ "$STATUS" = "403" ] && echo "$DAVE_OWNER" | grep -q '"owner":"dave@example.com"'; then
+if [ "$STATUS" = "403" ] && grep -q '"owner":"dave@example.com"' <<<"$DAVE_OWNER"; then
   ok "takeover scenario: creating an existing canvas you cannot write is refused (403), owner unchanged"
 else
   bad "takeover scenario: create over another's canvas refused (got $STATUS, $DAVE_OWNER)"
@@ -1750,7 +1752,7 @@ STATUS=$(curl -s -o /dev/null -w '%{http_code}' -X POST -H "Authorization: Beare
   -H "Content-Type: application/json" -d '{"to":"dave-canvas","overwrite":true}' \
   "http://127.0.0.1:$HUB1_PORT/api/canvases/erin-canvas/copy")
 DAVE_OWNER=$(curl -fsS -H "Authorization: Bearer $HUB_PUSH_TOKEN" "http://127.0.0.1:$HUB1_PORT/api/canvases/dave-canvas/grants" || true)
-if [ "$STATUS" = "403" ] && echo "$DAVE_OWNER" | grep -q '"owner":"dave@example.com"'; then
+if [ "$STATUS" = "403" ] && grep -q '"owner":"dave@example.com"' <<<"$DAVE_OWNER"; then
   ok "takeover scenario: copying over a canvas you cannot write is refused (403), owner unchanged"
 else
   bad "takeover scenario: copy over another's canvas refused (got $STATUS, $DAVE_OWNER)"
@@ -1823,7 +1825,7 @@ EOF
 
   # Metadata endpoint: 200, unauthenticated, advertising the AS + scopes.
   META=$(curl -fsS "http://127.0.0.1:$OAUTH_MCP_PORT/.well-known/oauth-protected-resource" || true)
-  if echo "$META" | grep -q '"authorization_servers"' && echo "$META" | grep -q 'scrim:write'; then
+  if grep -q '"authorization_servers"' <<<"$META" && grep -q 'scrim:write' <<<"$META"; then
     ok "oauth scenario: protected-resource metadata is served 200 unauthenticated"
   else
     bad "oauth scenario: protected-resource metadata served unauthenticated (got: $META)"
@@ -2197,7 +2199,7 @@ else
   bad "storage scenario: a browser with no credential cannot write shared data on an Open hub (got $STATUS)"
 fi
 FRAME=$(fetch_frame "$WORKDIR/hub3-jar.txt" "$HUB3/c/hub-push-test/")
-if echo "$FRAME" | grep -q "window.scrim.storage"; then
+if grep -q "window.scrim.storage" <<<"$FRAME"; then
   ok "storage scenario: the hub's framed canvas carries the scrim.storage client"
 else
   bad "storage scenario: the hub's framed canvas carries the scrim.storage client"
@@ -2219,7 +2221,7 @@ fi
 curl -s -o /dev/null -X DELETE -H "Authorization: Bearer $HUB_PUSH_TOKEN" "$HUB3/api/canvases/hub-push-test"
 "$BIN" push hub-push-test --to "$HUB3" --token "$HUB_PUSH_TOKEN" --dir "$DIR_PUSH_SRC" >/dev/null 2>&1 || true
 BODY=$(curl -s "$DATA_URL" || true)
-if echo "$BODY" | grep -q '"code":"key_not_found"'; then
+if grep -q '"code":"key_not_found"' <<<"$BODY"; then
   ok "storage scenario: deleting a canvas deletes its data (a recreated id starts empty)"
 else
   bad "storage scenario: deleting a canvas deletes its data (got: $BODY)"
