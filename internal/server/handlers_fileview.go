@@ -43,9 +43,13 @@ type servable struct {
 	view bool
 	// raw is the raw file's URL relative to the requested one.
 	raw string
-	// waiting reports that the canvas has no files yet: there is no target, and
-	// the response is waitingPage.
+	// waiting reports that the canvas root has no page to show yet: there is no
+	// target, and the response is a waitingPage.
 	waiting bool
+	// files are the canvas-relative slash paths a waiting page lists, and more
+	// reports that the canvas holds others.
+	files []string
+	more  bool
 }
 
 // isPage reports whether the response is an HTML page rather than the file's
@@ -68,8 +72,12 @@ func isHTMLFile(name string) bool {
 //     already a page and an index is already rendered, so neither changes;
 //   - the root of a canvas that has no index and holds exactly one file
 //     resolves to that file's page -- what a posted file looks like;
-//   - the root of a canvas with no files at all resolves to the waiting page.
-//     With several files and no index it stays a 404.
+//   - the root of a canvas with no index and no files, or several, resolves to
+//     a waiting page, which lists the files. It is a page and not a 404 because
+//     an agent often writes the index last, and a tab reloaded into a 404 has
+//     no live reload to leave it by.
+//
+// Subdirectories get none of this: without an index they are a 404.
 func resolveServable(canvasRoot, subpath string, view bool) (servable, error) {
 	target, viaIndex, err := resolveServablePath(canvasRoot, subpath)
 	if err == nil {
@@ -82,27 +90,42 @@ func resolveServable(canvasRoot, subpath string, view bool) (servable, error) {
 	if !errors.Is(err, os.ErrNotExist) || strings.Trim(subpath, "/") != "" {
 		return servable{}, err
 	}
-	rel, walkErr := soleFile(canvasRoot)
+	files, more, walkErr := canvasFiles(canvasRoot, maxListedFiles)
 	if walkErr != nil {
 		return servable{}, err
 	}
-	if rel == "" {
+	switch len(files) {
+	case 0:
 		return servable{waiting: true}, nil
+	case 1:
+		// Back through the same guards as any requested path.
+		rel := files[0]
+		target, _, err = resolveServablePath(canvasRoot, rel)
+		if err != nil {
+			return servable{}, err
+		}
+		return servable{target: target, view: !isHTMLFile(target), raw: fileview.RelativeURL(rel)}, nil
 	}
-	// Back through the same guards as any requested path.
-	target, _, err = resolveServablePath(canvasRoot, rel)
-	if err != nil {
+	// List only what a link would open: a symlink may lead out of the canvas,
+	// or nowhere, or to a directory.
+	files = slices.DeleteFunc(files, func(rel string) bool {
+		_, viaIndex, err := resolveServablePath(canvasRoot, rel)
+		return err != nil || viaIndex
+	})
+	if len(files) == 0 {
 		return servable{}, err
 	}
-	return servable{target: target, view: !isHTMLFile(target), raw: fileview.RelativeURL(rel)}, nil
+	return servable{waiting: true, files: files, more: more}, nil
 }
 
-var errSeveralFiles = errors.New("server: more than one file")
+// maxListedFiles bounds the files a waiting page lists, and so the walk that
+// finds them.
+const maxListedFiles = 100
 
-// soleFile returns the canvas-relative slash path of the only file under root,
-// or "" when there is none. More than one is errSeveralFiles. Dotfiles are never
-// served, so they don't count.
-func soleFile(root string) (rel string, err error) {
+// canvasFiles returns the canvas-relative slash paths of up to limit files
+// under root, and whether there are more. Dotfiles are never served, so they
+// don't count.
+func canvasFiles(root string, limit int) (files []string, more bool, err error) {
 	err = filepath.WalkDir(root, func(p string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
@@ -121,14 +144,15 @@ func soleFile(root string) (rel string, err error) {
 		if t := d.Type(); !t.IsRegular() && t != fs.ModeSymlink {
 			return nil
 		}
-		if rel != "" {
-			return errSeveralFiles
+		if len(files) == limit {
+			more = true
+			return filepath.SkipAll
 		}
-		r, err := filepath.Rel(root, p)
-		rel = filepath.ToSlash(r)
+		rel, err := filepath.Rel(root, p)
+		files = append(files, filepath.ToSlash(rel))
 		return err
 	})
-	return rel, err
+	return files, more, err
 }
 
 func viewsBusy(w http.ResponseWriter) {

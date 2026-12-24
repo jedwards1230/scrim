@@ -71,7 +71,8 @@ var indexFileNames = []string{"index.html", "index.md"}
 // resolveServablePath resolves subpath against canvasRoot and applies
 // static-file directory semantics: a directory request serves that
 // directory's index.html if present, falling back to index.md if not, and
-// 404s (never a directory listing) if neither exists.
+// 404s if neither exists. (resolveServable gives a canvas's root a page of its
+// own in that case.)
 //
 // The second return value reports whether the returned path was reached via
 // this directory-index fallback, as opposed to a direct file request --

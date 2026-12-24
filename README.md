@@ -174,8 +174,10 @@ URL still returns the raw file, unchanged.
 
 `?view` does nothing on an HTML file, which already is a page. A canvas with no
 `index.html` or `index.md` and exactly one file opens to that file's view. With
-several files and no index it stays a 404 until you add one. With no files at
-all it opens to a waiting page, which the first file replaces.
+several files and no index it opens to a list of links to them, and with no files
+at all to a waiting page. Either is replaced by an index as soon as one is
+written, with no refresh. Dotfiles are never listed, and a subdirectory without
+an index is still a 404.
 
 Rendering happens on the server, in light and dark, with no framework, fonts or
 outside requests, and each page carries only what it uses: an HTML canvas gets
