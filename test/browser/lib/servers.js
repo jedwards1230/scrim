@@ -152,7 +152,7 @@ export class LocalDaemon extends Server {
 }
 
 export class Hub extends Server {
-  async start(browser) {
+  async start(browser, roles = {}) {
     const idpPort = await freePort();
     this.idp = new Process(
       "fakeidp",
@@ -182,7 +182,10 @@ export class Hub extends Server {
     await page.locator("#account-btn").waitFor();
     this.storageState = await context.storageState();
     await context.close();
-    for (const id of Object.keys(this.canvases)) await this.giveToPerson(id);
+    for (const id of Object.keys(this.canvases)) {
+      if (Object.hasOwn(roles, id)) await this.grantPerson(id, roles[id]);
+      else await this.giveToPerson(id);
+    }
   }
 
   async run() {
@@ -198,14 +201,22 @@ export class Hub extends Server {
     await this.run();
   }
 
-  // Hands a canvas to the signed-in person, who can't see one they don't own.
+  // Exercise the same grant/transfer routes an operator would use.
+  async grantPerson(id, role) {
+    await this.adminPost(id, "grants", { kind: "user", target: PERSON, role });
+  }
+
   async giveToPerson(id) {
-    const resp = await fetch(`${this.url}/api/canvases/${id}/transfer`, {
+    await this.adminPost(id, "transfer", { to: PERSON, from: "admin" });
+  }
+
+  async adminPost(id, action, body) {
+    const resp = await fetch(`${this.url}/api/canvases/${id}/${action}`, {
       method: "POST",
       headers: { Authorization: `Bearer ${ADMIN_TOKEN}`, "Content-Type": "application/json" },
-      body: JSON.stringify({ to: PERSON, from: "admin" }),
+      body: JSON.stringify(body),
     });
-    if (!resp.ok) throw new Error(`transfer of ${id}: HTTP ${resp.status} ${await resp.text()}`);
+    if (!resp.ok) throw new Error(`${action} for ${id}: HTTP ${resp.status} ${await resp.text()}`);
   }
 
   canvasURL(id) {

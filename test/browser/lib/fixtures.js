@@ -9,6 +9,8 @@ export { expect } from "@playwright/test";
 export const test = base.extend({
   // The canvases both servers start with; each spec file sets its own.
   canvases: [{}, { option: true, scope: "worker" }],
+  // These canvases stay admin-owned; the browser gets a grant instead.
+  hubRoles: [{}, { option: true, scope: "worker" }],
   daemon: [
     async ({ canvases }, use) => {
       const daemon = new LocalDaemon(canvases);
@@ -22,10 +24,10 @@ export const test = base.extend({
     { scope: "worker" },
   ],
   hub: [
-    async ({ browser, canvases }, use) => {
+    async ({ browser, canvases, hubRoles }, use) => {
       const hub = new Hub(canvases);
       try {
-        await hub.start(browser);
+        await hub.start(browser, hubRoles);
         await use(hub);
       } finally {
         await hub.stop();
