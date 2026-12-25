@@ -166,6 +166,13 @@ dispatches to `internal/cli`.
 2. Export only the types and functions used by other packages.
 3. Write a `<name>_test.go` alongside — table-driven tests preferred.
 
+## Visible changes
+
+Without waiting for a prompt, [capture and inspect the changed UI](docs/testing-strategy.md#visual-evidence-for-prs)
+and embed the result in the PR description before requesting review. Refresh it
+when the UI changes. If any step is unsafe or unavailable, give the limitation,
+exact reproduction steps and checks actually run instead. Skip nonvisual changes.
+
 ## Test Isolation
 
 Never point a manual test, script, or e2e run at the real `~/.scrim` (or the

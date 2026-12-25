@@ -91,6 +91,11 @@ the README and any affected docs in the same PR.
 ## Pull requests
 
 - Open the PR against `main`.
+- For visible changes, put [inspected screenshots or a short recording](docs/testing-strategy.md#visual-evidence-for-prs)
+  of the changed UI in the PR description before requesting review. Show the
+  affected states and widths; refresh stale captures. If you can't safely capture,
+  inspect or attach them, explain why, how to reproduce and what you checked.
+  This is a review aid, not a merge gate. Skip it for nonvisual changes.
 - Every PR runs CI. Resolve **all** review threads before the PR is merged.
 - **A PR carries at most one `semver:*` label** — see [Releases](#releases). The
   `Semver label` check enforces that and re-runs when you change labels. With no
