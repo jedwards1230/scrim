@@ -82,11 +82,11 @@ func TestHubRegisterGlobalCap(t *testing.T) {
 	h.maxGlobal = 2 // maxPerCanvas left 0 (unlimited) to isolate the global cap
 
 	// Two distinct canvases so the per-canvas cap can't be what rejects.
-	_, un1, ok := h.register("a")
+	_, _, un1, ok := h.register("a")
 	if !ok {
 		t.Fatal("register #1 ok = false, want true")
 	}
-	_, _, ok = h.register("b")
+	_, _, _, ok = h.register("b")
 	if !ok {
 		t.Fatal("register #2 ok = false, want true")
 	}
@@ -95,7 +95,7 @@ func TestHubRegisterGlobalCap(t *testing.T) {
 	}
 
 	// Third exceeds the global cap.
-	if ch, un, ok := h.register("c"); ok {
+	if ch, _, un, ok := h.register("c"); ok {
 		t.Fatalf("register #3 ok = true, want false (global cap 2); ch=%v un=%v", ch, un != nil)
 	}
 	if got := h.clientCount(); got != 2 {
@@ -107,7 +107,7 @@ func TestHubRegisterGlobalCap(t *testing.T) {
 	if got := h.clientCount(); got != 1 {
 		t.Fatalf("clientCount after unregister = %d, want 1", got)
 	}
-	if _, _, ok := h.register("c"); !ok {
+	if _, _, _, ok := h.register("c"); !ok {
 		t.Fatal("register after freeing a slot ok = false, want true")
 	}
 	if got := h.clientCount(); got != 2 {
@@ -123,16 +123,16 @@ func TestHubRegisterPerCanvasCap(t *testing.T) {
 	h := newHub()
 	h.maxPerCanvas = 1 // maxGlobal left 0 (unlimited) to isolate the per-canvas cap
 
-	_, un1, ok := h.register("a")
+	_, _, un1, ok := h.register("a")
 	if !ok {
 		t.Fatal("register a#1 ok = false, want true")
 	}
 	// Second connection to the SAME canvas exceeds the per-canvas cap.
-	if _, _, ok := h.register("a"); ok {
+	if _, _, _, ok := h.register("a"); ok {
 		t.Fatal("register a#2 ok = true, want false (per-canvas cap 1)")
 	}
 	// A different canvas is unaffected by a's per-canvas cap.
-	if _, _, ok := h.register("b"); !ok {
+	if _, _, _, ok := h.register("b"); !ok {
 		t.Fatal("register b#1 ok = false, want true (different canvas)")
 	}
 	if got := h.clientCount(); got != 2 {
@@ -144,7 +144,7 @@ func TestHubRegisterPerCanvasCap(t *testing.T) {
 	if got := h.canvasClientCount("a"); got != 0 {
 		t.Fatalf("canvasClientCount(a) after unregister = %d, want 0", got)
 	}
-	if _, _, ok := h.register("a"); !ok {
+	if _, _, _, ok := h.register("a"); !ok {
 		t.Fatal("register a after freeing its slot ok = false, want true")
 	}
 	if got := h.clientCount(); got != 2 {
@@ -167,7 +167,7 @@ func TestHandleSSERejectsOverCap(t *testing.T) {
 
 	// Saturate the global cap with one pre-registered client.
 	s.hub.maxGlobal = 1
-	_, _, ok := s.hub.register("other")
+	_, _, _, ok := s.hub.register("other")
 	if !ok {
 		t.Fatal("priming register ok = false, want true")
 	}

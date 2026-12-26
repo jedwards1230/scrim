@@ -1,0 +1,55 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>scrim &mdash; {{if .Files}}no index page{{else}}waiting for your agent{{end}}</title>
+<style>
+{{template "theme-css"}}
+  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, sans-serif;
+    margin: 0;
+    background: var(--bg);
+    color: var(--fg);
+    min-height: 100vh;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 2rem;
+  }
+  main {
+    background: var(--card-bg);
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    padding: 2rem 2.25rem;
+    max-width: 30rem;
+    min-width: 0;
+  }
+  h1 { font-size: 1.25rem; margin: 0 0 .75rem; letter-spacing: -.01em; }
+  p { color: var(--muted); font-size: .9rem; line-height: 1.55; margin: 0; }
+  ul { list-style: none; padding: 0; margin: 1.25rem 0 0; font: .85rem/1.9 ui-monospace, monospace; }
+  li { overflow-wrap: anywhere; }
+  a { color: inherit; }
+</style>
+</head>
+<body>
+  <main>
+    {{- if .Files}}
+    <h1>No index page</h1>
+    <p>This canvas has files but no <code>index.html</code> or <code>index.md</code>. If one is added it opens here, with no need to refresh.</p>
+    <ul>
+      {{- range .Files}}
+      <li><a href="{{.URL}}">{{.Name}}</a></li>
+      {{- end}}
+      {{- if .More}}
+      <li>and more</li>
+      {{- end}}
+    </ul>
+    {{- else}}
+    <h1>Waiting for your agent</h1>
+    <p>This canvas is empty. It will appear here as soon as its first file is written, with no need to refresh.</p>
+    {{- end}}
+  </main>
+</body>
+</html>

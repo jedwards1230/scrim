@@ -44,6 +44,24 @@ Three things are true and worth stating plainly before any plan:
    on reload, and `FuzzANSI` feeds the log renderer hostile text. The broader
    benchmark regime below remains a proposal.
 
+### Fixture isolation
+
+Never point tests at real canvases in `~/.scrim`, the default daemon on `7777`,
+or a live hub. A manual run needs an isolated `--dir`/`SCRIM_DIR` (for example,
+`mktemp -d`) and a non-default port. Use the same settings for every command,
+including `stop`.
+
+Go tests use `t.TempDir()` and `Port: 0`, or never listen. In
+[`scripts/e2e.sh`](../scripts/e2e.sh), call `use_port` per new scenario;
+`hub`/`push` use `alloc_port` and explicit `--port` because they don't take
+`commonFlags`. Set `SCRIM_E2E_PORT_BASE` per invocation only if needed: exporting
+one value for concurrent runs makes them share a block. PID-derived allocation
+can still collide; a collision fails the test.
+
+[Browser workers](../test/browser/lib/servers.js) start their own daemon, hub,
+and fake IdP with temporary data, `HOME`, and login store. Workers reserve
+separate port blocks within a run; independent runs may still collide.
+
 ## Integration testing
 
 ### The split rule
@@ -91,7 +109,8 @@ minutes for no fidelity gain.
 ### What to add, in priority order
 
 **1. SSE delivery (Go).** `broadcast` is the mechanism the entire product rests
-on and it has no Go coverage. Test: connect N `httptest` SSE clients to one
+on, and Go covers it for one client only (`TestSSEState`: reload, state, and a
+change nobody was connected for). Test: connect N `httptest` SSE clients to one
 canvas, write a file, assert every client receives exactly one `event: reload`
 after the 200ms debounce, and that a client on a *different* canvas receives
 nothing. Also assert coalescing: ten rapid writes produce one reload, not ten
@@ -133,8 +152,10 @@ bug the other suites missed, because it depended on how the browser's
 `test/browser` drives the built binary with Playwright. Chromium gates PRs;
 nightly runs add Firefox and WebKit. It covers the canvas sandbox, live reload,
 `scrim.storage` persistence, and the main pages at desktop and phone width.
-The restart and 502 recovery cases run concurrently on separate workers so
-neither can interrupt the other's server. The comments suite checks role-dependent
+The restart, 502 and dropped-connection recovery cases run concurrently on
+separate workers so none can interrupt another's server. The last two also check
+that a canvas nobody edited keeps its in-page state across the reconnect that
+coming back to a background tab causes. The comments suite checks role-dependent
 controls, thread moderation, agent delivery and replies, literal text rendering,
 and unsent drafts when the canvas changes.
 
@@ -156,6 +177,59 @@ The flakiness worry still stands, so it sets the rules for that suite:
 - Test only what needs a browser. Anything a Go test can assert belongs in Go.
 
 **Not worth building:** a mocked filesystem layer.
+
+### Visual evidence for PRs
+
+Show what changed, not a quota of screenshots. Render the branch with realistic
+synthetic data. Choose the affected layouts, roles and states (e.g. the header
+and gallery at phone width and the open title menu on an Accounts hub, as in
+[PR #266](https://github.com/jedwards1230/scrim/pull/266)). For fixes, pair
+base and branch at the same size and state when practical. Record a short clip
+when motion matters. Label the browser, viewport and state; a phone-sized
+Chromium render isn't a device test. Identify any isolated render as such.
+
+**Example: the local header after three hours.** After the
+[browser setup](../CONTRIBUTING.md#build-test--lint), save this temporary spec
+as `test/browser/specs/header-proof.spec.js`. Adapt the data and assertions to
+reach the changed state. Use `hubPage` and `hub` for signed-in views, not a real
+account. The [fixtures](../test/browser/lib/fixtures.js) isolate ports and data.
+
+```js
+import { test, expect, VIEWPORTS, canvasHeading } from '../lib/fixtures.js';
+test.use({ canvases: { roadmap: { 'index.html': '<h1>Spring roadmap</h1>' } } });
+test('header age', async ({ page, daemon }, info) => {
+  daemon.age('roadmap', new Date(Date.now() - 3 * 3600000));
+  for (const [name, size] of Object.entries(VIEWPORTS)) {
+    await page.setViewportSize(size);
+    await page.goto(daemon.canvasURL('roadmap'));
+    await expect(canvasHeading(page)).toHaveText('Spring roadmap');
+    await expect(page.locator('#updated')).toHaveText('Updated 3h ago');
+    await page.screenshot({ path: info.outputPath(`${name}.png`) });
+  }
+});
+```
+
+```bash
+cd test/browser
+out=$(mktemp -d)
+env -u SCRIM_BROWSER_BIN_DIR SCRIM_BROWSER=chromium npx playwright test \
+  specs/header-proof.spec.js --output "$out" --reporter list
+find "$out" -name '*.png'
+```
+
+1. Open each image or play the clip (agents: use an image/video-capable tool).
+   Check the change, clipping and surrounding content. Passing assertions aren't
+   visual inspection. Never publish private canvas data, identities, tokens,
+   capability URLs or traces. Remove the temporary spec; don't commit captures.
+2. In an authorized GitHub browser session, edit the draft PR **description**.
+   Drag the inspected files into the editor or use its attachment picker. Wait
+   for GitHub to insert the attachment links, add descriptive alt text and
+   captions, preview, save and check the rendered body before requesting review.
+   Refresh after visible revisions. Local paths in `gh pr create` don't upload
+   files; don't use third-party hosts.
+3. If capture, inspection or attachment is unsafe or unavailable, state which
+   step and why in the description, give exact setup and interaction steps
+   (including viewport and expected result), and list only checks actually run.
 
 ## Performance testing
 

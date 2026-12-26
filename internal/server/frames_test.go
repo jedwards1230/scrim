@@ -653,6 +653,8 @@ func TestLocalDaemonFrameIsTokenOnly(t *testing.T) {
 	}{
 		{"token, no cookie", http.MethodGet, frame, nil, http.StatusOK},
 		{"token, HEAD", http.MethodHead, frame, nil, http.StatusOK},
+		// What the shell asks after a reconnect (shell.html.tmpl, checkFrame).
+		{"bad token, HEAD", http.MethodHead, "/c/local/__raw/" + strings.Repeat("A", frameTokenLen) + "/", cookie, http.StatusNotFound},
 		{"bad token, valid cookie", http.MethodGet, "/c/local/__raw/" + strings.Repeat("A", frameTokenLen) + "/", cookie, http.StatusNotFound},
 		{"token on another canvas", http.MethodGet, strings.Replace(frame, "/c/local/", "/c/elsewhere/", 1), nil, http.StatusNotFound},
 		{"write with a token", http.MethodPost, frame, nil, http.StatusMethodNotAllowed},

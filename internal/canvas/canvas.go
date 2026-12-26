@@ -1184,7 +1184,7 @@ func readInfo(canvasesDir, metaDir, id string) Info {
 		Icon:          icon,
 		Color:         DefaultColor(id),
 		Dir:           dir,
-		ModTime:       lastModified(dir),
+		ModTime:       LastModified(dir),
 		Owner:         m.owner(),
 		PreviousOwner: Ref{Subject: m.PreviousOwnerSubject, Address: m.PreviousOwner},
 		Grants:        m.grants(),
@@ -1192,10 +1192,10 @@ func readInfo(canvasesDir, metaDir, id string) Info {
 	}
 }
 
-// lastModified walks dir and returns the most recent modification time among
+// LastModified walks dir and returns the most recent modification time among
 // its files, falling back to the directory's own mtime if the walk fails or
-// the canvas is empty.
-func lastModified(dir string) time.Time {
+// the canvas is empty. It is the zero time for a directory that does not exist.
+func LastModified(dir string) time.Time {
 	latest := time.Time{}
 	_ = filepath.WalkDir(dir, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {

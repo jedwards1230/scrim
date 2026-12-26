@@ -5,7 +5,7 @@
 // dir and port, and an environment built from scratch, so nothing here can
 // reach a developer's ~/.scrim, stored login, or daemon on 7777.
 import { execFile, spawn } from "node:child_process";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -115,6 +115,7 @@ class Server {
     this.dataDir = path.join(this.root, "data");
     this.canvases = canvases;
     for (const [id, files] of Object.entries(canvases)) {
+      mkdirSync(path.join(this.dataDir, "canvases", id), { recursive: true });
       for (const [name, content] of Object.entries(files)) this.writeFile(id, name, content);
     }
   }
@@ -123,6 +124,13 @@ class Server {
     const dir = path.join(this.dataDir, "canvases", id);
     mkdirSync(dir, { recursive: true });
     writeFileSync(path.join(dir, name), content);
+  }
+
+  // age makes a canvas look last changed at this time.
+  age(id, when) {
+    const dir = path.join(this.dataDir, "canvases", id);
+    for (const name of readdirSync(dir)) utimesSync(path.join(dir, name), when, when);
+    utimesSync(dir, when, when);
   }
 
   // runPost runs `scrim post` on a file with this content, as a person would,
@@ -312,17 +320,20 @@ export class Hub extends Server {
 
 // FlakyProxy forwards to a server until fail() is called; it then drops every
 // open connection and answers 502, like an ingress whose backend is restarting.
+// drop() only drops them, like a browser that suspends a page in the background.
 export class FlakyProxy {
   constructor(target) {
     this.target = target;
     this.failing = false;
     this.refusedStreams = 0;
+    this.frameRequests = []; // the method of each request for a canvas's framed page
     this.server = http.createServer((req, res) => {
       if (this.failing) {
         if (req.url.includes("/__events")) this.refusedStreams++;
         res.writeHead(502).end("bad gateway");
         return;
       }
+      if (/\/__raw\/[^/]+\/$/.test(req.url)) this.frameRequests.push(req.method);
       const upstream = http.request(
         this.target + req.url,
         { method: req.method, headers: req.headers, agent: false },
@@ -347,6 +358,10 @@ export class FlakyProxy {
 
   fail() {
     this.failing = true;
+    this.drop();
+  }
+
+  drop() {
     this.server.closeAllConnections();
   }
 

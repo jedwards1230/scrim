@@ -143,7 +143,7 @@ func TestSoleFileIsTheCanvasPage(t *testing.T) {
 	tests := []struct {
 		name  string
 		files map[string]string
-		want  string // "" is a 404
+		want  string
 	}{
 		{"one code file", map[string]string{"main.go": goSource}, "<span class=k>package</span>"},
 		{"one log", map[string]string{"b.log": logSource}, `<span class="f1">failed</span>`},
@@ -151,8 +151,8 @@ func TestSoleFileIsTheCanvasPage(t *testing.T) {
 		{"one html file", map[string]string{"page.html": "<p>frag</p>"}, "<p>frag</p>"},
 		{"one nested file", map[string]string{"sub/a b.txt": "x"}, `href="./sub/a%20b.txt"`},
 		{"dotfiles don't count", map[string]string{"a.txt": "shown", ".env": "hidden", ".git/config": "hidden"}, "shown"},
-		{"only a dotfile", map[string]string{".env": "hidden"}, ""},
-		{"two files", map[string]string{"a.txt": "a", "b.txt": "b"}, ""},
+		{"only a dotfile", map[string]string{".env": "hidden"}, waitingHeading},
+		{"two files", map[string]string{"a.txt": "a", "b.txt": "b"}, noIndexHeading},
 		{"an index wins", map[string]string{"index.html": "<p>app</p>", "a.txt": "a"}, "<p>app</p>"},
 		{"index.md wins", map[string]string{"index.md": "# App", "a.md": "a"}, `<h1 id="app">`},
 	}
@@ -167,15 +167,6 @@ func TestSoleFileIsTheCanvasPage(t *testing.T) {
 					writeCanvasFile(t, s, "one", f, body)
 				}
 				shell := getWithHeaders(t, s, "/c/one/", nil, navigate)
-				if tc.want == "" {
-					if shell.Code != http.StatusNotFound {
-						t.Errorf("shell = %d, want 404", shell.Code)
-					}
-					if rec := getWithHeaders(t, s, frameURL(t, s, "one"), nil, nil); rec.Code != http.StatusNotFound {
-						t.Errorf("frame = %d, want 404", rec.Code)
-					}
-					return
-				}
 				if shell.Code != http.StatusOK {
 					t.Fatalf("shell = %d, want 200", shell.Code)
 				}

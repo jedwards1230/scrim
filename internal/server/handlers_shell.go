@@ -46,6 +46,10 @@ type shellData struct {
 	// the viewer arrived with one: the stream is gated per-canvas exactly like
 	// the shell request was.
 	EventsURL string
+	// EventsState is the canvas's state (see hub.stateLocked) from before the
+	// frame loads, for the shell to compare with the one that opens the stream:
+	// an edit landing between the two would otherwise reach neither.
+	EventsState string
 	// StorageURL is the base of the canvas's storage API,
 	// /api/canvases/{id}/data/, which the shell's scrim.storage bridge calls
 	// for the frame (#200). Empty on the default daemon, which has no storage:
@@ -80,7 +84,10 @@ type shellData struct {
 	// Duplicate and Delete also require owner/admin authority, not just Editor.
 	CanDuplicate bool
 	CanDelete    bool
-	UpdatedAgo   string
+	// UpdatedAt (RFC 3339) and UpdatedAgo say when the canvas's files last
+	// changed. The page script keeps both current from the event stream.
+	UpdatedAt  string
+	UpdatedAgo string
 }
 
 // handleCanvasShell serves GET /c/{id}/ -- the canvas shell: a slim top bar
@@ -100,7 +107,9 @@ type shellData struct {
 //     of the canvas the viewer had navigated to. One connection per viewer, as
 //     before, so the gallery's viewer count and the hub's per-canvas SSE caps
 //     are unchanged. The shell page itself is never reloaded by an edit, so an
-//     open menu survives one.
+//     open menu survives one. A browser drops the stream of a page left in
+//     the background, so a reconnect alone reloads nothing: the shell reloads
+//     the frame only if the canvas's state changed or the frame's token died.
 //   - Subresources and fetch(). Requests from an opaque origin carry no
 //     SameSite=Lax cookie, so the frame URL carries a frame token in its path
 //     instead: every relative URL the canvas resolves (images, scripts, CSS, a
@@ -155,16 +164,16 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		s.denyRead(w, r, c)
 		return
 	}
-	// A canvas directory with nothing servable at its root 404s exactly as it
-	// did before the shell existed -- resolving here (rather than letting the
-	// iframe discover it) keeps the "no index, no page" contract intact instead
-	// of framing a 404 in chrome.
+	// Resolve here, rather than letting the iframe discover it, so a page that
+	// can't be shown is a 404 and not a 404 framed in chrome. A requested page
+	// that does not exist is one, exactly as the deep path it came from would
+	// have been.
 	//
-	// A canvas that is one file and no index does have a page: that file's
-	// rendered view (see resolveServable).
-	//
-	// The same holds for a requested page: a page that does not exist 404s,
-	// exactly as the deep path it came from would have.
+	// The canvas root nearly always has a page (see resolveServable). With no
+	// index that is its only file's rendered view, or a waiting page: the shell
+	// holds the live-reload stream, so an index written later replaces it. The
+	// gate and canvas.Get above have already answered 404 for a canvas that
+	// doesn't exist or that this viewer may not see.
 	page, pageQuery := "", ""
 	if s.isHub() {
 		q := r.URL.Query()
@@ -236,6 +245,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		Color:         info.Color,
 		RawURL:        rawURL,
 		EventsURL:     eventsURL,
+		EventsState:   s.hub.state(id),
 		StorageURL:    storageURL,
 		StorageQuery:  storageQuery,
 		StorageBridge: storageBridge,
@@ -244,6 +254,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		LineView:      sv.view && !fileview.IsMarkdown(sv.target),
 		Version:       version.Short(),
 		OIDC:          s.oidcAuth != nil,
+		UpdatedAt:     info.ModTime.UTC().Format(time.RFC3339),
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
 	}
 	if data.OIDC {
@@ -332,9 +343,9 @@ func escapePagePath(page string) string {
 	return strings.Join(segs, "/")
 }
 
-// relativeAge renders a coarse "how long ago" label for the shell's ownership
-// line. Deliberately coarse: the shell carries no live reload, so a precise
-// figure would only go stale on the page.
+// relativeAge renders the coarse "how long ago" label the shell and the gallery
+// are served with. The page scripts keep it current with relative() in
+// partials.html.tmpl, which must round the same way.
 func relativeAge(d time.Duration) string {
 	// A canvas mtime in the future (clock skew, a restored archive, a file
 	// written with an explicit timestamp) would otherwise render "-1d ago".

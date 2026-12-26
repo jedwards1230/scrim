@@ -367,6 +367,23 @@ else
   bad "daemon bound the allocated isolated port (state says ${BOUND_PORT:-none}, allocator said $SCRIM_PORT)"
 fi
 
+# The link `add` just printed is opened before the agent has written anything.
+if grep -q "Waiting for your agent" <<<"$(fetch_frame "$WORKDIR/jar-waiting.txt" "$CANVAS_URL")"; then
+  ok "a canvas with no files yet serves the waiting page"
+else
+  bad "a canvas with no files yet serves the waiting page"
+fi
+
+# Then it writes the files index.html needs, and index.html itself last.
+echo 'h1 { color: teal }' >"$CANVAS_DIR/style.css"
+echo 'console.log(1)' >"$CANVAS_DIR/app.js"
+if grep -q 'href="./app.js?view"' <<<"$(fetch_frame "$WORKDIR/jar-waiting.txt" "$CANVAS_URL")"; then
+  ok "a canvas with files and no index lists them"
+else
+  bad "a canvas with files and no index lists them"
+fi
+rm "$CANVAS_DIR/style.css" "$CANVAS_DIR/app.js"
+
 echo '<html><body><h1>Hello E2E</h1></body></html>' >"$CANVAS_DIR/index.html"
 
 # CANVAS_URL already carries "?t=<token>" (auth is on by default). A valid

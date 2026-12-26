@@ -35,6 +35,16 @@ scrim hub --push-token "$(openssl rand -hex 32)" --allow 192.168.1.0/24
 Both run happily on one box — separate data dirs and ports by design. `push` is
 the only bridge between the two, and it's explicit per-canvas.
 
+The route boundary is in [`internal/server/routes.go`](../internal/server/routes.go).
+`server.NewHub` enables push, hub-only file/copy/snapshot APIs, feedback, storage,
+readiness, and identity routes according to hub mode. Those routes are not
+registered by `server.New`; a 404, rather than a rejected auth check, is part
+of the boundary. The local daemon still uses `withAuth` without a CIDR check.
+[`TestDefaultServerHasNoHubSurface`](../internal/server/hub_test.go) tests
+representative routes and the local auth boundary. See the
+[machine API reference](#machine-api-reference) for the hub endpoints and
+[Identity](identity.md) for browser-session and bearer permissions.
+
 ### Canvas pages on a hub
 
 Every canvas a hub serves runs on an opaque origin, so canvas script can never
@@ -52,7 +62,7 @@ read (`GET /api/canvases/<id>/files/<path>`, which a browser session may also
 call) are sandboxed the same way. The local daemon keeps serving deep paths directly.
 Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
-The [rendered view of a file](../README.md#file-views) (`?view`) follows the same
+The [rendered view of a file](cli.md#file-views) (`?view`) follows the same
 rules. Opening `/c/<id>/notes.md?view` in a browser redirects into the shell,
 which frames the rendered page, so it works for anyone who may see the canvas,
 including through a share link. Any other request gets the rendered page with the
@@ -218,7 +228,7 @@ needs write access only: a device can post to an Open hub whose `--allow` or
 **Posting needs a hub with this request.** An older hub answers `405`, and scrim
 reports that the hub is too old and changes nothing. It never falls back to a
 push, which would replace the whole canvas. See
-[Posting a file](../README.md#posting-a-file).
+[Posting a file](cli.md#posting-a-file).
 
 ### Signing in: scrim login
 

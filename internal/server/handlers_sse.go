@@ -2,6 +2,7 @@ package server
 
 import (
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"time"
@@ -11,9 +12,28 @@ import (
 
 const sseHeartbeatInterval = 15 * time.Second
 
+// sseStateEvent is the format of the event that carries a canvas's state.
+const sseStateEvent = "event: state\ndata: %s\n\n"
+
+// writeUpdated sends when the canvas's files last changed, for the shell's
+// "Updated" label. A canvas that is gone sends nothing.
+func writeUpdated(w io.Writer, root string) error {
+	t := canvas.LastModified(root)
+	if t.IsZero() {
+		return nil
+	}
+	_, err := fmt.Fprintf(w, "event: updated\ndata: %s\n\n", t.UTC().Format(time.RFC3339))
+	return err
+}
+
 // handleSSE serves /c/<id>/__events: a per-canvas Server-Sent Events stream
 // that emits a "reload" event whenever the filesystem watcher detects a
 // (debounced) change under that canvas's directory.
+//
+// The canvas's state (see hub.stateLocked) opens the stream and follows every
+// reload. A shell that reconnects compares it with the last one it saw, and so
+// knows whether it missed a change or a restart without reloading to find out.
+// An "updated" event with the time of the last change comes after each state.
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -39,7 +59,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// window where the client sees "connected" before the server has
 	// actually recorded it -- a real, if narrow, TOCTOU race between the
 	// two goroutines.
-	ch, unregister, ok := s.hub.register(id)
+	ch, state, unregister, ok := s.hub.register(id)
 	if !ok {
 		// A configured SSE cap (hub-only; the local daemon leaves both caps
 		// at 0/unlimited) is at its ceiling. Reject before writing any 200
@@ -54,6 +74,15 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-cache")
 	w.Header().Set("Connection", "keep-alive")
 	w.WriteHeader(http.StatusOK)
+	// Flushed together with the headers, so the state is there as soon as the
+	// stream is open. Firefox also needs a first body byte to call it open.
+	if _, err := fmt.Fprintf(w, sseStateEvent, state); err != nil {
+		return
+	}
+	flusher.Flush()
+	if err := writeUpdated(w, root); err != nil {
+		return
+	}
 	flusher.Flush()
 	// An open SSE connection counts as activity for its whole lifetime (via
 	// the reaper's separate SSE-client-count check); touching activity
@@ -75,7 +104,12 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// left open indefinitely (see initiateShutdown).
 			return
 		case <-ch:
-			if _, err := fmt.Fprint(w, "event: reload\ndata: reload\n\n"); err != nil {
+			// Reload first: a client that gets only half of this must reload
+			// once too often rather than believe it is up to date.
+			if _, err := fmt.Fprintf(w, "event: reload\ndata: reload\n\n"+sseStateEvent, s.hub.state(id)); err != nil {
+				return
+			}
+			if err := writeUpdated(w, root); err != nil {
 				return
 			}
 			flusher.Flush()

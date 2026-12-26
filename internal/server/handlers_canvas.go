@@ -183,6 +183,15 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
 		return
 	}
+	if sv.waiting {
+		page, err := waitingPage(sv.files, sv.more)
+		if err != nil {
+			http.Error(w, "internal error", http.StatusInternalServerError)
+			return
+		}
+		s.writeHTML(w, r, id, page, mode)
+		return
+	}
 	target := sv.target
 	if isHTMLFile(target) {
 		s.serveHTML(w, r, id, target, mode)

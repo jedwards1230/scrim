@@ -1,0 +1,43 @@
+import { canvasHeading, expect, test, VIEWPORTS, waitForLiveStream } from "../lib/fixtures.js";
+
+const html = (heading) => `<!doctype html><title>Canvas</title><h1>${heading}</h1>`;
+const HOUR_MS = 60 * 60 * 1000;
+
+test.use({ canvases: { bar: { "index.html": html("first") }, card: { "index.html": html("first") } } });
+
+async function expectBarFollowsAnEdit(page, server) {
+  const changed = new Date(Date.now() - 3 * HOUR_MS);
+  server.age("bar", changed);
+  await page.setViewportSize(VIEWPORTS.phone);
+  await page.goto(server.canvasURL("bar"));
+  const updated = page.locator("#updated");
+  await expect(updated).toHaveText("Updated 3h ago");
+  await expect(updated).toHaveAttribute("title", /\d/);
+  await expect(updated).toBeInViewport({ ratio: 1 });
+  const title = await page.locator("#menu-btn").boundingBox();
+  expect((await updated.boundingBox()).x).toBeGreaterThanOrEqual(title.x + title.width);
+
+  await waitForLiveStream(page);
+  server.writeFile("bar", "index.html", html("second"));
+  await expect(canvasHeading(page)).toHaveText("second");
+  await expect(updated).toHaveText("Updated just now");
+}
+
+test("the local bar says when the canvas last changed", async ({ page, daemon }) => {
+  await expectBarFollowsAnEdit(page, daemon);
+});
+
+test("the hub bar says when the canvas last changed", async ({ hubPage, hub }) => {
+  await expectBarFollowsAnEdit(hubPage, hub);
+  await hubPage.locator("#menu-btn").click();
+  await expect(hubPage.locator("#updated-exact")).toHaveText(/^Updated .*\d:\d\d/);
+});
+
+test("a gallery card says when its canvas last changed", async ({ hubPage: page, hub }) => {
+  hub.age("card", new Date(Date.now() - 50 * HOUR_MS));
+  await page.goto(hub.url);
+  const updated = page.locator('.card[data-id="card"] [data-updated]');
+  await expect(updated).toHaveText("Updated 2d ago");
+  hub.writeFile("card", "index.html", html("second"));
+  await expect(updated).toHaveText("Updated just now");
+});
