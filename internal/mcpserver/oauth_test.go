@@ -195,6 +195,7 @@ func TestOAuthConfigValidate(t *testing.T) {
 		{name: "issuer with audience ok", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim"}}},
 		{name: "several audiences ok", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim", "https://scrim.example/mcp"}}},
 		{name: "blank audience in the list fails", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim", ""}}, wantErr: true},
+		{name: "whitespace audience in the list fails", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim", "  "}}, wantErr: true},
 		{name: "bad resource url fails", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim"}, Resource: "not-absolute"}, wantErr: true},
 		{name: "good resource url ok", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim"}, Resource: "https://scrim.example"}},
 	}

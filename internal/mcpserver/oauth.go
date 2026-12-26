@@ -92,7 +92,7 @@ func (c OAuthConfig) Validate() error {
 	if c.Issuer == "" {
 		return nil
 	}
-	if len(c.Audiences) == 0 || slices.Contains(c.Audiences, "") {
+	if len(c.Audiences) == 0 || slices.ContainsFunc(c.Audiences, func(aud string) bool { return strings.TrimSpace(aud) == "" }) {
 		return fmt.Errorf("oauth issuer is set but audience is missing (set the expected token aud); refusing to start an OAuth resource that pins no audience")
 	}
 	if c.Resource != "" {

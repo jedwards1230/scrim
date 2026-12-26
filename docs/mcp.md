@@ -409,6 +409,8 @@ scrim mcp --http 0.0.0.0:9797 \
   comma-separated list: a token must carry at least one of the values. An
   [RFC 8707](https://www.rfc-editor.org/rfc/rfc8707) token names the URL its
   client connected to, so each URL needs its own entry.
+  scrim doesn't check which client a token was issued to (`azp`): the
+  authorization server decides which clients may get one of these audiences.
 - `--oauth-resource` (env `SCRIM_MCP_OAUTH_RESOURCE`) — the canonical resource
   URL advertised in the metadata document. Optional: derived from the inbound
   request (honoring `X-Forwarded-Proto`) when unset; set it explicitly when that
