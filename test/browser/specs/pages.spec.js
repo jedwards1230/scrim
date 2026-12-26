@@ -14,6 +14,8 @@ const PAGES = {
   },
   "share dialog": async (page, hub) => {
     await page.goto(hub.canvasURL("pages"));
+    const more = page.getByRole("button", { name: "More", exact: true });
+    if (await more.isVisible()) await more.click();
     await page.getByRole("button", { name: "Share", exact: true }).click();
     const dialog = page.getByRole("dialog", { name: "Share" });
     await expect(dialog).toBeVisible();
@@ -45,7 +47,7 @@ for (const [device, viewport] of Object.entries(VIEWPORTS)) {
       const errors = trackErrors(page);
       await page.setViewportSize(viewport);
       await open(page, hub);
-      await expect(page.locator("#account-btn")).toBeVisible();
+      await expect(page.locator("#account-btn, #more-btn").filter({ visible: true })).toHaveCount(1);
       await page.waitForLoadState("load");
       expect(errors).toEqual([]);
     });

@@ -157,7 +157,9 @@ needs per-page data stays in the page template.
       closeAll();
       setOpen(opening);
     });
-    menu.addEventListener("click", function (e) { e.stopPropagation(); });
+    // A closed menu's own controls can still be on screen (the shell's More
+    // group sits in the bar when there is room), and those are outside clicks.
+    menu.addEventListener("click", function (e) { if (!menu.hidden) e.stopPropagation(); });
     // Let a page close its own menu after acting on an item without
     // re-deriving any of this.
     menu.scrimClose = entry.close;

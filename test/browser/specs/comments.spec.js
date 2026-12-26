@@ -9,6 +9,10 @@ test.use({
       "index.html": files["index.html"] + '<a href="details%3Fv.html?tab=metrics#demo">Details</a>',
       "details?v.html": '<!doctype html><h1>Details</h1><main><a href="index.html">Export report</a></main>',
     },
+    unnamed: {
+      "index.html": '<!doctype html><body style="margin:0;height:100vh"><h1>Drawing</h1><svg width="200" height="60"><foreignObject width="200" height="60"><p>Inside the drawing</p></foreignObject></svg><a href="reports">Reports</a></body>',
+      "reports/index.html": "<!doctype html><h1>Reports</h1>",
+    },
     nonhtml: { "index.md": "# Rendered markdown" },
   },
   hubRoles: { roles: "commenter", inbox: "editor", draft: "editor" },
@@ -249,6 +253,33 @@ test("pick a canvas link without activating it, and reopen its thread at the rig
   const threads = (await (await agent("/api/canvases/anchors/comments")).json()).threads;
   expect(threads[0].anchor).toEqual(anchor);
   expect(threads[1]).not.toHaveProperty("anchor");
+});
+
+test("an element that can't be named picks its container, and the page background says so", async ({ hubPage: page, hub }) => {
+  const panel = await openComments(page, hub, "unnamed");
+  const frame = page.frameLocator("#canvas-frame");
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+  await frame.locator("body").click({ position: { x: 400, y: 500 } });
+  await expect(page.getByText(/That’s the page background/)).toBeVisible();
+  await frame.getByText("Inside the drawing").click();
+  await expect(panel.getByText("<svg> · Canvas home", { exact: true })).toBeVisible();
+});
+
+test("a directory page's thread reopens with or without the trailing slash", async ({ hubPage: page, hub }) => {
+  const panel = await openComments(page, hub, "unnamed");
+  await page.frameLocator("#canvas-frame").getByRole("link", { name: "Reports" }).click();
+  await expect(canvasHeading(page)).toHaveText("Reports");
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+  await canvasHeading(page).click();
+  await expect(panel.getByText("<h1> · reports", { exact: true })).toBeVisible();
+  await postComment(panel, "Reports heading");
+  await page.goto(`${hub.canvasURL("unnamed")}?page=reports/`);
+  await expect(canvasHeading(page)).toHaveText("Reports");
+  await page.getByRole("button", { name: "Comments", exact: true }).click();
+  await panel.getByRole("button", { name: "Show element" }).click();
+  await expect(page.getByText("Element highlighted", { exact: true })).toBeVisible();
 });
 
 test("picking on a touch viewport makes space for the canvas and returns to the draft", async ({ browser, hub }) => {

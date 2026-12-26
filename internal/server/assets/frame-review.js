@@ -2,7 +2,7 @@
   // The shell owns the composer and the write. This helper has no access to
   // either: it only reports a structural location after an explicit pick.
   if (parent === window) return;
-  var request, outline, marked;
+  var request, outline, marked, hovered;
   var selectorPattern = /^body( > [a-z][a-z0-9-]{0,47}:nth-of-type\([1-9][0-9]{0,4}\)){1,24}$/;
 
   function locate(node) {
@@ -19,6 +19,17 @@
     }
     var selector = ["body"].concat(parts.reverse()).join(" > ");
     return parts.length && selector.length <= 1536 && selectorPattern.test(selector) ? selector : "";
+  }
+
+  // The nearest element an anchor can name: an SVG foreignObject or a very
+  // deep page has elements it can't, and their container is still useful.
+  // Hover outlines the same element a click would pick.
+  function pickable(node) {
+    while (node instanceof Element && node !== document.body) {
+      if (locate(node)) return node;
+      node = node.parentElement;
+    }
+    return null;
   }
 
   function draw() {
@@ -40,8 +51,9 @@
   }
 
   function hover(e) {
-    if (e.target === marked) return;
-    marked = e.target instanceof Element && e.target !== document.body && document.body.contains(e.target) ? e.target : null;
+    if (e.target === hovered) return;
+    hovered = e.target;
+    marked = pickable(hovered);
     draw();
   }
   function swallow(e) {
@@ -51,8 +63,9 @@
   function pick(e) {
     if (!e.isTrusted) return;
     swallow(e);
-    var selector = locate(e.target);
-    if (selector) finish("picked", { page: page, selector: selector });
+    var element = pickable(e.target);
+    if (element) finish("picked", { page: page, selector: locate(element) });
+    else send("unpickable");
   }
   function key(e) {
     if (!e.isTrusted || e.isComposing) return;
@@ -82,7 +95,7 @@
     window.removeEventListener("scroll", draw, true);
     window.removeEventListener("resize", draw);
     if (outline) outline.remove();
-    outline = marked = request = null;
+    outline = marked = hovered = request = null;
   }
 
   window.addEventListener("message", function (e) {

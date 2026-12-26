@@ -5,10 +5,10 @@ const HOUR_MS = 60 * 60 * 1000;
 
 test.use({ canvases: { bar: { "index.html": html("first") }, card: { "index.html": html("first") } } });
 
-async function expectBarFollowsAnEdit(page, server) {
+async function expectBarFollowsAnEdit(page, server, viewport) {
   const changed = new Date(Date.now() - 3 * HOUR_MS);
   server.age("bar", changed);
-  await page.setViewportSize(VIEWPORTS.phone);
+  await page.setViewportSize(viewport);
   await page.goto(server.canvasURL("bar"));
   const updated = page.locator("#updated");
   await expect(updated).toHaveText("Updated 3h ago");
@@ -25,12 +25,16 @@ async function expectBarFollowsAnEdit(page, server) {
 }
 
 test("the local bar says when the canvas last changed", async ({ page, daemon }) => {
-  await expectBarFollowsAnEdit(page, daemon);
+  await expectBarFollowsAnEdit(page, daemon, VIEWPORTS.phone);
 });
 
 test("the hub bar says when the canvas last changed", async ({ hubPage, hub }) => {
-  await expectBarFollowsAnEdit(hubPage, hub);
+  await expectBarFollowsAnEdit(hubPage, hub, VIEWPORTS.desktop);
+  // A phone's bar has no room for the age, so the title menu carries it.
+  await hubPage.setViewportSize(VIEWPORTS.phone);
+  await expect(hubPage.locator("#updated")).toBeHidden();
   await hubPage.locator("#menu-btn").click();
+  await expect(hubPage.locator("#canvas-menu")).toContainText("Your access: Editor");
   await expect(hubPage.locator("#updated-exact")).toHaveText(/^Updated .*\d:\d\d/);
 });
 

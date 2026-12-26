@@ -250,6 +250,8 @@
       // Keep Cancel in the Tab order without leaving focus on a drawer
       // control that is now hidden on phones.
       canvasFrame.contentWindow.focus();
+    } else if (i.action === "pick" && d.result === "unpickable") {
+      instruction.textContent = "That’s the page background. Choose something on it.";
     } else if (i.action === "pick" && d.result === "picked") {
       var a = d.anchor;
       if (!data || !data.can_comment || data.version !== i.version ||
