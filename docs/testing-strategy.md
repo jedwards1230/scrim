@@ -229,12 +229,20 @@ find "$out" -name '*.png'
    Check the change, clipping and surrounding content. Passing assertions aren't
    visual inspection. Never publish private canvas data, identities, tokens,
    capability URLs or traces. Remove the temporary spec; don't commit captures.
-2. In an authorized GitHub browser session, edit the draft PR **description**.
-   Drag the inspected files into the editor or use its attachment picker. Wait
-   for GitHub to insert the attachment links, add descriptive alt text and
-   captions, preview, save and check the rendered body before requesting review.
-   Refresh after visible revisions. Local paths in `gh pr create` don't upload
-   files; don't use third-party hosts.
+2. Upload the inspected files with `gh`. Reference each one in the PR body with
+   descriptive alt text and a caption, e.g. `![Phone header](./phone.png)`, then
+   repeat `--attach` per file. `gh` replaces each path with the uploaded URL:
+
+   ```bash
+   gh pr edit <number> --body-file body.md --attach ./desktop.png --attach ./phone.png
+   ```
+
+   `gh pr create` takes the same flags. Paths in the body file are relative to
+   its directory. `--body-file` replaces the whole description, so start from the
+   current one. If your `gh` has no `--attach`, update it, or drag the files into
+   the description in a signed-in browser. Check the rendered body before
+   requesting review and refresh it after visible revisions. Don't use
+   third-party hosts.
 3. If capture, inspection or attachment is unsafe or unavailable, state which
    step and why in the description, give exact setup and interaction steps
    (including viewport and expected result), and list only checks actually run.
