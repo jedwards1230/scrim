@@ -138,14 +138,50 @@ const testAudience = "scrim-mcp"
 func newTestValidator(t *testing.T, as *fakeAS, resource string) *oauthValidator {
 	t.Helper()
 	v, err := newOAuthValidator(context.Background(), OAuthConfig{
-		Issuer:   as.server.URL,
-		Audience: testAudience,
-		Resource: resource,
+		Issuer:    as.server.URL,
+		Audiences: []string{testAudience},
+		Resource:  resource,
 	})
 	if err != nil {
 		t.Fatalf("newOAuthValidator: %v", err)
 	}
 	return v
+}
+
+// TestOAuthAudiences: a token must name at least one configured audience, in
+// either shape of the `aud` claim, and nothing short of an exact match counts.
+func TestOAuthAudiences(t *testing.T) {
+	const oldURL, newURL = "https://old.example/mcp", "https://new.example/scrim"
+	as := newFakeAS(t)
+	for _, tc := range []struct {
+		name     string
+		accepted []string
+		aud      any
+		want     int
+	}{
+		{"first of two", []string{oldURL, newURL}, oldURL, http.StatusOK},
+		{"second of two", []string{oldURL, newURL}, newURL, http.StatusOK},
+		{"token names another resource too", []string{oldURL, newURL}, []string{"https://new.example/home", newURL}, http.StatusOK},
+		{"token names only other resources", []string{oldURL, newURL}, []string{"https://new.example/home", "https://new.example/admin"}, http.StatusUnauthorized},
+		{"not in a single-audience list", []string{oldURL}, newURL, http.StatusUnauthorized},
+		{"prefix of an accepted one", []string{oldURL, newURL}, "https://new.example", http.StatusUnauthorized},
+		{"the two joined", []string{oldURL, newURL}, oldURL + "," + newURL, http.StatusUnauthorized},
+		{"empty list", []string{oldURL, newURL}, []string{}, http.StatusUnauthorized},
+		{"empty string", []string{oldURL, newURL}, "", http.StatusUnauthorized},
+		{"null claim", []string{oldURL, newURL}, nil, http.StatusUnauthorized},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			v, err := newOAuthValidator(context.Background(), OAuthConfig{Issuer: as.server.URL, Audiences: tc.accepted})
+			if err != nil {
+				t.Fatalf("newOAuthValidator: %v", err)
+			}
+			tok := as.mint(t, mintOpts{sub: "u-1", scope: scopeRead, extra: map[string]any{"aud": tc.aud, "email": "u-1@example.com"}})
+			rec, reached := callMCP(t, v, tok, rpcBody("list"))
+			if rec.Code != tc.want || reached != (tc.want == http.StatusOK) {
+				t.Fatalf("code = %d reached = %v, want %d", rec.Code, reached, tc.want)
+			}
+		})
+	}
 }
 
 func TestOAuthConfigValidate(t *testing.T) {
@@ -156,9 +192,12 @@ func TestOAuthConfigValidate(t *testing.T) {
 	}{
 		{name: "disabled is valid", cfg: OAuthConfig{}},
 		{name: "issuer without audience fails", cfg: OAuthConfig{Issuer: "https://as.example"}, wantErr: true},
-		{name: "issuer with audience ok", cfg: OAuthConfig{Issuer: "https://as.example", Audience: "scrim"}},
-		{name: "bad resource url fails", cfg: OAuthConfig{Issuer: "https://as.example", Audience: "scrim", Resource: "not-absolute"}, wantErr: true},
-		{name: "good resource url ok", cfg: OAuthConfig{Issuer: "https://as.example", Audience: "scrim", Resource: "https://scrim.example"}},
+		{name: "issuer with audience ok", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim"}}},
+		{name: "several audiences ok", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim", "https://scrim.example/mcp"}}},
+		{name: "blank audience in the list fails", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim", ""}}, wantErr: true},
+		{name: "whitespace audience in the list fails", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim", "  "}}, wantErr: true},
+		{name: "bad resource url fails", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim"}, Resource: "not-absolute"}, wantErr: true},
+		{name: "good resource url ok", cfg: OAuthConfig{Issuer: "https://as.example", Audiences: []string{"scrim"}, Resource: "https://scrim.example"}},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {

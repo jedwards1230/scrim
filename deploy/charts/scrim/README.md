@@ -27,7 +27,11 @@ an audience and a JWKS. This is why they need two IdP clients, not one.
 
 `mcp.oauth.audience` is a **stable contract value**. It stays constant across an
 IdP migration — only `issuer` moves. Don't change it to match a new provider's
-naming.
+naming. A comma-separated list accepts tokens for any of its values, for a server
+reached at more than one URL (see
+[docs/mcp.md](../../../docs/mcp.md#oauth-20-resource-mode---http-only)). Lists need
+app version 0.49.0 or newer; older images take the whole string as one audience and
+refuse every token.
 
 ## The mcp workload's hub credential
 

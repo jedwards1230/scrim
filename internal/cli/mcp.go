@@ -70,7 +70,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	hubAttestorFile := fs.String("hub-attestor-file", "", "read the hub's ATTESTOR credential from this file (overrides "+attestorTokenEnv+"); only meaningful with --hub, and exclusive with --hub-token-file. "+
 		"The attestor can only act for the OAuth-authenticated user of each call, never as admin, so it needs --http with OAuth, and that combination needs it")
 	oauthIssuer := fs.String("oauth-issuer", "", "OIDC/OAuth authorization server issuer URL; setting it makes --http an RFC 9728 protected resource (or set "+oauthIssuerEnv+")")
-	oauthAudience := fs.String("oauth-audience", "", "expected token audience (the scrim MCP resource id); required with --oauth-issuer (or set "+oauthAudienceEnv+")")
+	oauthAudience := fs.String("oauth-audience", "", "accepted token audience (the scrim MCP resource id), or several comma-separated; required with --oauth-issuer (or set "+oauthAudienceEnv+")")
 	oauthResource := fs.String("oauth-resource", "", "canonical resource URL advertised in protected-resource metadata; default derived from the request (or set "+oauthResourceEnv+")")
 	if err := parseArgs(fs, args); err != nil {
 		return exitForParseErr(err)
@@ -82,9 +82,9 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	// Resolve OAuth config (flag wins over env) and fail closed on a
 	// misconfiguration (issuer without audience) before anything binds.
 	oauthCfg := mcpserver.OAuthConfig{
-		Issuer:   orEnv(*oauthIssuer, oauthIssuerEnv),
-		Audience: orEnv(*oauthAudience, oauthAudienceEnv),
-		Resource: orEnv(*oauthResource, oauthResourceEnv),
+		Issuer:    orEnv(*oauthIssuer, oauthIssuerEnv),
+		Audiences: splitCSV(orEnv(*oauthAudience, oauthAudienceEnv)),
+		Resource:  orEnv(*oauthResource, oauthResourceEnv),
 	}
 	if err := oauthCfg.Validate(); err != nil {
 		return usageError(stderr, "scrim mcp: %s", err.Error())
