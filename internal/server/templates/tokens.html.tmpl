@@ -2,53 +2,37 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
 <title>scrim &mdash; devices &amp; access</title>
 <style>
-{{template "theme-css" .}}
-  * { box-sizing: border-box; }
-  body {
-    font-family: system-ui, sans-serif;
-    margin: 0;
-    padding: 2rem;
-    background: var(--bg);
-    color: var(--fg);
-  }
-  header {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    max-width: 48rem;
-    margin: 0 auto 1.5rem;
-  }
-  h1 { font-size: 1.25rem; margin: 0; }
-  main { max-width: 48rem; margin: 0 auto; }
-  .header-actions { display: flex; align-items: center; gap: 0.5rem; }
-  .chip {
-    display: inline-flex; align-items: center; gap: 0.3rem;
-    border: 1px solid var(--border); background: var(--card-bg);
-    border-radius: 999px; padding: 0.3rem 0.7rem; font-size: 0.85rem;
-    max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
-  }
+{{template "hub-theme-css" .}}  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--fg); }
+{{template "hub-header-css" .}}  main, footer { width: min(100%, 48rem); margin-inline: auto; padding-inline: var(--gutter); }
+  main { flex: 1 0 auto; padding-top: clamp(1rem, 3vw, 1.75rem); }
+  .back { color: var(--muted); font-size: 0.82rem; font-weight: 600; text-decoration: none; }
+  .back:hover { color: var(--fg); }
+  h1 { margin: 0.5rem 0 1.5rem; font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -0.035em; line-height: 1.15; }
   .btn {
-    border: 1px solid var(--border); background: var(--card-bg); color: var(--fg);
-    border-radius: 0.5rem; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.85rem;
-    text-decoration: none; display: inline-block;
+    display: inline-block; flex: none; min-height: 2.25rem; padding: 0.35rem 0.7rem;
+    border: 1px solid var(--border); border-radius: 0.4rem; background: var(--card-bg); color: var(--fg);
+    font: inherit; font-size: 0.82rem; text-decoration: none; cursor: pointer;
   }
-  .btn:hover { border-color: var(--muted); }
+  .btn:hover { background: var(--bg); border-color: var(--muted); }
 {{template "menu-css" .}}  section { margin-bottom: 2rem; }
   h2 { font-size: 0.95rem; margin: 0 0 0.6rem; }
   .card {
-    border: 1px solid var(--border); border-radius: 0.75rem;
-    padding: 1rem; background: var(--card-bg); margin-bottom: 0.75rem;
+    border: 1px solid var(--border); border-radius: 0.5rem;
+    padding: 0.85rem 1rem; background: var(--card-bg); margin-bottom: 0.6rem;
   }
   .mint-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
   input[type="text"], input[type="email"] {
-    font-size: 0.85rem; padding: 0.4rem 0.55rem; border-radius: 0.5rem;
+    min-height: 2.25rem; padding: 0.4rem 0.55rem; border-radius: 0.4rem; font: inherit; font-size: 0.9rem;
     border: 1px solid var(--border); background: var(--bg); color: var(--fg);
   }
   .mint-row input { flex: 1; min-width: 10rem; }
   .token { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
-  .token .name { font-weight: 600; }
+  .token > div:first-child { flex: 1; min-width: 0; }
+  .token .name { font-weight: 600; overflow-wrap: anywhere; }
   /* Recency leads: it's the one fact this page exists to surface, so it sits
      directly under the name in body-text weight, above the smaller detail. */
   .token .lead { font-size: 0.88rem; margin-top: 0.2rem; }
@@ -64,61 +48,49 @@
   .muted { color: var(--muted); font-size: 0.82rem; }
   .note { max-width: 42rem; line-height: 1.45; margin: 0 0 0.9rem; }
   .disclosure { margin-top: 0.5rem; }
-  .error { color: #dc2626; font-size: 0.82rem; margin-top: 0.5rem; }
-  footer { margin-top: 2rem; color: var(--muted); font-size: 0.85rem; max-width: 48rem; margin-left: auto; margin-right: auto; }
+  details.note summary { cursor: pointer; }
+  details.note p { margin: 0.5rem 0 0; }
+  .error { color: light-dark(#b42318, #ff9589); font-size: 0.82rem; margin-top: 0.5rem; }
+  footer { margin-top: 1.75rem; }
+  footer small { display: block; padding-block: 0.75rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.78rem; }
 </style>
 </head>
 <body>
-<header>
+{{template "hub-header" .Account}}<main>
+  <a class="back" href="/">&larr; Gallery</a>
   <h1>Devices &amp; access</h1>
-  <div class="header-actions">
-    {{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}
-    <a class="btn" href="/">&larr; Gallery</a>
-    <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>
-  </div>
-</header>
-<main>
   <section id="sessions">
     <h2>Browsers you're signed in from</h2>
     <p class="muted note" id="session-note">
-      Every browser signed in to this hub with your account. Signing one out takes effect on its
-      next request &mdash; it doesn't wait for the session to expire on its own. A device is
-      identified only by the browser it reports; scrim records no IP addresses and no location.
-      Sessions that have already expired drop off this list by themselves.
+      Signing one out takes effect on its next request. scrim records no IP addresses and no location.
     </p>
     <div id="session-list"><p class="muted">Loading&hellip;</p></div>
     <div id="session-error" class="error" hidden></div>
   </section>
   <section id="agents">
     <h2>Agents connected to your account</h2>
-    <p class="muted note" id="agent-note">
-      MCP clients that have reached your canvases by signing in as you &mdash; an agent you
-      authorized, not a token you created. Each one is named by the OAuth client it identified
-      itself as.
-    </p>
-    <p class="muted note">
-      <strong>Revoking blocks that client here, immediately</strong> &mdash; its very next request to
-      scrim is refused, and it stays blocked until you restore it on this page. What is blocked is
-      that one client registration: a new token for it, refreshed or from authorizing again under
-      the same client, is still refused. An app that registers again (for example after you
-      remove and re-add a connector) gets a new client id and shows up here as a new connection,
-      which you can revoke too. It does <strong>not</strong> remove anything at your identity
-      provider: the client keeps the access it was granted there, and scrim refuses what it
-      presents. To end that grant too, remove scrim's authorization for that application at your
-      identity provider. To cut a person off completely, disable them at the identity provider or
-      on this hub.
-    </p>
+    <p class="muted note" id="agent-note">Apps you let use scrim by signing in as you, named by their client ID.</p>
     <div id="agent-list"><p class="muted">Loading&hellip;</p></div>
     <div id="agent-error" class="error" hidden></div>
+    <details class="muted note">
+      <summary>What revoking an agent does</summary>
+      <p>
+        <strong>Revoking blocks that client here, immediately</strong>, and it stays blocked until you restore it on this page.
+        Only that one client registration is blocked: an app that registers again, for example after you
+        remove and re-add a connector, shows up here as a new connection, which you can revoke too.
+      </p>
+      <p>
+        It does <strong>not</strong> remove anything at your identity provider. To end that grant too, remove
+        scrim's authorization there. To cut a person off completely, disable them at the identity provider or
+        on this hub.
+      </p>
+    </details>
   </section>
   <section id="access">
     <h2>Devices that act as you</h2>
     <p class="muted note">
-      A device is a CLI, an agent, or an MCP client you gave a device token to. It acts as you
-      &mdash; anything it creates is yours, and it can do anything you can &mdash; so the control
-      is revocation: revoking one cuts it off on its next request. Signing a browser out does not
-      affect devices. A device stops working on its own after 90 days unused, and a year after it
-      was created however busy it is.
+      A CLI, agent or MCP client with a device token. What it creates is yours, and it can do anything you can
+      until you revoke it. A device also stops working after 90 days unused, or a year after it was created.
     </p>
     <div id="token-list"><p class="muted">Loading&hellip;</p></div>
     <div class="disclosure" id="revoked-wrap" hidden>
@@ -132,14 +104,11 @@
     <div class="card">
 {{- if .CanMint}}
       <p class="muted note">
-        Creating a device token asks you to <strong>sign in again</strong> at your identity
-        provider, even though you're already signed in here. That's deliberate: a device keeps
-        working after this browser signs out, so it takes you, not just this browser, to add one.
-        The token is shown once, on the page you land on afterwards. Give each device its own.
+        You'll <strong>sign in again</strong> to confirm it's you, then see the token once. Give each device its own.
       </p>
       <form id="mint-form" method="post" action="/tokens/mint">
         <div class="mint-row">
-          <input id="mint-name" name="name" type="text" placeholder="Device name (e.g. laptop CLI)">
+          <input id="mint-name" name="name" type="text" aria-label="Device name" placeholder="Device name (e.g. laptop CLI)">
           <button id="mint-btn" class="btn" type="submit">Sign in again &amp; create</button>
         </div>
       </form>
@@ -153,7 +122,7 @@
     </div>
   </section>
 </main>
-<footer>scrim {{.Version}}</footer>
+<footer><small>scrim &middot; {{.Version}}</small></footer>
 <script>
 {{template "theme-js" .}}
 {{template "menu-js" .}}

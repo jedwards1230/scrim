@@ -164,13 +164,13 @@ test("live reload keeps reply and new-thread drafts tied to the version each rev
   await expect(draft).toHaveValue("My reply");
   await replaceHeading(agent, "draft");
   await expect(canvasHeading(page)).toHaveText("Revised");
-  await expect(panel.getByText(/Stale · earlier version/)).toBeVisible();
+  await expect(panel.getByText("Earlier version")).toBeVisible();
   await expect(draft).toHaveValue("My reply");
   await expect(panel.getByRole("button", { name: "Post reply" })).toBeDisabled();
   await panel.getByRole("button", { name: "I reviewed the latest version" }).click();
   await panel.getByRole("button", { name: "Post reply" }).click();
   await expect(panel.getByRole("article").locator("p")).toHaveText(["Old title", "My reply"]);
-  await expect(panel.getByRole("article").getByText(/^Current version /)).toBeVisible();
+  await expect(panel.getByText("Earlier version")).toHaveCount(1);
   await panel.getByRole("button", { name: "Resume new thread" }).click();
   await expect(draft).toHaveValue("Separate topic");
   await expect(panel.getByRole("button", { name: "Post comment" })).toBeDisabled();

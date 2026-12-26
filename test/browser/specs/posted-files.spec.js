@@ -231,14 +231,14 @@ for (const [device, viewport] of Object.entries(VIEWPORTS)) {
     }
     await postComment(panel, "Rename v2");
     const thread = panel.getByRole("article");
-    await expect(thread.getByText(/^Current version /)).toBeVisible();
+    await expect(thread.getByText("Earlier version")).toHaveCount(0);
 
     await hub.post(id, "main.js", CODE.replace("v2", "renamed"));
     await expect(canvas(page).locator("pre")).toContainText("const renamed = 2;");
-    await expect(thread.getByText(/^Stale · earlier version /)).toBeVisible();
+    await expect(thread.getByText("Earlier version")).toBeVisible();
     await expect(thread.locator("p")).toHaveText(["Rename v2"]);
     await postComment(panel, "Looks right now");
-    await expect(thread.nth(1).getByText(/^Current version /)).toBeVisible();
+    await expect(thread.nth(1).getByText("Earlier version")).toHaveCount(0);
     expect(await page.locator("html").evaluate(scrollsSideways), "the shell scrolls sideways").toBe(false);
 
     await panel.getByRole("button", { name: "Close" }).click();

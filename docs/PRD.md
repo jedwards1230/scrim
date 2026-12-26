@@ -183,7 +183,8 @@ Three things this role needs that the 2026-08 design did not provide:
 - **A way to respond in place.** See §7.9. Without it the round trip leaves the product.
 
 A fourth need is a *property* rather than a feature: **their lower privilege must be legible.**
-The gallery and shell show Viewer, Commenter or Editor. Share, Duplicate and Delete stay with the owner.
+The gallery and shell show one role: Owner, Editor, Commenter or Viewer. Share, Duplicate and Delete stay
+with the owner; the gallery offers Share and Delete on each of the owner's cards.
 
 ### The operator (hub only)
 
