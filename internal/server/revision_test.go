@@ -77,6 +77,10 @@ func TestRevisionAttributionAndUndo(t *testing.T) {
 	if got := revisionHistory(t, f.s, f.grantee, "notes"); len(got) != 0 {
 		t.Fatalf("downgraded editor saw %+v", got)
 	}
+	grant("commenter")
+	if got := revisionHistory(t, f.s, f.grantee, "notes"); len(got) != 0 {
+		t.Fatalf("commenter saw %+v", got)
+	}
 	const data = base + "/data/shared/item"
 	mustStatus(t, "save app state", f.owner.do(t, f.s, "PUT", data, `"current"`), 204)
 	entries := revisionHistory(t, f.s, f.owner, "notes")
