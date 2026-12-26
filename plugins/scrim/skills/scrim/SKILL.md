@@ -142,7 +142,9 @@ etag, retryAfter, body}`. Only the canvas's signed-in owner can use it, and no
 tool here reaches it, so check for `window.scrim?.connections` and handle a
 rejection's `.code` (`owner_only`, `connection_not_found`,
 `request_not_allowed`, ...) in the page. Giving anyone the `editor` role turns
-the canvas's connections off (`shared_editing`).
+the canvas's connections off (`shared_editing`). Removing them turns connections back on
+with whatever they wrote still in the files, so review or restore those before
+the owner opens the canvas.
 
 The tools honor every rule below unchanged: there is **no** `open` tool and
 no browser-launch anywhere — the `link` tool only ever returns the URL, which

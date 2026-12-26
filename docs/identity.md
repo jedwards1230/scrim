@@ -290,6 +290,10 @@ more after its body has arrived. An owner whose address isn't the configured one
 gets an empty list and `404 connection_not_found`, the same answer as for a name
 that doesn't exist, so a canvas can't learn about other connections.
 
+The Editor rule looks at current grants only. Removing an Editor turns the
+connections back on without undoing what they wrote, so the owner should
+[check the files first](threat-model.md#a-connection-acts-for-the-owner-not-for-a-click).
+
 An agent can't use a connection at all. If it needs the service, give it access
 to the service.
 

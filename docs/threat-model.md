@@ -258,11 +258,17 @@ deletes, or starts a machine. If an action needs a person's decision, the servic
 has to ask for it some other way.
 
 **Whoever writes the canvas writes that script.** That is the owner, their
-devices and agents, and the holder of the admin push token. Connections are off
-while anyone else has the Editor role, but removing the role doesn't undo what an
-Editor wrote. Check the files before relying on a connection again. Script the
-canvas loads from elsewhere, such as a CDN, counts too. What the service returns
-is readable by that script, and a canvas can send what it reads to any site.
+devices and agents, and the holder of the admin push token. Script the canvas
+loads from elsewhere, such as a CDN, counts too. What the service returns is
+readable by that script, and a canvas can send what it reads to any site.
+
+**Removing an Editor doesn't remove what they wrote.** Connections are off while
+anyone else has the Editor role, and come back as soon as nobody does. The hub
+looks only at the current grants, so script a former Editor left in the files
+runs with the connection the next time the owner opens the canvas. After removing
+an Editor, and before opening the canvas, the owner should read through its files
+or restore a snapshot from before the Editor had access. The same goes for
+connecting a canvas that has had other Editors.
 
 What the hub does about the rest:
 

@@ -840,7 +840,7 @@ with an `Error` whose `.code` says why:
 | `unavailable` | The page isn't framed by the hub, or the hub can't be reached or can't read who owns the canvas |
 | `login_required`, `owner_only`, `not_found` | Not signed in, not the owner, or no longer able to see the canvas |
 | `session_required`, `cross_origin` | Not a browser session, or not from the hub's own pages |
-| `shared_editing` | Somebody else has the Editor role on this canvas |
+| `shared_editing` | Somebody else has the Editor role on this canvas. After removing them, [check its files before opening it](threat-model.md#a-connection-acts-for-the-owner-not-for-a-click) |
 | `connection_not_found` | No such connection for this canvas and its current owner |
 | `request_not_allowed` | The connection doesn't allow that method and path |
 | `invalid_path`, `invalid_method`, `invalid_query`, `invalid_body`, `invalid_etag`, `request_too_large` | The request breaks a rule below |
