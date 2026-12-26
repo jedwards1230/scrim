@@ -60,7 +60,7 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return
 	}
-	if !canSeeACL(ownerOrAdmin(owner), grants, claimsFrom(r.Context())) {
+	if !claimsFrom(r.Context()).Can(identity.ListGrants, ownerOrAdmin(owner), grants) {
 		writeJSONError(w, http.StatusForbidden, "not permitted to view this canvas's sharing list")
 		return
 	}
@@ -69,26 +69,6 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 		pub = []apiclient.CanvasGrant{}
 	}
 	writeJSON(w, http.StatusOK, grantsResponse{Owner: ownerOrAdmin(owner).Address, Grants: pub})
-}
-
-// canSeeACL reports whether claims may enumerate a canvas's full sharing list
-// (its owner email and every grantee target) -- a strictly narrower permission
-// than viewing the canvas. Admin, the owner, or a principal that is itself an
-// explicit user/group grantee may see it, each decided as CanView decides it
-// (identity.Claims.Is: the account on an Accounts hub, the email on an Open
-// one); a link-secret-only (anonymous) viewer, or a caller admitted only by an
-// "everyone" grant, may view the canvas but may not learn who else it is
-// shared with.
-func canSeeACL(owner canvas.Ref, grants []canvas.Grant, c identity.Claims) bool {
-	if identity.CanWrite(owner, c) {
-		return true
-	}
-	for _, g := range grants {
-		if (g.Kind == canvas.GrantUser || g.Kind == canvas.GrantGroup) && c.MatchesGrant(g) {
-			return true
-		}
-	}
-	return false
 }
 
 // grantUserKey follows Claims.Is: an Open hub identifies users by exact
@@ -139,9 +119,9 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 
 	c := claimsFrom(r.Context())
 
-	// Re-check the gate's CanWrite under the canvas's lock: a canvas that
+	// Re-check the gate's decision under the canvas's lock: a canvas that
 	// changed hands since the gate must not gain a share from its former owner.
-	unlock, ok := s.lockForWrite(w, r, id)
+	unlock, ok := s.lockForWrite(w, r, identity.Share, id)
 	if !ok {
 		return
 	}
@@ -242,7 +222,7 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Same under-lock owner/admin check as handleCreateGrant.
-	unlock, ok := s.lockForWrite(w, r, id)
+	unlock, ok := s.lockForWrite(w, r, identity.Share, id)
 	if !ok {
 		return
 	}

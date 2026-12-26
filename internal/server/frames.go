@@ -97,7 +97,7 @@ var frameTokenLen = base64.RawURLEncoding.EncodedLen(frameTokenBytes)
 type frameGrant struct {
 	canvasID string
 	// claims are the shell request's resolved identity, re-run through
-	// identity.CanView against the canvas's current owner and grants.
+	// identity.Claims.Can against the canvas's current owner and grants.
 	claims identity.Claims
 	// sessionID is the browser session that loaded the shell ("" when the
 	// shell request was not session-authenticated). The gate requires it to
@@ -182,7 +182,7 @@ func newFrameStore() *frameStore {
 //
 // The claims' groups, account and bound addresses are part of the key too,
 // and a reuse hit still replaces the stored claims with the minting request's
-// (see mint): CanView reads them (#208), so a viewer dropped from a group at the
+// (see mint): Can reads them (#208), so a viewer dropped from a group at the
 // IdP, or whose account gained a binding, must not keep a token that remembers
 // the old identity.
 func (g frameGrant) reuseKey() string {
@@ -521,7 +521,7 @@ func (s *Server) frameAuthorized(id, tok string) bool {
 		// needs no owner or grant -- as at the gate.
 		return g.claims.Admin
 	}
-	return identity.CanView(ownerOrAdmin(owner), grants, g.claims, "") ||
+	return g.claims.Can(identity.View, ownerOrAdmin(owner), grants) ||
 		(g.linkID != "" && hasLinkGrant(grants, g.linkID))
 }
 

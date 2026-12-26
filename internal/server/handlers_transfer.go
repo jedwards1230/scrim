@@ -297,7 +297,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	unlock, ok := s.lockForWrite(w, r, id)
+	unlock, ok := s.lockForWrite(w, r, identity.Manage, id)
 	if !ok {
 		return
 	}

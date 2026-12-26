@@ -14,15 +14,15 @@ import (
 )
 
 type reviewer struct {
-	claims                         identity.Claims
-	principal, author, agent, role string
-	browser                        bool
+	claims                   identity.Claims
+	principal, author, agent string
+	browser                  bool
+	// What they may do on one canvas. Unset until commentsLocked decides it.
+	participant, moderator bool
 }
 
-func (a reviewer) editor() bool      { return a.role == canvas.RoleEditor }
-func (a reviewer) participant() bool { return a.editor() || a.role == canvas.RoleCommenter }
 func (a reviewer) canManage(author string) bool {
-	return a.editor() || (a.participant() && a.principal == author)
+	return a.moderator || (a.participant && a.principal == author)
 }
 
 // Even two agents of one account have different inboxes. Include the
@@ -115,7 +115,7 @@ type commentAgent struct {
 // an address, and a revoked registration is not a candidate.
 func (s *Server) commentAgents(a reviewer, owner canvas.Ref, grants []canvas.Grant, d discussion) ([]commentAgent, error) {
 	out := []commentAgent{}
-	if !a.browser || !a.editor() {
+	if !a.browser || !a.moderator {
 		return out, nil
 	}
 	offers := map[string]map[string]bool{a.claims.Account: nil}
@@ -141,7 +141,7 @@ func (s *Server) commentAgents(a reviewer, owner canvas.Ref, grants []canvas.Gra
 		// Discovery uses the account's last signed-in groups. Inbox access is
 		// independently evaluated from the presenting credential on every call.
 		c := identity.Claims{Account: sub, Subject: sub, Addresses: rec.BoundEmails, Groups: rec.Groups}
-		if identity.Role(owner, grants, c) != canvas.RoleEditor {
+		if !c.Can(identity.ManageComments, owner, grants) {
 			continue
 		}
 		add := func(kind, id, label string) {

@@ -1,13 +1,13 @@
 // Package identity holds the hub's request-time authorization primitives: the
 // Claims a request carries (resolved once by the hub gate from an OIDC session,
-// an admin push token, a user token, or a forwarded actor) and the pure
-// CanView, Role and CanWrite functions that decide, from those claims plus a
-// canvas's stored owner+grants, what the request may do.
+// an admin push token, a user token, or a forwarded actor) and Claims.Can, the
+// one decision of what those claims may do to a canvas, given its stored owner
+// and grants.
 //
-// Enforcement is deliberately claims-only: these functions read the request's
-// claims and the canvas's stored metadata and nothing else -- they never call
-// out to the IdP or any registry, so access decisions are unchanged with the
-// identity provider unreachable.
+// Enforcement is deliberately claims-only: Can reads the request's claims and
+// the canvas's stored metadata and nothing else -- it never calls out to the
+// IdP or any registry, so access decisions are unchanged with the identity
+// provider unreachable.
 package identity
 
 import (
@@ -32,7 +32,7 @@ type Claims struct {
 	// hub it is a display label only, and Account decides.
 	Email string
 	// Name is a display name, best-effort, for UI only -- never consulted by
-	// CanView/CanWrite.
+	// Can.
 	Name string
 	// Groups are the principal's group memberships, matched against group grants.
 	Groups []string
@@ -56,6 +56,11 @@ type Claims struct {
 	// compared exactly. Everywhere else (an Accounts hub, and the zero value)
 	// Is decides on Account.
 	EmailMatch bool
+
+	// link is the raw secret of a presented share link (WithLink). It names
+	// nobody: only a rule that counts link grants looks at it. Ask Can and drop
+	// the value; stored claims never carry one.
+	link string
 }
 
 // adminOwner is the label the admin push token's canvases are recorded with
@@ -107,9 +112,141 @@ func (c Claims) Authenticated() bool {
 	return c.Admin || c.Email != "" || c.Subject != ""
 }
 
-// MatchesGrant reports whether the principal independently matches g. A link
-// secret does not identify a principal or count as authentication.
-func (c Claims) MatchesGrant(g canvas.Grant) bool {
+// WithLink returns c as the presenter of a share link: secret is the raw value
+// from its URL (?k=...), or "" when none was presented. Leaving it out can only
+// refuse more.
+func (c Claims) WithLink(secret string) Claims {
+	c.link = secret
+	return c
+}
+
+// Role is what a principal is to one canvas. Higher roles include the lower.
+type Role int
+
+const (
+	NoRole Role = iota
+	Viewer
+	Commenter
+	Editor
+	// Owner is the canvas's owner, and the admin push token on every canvas.
+	// No grant gives it.
+	Owner
+)
+
+// Label is the role's name in API responses and the UI, which know only the
+// roles a grant can give: an owner reads as an Editor there, and "" is none.
+func (r Role) Label() string {
+	switch r {
+	case Viewer:
+		return canvas.RoleViewer
+	case Commenter:
+		return canvas.RoleCommenter
+	case Editor, Owner:
+		return canvas.RoleEditor
+	}
+	return ""
+}
+
+// Action is something a caller may be allowed to do to a canvas. The zero
+// value is no action, and is always refused.
+type Action int
+
+const (
+	_ Action = iota
+	// View opens the canvas: its page, files, version and history, its shared
+	// storage, and the viewer's own.
+	View
+	// ReadComments reads the discussion. A share link is not enough.
+	ReadComments
+	// Comment posts, replies, and manages the caller's own comments.
+	Comment
+	// ManageComments resolves or deletes anyone's comments, assigns them to an
+	// agent, and receives them as that agent.
+	ManageComments
+	// Edit changes the canvas's files, takes and reverts to snapshots, and
+	// sees the automatic ones, which name who wrote them.
+	Edit
+	// ListGrants reads who the canvas is shared with.
+	ListGrants
+	// Share adds and removes grants.
+	Share
+	// Delete deletes the canvas.
+	Delete
+	// WriteShared writes the canvas's shared storage.
+	WriteShared
+	// Manage is every other write only an owner makes: duplicate the canvas,
+	// copy over it, create its id again, clear its viewers' storage. A transfer
+	// asks it too, behind the hub's own admin-only check.
+	Manage
+
+	actionCount
+)
+
+// rule is what an action needs: at least this role, from the owner or from one
+// of these kinds of grant.
+type rule struct {
+	least Role
+	via   []string
+}
+
+var (
+	named    = []string{canvas.GrantUser, canvas.GrantGroup}
+	signedIn = []string{canvas.GrantUser, canvas.GrantGroup, canvas.GrantEveryone}
+	anyGrant = []string{canvas.GrantUser, canvas.GrantGroup, canvas.GrantEveryone, canvas.GrantLink}
+)
+
+// rules is the whole access policy. An action missing here is refused.
+var rules = [actionCount]rule{
+	View:           {Viewer, anyGrant},
+	ReadComments:   {Viewer, signedIn},
+	Comment:        {Commenter, signedIn},
+	ManageComments: {Editor, signedIn},
+	Edit:           {Editor, signedIn},
+	// An everyone grant names nobody, so it doesn't show who else is named.
+	ListGrants:  {Viewer, named},
+	Share:       {Owner, nil},
+	Delete:      {Owner, nil},
+	WriteShared: {Owner, nil},
+	Manage:      {Owner, nil},
+}
+
+// Can reports whether c may do a to a canvas with this owner and these grants.
+// An empty owner is no owner; callers pass "admin" for a legacy one.
+//
+// The admin push token and the owner (Is) may do everything. Anyone else needs
+// a grant that matches them and carries the role: a user grant when its target
+// Is the caller (so a pending one, to an address bound to nobody, matches no
+// one), a group grant by membership, an everyone grant for any authenticated
+// caller, a link grant by its secret.
+func (c Claims) Can(a Action, owner canvas.Ref, grants []canvas.Grant) bool {
+	if a < 0 || a >= actionCount {
+		return false
+	}
+	need := rules[a]
+	return need.least != NoRole && c.roleVia(need.via, owner, grants) >= need.least
+}
+
+// Role returns the caller's highest role on the canvas, not counting a share
+// link. It is for display; Can makes the decisions.
+func (c Claims) Role(owner canvas.Ref, grants []canvas.Grant) Role {
+	return c.roleVia(signedIn, owner, grants)
+}
+
+func (c Claims) roleVia(kinds []string, owner canvas.Ref, grants []canvas.Grant) Role {
+	if c.Admin || c.Is(owner) {
+		return Owner
+	}
+	best := NoRole
+	for _, g := range grants {
+		if slices.Contains(kinds, g.Kind) && c.matches(g) {
+			best = max(best, grantRole(g))
+		}
+	}
+	return best
+}
+
+// matches reports whether g is a grant to c, whatever role it gives.
+func (c Claims) matches(g canvas.Grant) bool {
 	switch g.Kind {
 	case canvas.GrantEveryone:
 		return c.Authenticated()
@@ -117,69 +254,26 @@ func (c Claims) MatchesGrant(g canvas.Grant) bool {
 		return c.Is(canvas.Ref{Subject: g.TargetSubject, Address: g.Target})
 	case canvas.GrantGroup:
 		return g.Target != "" && slices.Contains(c.Groups, g.Target)
-	}
-	return false
-}
-
-// Role returns the highest role the principal has without a share link, or
-// "" for none. The owner and admin have Editor privileges in addition to the
-// separate governance rights checked by CanWrite.
-func Role(owner canvas.Ref, grants []canvas.Grant, c Claims) string {
-	if CanWrite(owner, c) {
-		return canvas.RoleEditor
-	}
-	best := ""
-	for _, g := range grants {
-		if !c.MatchesGrant(g) {
-			continue
-		}
-		switch g.EffectiveRole() {
-		case canvas.RoleEditor:
-			return canvas.RoleEditor
-		case canvas.RoleCommenter:
-			best = canvas.RoleCommenter
-		case canvas.RoleViewer:
-			if best == "" {
-				best = canvas.RoleViewer
-			}
-		}
-	}
-	return best
-}
-
-// CanView reports whether claims may view a canvas with the given owner and
-// grants (an empty owner is no owner; callers pass "admin" for a legacy one).
-// presentedLinkSecret is the raw secret from a share-link URL (?k=…), or ""
-// when none was presented.
-//
-// Rules, in order: admin sees everything; the owner (Is) sees their own canvas;
-// then each grant is consulted -- everyone (any authenticated caller), user (its
-// target Is the caller: the email on an Open hub, the account on an Accounts
-// hub, so a pending grant to an address bound to nobody matches no one), group
-// (group membership), link (the presented secret hashes to the
-// grant's stored hash, compared in constant time). An anonymous caller (empty
-// email, no matching link) can view only via a valid link secret.
-func CanView(owner canvas.Ref, grants []canvas.Grant, c Claims, presentedLinkSecret string) bool {
-	if CanWrite(owner, c) {
-		return true
-	}
-	for _, g := range grants {
-		if c.MatchesGrant(g) {
-			return true
-		}
+	case canvas.GrantLink:
 		// A link needs a public id too: the frame binds to it and revocation
 		// addresses it by id. Without one it opens nothing.
-		if g.Kind == canvas.GrantLink && g.LinkID != "" && presentedLinkSecret != "" && linkSecretMatches(presentedLinkSecret, g.LinkSecretHash) {
-			return true
-		}
+		return g.LinkID != "" && c.link != "" && linkSecretMatches(c.link, g.LinkSecretHash)
 	}
 	return false
 }
 
-// CanWrite checks owner/admin authority, including sharing and deleting the
-// canvas. For content edits use Role instead: Editors need not be owners.
-func CanWrite(owner canvas.Ref, c Claims) bool {
-	return c.Admin || c.Is(owner)
+// grantRole is the role g gives. A link gives Viewer whatever it stores, and
+// so does a grant from before roles existed (canvas.Grant.EffectiveRole).
+func grantRole(g canvas.Grant) Role {
+	switch g.EffectiveRole() {
+	case canvas.RoleEditor:
+		return Editor
+	case canvas.RoleCommenter:
+		return Commenter
+	case canvas.RoleViewer:
+		return Viewer
+	}
+	return NoRole
 }
 
 // linkSecretMatches reports whether sha256hex(presented) equals the stored hash,

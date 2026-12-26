@@ -297,7 +297,7 @@ func (s *Server) visibleTo(infos []canvas.Info, r *http.Request) []canvas.Info {
 			}
 			continue
 		}
-		if identity.CanView(ownerOrAdmin(info.Owner), info.Grants, c, key) {
+		if c.WithLink(key).Can(identity.View, ownerOrAdmin(info.Owner), info.Grants) {
 			out = append(out, info)
 		}
 	}

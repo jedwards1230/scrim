@@ -44,11 +44,12 @@ import (
 // Who may do what:
 //
 //   - shared: anyone who may VIEW the canvas reads it (the gate's ordinary
-//     per-canvas read check); writing needs WRITE access to the canvas --
-//     CanWrite for a browser session (serveWrite's storage branch), and the
-//     usual machine-plane rule for the admin push token, a device token or a
-//     forwarded actor. That is the machine API: an agent can seed or read a
-//     canvas's shared data with the credential it already pushes with.
+//     per-canvas read check); writing is the owner's (and the admin push
+//     token's): identity.WriteShared, checked for a browser session in
+//     serveWrite's storage branch and for a device token or a forwarded actor
+//     by the usual machine-plane rule. That is the machine API: an agent can
+//     seed or read a canvas's shared data with the credential it already
+//     pushes with.
 //   - viewer: one private key space per signed-in viewer, keyed by the typed
 //     principal "sub:<base64url(IdP subject)>" (viewerKey), NOT the email: a subject is the IdP's
 //     stable, never-reassigned id, while an email can be reused or (with an
@@ -256,8 +257,8 @@ func (s *Server) storageWriter(r *http.Request, id string) bool {
 	if !c.Authenticated() {
 		return false
 	}
-	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
-	return err == nil && identity.CanWrite(ownerOrAdmin(owner), c)
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	return err == nil && c.Can(identity.WriteShared, ownerOrAdmin(owner), grants)
 }
 
 // storageCanvasExists writes the 404 itself when canvas id does not exist.
@@ -416,12 +417,12 @@ func (s *Server) storageWriteCheck(r *http.Request, id string, scope canvasdata.
 		}
 		owner = ownerOrAdmin(owner)
 		if scope == canvasdata.Shared {
-			if !identity.CanWrite(owner, c) {
+			if !c.Can(identity.WriteShared, owner, grants) {
 				return "", errStorageForbidden
 			}
 			return "", nil
 		}
-		if identity.CanView(owner, grants, c, "") {
+		if c.Can(identity.View, owner, grants) {
 			return "", nil
 		}
 		if link := matchingLink(grants, linkKey); link != "" {
@@ -436,8 +437,9 @@ func matchingLink(grants []canvas.Grant, secret string) string {
 	if secret == "" {
 		return ""
 	}
+	presenter := identity.Claims{}.WithLink(secret)
 	for _, g := range grants {
-		if g.Kind == canvas.GrantLink && g.LinkID != "" && identity.CanView(canvas.Ref{}, []canvas.Grant{g}, identity.Claims{}, secret) {
+		if g.Kind == canvas.GrantLink && g.LinkID != "" && presenter.Can(identity.View, canvas.Ref{}, []canvas.Grant{g}) {
 			return g.LinkID
 		}
 	}
@@ -495,11 +497,12 @@ func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request
 		return
 	}
 	owner = ownerOrAdmin(owner)
-	if !canvas.Exists(s.canvasesDir, id) || !identity.CanView(owner, grants, c, linkSecretFrom(r)) {
+	if !canvas.Exists(s.canvasesDir, id) || !c.WithLink(linkSecretFrom(r)).Can(identity.View, owner, grants) {
 		storageError(w, http.StatusNotFound, "not_found", "canvas not found")
 		return
 	}
-	if (purge || scope == canvasdata.Shared) && !identity.CanWrite(owner, c) {
+	if (purge && !c.Can(identity.Manage, owner, grants)) ||
+		(scope == canvasdata.Shared && !c.Can(identity.WriteShared, owner, grants)) {
 		storageError(w, http.StatusForbidden, "forbidden", "you may not write this canvas's shared data")
 		return
 	}
@@ -579,11 +582,11 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 		if !canvas.Exists(s.canvasesDir, id) {
 			return errStorageCanvasGone
 		}
-		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			return err
 		}
-		if !identity.CanWrite(ownerOrAdmin(owner), c) {
+		if !c.Can(identity.Manage, ownerOrAdmin(owner), grants) {
 			return errStorageForbidden
 		}
 		return nil
@@ -641,7 +644,7 @@ func (s *Server) reconcileViewerStorage(id string) error {
 		// The claims the viewer's browser session resolves to (resolveClaims):
 		// matched on the account, never on its current email.
 		c := s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject)
-		return identity.CanView(owner, grants, c, "")
+		return c.Can(identity.View, owner, grants)
 	})
 }
 
@@ -659,7 +662,7 @@ func (s *Server) reconcileViewerStorage(id string) error {
 // A metadata record that still names an owner, unmarked and with no files
 // moved aside, means the canvas is stranded, not deleted: its directory went
 // missing while no delete ran. Only someone who may write it gets here
-// (canWriteIfExists), and the create keeps that owner (CreateStrict; a copy,
+// (canIfExists), and the create keeps that owner (CreateStrict; a copy,
 // CopyMetaKeepOwner), so it keeps the canvas's data and history too; clearing
 // them would destroy the owner's only copy. A record a delete marked is the
 // delete's leftovers, which are wiped.
@@ -699,7 +702,7 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 	}
 	if owner.Address != "" && !deleting {
 		// Stranded: keep the snapshots and the stored data. Only the recorded
-		// owner or the admin token can get here (canWriteIfExists), and the
+		// owner or the admin token can get here (canIfExists), and the
 		// canvas keeps that owner, so its data stays with the same principal
 		// -- unlike an overwrite by someone else, which purges it.
 		return true
@@ -751,7 +754,7 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 //
 // It reports whether it put a canvas back; when ok is false it has answered
 // 500. The caller holds id's write lock and has seen no canvas directory for
-// id; canWriteIfExists already limited it to the record's owner, or the
+// id; canIfExists already limited it to the record's owner, or the
 // admin when there is none.
 func (s *Server) putBackSetAside(w http.ResponseWriter, id string) (restored, ok bool) {
 	deleting, err := canvas.Deleting(s.metaDir, id)

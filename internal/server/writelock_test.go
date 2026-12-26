@@ -407,7 +407,7 @@ func TestLockForWriteOrdersAndDedupes(t *testing.T) {
 	s.hubCfg.beforeWriteLock = func(ids []string) { got = ids }
 	r := adminReq(http.MethodPost, "/x", nil)
 	r = r.WithContext(withClaims(r.Context(), identity.Claims{Admin: true}))
-	unlock, ok := s.lockForWrite(httptest.NewRecorder(), r, "zeta", "alpha", "zeta")
+	unlock, ok := s.lockForWrite(httptest.NewRecorder(), r, identity.Manage, "zeta", "alpha", "zeta")
 	if !ok {
 		t.Fatal("admin lockForWrite refused")
 	}

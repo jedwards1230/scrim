@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
@@ -56,7 +57,7 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 	// History can identify other writers. Recheck edit rights under the
 	// same lock, including on Open hubs where the read gate is network-only.
 	w.Header().Set("Cache-Control", "no-store")
-	canEdit, _ := s.canEditIfExists(id, claimsFrom(r.Context()))
+	canEdit, _ := s.canIfExists(id, identity.Edit, claimsFrom(r.Context()))
 	// snapshot.List returns oldest-first; present newest-first.
 	out := make([]snapshotResponse, 0, len(entries))
 	for i := len(entries) - 1; i >= 0; i-- {
@@ -106,9 +107,9 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's swap sequence (and the other mutating
 	// machine-API handlers) on the same canvas id: snapshotting walks the
 	// canvas directory, and a concurrent push renaming it aside mid-walk
-	// would yield a torn or empty snapshot. lockForEdit re-checks the gate's
+	// would yield a torn or empty snapshot. lockForWrite re-checks the gate's
 	// authorization under the lock.
-	unlock, ok := s.lockForEdit(w, r, id)
+	unlock, ok := s.lockForWrite(w, r, identity.Edit, id)
 	if !ok {
 		return
 	}
@@ -159,8 +160,8 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	// Serialize with handlePush's swap sequence (and the other mutating
 	// machine-API handlers) on the same canvas id: the revert's own
 	// rename-aside/rename-in swap must not interleave with a push's.
-	// lockForEdit re-checks the gate's authorization under the lock.
-	unlock, ok := s.lockForEdit(w, r, id)
+	// lockForWrite re-checks the gate's authorization under the lock.
+	unlock, ok := s.lockForWrite(w, r, identity.Edit, id)
 	if !ok {
 		return
 	}

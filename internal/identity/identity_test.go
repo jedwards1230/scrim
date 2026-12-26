@@ -15,10 +15,10 @@ func linkGrant(secret string) canvas.Grant {
 	return canvas.Grant{Kind: canvas.GrantLink, LinkID: "abc123", LinkSecretHash: canvas.HashLinkSecret(secret)}
 }
 
-// TestCanView is the Open hub's matrix: every person's claims set EmailMatch,
+// TestView is the Open hub's matrix: every person's claims set EmailMatch,
 // so the owner and user grants match the email string exactly.
 // TestAccountDecisions covers an Accounts hub.
-func TestCanView(t *testing.T) {
+func TestView(t *testing.T) {
 	owner := "alice@example.com"
 	admin := Claims{Admin: true}
 	alice := Claims{Subject: "sub-alice", Email: owner, EmailMatch: true}
@@ -66,17 +66,17 @@ func TestCanView(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanView(canvas.Ref{Address: tc.owner}, tc.grants, tc.claims, tc.presentedKey); got != tc.want {
-				t.Errorf("CanView(owner=%q, grants=%+v, claims=%+v, key=%q) = %v, want %v",
+			if got := tc.claims.WithLink(tc.presentedKey).Can(View, canvas.Ref{Address: tc.owner}, tc.grants); got != tc.want {
+				t.Errorf("Can(View, owner=%q, grants=%+v), claims=%+v, key=%q = %v, want %v",
 					tc.owner, tc.grants, tc.claims, tc.presentedKey, got, tc.want)
 			}
 		})
 	}
 }
 
-// TestCanWrite is the Open hub's matrix (EmailMatch); TestAccountDecisions
+// TestOwnerOnly is the Open hub's matrix (EmailMatch); TestAccountDecisions
 // covers an Accounts hub.
-func TestCanWrite(t *testing.T) {
+func TestOwnerOnly(t *testing.T) {
 	owner := "alice@example.com"
 	tests := []struct {
 		name   string
@@ -94,8 +94,10 @@ func TestCanWrite(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanWrite(canvas.Ref{Address: tc.owner}, tc.claims); got != tc.want {
-				t.Errorf("CanWrite(owner=%q, claims=%+v) = %v, want %v", tc.owner, tc.claims, got, tc.want)
+			for _, a := range []Action{Share, Delete, WriteShared, Manage} {
+				if got := tc.claims.Can(a, canvas.Ref{Address: tc.owner}, nil); got != tc.want {
+					t.Errorf("Can(%s, owner=%q), claims=%+v = %v, want %v", actionNames[a], tc.owner, tc.claims, got, tc.want)
+				}
 			}
 		})
 	}
@@ -113,32 +115,34 @@ func TestRole(t *testing.T) {
 		name   string
 		claims Claims
 		grants []canvas.Grant
-		want   string
+		want   Role
+		label  string // on the wire, where an owner reads as an Editor
 	}{
-		{"owner", Claims{Account: "alice"}, nil, "editor"},
-		{"admin", Claims{Admin: true}, nil, "editor"},
-		{"legacy by verified address", bob, []canvas.Grant{user}, "viewer"},
-		{"highest wins", bob, []canvas.Grant{user, group, everyone}, "editor"},
-		{"order independent", bob, []canvas.Grant{everyone, group, user}, "editor"},
-		{"after everyone revoked", bob, []canvas.Grant{group, user}, "commenter"},
-		{"signed in with link only", bob, []canvas.Grant{link}, ""},
-		{"anonymous with link", Claims{}, []canvas.Grant{link, everyone}, ""},
-		{"unverified email", Claims{Account: "other", Email: bob.Email}, []canvas.Grant{user}, ""},
-		{"pinned to someone else", bob, []canvas.Grant{{Kind: canvas.GrantUser, Target: bob.Email, TargetSubject: "other", Role: "editor"}}, ""},
-		{"pinned before email change", bob, []canvas.Grant{{Kind: canvas.GrantUser, Target: "old@example.com", TargetSubject: "bob", Role: "editor"}}, "editor"},
-		{"Open hub exact email", Claims{Email: bob.Email, EmailMatch: true}, []canvas.Grant{{Kind: canvas.GrantUser, Target: bob.Email, Role: "commenter"}}, "commenter"},
+		{"owner", Claims{Account: "alice"}, nil, Owner, "editor"},
+		{"admin", Claims{Admin: true}, nil, Owner, "editor"},
+		{"legacy by verified address", bob, []canvas.Grant{user}, Viewer, "viewer"},
+		{"highest wins", bob, []canvas.Grant{user, group, everyone}, Editor, "editor"},
+		{"order independent", bob, []canvas.Grant{everyone, group, user}, Editor, "editor"},
+		{"after everyone revoked", bob, []canvas.Grant{group, user}, Commenter, "commenter"},
+		{"signed in with link only", bob, []canvas.Grant{link}, NoRole, ""},
+		{"anonymous with link", Claims{}, []canvas.Grant{link, everyone}, NoRole, ""},
+		{"unverified email", Claims{Account: "other", Email: bob.Email}, []canvas.Grant{user}, NoRole, ""},
+		{"pinned to someone else", bob, []canvas.Grant{{Kind: canvas.GrantUser, Target: bob.Email, TargetSubject: "other", Role: "editor"}}, NoRole, ""},
+		{"pinned before email change", bob, []canvas.Grant{{Kind: canvas.GrantUser, Target: "old@example.com", TargetSubject: "bob", Role: "editor"}}, Editor, "editor"},
+		{"Open hub exact email", Claims{Email: bob.Email, EmailMatch: true}, []canvas.Grant{{Kind: canvas.GrantUser, Target: bob.Email, Role: "commenter"}}, Commenter, "commenter"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := Role(owner, tc.grants, tc.claims); got != tc.want {
-				t.Errorf("Role = %q, want %q", got, tc.want)
+			if got := tc.claims.Role(owner, tc.grants); got != tc.want || got.Label() != tc.label {
+				t.Errorf("Role = %d %q, want %d %q", got, got.Label(), tc.want, tc.label)
 			}
-			if got := CanView(owner, tc.grants, tc.claims, ""); got != (tc.want != "") {
-				t.Errorf("CanView without a link = %v for role %q", got, tc.want)
+			if got := tc.claims.Can(View, owner, tc.grants); got != (tc.want != NoRole) {
+				t.Errorf("Can(View) without a link = %v for role %q", got, tc.label)
 			}
 		})
 	}
-	if !CanView(owner, []canvas.Grant{link}, bob, linkSecret) || CanWrite(owner, bob) {
-		t.Error("a link must allow viewing, never governance")
+	presenter := bob.WithLink(linkSecret)
+	if !presenter.Can(View, owner, []canvas.Grant{link}) || presenter.Role(owner, []canvas.Grant{link}) != NoRole {
+		t.Error("a link must allow viewing, and give no role")
 	}
 }
 
@@ -207,8 +211,8 @@ func TestIs(t *testing.T) {
 	}
 }
 
-// TestAccountDecisions is CanView/CanWrite on an Accounts hub (#208): the
-// owner and user grants match the account -- a recorded subject exactly, a
+// TestAccountDecisions is who may view and who owns on an Accounts hub (#208):
+// the owner and user grants match the account -- a recorded subject exactly, a
 // subject-less address only through the account's bound addresses -- never
 // the asserted email. Group, everyone and link grants are unchanged.
 func TestAccountDecisions(t *testing.T) {
@@ -233,7 +237,7 @@ func TestAccountDecisions(t *testing.T) {
 		grants    []canvas.Grant
 		claims    Claims
 		wantView  bool
-		wantWrite bool
+		wantOwner bool
 	}{
 		{"the owner by subject", pinned, nil, alice, true, true},
 		{"the owner by a bound address", unpinned, nil, alice, true, true},
@@ -252,11 +256,11 @@ func TestAccountDecisions(t *testing.T) {
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
-			if got := CanView(tc.owner, tc.grants, tc.claims, ""); got != tc.wantView {
-				t.Errorf("CanView = %v, want %v", got, tc.wantView)
+			if got := tc.claims.Can(View, tc.owner, tc.grants); got != tc.wantView {
+				t.Errorf("Can(View) = %v, want %v", got, tc.wantView)
 			}
-			if got := CanWrite(tc.owner, tc.claims); got != tc.wantWrite {
-				t.Errorf("CanWrite = %v, want %v", got, tc.wantWrite)
+			if got := tc.claims.Can(Manage, tc.owner, tc.grants); got != tc.wantOwner {
+				t.Errorf("Can(Manage) = %v, want %v", got, tc.wantOwner)
 			}
 		})
 	}

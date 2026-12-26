@@ -327,7 +327,7 @@ type canvasField struct {
 // canvas migrates canvas id under its write lock. Everything it reports is
 // added only once its write (if any) has succeeded.
 func (m *identityMigration) canvas(id string) error {
-	unlock, err := m.s.lockAuthorized(identity.Claims{Admin: true}, m.s.canWriteIfExists, id)
+	unlock, err := m.s.lockAuthorized(identity.Claims{Admin: true}, identity.Manage, id)
 	if err != nil {
 		return err
 	}
