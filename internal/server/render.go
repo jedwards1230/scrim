@@ -48,6 +48,8 @@ li>[type=checkbox]{margin:0 .3em 0 -1.4em}
 `
 )
 
+var markdownCopyScript = []byte("<script>\n" + withoutComments(fileview.CopyJS) + "</script>\n")
+
 // renderMarkdown renders markdown source to an HTML fragment that carries the
 // styles and script it needs, and only those: word breaking always, table rules
 // when it has a table, highlight rules when a code block was highlighted, the
@@ -110,7 +112,7 @@ func renderMarkdown(ctx context.Context, source []byte) ([]byte, error) {
 		return nil, fmt.Errorf("rendering markdown: %w", err)
 	}
 	if hasCode {
-		buf.WriteString("<script>\n" + withoutComments(fileview.CopyJS) + "</script>\n")
+		buf.Write(markdownCopyScript)
 	}
 	return buf.Bytes(), nil
 }

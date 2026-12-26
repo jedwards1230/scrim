@@ -146,10 +146,14 @@ convention:
 The human's job is to *look*. They open one URL and leave the tab there; the page reloads
 itself as the agent works. They never run a build, never refresh, never hunt for a file path.
 
-On a hub they get more: a gallery of every canvas at `/`, private by default, with their own
-identity attached. They can share one canvas with a person, a group, everyone, or an
-unguessable link; and sign in a CLI or agent as a device of theirs, so what it makes belongs to
-them rather than to a shared admin credential.
+On a hub they get more: a gallery at `/` with passive browser previews of the canvases
+they can see. The browser renders the canvas's index or single posted file directly,
+with the normal waiting or unsupported-file fallback. The hub doesn't make screenshots,
+and the previews don't run scripts, load external assets, or count as viewers. Open a
+canvas for interactivity and live reload. Canvases are private by default, with the
+owner's identity attached. Owners can share a canvas with a person, a group, everyone,
+or an unguessable link. People can sign in a CLI or agent as a device of theirs, so what
+it makes belongs to them rather than to a shared admin credential.
 
 The moment they use any of that they create the third role below — and every capability in this
 paragraph is reached from the *gallery*, which is exactly the page a person arriving from a
@@ -263,7 +267,7 @@ fully usable as a standalone binary, chart or no chart.
 | Canvas chrome | A scrim-owned wrapper page at `/c/<id>/`, the canvas shell, holding the canvas in an iframe sandboxed onto an opaque origin (§7.9) | Share, history, and comment controls must not run inside agent-authored JS. §12.1 commits to never protecting the viewer from the canvas, so chrome injected into the document would be readable, tamperable, and hideable by the very content it describes. |
 | Roles **(not built)** | Three principal roles — `admin`, `member`, `guest` — derived from an IdP claim, never a user list scrim stores itself | Ownership plus a shared admin *token* is an ACL, not a user model: no principal can reassign an orphaned canvas or be de-privileged. Deriving from a claim preserves "any user the IdP authenticates is accepted, no list to pre-seed". |
 | Public sharing | No anonymous `public` grant; `link` is the widest anonymous reach | See §5 and §13.8. Reversing it would put canvas bytes on the open internet, which the threat model does not cover and a private-network IdP cannot serve (§12). |
-| Comments | Multiple threads per canvas, each comment stamped with the canvas version it was written against; readable, writable and assignable to agents with an MCP inbox | The version stamp keeps "this looks wrong" meaningful after the next push. Pinning to a DOM node breaks the moment an agent rewrites the page, which is the normal case, not the exception. Agent-readable is what makes this scrim's loop rather than a comment widget. |
+| Comments | Multiple threads per canvas, each comment stamped with the version it reviews; optional HTML element anchors fixed to the thread's root version; readable, writable and assignable to agents with an MCP inbox | The version stamp keeps "this looks wrong" meaningful after the next push. An anchor helps locate the feedback on the reviewed version; a rewrite must never silently retarget it. Agent-readable feedback is what makes this scrim's loop rather than a comment widget. |
 | Grantee directory | None; autocomplete is the hub's own observed-principal registry, display-only | A provider-specific client dies with the provider: the one that existed named an IdP scrim had already migrated off (§13.11). Any future source must be IdP-neutral, per the "never special-case an IdP" decision above. |
 
 ### 6.1 What 1.0 means
@@ -771,6 +775,14 @@ marks older messages stale. Posting against an outdated version or to a closed t
 Discussion is outside canvas files and snapshots, retained across overwrite and transfer,
 not copied with the source and deleted with the canvas. See [hub.md](hub.md#canvas-feedback).
 
+A reviewer can use **Comments → Pick element** to attach an optional anchor to a new
+HTML canvas thread or remove the selection before posting a general comment. The anchor is
+metadata only: a canvas-relative HTML route and a bounded structural selector, with no
+element text, query, fragment or token collected. It belongs to the root message's reviewed
+version, not to later replies. **Show element** highlights it on the matching version only;
+this is best effort if the live DOM changes even without a new published version. A new
+version must never silently retarget an old anchor.
+
 A share link alone cannot read or post. Independently authorized Viewers read; Commenters
 also post, delete their own messages and resolve or reopen threads they started. Editors
 moderate all threads and can explicitly send one to an authorized device or OAuth connection.
@@ -1182,7 +1194,7 @@ reflected in the sections it touches.
 | 9 | What does an unauthenticated visitor see? (`#125`) | **A hub landing page — identity-free, with a Log in control** | Today every human-facing route bounces an anonymous browser into the IdP, so a silently-granted recipient meets a login form with no idea what they were reaching for. `/logged-out` already proves the pattern is safe: gate-exempt by exact match, no session read, nothing disclosed. Rejected: keeping the bare redirect (the recipient's first impression is an unexplained login) and an explainer only on a denied canvas (leaves `/` still unreachable). |
 | 10 | Is a grantee notified when a canvas is shared? (§5) | **No, for now** | Sharing stays silent and the sharer sends the link. SMTP is an outbound dependency and a new failure mode in a seven-dependency binary, and an in-app inbox is visible only to someone who already logs in — which is the person who least needs telling. Revisit when the collaborator flow is real enough to generate the complaint. |
 | 11 | Fate of the Authentik grantee directory (`#132`) | **Delete it, with no replacement** (revised 2026-12-22; the 2026-09-05 choice was an IdP-neutral replacement) | It named the IdP scrim migrated off and nothing configured it, so it was removed (`#221`). Autocomplete stays on the observed-principal registry, and a first share to someone the hub has never seen takes a full email address. That cost, the reason deletion was first rejected, is accepted: no IdP-neutral source was ever built. One can still be proposed, display-only and never read by enforcement. |
-| 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **Canvas threads stamped per message with the reviewed version. An independent Viewer grant or stronger is required.** | DOM anchors break on rewrite. Links disclose no feedback; agents participate through the same role checks. |
+| 12 | What is a comment anchored to, and who can read it? (`#128`, `#129`) | **Canvas threads stamped per message with the reviewed version; optional HTML element anchors fixed to the root version. An independent Viewer grant or stronger is required.** | Later revisions cannot silently retarget an anchor. Links disclose no feedback; agents participate through the same role checks. |
 | 13 | What version does a recipient see? (`#134`) | **A share is pinned to a version, defaulting to `Latest` — a tracking mode that re-resolves on every read, not a stored pointer to the newest snapshot.** Gated on `jedwards1230/scrim#108` | §7.8 makes a push replace content under a stable URL, so a shared link shows whatever the agent pushed most recently and a recipient can open a canvas mid-edit; the pin is how an owner hands over a stable artifact while the agent keeps working. `Latest` must stay a mode rather than a resolved number, or the default silently becomes a freeze. It is gated because auto-snapshot on write (`#108`) is what makes a push produce a version at all — without it the list shows only the moments someone ran `snap`, which is arbitrary rather than useful. Auto-created versions mean §7.8's "snapshots are the user's" now covers a mostly system-created list; its retention guarantee is untouched. Rejected: latest-only with history as a view-only panel (leaves the owner no way to stabilise what a recipient sees, which is the actual complaint) and a publish/draft model where pushes land on a draft the owner promotes (turns every push into a two-step for the agent-only case that is the overwhelming majority, and gives the watcher of §3 a stale canvas by default). |
 
 ## 14. Divergences from the 2026-07 plan

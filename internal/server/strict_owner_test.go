@@ -106,8 +106,8 @@ func TestFrameRecheckReadsOwnerStrictly(t *testing.T) {
 					t.Fatal(err)
 				}
 				st.set(t, s, "c")
-				if got := s.frameAuthorized("c", tok); got != tc.want {
-					t.Errorf("%s: frameAuthorized = %v, want %v", tc.name, got, tc.want)
+				if got, _ := s.frameAccess("c", tok); got != tc.want {
+					t.Errorf("%s: frameAccess = %v, want %v", tc.name, got, tc.want)
 				}
 			}
 		})

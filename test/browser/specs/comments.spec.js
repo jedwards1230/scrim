@@ -3,7 +3,18 @@ import { canvasHeading, expect, openComments, postComment, test, waitForLiveStre
 const files = { "index.html": "<!doctype html><title>Review</title><h1>Original</h1>" };
 
 test.use({
-  canvases: { thread: files, roles: files, inbox: files, draft: files, conflict: files, phone: files },
+  canvases: {
+    thread: files, roles: files, inbox: files, draft: files, conflict: files, phone: files, touch: files,
+    anchors: {
+      "index.html": files["index.html"] + '<a href="details%3Fv.html?tab=metrics#demo">Details</a>',
+      "details?v.html": '<!doctype html><h1>Details</h1><main><a href="index.html">Export report</a></main>',
+    },
+    unnamed: {
+      "index.html": '<!doctype html><body style="margin:0;height:100vh"><h1>Drawing</h1><svg width="200" height="60"><foreignObject width="200" height="60"><p>Inside the drawing</p></foreignObject></svg><a href="reports">Reports</a></body>',
+      "reports/index.html": "<!doctype html><h1>Reports</h1>",
+    },
+    nonhtml: { "index.md": "# Rendered markdown" },
+  },
   hubRoles: { roles: "commenter", inbox: "editor", draft: "editor" },
 });
 
@@ -189,6 +200,122 @@ test("an edit racing submission returns a real 409 and does not silently rebase 
   await panel.getByRole("button", { name: "I reviewed the latest version" }).click();
   await submit.click();
   await expect(panel.getByRole("article").locator("p")).toHaveText([text]);
+});
+
+test("pick a canvas link without activating it, and reopen its thread at the right page and version", async ({ hubPage: page, hub }) => {
+  const agent = await device(page, hub, "element-reviewer");
+  const panel = await openComments(page, hub, "anchors");
+  const frame = page.frameLocator("#canvas-frame");
+  await waitForLiveStream(page);
+  await frame.getByRole("link", { name: "Details" }).click();
+  const link = frame.getByRole("link", { name: "Export report" });
+  await expect(link).toBeVisible();
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+  await link.hover();
+  await expect(frame.locator("[data-scrim-element-outline]")).toBeVisible();
+  await link.click();
+  await expect(link).toBeVisible();
+  await expect(panel.getByRole("textbox")).toBeFocused();
+  await expect(panel.getByText("<a> · details?v.html", { exact: true })).toBeVisible();
+  await postComment(panel, "Can we clarify what this exports?");
+  const [{ anchor }] = (await (await agent("/api/canvases/anchors/comments")).json()).threads;
+  expect(anchor).toEqual({ page: "details?v.html", selector: "body > main:nth-of-type(1) > a:nth-of-type(1)" });
+
+  await page.reload();
+  await page.getByRole("button", { name: "Comments", exact: true }).click();
+  await expect(canvasHeading(page)).toHaveText("Original");
+  await waitForLiveStream(page);
+  const thread = panel.getByRole("article");
+  await thread.getByRole("button", { name: "Show element" }).click();
+  await expect(page.getByText("Element highlighted", { exact: true })).toBeVisible();
+  await expect(link).toBeVisible();
+  await expect(frame.locator("[data-scrim-element-outline]")).toBeVisible();
+  await page.getByRole("button", { name: "Back to comments" }).click();
+  await expect(frame.locator("[data-scrim-element-outline]")).toHaveCount(0);
+
+  // Capture a second draft at the same element, this time using the keyboard.
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+  await link.press("Enter");
+  const draft = panel.getByRole("textbox");
+  await draft.fill("Rename the export link");
+  await replaceHeading(agent, "anchors");
+  await expect(thread.getByText("Earlier version", { exact: true })).toBeVisible();
+  await expect(thread.getByRole("button", { name: "Show element" })).toHaveCount(0);
+  await expect(draft).toHaveValue("Rename the export link");
+  await expect(panel.getByRole("button", { name: "Post comment" })).toBeDisabled();
+  await expect(panel.getByRole("button", { name: "I reviewed the latest version" })).toBeHidden();
+  await panel.getByRole("button", { name: "Remove element" }).click();
+  await panel.getByRole("button", { name: "I reviewed the latest version" }).click();
+  await panel.getByRole("button", { name: "Post comment" }).click();
+  await expect(panel.getByText("Rename the export link", { exact: true })).toBeVisible();
+  const threads = (await (await agent("/api/canvases/anchors/comments")).json()).threads;
+  expect(threads[0].anchor).toEqual(anchor);
+  expect(threads[1]).not.toHaveProperty("anchor");
+});
+
+test("an element that can't be named picks its container, and the page background says so", async ({ hubPage: page, hub }) => {
+  const panel = await openComments(page, hub, "unnamed");
+  const frame = page.frameLocator("#canvas-frame");
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+  await frame.locator("body").click({ position: { x: 400, y: 500 } });
+  await expect(page.getByText(/That’s the page background/)).toBeVisible();
+  await frame.getByText("Inside the drawing").click();
+  await expect(panel.getByText("<svg> · Canvas home", { exact: true })).toBeVisible();
+});
+
+test("a directory page's thread reopens with or without the trailing slash", async ({ hubPage: page, hub }) => {
+  const panel = await openComments(page, hub, "unnamed");
+  await page.frameLocator("#canvas-frame").getByRole("link", { name: "Reports" }).click();
+  await expect(canvasHeading(page)).toHaveText("Reports");
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+  await canvasHeading(page).click();
+  await expect(panel.getByText("<h1> · reports", { exact: true })).toBeVisible();
+  await postComment(panel, "Reports heading");
+  await page.goto(`${hub.canvasURL("unnamed")}?page=reports/`);
+  await expect(canvasHeading(page)).toHaveText("Reports");
+  await page.getByRole("button", { name: "Comments", exact: true }).click();
+  await panel.getByRole("button", { name: "Show element" }).click();
+  await expect(page.getByText("Element highlighted", { exact: true })).toBeVisible();
+});
+
+test("picking on a touch viewport makes space for the canvas and returns to the draft", async ({ browser, hub }) => {
+  const context = await browser.newContext({ storageState: hub.storageState, hasTouch: true, viewport: { width: 390, height: 844 } });
+  try {
+    const page = await context.newPage();
+    const panel = await openComments(page, hub, "touch");
+    await panel.getByRole("textbox").fill("Keep this draft");
+    const pick = panel.getByRole("button", { name: "Pick element" });
+    await pick.tap();
+    await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+    await expect(panel).toBeHidden();
+    await page.getByRole("button", { name: "Cancel", exact: true }).tap();
+    await expect(panel.getByRole("textbox")).toHaveValue("Keep this draft");
+    await pick.tap();
+    await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+    await canvasHeading(page).tap();
+    await expect(panel.getByText("<h1> · Canvas home", { exact: true })).toBeVisible();
+    await expect(panel.getByRole("textbox")).toHaveValue("Keep this draft");
+    await panel.getByRole("button", { name: "Post comment" }).tap();
+    await expect(panel.getByText("Keep this draft", { exact: true })).toBeVisible();
+    await panel.getByRole("button", { name: "Show element" }).tap();
+    await expect(page.getByText("Element highlighted", { exact: true })).toBeVisible();
+    await expect(canvasHeading(page)).toBeInViewport();
+    await page.getByRole("button", { name: "Back to comments" }).tap();
+    await expect(panel.getByText("Keep this draft", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("file views keep general comments when element picking is unavailable", async ({ hubPage: page, hub }) => {
+  const panel = await openComments(page, hub, "nonhtml");
+  await panel.getByRole("button", { name: "Pick element" }).click();
+  await expect(panel.getByRole("alert")).toHaveText("Element picking is available on canvas HTML pages.");
+  await postComment(panel, "General feedback for a rendered file");
 });
 
 test("a long comment and device name fit a phone drawer without hiding the composer", async ({ hubPage: page, hub }) => {

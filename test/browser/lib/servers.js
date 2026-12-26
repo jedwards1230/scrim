@@ -121,9 +121,9 @@ class Server {
   }
 
   writeFile(id, name, content) {
-    const dir = path.join(this.dataDir, "canvases", id);
-    mkdirSync(dir, { recursive: true });
-    writeFileSync(path.join(dir, name), content);
+    const file = path.join(this.dataDir, "canvases", id, name);
+    mkdirSync(path.dirname(file), { recursive: true });
+    writeFileSync(file, content);
   }
 
   // age makes a canvas look last changed at this time.

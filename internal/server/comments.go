@@ -30,6 +30,7 @@ type reviewThread struct {
 	Resolved bool            `json:"resolved"`
 	Messages []reviewMessage `json:"messages"`
 	Delivery *delivery       `json:"delivery,omitempty"`
+	Anchor   *commentAnchor  `json:"anchor,omitempty"`
 }
 
 // These fields alone are public. Never marshal a stored discussion into an
@@ -122,7 +123,7 @@ func (s *Server) loadComments(id string) (discussion, error) {
 		return discussion{}, errors.New("invalid discussion")
 	}
 	for _, t := range d.Threads {
-		if len(t.Messages) == 0 || t.ID == "" || t.ID != t.Messages[0].ID {
+		if len(t.Messages) == 0 || t.ID == "" || t.ID != t.Messages[0].ID || (t.Anchor != nil && !t.Anchor.valid()) {
 			return discussion{}, errors.New("invalid thread")
 		}
 	}

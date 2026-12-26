@@ -39,12 +39,13 @@ func (s *Server) registerFeedback(mux *http.ServeMux) {
 }
 
 type commentInput struct {
-	Body            string `json:"body"`
-	Version         string `json:"version"`
-	ThreadID        string `json:"thread_id"`
-	AgentID         string `json:"agent_id"`
-	DeliveryID      string `json:"delivery_id"`
-	OfferAssignment bool   `json:"offer_assignment"`
+	Body            string         `json:"body"`
+	Version         string         `json:"version"`
+	ThreadID        string         `json:"thread_id"`
+	AgentID         string         `json:"agent_id"`
+	DeliveryID      string         `json:"delivery_id"`
+	OfferAssignment bool           `json:"offer_assignment"`
+	Anchor          *commentAnchor `json:"anchor"`
 }
 
 type commentPage struct {
@@ -61,6 +62,7 @@ type publicThread struct {
 	CanResolve bool            `json:"can_resolve"`
 	Assignment *assignment     `json:"assignment,omitempty"`
 	Messages   []publicMessage `json:"messages"`
+	Anchor     *commentAnchor  `json:"anchor,omitempty"`
 }
 
 type publicMessage struct {
@@ -71,7 +73,7 @@ type publicMessage struct {
 func (d discussion) page(a reviewer, version string, agents []commentAgent) commentPage {
 	p := commentPage{Version: version, CanComment: a.participant, CanManage: a.moderator, Agents: agents, Threads: make([]publicThread, 0, len(d.Threads))}
 	for _, t := range d.Threads {
-		pt := publicThread{ID: t.ID, Resolved: t.Resolved, CanResolve: a.canManage(t.Messages[0].Principal), Messages: make([]publicMessage, 0, len(t.Messages))}
+		pt := publicThread{ID: t.ID, Resolved: t.Resolved, CanResolve: a.canManage(t.Messages[0].Principal), Anchor: t.Anchor, Messages: make([]publicMessage, 0, len(t.Messages))}
 		if t.Delivery != nil {
 			pt.Assignment = &t.Delivery.Assignment
 		}
@@ -187,7 +189,7 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 		if len(in.Body) > maxCommentBytes {
 			return http.StatusRequestEntityTooLarge, nil
 		}
-		if strings.TrimSpace(in.Body) == "" || in.Version == "" {
+		if strings.TrimSpace(in.Body) == "" || in.Version == "" || (in.Anchor != nil && (in.ThreadID != "" || !in.Anchor.valid())) {
 			return http.StatusBadRequest, nil
 		}
 		if in.Version != version {
@@ -208,7 +210,7 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 		}
 		if in.ThreadID == "" {
 			in.ThreadID = m.ID
-			d.Threads = append(d.Threads, reviewThread{ID: m.ID, Messages: []reviewMessage{m}})
+			d.Threads = append(d.Threads, reviewThread{ID: m.ID, Messages: []reviewMessage{m}, Anchor: in.Anchor})
 		} else {
 			t := d.thread(in.ThreadID)
 			if t == nil {

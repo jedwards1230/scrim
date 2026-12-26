@@ -219,28 +219,6 @@ func TestCanvasDeepPathsBypassTheShell(t *testing.T) {
 	}
 }
 
-// TestCanvasShellDisabledItemsRenderDisabled pins the two menu entries with no
-// backend behind them: they are visible (so the surface is discoverable) but
-// inert and labelled as such.
-func TestCanvasShellDisabledItemsRenderDisabled(t *testing.T) {
-	s, ts := newTestServer(t)
-	writeCanvas(t, s, "disabled", "<html><body>x</body></html>")
-
-	resp, err := http.Get(ts.URL + "/c/disabled/")
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer func() { _ = resp.Body.Close() }()
-	body := readBody(t, resp)
-
-	for _, item := range []string{"Rename", "Pin"} {
-		want := `disabled aria-disabled="true" title="Not yet supported">` + item + `<`
-		if !strings.Contains(body, want) {
-			t.Errorf("%s menu item is not rendered disabled (looking for %q)", item, want)
-		}
-	}
-}
-
 // TestCanvasShellNoIdentityChromeWithoutOIDC mirrors the gallery's rule (see
 // TestIndexNoIdentityChromeWithoutOIDC): with no OIDC the shell still renders,
 // but nothing identity-flavored appears.
@@ -259,7 +237,7 @@ func TestCanvasShellNoIdentityChromeWithoutOIDC(t *testing.T) {
 	body := rec.Body.String()
 
 	// The non-identity chrome is still there.
-	for _, want := range []string{`id="menu-btn"`, `>Refresh<`, `>Version history<`, `All artifacts`} {
+	for _, want := range []string{`id="menu-btn"`, `>Refresh<`, `>Version history<`, `class="gallery-link" href="/"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("non-OIDC shell missing %q", want)
 		}
@@ -565,12 +543,9 @@ func TestCanvasShellBarSplit(t *testing.T) {
 		t.Error("Share is still in the title menu; it belongs only in the bar")
 	}
 
-	// A rule separates the navigational item from the destructive one.
-	// Matched with \\s* rather than the literal indentation: what matters is
-	// that the rule is the last thing before Delete, not how the template
-	// happens to be indented today.
+	// A rule separates the destructive action from the rest of the menu.
 	sepBeforeDelete := regexp.MustCompile(`<div class="menu-sep"></div>\s*<button id="menu-delete"`)
 	if !sepBeforeDelete.MatchString(body) {
-		t.Error("Delete is not separated from All artifacts by a rule")
+		t.Error("Delete is not separated from the other menu actions by a rule")
 	}
 }

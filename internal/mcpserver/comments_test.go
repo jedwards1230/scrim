@@ -211,16 +211,25 @@ func TestCommentDeliveryToOfferedConnection(t *testing.T) {
 		} `json:"agents"`
 	}
 	browser(path, nil, http.StatusOK, &page)
-	post := postCommentInput{ID: "draft", Version: page.Version, Body: "Ready for review"}
-	res, root, _ := b.handlePostComment(editor, nil, post)
+	const selector = "body > h1:nth-of-type(1)"
+	var root struct {
+		ThreadID string `json:"thread_id"`
+	}
+	browser(path, map[string]any{
+		"version": page.Version,
+		"body":    "Review this heading",
+		"anchor":  map[string]string{"page": "", "selector": selector},
+	}, http.StatusCreated, &root)
+	post := postCommentInput{ID: "draft", ThreadID: root.ThreadID, Version: page.Version, Body: "Ready for review"}
+	res, _, _ := b.handlePostComment(editor, nil, post)
 	if res.IsError {
-		t.Fatal("agent could not start the review")
+		t.Fatal("agent could not reply to the review")
 	}
 	browser(path, nil, http.StatusOK, &page)
 	if len(page.Agents) != 0 {
 		t.Fatal("posting without opt-in exposed an agent to another editor")
 	}
-	post.OfferAssignment, post.ThreadID, post.Body = true, root.ThreadID, "I can take feedback"
+	post.OfferAssignment, post.Body = true, "I can take feedback"
 	res, _, _ = b.handlePostComment(editor, nil, post)
 	if res.IsError {
 		t.Fatal("agent could not opt in")
@@ -241,6 +250,13 @@ func TestCommentDeliveryToOfferedConnection(t *testing.T) {
 	first := inbox(editor).Items
 	if len(first) != 1 || first[0].ThreadID != root.ThreadID || first[0].Acknowledged || first[0].DeliveryID == "" || first[0].ReviewedVersion != post.Version || len(inbox(other).Items) != 0 {
 		t.Fatal("delivery was lost, implicitly acknowledged or visible to the wrong connection")
+	}
+	listResult, discussion, err := b.handleListComments(editor, nil, listCommentsInput{ID: first[0].CanvasID, ThreadID: first[0].ThreadID})
+	if err != nil || listResult.IsError || len(discussion.Threads) != 1 {
+		t.Fatal("could not read the assigned thread")
+	}
+	if anchor := discussion.Threads[0].Anchor; anchor == nil || anchor.Page != "" || anchor.Selector != selector {
+		t.Fatal("assigned thread lost its HTML anchor")
 	}
 	ack := acknowledgeCommentInput{ID: first[0].CanvasID, ThreadID: first[0].ThreadID, DeliveryID: first[0].DeliveryID}
 	res, _, _ = b.handleAcknowledgeComment(other, nil, ack)

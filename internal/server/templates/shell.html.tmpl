@@ -6,7 +6,7 @@
 <title>{{.Title}} &mdash; scrim</title>
 <link rel="icon" href="{{.FaviconURL}}">
 <style>
-{{template "theme-css" .}}
+{{if .Hub}}{{template "hub-theme-css" .}}{{else}}{{template "theme-css" .}}{{end}}
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -84,9 +84,67 @@
 {{if .Comments}}{{template "comments-css" .}}{{end}}
 {{if .OIDC}}
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
-  @media (max-width: 48rem) {
-    .bar { flex-wrap: wrap; gap: 0.4rem; }
-    .bar-actions { margin-left: auto; flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
+{{end}}{{if .Hub}}
+  :focus-visible { outline-color: var(--accent); }
+  .bar { gap: 0.4rem 0.85rem; padding: 0.45rem clamp(0.75rem, 2vw, 1.5rem); }
+  .bar-leading { flex: 1 1 0; display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
+  .gallery-link {
+    min-height: 2.25rem; flex: none; display: inline-flex; align-items: center; gap: 0.3rem;
+    padding: 0 0.35rem; color: var(--muted); border-radius: 0.4rem;
+    text-decoration: none; font-size: 0.82rem; font-weight: 600;
+  }
+  .gallery-link:hover { background: var(--bg); color: var(--fg); }
+  .bar-title { gap: 0.45rem; flex: 0 1 auto; }
+  .bar-title h1 { flex: 0 1 auto; }
+  .title-btn {
+    width: 100%; max-width: 26rem; min-height: 2.25rem;
+    padding: 0.2rem 0.35rem; border-radius: 0.4rem; font-weight: 700;
+  }
+  .title-btn .name { min-width: 0; }
+  .updated { font-variant-numeric: tabular-nums; }
+  .access-badge { flex: none; color: var(--muted); border-radius: 0.25rem; white-space: nowrap; }
+  .bar-actions { flex-wrap: nowrap; }
+  .bar-actions .btn, .bar-actions .chip {
+    min-height: 2.25rem; border-radius: 0.4rem;
+    background: var(--card-bg); font: inherit; font-size: 0.82rem;
+  }
+  .bar-actions .chip { display: block; max-width: min(13rem, 40vw); }
+  .bar-actions #theme-toggle, #more-btn { display: grid; place-items: center; width: 2.25rem; padding: 0; }
+  /* Wide, the wrapper is not there: its controls sit in the bar. Narrow, the
+     same controls are the More popover, so each still has one trigger. */
+  .more-wrap, .bar-more, .bar-more[hidden] { display: contents; }
+  #more-btn, #theme-toggle .label { display: none; }
+  .bar-actions .btn:hover, .bar-actions .chip:hover { background: var(--bg); }
+  .bar-actions #comments-toggle[aria-expanded="true"], .bar-actions .btn-share {
+    background: var(--accent-soft); color: var(--fg);
+  }
+  .bar-actions .btn-share { font-weight: 700; }
+  .bar-actions .btn-share:hover { border-color: var(--muted); }
+  .menu-item-danger, .menu-error, .share-error { color: light-dark(#b42318, #ff9589); }
+  .frame { min-height: 0; }
+  @media (max-width: 52rem) {
+    .bar { gap: 0.4rem; }
+    .bar-leading { gap: 0.1rem; }
+    .gallery-link { width: 2.25rem; justify-content: center; }
+    .gallery-link .label, .bar-title .access-badge, .bar-title .updated { display: none; }
+    .more-wrap { display: block; }
+    #more-btn { display: grid; }
+    .bar-more:not([hidden]) { display: block; }
+    .bar-more[hidden] { display: none; }
+    .bar-more .btn, .bar-actions .bar-more #theme-toggle {
+      display: flex; align-items: center; justify-content: space-between; width: 100%;
+      min-height: 2.5rem; padding: 0.4rem 0.55rem; border: 0; background: none;
+      color: var(--fg); font-size: 0.85rem; font-weight: 400;
+    }
+    .bar-more .btn:hover, .bar-actions .bar-more #theme-toggle:hover { background: var(--bg); }
+    #theme-toggle .label { display: inline; }
+    /* The account menu's items are listed in the popover, not nested in a second one. */
+    .bar-more #account-btn { display: none; }
+    .bar-more #account-menu {
+      display: block; position: static; min-width: 0; margin-top: 0.3rem; padding: 0.3rem 0 0;
+      border: 0; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none;
+    }
+    .bar-more #account-menu .menu-head { border: 0; margin: 0; }
   }
 {{end}}
   @media (prefers-reduced-motion: reduce) {
@@ -102,39 +160,46 @@
        hangs off the title at the left, where the thing being managed is
        named. Share therefore appears ONCE on this page: promoting it to the
        bar and also leaving it in the menu would be two triggers for one
-       dialog. -->
+       dialog. -->{{if .Hub}}
+  <div class="bar-leading">
+    <a class="gallery-link" href="/" aria-label="Gallery"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg><span class="label">Gallery</span></a>{{end}}
   <div class="bar-title menu-wrap">
-    <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}"><span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span><span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
+    <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}">{{if not .Hub}}<span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span>{{end}}<span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
     {{if .OIDC}}<span class="access-badge" title="Your access">{{template "role-label" .Role}}</span>{{end}}
     <time id="updated" class="updated" datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
     <div id="canvas-menu" class="menu menu-start" aria-labelledby="menu-btn" hidden>
-      {{if .OIDC}}
+      {{if .Hub}}
       <div class="menu-head">
-        <div class="who">{{if .Owned}}Artifact by you{{else}}Artifact by {{.OwnerLabel}}{{end}}</div>
+        {{if .OIDC}}<div class="who">{{if .Owned}}Artifact by you{{else}}Artifact by {{.OwnerLabel}}{{end}}</div>
+        <div class="when">Your access: {{template "role-label" .Role}}</div>{{end}}
         <div id="updated-exact" class="when">Updated {{.UpdatedAgo}}</div>
       </div>
       {{end}}
-      <button class="menu-item" type="button" disabled aria-disabled="true" title="Not yet supported">Rename</button>
       {{if .CanDuplicate}}<button id="menu-duplicate" class="menu-item" type="button" data-duplicate="{{.ID}}">Duplicate</button>{{end}}
       <button id="menu-versions" class="menu-item" type="button" aria-expanded="false" aria-controls="version-list">Version history</button>
       <div id="version-list" class="versions" hidden></div>
-      <button id="menu-refresh" class="menu-item" type="button">Refresh</button>
-      <button class="menu-item" type="button" disabled aria-disabled="true" title="Not yet supported">Pin</button>
+      <button id="menu-refresh" class="menu-item" type="button">Refresh</button>{{if not .Hub}}
       <div class="menu-sep"></div>
-      <a class="menu-item" href="/">All artifacts</a>
+      <a class="menu-item" href="/">All artifacts</a>{{end}}
       {{if .CanDelete}}<div class="menu-sep"></div>
       <button id="menu-delete" class="menu-item menu-item-danger" type="button" data-delete="{{.ID}}" data-title="{{.Title}}">Delete&hellip;</button>{{end}}
       <div id="menu-note" class="menu-note" hidden></div>
       <div id="menu-error" class="menu-error" hidden></div>
     </div>
-  </div>
+  </div>{{if .Hub}}
+  </div>{{end}}
   <div class="bar-actions">
-    {{if .OIDC}}{{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}{{end}}
-    <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>
-    {{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
+    {{if not .Hub}}<button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>{{else}}{{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
+    <div class="menu-wrap more-wrap">
+    <button id="more-btn" class="btn" type="button" data-menu aria-expanded="false" aria-controls="bar-more" aria-label="More" title="More"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+    <div id="bar-more" class="menu bar-more" hidden>
     {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}
+    <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme" title="Toggle light/dark theme"><span class="label">Toggle light/dark theme</span>{{template "theme-icon"}}</button>{{if .Account.Principal}}
+    {{template "account-menu" .Account}}{{end}}
+    </div>
+    </div>{{end}}
   </div>
-</header>
+{{if .Comments}}{{template "comments-inspector" .}}{{end}}</header>
 <!-- Sandboxed WITHOUT allow-same-origin: the canvas runs on an opaque origin
      and cannot act as the viewer against this hub (#138). See
      handleCanvasShell for the tokens granted and why. -->
@@ -156,7 +221,8 @@
   });
 })();
 </script>
-{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
+
+{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"{{if .Comments}} data-frame-root="{{.FrameRoot}}"{{end}}></iframe>
 {{if .Comments}}{{template "comments-panel" .}}{{end}}
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>
@@ -188,6 +254,17 @@
   function clearError() { errEl.textContent = ""; errEl.hidden = true; }
   function clearNote() { noteEl.replaceChildren(); noteEl.hidden = true; }
   function closeMenu() { if (menu.scrimClose) menu.scrimClose(); }
+
+  // On a narrow screen Share sits in the More popover. Close that behind the
+  // dialog, and hand focus back to the button that is still on screen.
+  var more = document.getElementById("more-btn");
+  var share = document.getElementById("bar-share");
+  if (more && share) {
+    share.addEventListener("click", function () { document.getElementById("bar-more").scrimClose(); });
+    document.querySelector("dialog").addEventListener("close", function () {
+      if (more.offsetParent) more.focus();
+    });
+  }
 
   var READY_TIMEOUT_MS = 5000;
   var pendingReload = null; // timer while a reload awaits the frame's "ready"

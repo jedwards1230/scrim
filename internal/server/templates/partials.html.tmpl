@@ -38,6 +38,22 @@ needs per-page data stays in the page template.
   }
 {{end}}
 
+{{define "hub-theme-css"}}  :root {
+    color-scheme: light dark;
+    --bg: light-dark(#f5f3ef, #191919);
+    --fg: light-dark(#26231f, #efeeeb);
+    --muted: light-dark(#625d55, #b8b6b0);
+    --card-bg: light-dark(#fdfcf9, #222);
+    --border: light-dark(#dcd7cf, #3a3a3a);
+    --accent: light-dark(#594d3c, #e3d9cb);
+    --accent-soft: light-dark(#ede8df, #2c2c2c);
+  }
+  :root[data-theme="light"] { color-scheme: light; }
+  :root[data-theme="dark"] { color-scheme: dark; }
+{{end}}
+
+{{define "theme-icon"}}<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path fill="currentColor" d="M12 4a8 8 0 0 1 0 16Z"/></svg>{{end}}
+
 {{define "theme-js"}}(function () {
   // Dashboard-chrome-only light/dark toggle: individual canvases are never
   // touched here -- they render exactly as their agent authored them. The
@@ -141,7 +157,9 @@ needs per-page data stays in the page template.
       closeAll();
       setOpen(opening);
     });
-    menu.addEventListener("click", function (e) { e.stopPropagation(); });
+    // A closed menu's own controls can still be on screen (the shell's More
+    // group sits in the bar when there is room), and those are outside clicks.
+    menu.addEventListener("click", function (e) { if (!menu.hidden) e.stopPropagation(); });
     // Let a page close its own menu after acting on an item without
     // re-deriving any of this.
     menu.scrimClose = entry.close;

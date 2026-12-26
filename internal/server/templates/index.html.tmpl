@@ -1,10 +1,11 @@
 <!doctype html>
 <html lang="en">
 <head>
-<meta charset="utf-8">
-<title>scrim</title>
+<meta charset="utf-8">{{if .Hub}}
+<meta name="viewport" content="width=device-width, initial-scale=1">{{end}}
+<title>{{if .Hub}}Canvas gallery &mdash; {{end}}scrim</title>
 <style>
-{{template "theme-css" .}}
+{{if .Hub}}{{template "hub-theme-css" .}}{{else}}{{template "theme-css" .}}{{end}}
   * { box-sizing: border-box; }
   body {
     font-family: system-ui, sans-serif;
@@ -98,23 +99,156 @@
   }
   .card-btn:hover { border-color: var(--muted); }
   /* The share dialog's own styling is shared verbatim with the canvas shell. */
-{{if .CanShare}}{{template "share-css" .}}{{end}}</style>
+{{if .CanShare}}{{template "share-css" .}}{{end}}{{if .Hub}}
+  body {
+    display: flex; flex-direction: column; min-height: 100vh; padding: 0;
+    --gutter: clamp(0.75rem, 3vw, 2rem);
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  header {
+    display: block; max-width: none; margin: 0;
+    border-bottom: 1px solid var(--border); background: var(--card-bg);
+  }
+  .header-inner, .gallery, footer {
+    width: min(100%, 78rem); padding-inline: var(--gutter); margin-inline: auto;
+  }
+  .header-inner {
+    min-height: 3.25rem; padding-block: 0.45rem;
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  }
+  .brand { font-size: 1.05rem; font-weight: 700; letter-spacing: -0.025em; }
+  .header-inner .header-actions { min-width: 0; gap: 0.4rem; }
+  .header-inner #theme-toggle {
+    display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0;
+  }
+  .header-inner .chip {
+    display: block; max-width: min(16rem, 52vw); min-height: 2.25rem;
+    border-radius: 0.4rem; padding-inline: 0.65rem;
+  }
+  .header-inner #theme-toggle:hover, .header-inner .chip:hover { background: var(--bg); border-color: var(--muted); }
+  .gallery { flex: 1 0 auto; }
+  .gallery-toolbar {
+    display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap;
+    gap: 0.65rem 1rem; padding-block: clamp(1rem, 3vw, 1.75rem);
+  }
+  .gallery-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.35rem 0.65rem; }
+  .gallery h1 { font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -0.035em; line-height: 1.15; }
+  #gallery-status { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+  .gallery-search { position: relative; width: min(100%, 19rem); }
+  .gallery-search svg { position: absolute; top: 50%; left: 0.7rem; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+  .gallery-search input {
+    width: 100%; padding: 0.5rem 0.7rem 0.5rem 2.1rem;
+    font: inherit; color: var(--fg);
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 0.4rem;
+  }
+  .gallery-search input::placeholder { color: var(--muted); }
+  .gallery .grid { max-width: none; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr)); gap: 0.9rem; }
+  .gallery .card-wrap {
+    --card-radius: 0.5rem;
+    --card-padding: 0.75rem;
+    min-width: 0; isolation: isolate; border: 1px solid var(--border);
+    border-radius: var(--card-radius); background: var(--card-bg);
+  }
+  .gallery .card-wrap:hover, .gallery .card-wrap:focus-within { border-color: var(--muted); }
+  .gallery .card-wrap[hidden] { display: none; }
+  .card-preview {
+    position: relative; overflow: hidden; aspect-ratio: 16 / 10;
+    border-radius: calc(var(--card-radius) - 1px) calc(var(--card-radius) - 1px) 0 0;
+    border-bottom: 1px solid var(--border); background: var(--accent-soft);
+    pointer-events: none;
+  }
+  .card-preview iframe {
+    position: absolute; inset: 0; width: 200%; height: 200%; border: 0;
+    transform: scale(.5); transform-origin: top left;
+  }
+  .gallery .card {
+    flex: 1; display: flex; flex-direction: column; min-width: 0;
+    padding: var(--card-padding); border: 0; border-radius: 0; background: none;
+  }
+  /* Stretch the link across the preview and card; keep metadata and Share above it. */
+  .gallery .card::after { content: ""; position: absolute; inset: 0; border-radius: var(--card-radius); }
+  .gallery .card:focus-visible { outline: none; }
+  .gallery .card:focus-visible::after { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .card-open {
+    position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  .card-details, .gallery .card-btn { position: relative; z-index: 1; }
+  .card-details { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+  .gallery .card h2 { margin: 0 0 0.25rem; font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
+  .gallery .card:hover h2, .gallery .card:focus-visible h2 { text-decoration: underline; text-underline-offset: 0.15em; }
+  .gallery .card .desc { margin: 0 0 0.5rem; min-height: 0; font-size: 0.82rem; line-height: 1.4; overflow-wrap: anywhere; }
+  .gallery .card .desc:empty, .gallery .badges:empty { display: none; }
+  .gallery .badges { margin: 0.2rem 0 0.45rem; }
+  .gallery .pill {
+    font-size: 0.72rem; padding: 0.12rem 0.4rem; border-radius: 0.25rem;
+    white-space: normal; overflow-wrap: anywhere;
+  }
+  .gallery .pill-owned, .gallery .pill-shared { border-color: transparent; background: var(--accent-soft); color: var(--accent); }
+  .gallery .meta { margin-top: auto; padding-top: 0.25rem; gap: 0.2rem 0.5rem; flex-wrap: wrap; }
+  .gallery .viewers:not(.live) { display: none; }
+  .gallery .viewers.live .dot { background: var(--accent); }
+  .gallery .card-actions { justify-content: flex-end; margin: 0; padding: 0 var(--card-padding) var(--card-padding); }
+  .gallery .card-btn, .empty .btn {
+    min-height: 2.25rem; border-radius: 0.4rem;
+    font: inherit; font-size: 0.8rem; font-weight: 600;
+  }
+  .gallery .card-btn:hover, .empty .btn:hover { background: var(--bg); border-color: var(--muted); }
+  .gallery .empty {
+    max-width: none; padding: clamp(1.5rem, 5vw, 2.5rem) 1rem; text-align: center;
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 0.5rem;
+  }
+  .empty h2 { margin: 0; color: var(--fg); font-size: 1.05rem; }
+  .empty p { margin: 0.45rem 0 0; line-height: 1.5; }
+  .empty .btn { margin-top: 0.85rem; }
+  .share-error { color: light-dark(#b42318, #ff9589); }
+  footer { max-width: none; margin-block: 1.75rem 0; }
+  footer small { display: block; padding-block: 0.75rem; border-top: 1px solid var(--border); font-size: 0.78rem; }
+  @media (max-width: 36rem) {
+    .gallery-search { width: 100%; }
+    .gallery .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
+    .gallery .card-wrap { --card-padding: 0.55rem; }
+    .gallery .card .desc { display: none; }
+    .card-preview { aspect-ratio: 4 / 3; }
+  }
+  @media (max-width: 18rem) {
+    .gallery .grid { grid-template-columns: minmax(0, 1fr); }
+  }
+{{end}}</style>
 </head>
 <body>
 <header>
-  <h1>scrim</h1>
+  {{if .Hub}}<div class="header-inner">
+  <span class="brand">scrim</span>{{else}}<h1>scrim</h1>{{end}}
   <div class="header-actions">
-    {{if .OIDC}}{{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}{{end}}
-    <button id="theme-toggle" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>
-  </div>
+    <button id="theme-toggle" type="button" aria-label="Toggle light/dark theme"{{if .Hub}} title="Toggle light/dark theme"{{end}}>{{if .Hub}}{{template "theme-icon"}}{{else}}&#9788;/&#9790;{{end}}</button>{{if .Account.Principal}}
+    {{template "account-menu" .Account}}{{end}}
+  </div>{{if .Hub}}
+  </div>{{end}}
 </header>
-{{if .Canvases}}
+{{if .Hub}}<main class="gallery">
+  <div class="gallery-toolbar">
+    <div class="gallery-heading">
+      <h1>Canvases</h1>
+      {{if .Canvases}}<span id="gallery-status" role="status">{{len .Canvases}} {{if eq (len .Canvases) 1}}canvas{{else}}canvases{{end}}</span>{{end}}
+    </div>
+    {{if .Canvases}}<div id="gallery-search" class="gallery-search" role="search" hidden>
+      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+      <input id="canvas-search" type="search" aria-label="Search canvases" placeholder="Search canvases&hellip;">
+    </div>{{end}}
+  </div>
+{{end}}{{if .Canvases}}
 <div class="grid">
   {{range .Canvases}}
-  {{if $.OIDC}}<div class="card-wrap">{{end}}
-  <a class="card" href="{{.URL}}" data-id="{{.ID}}">
-    <div class="icon" style="background:{{.Color}}22;">{{.Icon}}</div>
-    <h2>{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}</h2>
+  {{if $.Hub}}<article class="card-wrap">
+    <div class="card-preview">
+      <iframe src="{{.URL}}?__scrim_preview" title="Preview of {{.Title}}" loading="lazy" inert aria-hidden="true" sandbox="" referrerpolicy="no-referrer" tabindex="-1"></iframe>
+    </div>
+  {{end}}
+  <a class="card" href="{{.URL}}" data-id="{{.ID}}"{{if $.Hub}} aria-labelledby="canvas-open-{{.ID}} canvas-title-{{.ID}}"{{end}}>
+    {{if $.Hub}}<span id="canvas-open-{{.ID}}" class="card-open">Open</span>
+    <div class="card-details">{{else}}<div class="icon" style="background:{{.Color}}22;">{{.Icon}}</div>{{end}}
+    <h2{{if $.Hub}} id="canvas-title-{{.ID}}"{{end}}>{{.Title}}</h2>
     <p class="desc">{{.Description}}</p>
     {{if $.OIDC}}<div class="badges">
       {{if .Owned}}<span class="pill pill-owned">Owned</span>{{end}}
@@ -125,24 +259,75 @@
     </div>{{end}}
     <div class="meta">
       <time data-updated datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
-      <span class="viewers" data-viewers>
+      <span class="viewers{{if and $.Hub (gt .SSEClients 0)}} live{{end}}" data-viewers>
         <span class="dot"></span>
         <span data-count>{{.SSEClients}}</span> viewing
       </span>
     </div>
+    {{if $.Hub}}</div>{{end}}
   </a>
-  {{if $.OIDC}}<div class="card-actions">{{if .CanShare}}<button class="card-btn" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{if .Title}}{{.Title}}{{else}}{{.ID}}{{end}}">Share</button>{{end}}</div></div>{{end}}
+  {{if .CanShare}}<div class="card-actions">
+    <button class="card-btn" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}" aria-label="Share {{.Title}}">Share</button>
+  </div>{{end}}{{if $.Hub}}</article>{{end}}
   {{end}}
 </div>
+{{if .Hub}}
+  <div id="gallery-no-results" class="empty" hidden>
+    <h2>No matching canvases</h2>
+    <p>Try a different title, description, ID, or owner.</p>
+    <button id="clear-canvas-search" class="btn" type="button">Clear search</button>
+  </div>
+{{end}}{{else if .Hub}}
+  <div class="empty">
+    <h2>No canvases yet</h2>
+    <p>Publish a canvas with <code>scrim push</code>{{if .OIDC}} or ask its owner to share it with you{{end}}.</p>
+  </div>
 {{else}}
 <p class="empty">No canvases yet. Use <code>scrim add &lt;id&gt;</code> to create one.</p>
-{{end}}
-<footer>scrim {{.Version}}</footer>
+{{end}}{{if .Hub}}</main>{{end}}
+<footer>{{if .Hub}}<small>scrim &middot; {{.Version}}</small>{{else}}scrim {{.Version}}{{end}}</footer>
 {{if .CanShare}}
 {{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
-{{template "menu-js" .}}
+{{template "menu-js" .}}{{if and .Hub .Canvases}}
+(function () {
+  var search = document.getElementById("canvas-search");
+  var status = document.getElementById("gallery-status");
+  var empty = document.getElementById("gallery-no-results");
+  var cards = Array.from(document.querySelectorAll(".gallery .card"), function (link) {
+    var owner = link.querySelector('[title="owner"]');
+    return {
+      element: link.parentElement,
+      // Cache searchable text once. Live ages, viewer counts, and sharing
+      // badges update independently of what the viewer typed.
+      text: [link.dataset.id, link.querySelector("h2").textContent,
+        link.querySelector(".desc").textContent, owner ? owner.textContent : ""].join(" ").toLowerCase()
+    };
+  });
+  function filter() {
+    var query = search.value.trim().toLowerCase();
+    var terms = query ? query.split(/\s+/) : [];
+    var count = 0;
+    cards.forEach(function (card) {
+      var matches = terms.every(function (term) { return card.text.includes(term); });
+      card.element.hidden = !matches;
+      if (matches) count++;
+    });
+    empty.hidden = count !== 0;
+    var label = count + (query ? (count === 1 ? " match" : " matches") : (count === 1 ? " canvas" : " canvases"));
+    if (status.textContent !== label) status.textContent = label;
+  }
+  search.addEventListener("input", filter);
+  document.getElementById("clear-canvas-search").addEventListener("click", function () {
+    search.value = "";
+    filter();
+    search.focus();
+  });
+  filter();
+  document.getElementById("gallery-search").hidden = false;
+})();
+{{end}}
 (function () {
   // Live per-canvas SSE viewer counts, kept fresh by polling GET
   // /api/canvases -- the same endpoint apiclient.ListCanvases already

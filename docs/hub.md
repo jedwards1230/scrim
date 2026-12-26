@@ -68,6 +68,19 @@ which frames the rendered page, so it works for anyone who may see the canvas,
 including through a share link. Any other request gets the rendered page with the
 same sandbox and `nosniff` headers.
 
+### Gallery previews
+
+The hub gallery shows a passive preview of each canvas you can see. Your
+browser renders the canvas itself, not a screenshot captured by the hub. The
+preview can show the HTML or Markdown index, a rendered view of a single
+posted file, or the usual waiting page when there's nothing to show yet. File
+types that can't be rendered show the usual download page.
+
+Preview scripts don't run, external assets don't load, and browsing the
+gallery doesn't count as viewing a canvas. Styles and images supplied with
+the canvas can still appear. Open the canvas for the full interactive view,
+including live reload. The local daemon's gallery has no inline previews.
+
 ## Hub modes
 
 A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes
@@ -625,6 +638,14 @@ then, not that the thread is resolved. A stale draft stays in the browser:
 review the new canvas before confirming that the draft still applies. These
 versions identify content, not archived copies of it.
 
+On an HTML canvas, choose **Pick element** in **Comments**, then click the
+element you want to discuss. Remove the anchor from your draft to post a
+general comment instead. An anchor belongs to a new thread's reviewed
+version, not to its replies. **Show element** highlights it only on that
+version and is best effort if the page changes dynamically. The anchor is
+just a canvas-relative HTML route and a structural selector; it doesn't
+collect element text, query strings, fragments or tokens.
+
 - A **Viewer** can read. A share link alone, even when signed in, gives no
   access to discussion. The panel belongs to scrim, not the canvas iframe.
 - A **Commenter** can also post, delete their own messages and resolve or reopen
@@ -645,6 +666,8 @@ versions identify content, not archived copies of it.
 
 The [machine API](../api/openapi.yaml) uses `GET`/`POST /api/canvases/{id}/comments`.
 Send `body`, the reviewed `version`, and optionally `thread_id` for a reply.
+A new HTML thread can include `anchor: {page, selector}`; supplying an
+anchor on a reply returns `400`. Treat this metadata as untrusted.
 On an Accounts hub the recovery token can moderate but not post or reply.
 A stale version or closed thread returns `409`. Use the thread ID for
 `POST .../comments/{commentID}/resolve`, `/reopen`, `/assign` (same-origin

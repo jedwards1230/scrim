@@ -40,6 +40,8 @@ type File struct {
 	RawURL string
 	// Notice is an optional sentence above the content.
 	Notice string
+	// Preview omits controls and scripts from a passive gallery thumbnail.
+	Preview bool
 }
 
 // RelativeURL returns the URL of a canvas-relative slash path as seen from the
@@ -62,11 +64,20 @@ func LinesPage(f File, b Body, wrap bool) []byte {
 	}
 	var p bytes.Buffer
 	p.Grow(len(b.HTML) + 4096)
-	header(&p, f, linesCSS+b.CSS, "<label><input type=checkbox id=w"+checked+">Wrap</label>")
+	css := linesCSS + b.CSS
+	controls := "<label><input type=checkbox id=w" + checked + ">Wrap</label>"
+	if f.Preview {
+		controls = ""
+		css += "\nbody{width:auto}pre{white-space:pre-wrap;overflow-wrap:anywhere}\n"
+	}
+	header(&p, f, css, controls)
 	// The gutter is as wide as the last line's number.
 	fmt.Fprintf(&p, "<pre style=--d:%d>", len(strconv.Itoa(b.Lines)))
 	p.Write(b.HTML)
-	p.WriteString("</pre>\n<script>\n" + linesJS + "</script>\n")
+	p.WriteString("</pre>\n")
+	if !f.Preview {
+		p.WriteString("<script>\n" + linesJS + "</script>\n")
+	}
 	return p.Bytes()
 }
 
@@ -82,8 +93,12 @@ func ImagePage(f File) []byte {
 func DownloadPage(f File) []byte {
 	var p bytes.Buffer
 	header(&p, f, "", "")
-	fmt.Fprintf(&p, "<p>This file can't be shown as text. <a href=\"%s\" download=\"%s\">Download it</a>.</p>\n",
-		html.EscapeString(f.RawURL), html.EscapeString(f.Name))
+	if f.Preview {
+		p.WriteString("<p>Open the canvas to download this file.</p>\n")
+	} else {
+		fmt.Fprintf(&p, "<p>This file can't be shown as text. <a href=\"%s\" download=\"%s\">Download it</a>.</p>\n",
+			html.EscapeString(f.RawURL), html.EscapeString(f.Name))
+	}
 	return p.Bytes()
 }
 
@@ -96,8 +111,11 @@ func header(p *bytes.Buffer, f File, css, controls string) {
 <title>%s</title>
 <style>
 %s%s</style>
-<header><b>%s</b><span>%s</span>%s<a href="%s">Raw</a></header>
-`, name, pageCSS, css, name, FormatSize(f.Size), controls, html.EscapeString(f.RawURL))
+<header><b>%s</b><span>%s</span>%s`, name, pageCSS, css, name, FormatSize(f.Size), controls)
+	if !f.Preview {
+		fmt.Fprintf(p, `<a href="%s">Raw</a>`, html.EscapeString(f.RawURL))
+	}
+	p.WriteString("</header>\n")
 	if f.Notice != "" {
 		fmt.Fprintf(p, "<p role=note>%s</p>\n", html.EscapeString(f.Notice))
 	}

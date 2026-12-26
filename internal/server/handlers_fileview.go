@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"fmt"
@@ -216,16 +217,18 @@ func (s *Server) buildFileView(r *http.Request, id string, sv servable, mode can
 	if err != nil {
 		return renderedPage{}, err
 	}
-	file := fileview.File{Name: filepath.Base(sv.target), Size: fi.Size(), RawURL: sv.raw}
+	file := fileview.File{Name: filepath.Base(sv.target), Size: fi.Size(), RawURL: sv.raw, Preview: mode == servePreview}
 	kind := fileview.Markdown // an index is a page whatever bytes are in it
 	if sv.view {
 		kind = fileview.Classify(file.Name, content)
 	}
 	page := s.fileViewPage(r.Context(), file, kind, content)
-	if sv.view {
-		page = viewScripts(id, mode, page)
-	} else {
-		page = s.injectScripts(r, id, page, mode)
+	if mode != servePreview {
+		if sv.view {
+			page = viewScripts(id, mode, page)
+		} else {
+			page = s.injectScripts(r, id, page, mode)
+		}
 	}
 	if acceptsGzip(r) {
 		return renderedPage{body: gzipx.Deflate(page), gzipped: true}, nil
@@ -260,7 +263,7 @@ func (s *Server) fileViewPage(ctx context.Context, file fileview.File, kind file
 		// One linear pass, so it needs neither a heavy slot nor the lower cap.
 		return fileview.LinesPage(file, fileview.ANSI(text), true)
 	case kind == fileview.Markdown && !cut:
-		page, err := s.markdownPage(ctx, text)
+		page, err := s.markdownPage(ctx, text, file.Preview)
 		if err == nil {
 			return page
 		}
@@ -285,12 +288,16 @@ func (s *Server) fileViewPage(ctx context.Context, file fileview.File, kind file
 }
 
 // markdownPage renders a markdown document inside the page skeleton.
-func (s *Server) markdownPage(ctx context.Context, source string) ([]byte, error) {
+func (s *Server) markdownPage(ctx context.Context, source string, preview bool) ([]byte, error) {
 	html, err := runHeavy(ctx, s.render, newRenderKey("markdown", "", source), func(ctx context.Context) ([]byte, error) {
 		return renderMarkdown(ctx, []byte(source))
 	})
 	if err != nil {
 		return nil, err
+	}
+	if preview {
+		// Share the cached render with the full canvas, but skip its copy helper.
+		html = bytes.TrimSuffix(html, markdownCopyScript)
 	}
 	return wrapInSkeleton(html), nil
 }

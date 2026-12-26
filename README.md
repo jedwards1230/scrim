@@ -110,8 +110,10 @@ machine can see them.
 
 When pages should outlive your laptop or reach other people, the same binary can
 run as a **hub**: a server you host, which other machines push canvases to. Add a
-sign-in provider to invite someone to view, comment or edit. Your agent can
-pick up comments in its inbox and revise the same page. See [Running a hub](docs/hub.md).
+sign-in provider to invite someone to view, comment or edit. The hub gallery
+shows passive previews; open a canvas for the full interactive view. Reviewers
+can point to an element on an HTML canvas, and your agent can pick up the
+thread from its inbox. See [Running a hub](docs/hub.md).
 
 On a hub, [guarded edits](docs/hub.md#concurrent-editing) keep named undo
 points. [Check available capabilities](docs/hub.md#canvas-capabilities) before
