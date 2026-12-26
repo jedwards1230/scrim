@@ -44,6 +44,24 @@ Three things are true and worth stating plainly before any plan:
    on reload, and `FuzzANSI` feeds the log renderer hostile text. The broader
    benchmark regime below remains a proposal.
 
+### Fixture isolation
+
+Never point tests at real canvases in `~/.scrim`, the default daemon on `7777`,
+or a live hub. A manual run needs an isolated `--dir`/`SCRIM_DIR` (for example,
+`mktemp -d`) and a non-default port. Use the same settings for every command,
+including `stop`.
+
+Go tests use `t.TempDir()` and `Port: 0`, or never listen. In
+[`scripts/e2e.sh`](../scripts/e2e.sh), call `use_port` per new scenario;
+`hub`/`push` use `alloc_port` and explicit `--port` because they don't take
+`commonFlags`. Set `SCRIM_E2E_PORT_BASE` per invocation only if needed: exporting
+one value for concurrent runs makes them share a block. PID-derived allocation
+can still collide; a collision fails the test.
+
+[Browser workers](../test/browser/lib/servers.js) start their own daemon, hub,
+and fake IdP with temporary data, `HOME`, and login store. Workers reserve
+separate port blocks within a run; independent runs may still collide.
+
 ## Integration testing
 
 ### The split rule

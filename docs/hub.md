@@ -35,6 +35,16 @@ scrim hub --push-token "$(openssl rand -hex 32)" --allow 192.168.1.0/24
 Both run happily on one box — separate data dirs and ports by design. `push` is
 the only bridge between the two, and it's explicit per-canvas.
 
+The route boundary is in [`internal/server/routes.go`](../internal/server/routes.go).
+`server.NewHub` enables push, hub-only file/copy/snapshot APIs, feedback, storage,
+readiness, and identity routes according to hub mode. Those routes are not
+registered by `server.New`; a 404, rather than a rejected auth check, is part
+of the boundary. The local daemon still uses `withAuth` without a CIDR check.
+[`TestDefaultServerHasNoHubSurface`](../internal/server/hub_test.go) tests
+representative routes and the local auth boundary. See the
+[machine API reference](#machine-api-reference) for the hub endpoints and
+[Identity](identity.md) for browser-session and bearer permissions.
+
 ### Canvas pages on a hub
 
 Every canvas a hub serves runs on an opaque origin, so canvas script can never
