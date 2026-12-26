@@ -64,7 +64,10 @@ const adminOwner = "admin"
 
 // Is reports whether the principal r names is c.
 //
-// The admin label names the admin push token and nobody else, on every hub.
+// The admin label names the admin push token. On an Open hub it also names the
+// devices that token minted without an owner: they are recorded with the label
+// as their email and act as the admin's own. Nothing else there can carry that
+// email, since a forwarded actor naming it is refused.
 //
 // On an Open hub (EmailMatch) the decision is the email string, compared
 // exactly: r's address equals c's email.
