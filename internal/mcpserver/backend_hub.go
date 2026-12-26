@@ -135,13 +135,6 @@ type statusWire struct {
 	SSEClients         int     `json:"sse_clients"`
 }
 
-// snapWire mirrors the hub's snapshotResponse.
-type snapWire struct {
-	Name      string    `json:"name"`
-	Timestamp time.Time `json:"timestamp"`
-	Label     string    `json:"label"`
-}
-
 // linkURL builds the view URL for a canvas from the base it is given, without
 // any token in the URL. id=="" yields the hub root. Callers pass linkBase(),
 // not b.baseURL directly -- see linkBase for which base that resolves to.
@@ -227,14 +220,14 @@ func (b *hubBackend) Snap(ctx context.Context, id, label string) (SnapInfo, erro
 }
 
 func (b *hubBackend) Snaps(ctx context.Context, id string) ([]SnapInfo, error) {
-	var wire []snapWire
+	var wire []snapshotSummary
 	if err := b.doJSON(ctx, http.MethodGet, "/api/canvases/"+url.PathEscape(id)+"/snapshots", nil, &wire); err != nil {
 		return nil, err
 	}
 	// The hub already returns newest-first.
 	out := make([]SnapInfo, 0, len(wire))
 	for _, s := range wire {
-		out = append(out, SnapInfo{Name: s.Name, Timestamp: s.Timestamp, Label: s.Label})
+		out = append(out, SnapInfo{Name: s.Name, Timestamp: s.Timestamp, Label: s.Label, Revision: s.Revision})
 	}
 	return out, nil
 }
@@ -790,6 +783,9 @@ func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []
 	req, err := b.newRequest(ctx, method, b.baseURL+path, body)
 	if err != nil {
 		return err
+	}
+	if ctx.Value(createOnlyKey{}) == true {
+		req.Header.Set("If-None-Match", "*")
 	}
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")

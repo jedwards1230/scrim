@@ -13,12 +13,12 @@
   "hub/document/deep": "1077 bytes, sha256 d208013ab2eaad99f67e8bbd00fa6c71acb0ee7d55dcfc0a977d387c548084f2",
   "hub/document/deep-query": "1077 bytes, sha256 d208013ab2eaad99f67e8bbd00fa6c71acb0ee7d55dcfc0a977d387c548084f2",
   "hub/document/deep-view": "1077 bytes, sha256 d208013ab2eaad99f67e8bbd00fa6c71acb0ee7d55dcfc0a977d387c548084f2",
-  "hub/document/frame": "5351 bytes, sha256 8db20895414cb853151c083f13eaea7371ded8971373bd41ca35267e6a8bcdf0",
-  "hub/document/frame-page2": "6483 bytes, sha256 aabcc6b979a754d9eed7618b101776b7922ea429f2b46241102515f6a465a6c3",
-  "hub/document/shell": "23413 bytes, sha256 8c3d7635984265f1bf81d8b3ba6356b00713447e2408eb49674508df1e0fca09",
+  "hub/document/frame": "6499 bytes, sha256 0c296be6d6d7f74afa4c9d564e402ce76871f863073bd4ec3eb7537f869dec34",
+  "hub/document/frame-page2": "7631 bytes, sha256 92b5ec29b41d68ac53a02fa8567bde93f8691f4e2100e9fc39e46551520b86d3",
+  "hub/document/shell": "24914 bytes, sha256 de33b277e5c75b29b6488c7a24d95566d2099ab76c05cc29b7ae971eb94d3449",
   "hub/fragment/deep": "2242 bytes, sha256 8a7f1e2ab9dd77229ed89421cc71596ba66938023ee1caf646c724634eb09feb",
   "hub/fragment/deep-query": "2242 bytes, sha256 8a7f1e2ab9dd77229ed89421cc71596ba66938023ee1caf646c724634eb09feb",
   "hub/fragment/deep-view": "2242 bytes, sha256 8a7f1e2ab9dd77229ed89421cc71596ba66938023ee1caf646c724634eb09feb",
-  "hub/fragment/frame": "6516 bytes, sha256 69bfed2a04fd8d475c7173c81ab4762b2df1f8374b5a7fb0c089c3d6720141fe",
-  "hub/fragment/shell": "23413 bytes, sha256 4803cd3fb3f0e7fdc2088562c5b242d7617c7e05fb67af498354de041062ab10"
+  "hub/fragment/frame": "7664 bytes, sha256 e0c9cfcb6d237b682e40e0cec9c251409db95a52a0984c729b4325bd269ea12d",
+  "hub/fragment/shell": "24914 bytes, sha256 44242607fa6a7744bb1f7f7eb44b654bbe2f484f48ea6ccefae458b4e4d6e8bb"
 }

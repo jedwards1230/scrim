@@ -142,6 +142,9 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 	if a.role == "" {
 		return http.StatusNotFound, nil
 	}
+	if !s.enabled(id, canvas.Comments) {
+		return http.StatusForbidden, nil
+	}
 	if action != "list" && !a.participant() {
 		return http.StatusForbidden, nil
 	}

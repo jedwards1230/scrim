@@ -54,6 +54,7 @@ const defaultHubAllowCSV = "127.0.0.0/8,::1/128"
 // the daemon's defaults onto the hub or vice versa.
 func cmdHub(args []string, _, stderr io.Writer) int {
 	fs := newFlagSet("hub", stderr)
+	disabled := fs.String("disable-capabilities", os.Getenv("SCRIM_HUB_DISABLE_CAPABILITIES"), "comma-separated storage.viewer, storage.shared or comments; suffix @canvas-id to restrict only that canvas (env SCRIM_HUB_DISABLE_CAPABILITIES)")
 
 	dataDir := fs.String("data", envOr("SCRIM_HUB_DATA", "~/"+defaultHubDirName), "directory for hub-served canvases + daemon state (env SCRIM_HUB_DATA)")
 	host := fs.String("host", envOr("SCRIM_HOST", defaultHubHost), "host the hub binds to -- 0.0.0.0 by design; the CIDR allowlist is the read security (env SCRIM_HOST)")
@@ -127,12 +128,13 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	}
 
 	opts := server.HubOptions{
-		Mode:          hubMode,
-		PushToken:     *pushToken,
-		AttestorToken: attestor,
-		ReadToken:     *readToken,
-		AllowCIDRs:    splitCSV(*allow),
-		OperatorEmail: *operatorEmail,
+		DisableCapabilities: splitCSV(*disabled),
+		Mode:                hubMode,
+		PushToken:           *pushToken,
+		AttestorToken:       attestor,
+		ReadToken:           *readToken,
+		AllowCIDRs:          splitCSV(*allow),
+		OperatorEmail:       *operatorEmail,
 		// One flag governs every cookie the hub sets -- the read-token cookie
 		// here and the OIDC cookies below both read *secureCookies -- so the
 		// two can never drift into a state where one credential rides HTTPS-only

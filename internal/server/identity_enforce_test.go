@@ -477,7 +477,7 @@ func TestTransferRepairsASubjectWithoutPurging(t *testing.T) {
 	if err := canvas.AddGrant(s.metaDir, "c", canvas.Grant{Kind: canvas.GrantLink, LinkID: "l1", LinkSecretHash: canvas.HashLinkSecret("x")}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.canvasData.Set("c", canvasdata.Bucket{Scope: canvasdata.Shared}, "k", []byte(`1`), nil); err != nil {
+	if _, err := s.canvasData.Bind("c", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("k", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 
@@ -499,8 +499,8 @@ func TestTransferRepairsASubjectWithoutPurging(t *testing.T) {
 	if owner != (canvas.Ref{Subject: "sub-alice", Address: "alice@example.com"}) || len(grants) != 1 {
 		t.Errorf("after the repair: owner %+v, grants %+v; want sub-alice on the old label and the link kept", owner, grants)
 	}
-	if v, ok, err := s.canvasData.Get("c", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); err != nil || !ok || string(v) != "1" {
-		t.Errorf("canvas data after the repair = %s (%v), want it kept", v, err)
+	if v, ok, err := s.canvasData.Bind("c", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("k"); err != nil || !ok || string(v.RawMessage) != "1" {
+		t.Errorf("canvas data after the repair = %s (%v), want it kept", v.RawMessage, err)
 	}
 
 	// Repeating it is a no-op; a transfer to bob is a transfer.

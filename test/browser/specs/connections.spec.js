@@ -84,6 +84,42 @@ test("a canvas reaches its connection through its owner's page", async ({ hubPag
   expect(hub.scrim.output).not.toContain(hub.service.token);
 });
 
+test("one canvas uses its storage and its connection side by side", async ({ hubPage, hub }) => {
+  hub.service.answer = (req, res) => json(res, 200, { id: Number(req.url.split("/").pop()) }, { ETag: '"v1"' });
+  const frame = await open(hubPage, hub, "connected");
+  const got = await frame.evaluate(async () => {
+    const mine = await scrim.use("storage.viewer");
+    const get = (id) => scrim.connections.request("parts", { path: `/v1/items/${id}` });
+    // Both bridges at once: each has to answer its own calls and only those.
+    const [items] = await Promise.all([
+      Promise.all([1, 2, 3].map(get)),
+      ...[1, 2, 3].map((id) => mine.set(`draft-${id}`, id)),
+    ]);
+    // What the service answered is saved, then replaced under its version.
+    await mine.set("item", items[0].body, { expectedVersion: null });
+    const { version } = await mine.read("item");
+    const second = await get(2);
+    await mine.set("item", second.body, { expectedVersion: version });
+    const stale = await mine.set("item", 0, { expectedVersion: version }).catch((err) => err.code);
+    return {
+      items: items.map((item) => item.body.id),
+      keys: (await mine.list()).map((entry) => entry.key).sort(),
+      item: await scrim.storage.get("item"),
+      stale,
+      capabilities: Object.keys(await scrim.capabilities()).sort(),
+      connections: await scrim.connections.list(),
+    };
+  });
+  expect(got).toEqual({
+    items: [1, 2, 3],
+    keys: ["draft-1", "draft-2", "draft-3", "item"],
+    item: { id: 2 },
+    stale: "precondition_failed",
+    capabilities: ["storage.shared", "storage.viewer"],
+    connections: ["parts"],
+  });
+});
+
 test("models arrive as ArrayBuffers, moved out of the shell, several at once", async ({ hubPage, hub }) => {
   const size = 8 * 1024 * 1024;
   hub.service.answer = (req, res) => {

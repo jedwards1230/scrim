@@ -46,6 +46,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/filepost"
 	"github.com/jedwards1230/scrim/internal/gzipx"
 	"github.com/jedwards1230/scrim/internal/pushclient"
+	"github.com/jedwards1230/scrim/internal/snapshot"
 	"github.com/jedwards1230/scrim/internal/state"
 )
 
@@ -208,7 +209,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleSnap)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "snaps",
-		Description: "List a canvas's snapshots, newest first.",
+		Description: "List a canvas's snapshots, newest first. Authorized hub editors also see revision metadata on automatic undo points. Revert by name to restore the files BEFORE that change.",
 		Annotations: toolAnnotations("snaps", "List snapshots", false, true),
 	}, s.handleSnaps)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -272,6 +273,11 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	// so in local mode they are simply absent, like `path` in hub mode.
 	if remote, ok := b.(*hubBackend); ok {
 		registerCommentTools(srv, remote)
+		mcp.AddTool(srv, &mcp.Tool{
+			Name:        "canvas_capabilities",
+			Description: "Discover which optional features this connection can read on a hub canvas. write indicates shared storage changes or posting comments, not permission to edit files or manage access.",
+			Annotations: toolAnnotations("canvas_capabilities", "Check canvas capabilities", false, true),
+		}, remote.handleCanvasCapabilities)
 	}
 	if db, ok := b.(canvasDataBackend); ok {
 		s.data = db
@@ -524,9 +530,10 @@ type snapsInput struct {
 }
 
 type snapshotSummary struct {
-	Name      string    `json:"name"`
-	Timestamp time.Time `json:"timestamp"`
-	Label     string    `json:"label,omitempty"`
+	Revision  *snapshot.Revision `json:"revision,omitempty"`
+	Name      string             `json:"name"`
+	Timestamp time.Time          `json:"timestamp"`
+	Label     string             `json:"label,omitempty"`
 }
 
 type snapsOutput struct {
@@ -543,7 +550,7 @@ func (s *server) handleSnaps(ctx context.Context, _ *mcp.CallToolRequest, in sna
 	}
 	out := snapsOutput{Snapshots: make([]snapshotSummary, 0, len(entries))}
 	for _, e := range entries {
-		out.Snapshots = append(out.Snapshots, snapshotSummary{Name: e.Name, Timestamp: e.Timestamp, Label: e.Label})
+		out.Snapshots = append(out.Snapshots, snapshotSummary{Name: e.Name, Timestamp: e.Timestamp, Label: e.Label, Revision: e.Revision})
 	}
 	return textResult(fmt.Sprintf("%d snapshot(s) for %s", len(out.Snapshots), in.ID)), out, nil
 }

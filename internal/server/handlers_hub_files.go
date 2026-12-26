@@ -323,18 +323,7 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(target), 0o755); err != nil { //nolint:gosec // parent lives under the canvas working dir, within-root per safeJoin
-		writeJSONError(w, http.StatusInternalServerError, "creating parent directory failed")
-		return
-	}
-	// Re-verify after MkdirAll: the final parent now exists, so the resolved
-	// check covers the exact directory the write lands in.
-	if err := verifyResolvedWithin(root, filepath.Dir(target)); err != nil {
-		writeJSONError(w, http.StatusBadRequest, "invalid file path")
-		return
-	}
-
-	if s.writeVersionedFile(w, id, current, target, data) == "" {
+	if s.writeVersionedFile(w, r, id, current, target, data) == "" {
 		return
 	}
 
@@ -487,7 +476,7 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	version := s.writeVersionedFile(w, id, current, target, edited)
+	version := s.writeVersionedFile(w, r, id, current, target, edited)
 	if version == "" {
 		return
 	}
@@ -496,18 +485,39 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 }
 
 // writeVersionedFile returns the new version, or answers the failure and returns "".
-func (s *Server) writeVersionedFile(w http.ResponseWriter, id, current, target string, data []byte) string {
-	version, ok := s.beginCanvasChange(w, id)
+func (s *Server) writeVersionedFile(w http.ResponseWriter, r *http.Request, id, current, target string, data []byte) string {
+	operation := "file.edit"
+	if r.Method == http.MethodPut {
+		operation = "file.write"
+	}
+	change, ok := s.startChange(w, r, id, current, operation)
 	if !ok {
 		return ""
 	}
-	if err := atomicWriteFile(target, filepath.Dir(target), data); err != nil {
-		s.restoreCanvasVersion(id, current)
+	parent := filepath.Dir(target)
+	if r.Method == http.MethodPut {
+		// Capture the base before creating even an empty subdirectory.
+		if err := os.MkdirAll(parent, 0o755); err != nil { //nolint:gosec // parent lives under the canvas working dir, within-root per safeJoin
+			s.rollbackChange(change)
+			writeJSONError(w, http.StatusInternalServerError, "creating parent directory failed")
+			return ""
+		}
+		// Re-check the exact directory created by MkdirAll.
+		if err := verifyResolvedWithin(canvas.Dir(s.canvasesDir, id), parent); err != nil {
+			s.rollbackChange(change)
+			writeJSONError(w, http.StatusBadRequest, "invalid file path")
+			return ""
+		}
+	}
+	if err := atomicWriteFile(target, parent, data); err != nil {
+		s.rollbackChange(change)
 		writeJSONError(w, http.StatusInternalServerError, "writing file failed")
 		return ""
 	}
-	setVersionHeader(w, version)
-	return version
+	if !s.commitChange(w, change) {
+		return ""
+	}
+	return change.result
 }
 
 // editApplyStatus maps a fileedit.Apply failure to its HTTP status: 409 for

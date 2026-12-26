@@ -113,6 +113,12 @@ run as a **hub**: a server you host, which other machines push canvases to. Add 
 sign-in provider to invite someone to view, comment or edit. Your agent can
 pick up comments in its inbox and revise the same page. See [Running a hub](docs/hub.md).
 
+On a hub, [guarded edits](docs/hub.md#concurrent-editing) keep named undo
+points. [Check available capabilities](docs/hub.md#canvas-capabilities) before
+using optional features. [Conditional storage writes](docs/hub.md#canvas-storage)
+protect a single saved value without rolling back anyone’s data when you
+restore the page. No new services or local daemon configuration are required.
+
 ## Docs
 
 - [Local reference](docs/cli.md): every verb and flag, file views, snapshots, tokens and what a canvas's sandbox allows

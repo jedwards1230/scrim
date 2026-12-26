@@ -62,7 +62,7 @@ func (s *Server) handleCommentInbox(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		id, ok := strings.CutSuffix(entry.Name(), ".json")
-		if !ok || canvas.ValidateID(id) != nil || entry.Name() < file {
+		if !ok || canvas.ValidateID(id) != nil || entry.Name() < file || !s.enabled(id, canvas.Comments) {
 			continue
 		}
 		if entry.Name() != file {

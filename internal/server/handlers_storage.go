@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -47,8 +48,7 @@ import (
 //     CanWrite for a browser session (serveWrite's storage branch), and the
 //     usual machine-plane rule for the admin push token, a device token or a
 //     forwarded actor. That is the machine API: an agent can seed or read a
-//     canvas's shared data with the credential it already pushes with. It is
-//     last-write-wins: there is no compare-and-swap.
+//     canvas's shared data with the credential it already pushes with.
 //   - viewer: one private key space per signed-in viewer, keyed by the typed
 //     principal "sub:<base64url(IdP subject)>" (viewerKey), NOT the email: a subject is the IdP's
 //     stable, never-reassigned id, while an email can be reused or (with an
@@ -68,6 +68,10 @@ import (
 //     so an owner whose viewers filled the canvas's viewer quota can free it.
 //     The canvas's owner in a browser session, or the bare admin push token;
 //     no device token or forwarded agent.
+//
+// Both scopes are last-write-wins unless the writer supplies a precondition.
+// GET and PUT return a key-specific ETag. PUT and DELETE accept that tag in
+// If-Match; PUT also accepts If-None-Match: * to create without overwriting.
 //
 // A viewer's scope lives exactly as long as their access. Removing a grant
 // drops the scope of every viewer it leaves unable to view the canvas
@@ -271,7 +275,7 @@ func (s *Server) handleListStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	keys, err := s.canvasData.List(id, b)
+	keys, err := s.canvasData.Bind(id, b).List()
 	if err != nil {
 		s.storageFailure(w, err)
 		return
@@ -298,7 +302,7 @@ func (s *Server) handleGetStorage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	key := r.PathValue("key")
-	val, found, err := s.canvasData.Get(id, b, key)
+	val, found, err := s.canvasData.Bind(id, b).Get(key)
 	if err != nil {
 		s.storageFailure(w, err)
 		return
@@ -307,7 +311,8 @@ func (s *Server) handleGetStorage(w http.ResponseWriter, r *http.Request) {
 		storageError(w, http.StatusNotFound, "key_not_found", "no value stored under that key")
 		return
 	}
-	writeJSON(w, http.StatusOK, storageValueResponse{Key: key, Value: val})
+	setVersionHeader(w, val.Version)
+	writeJSON(w, http.StatusOK, storageValueResponse{Key: key, Value: val.RawMessage})
 }
 
 // handlePutStorage serves PUT /api/canvases/{id}/data/{scope}/{key}. The body is
@@ -322,6 +327,10 @@ func (s *Server) handlePutStorage(w http.ResponseWriter, r *http.Request) {
 		s.storageFailure(w, err)
 		return
 	}
+	opts, ok := s.storageWriteOptions(w, r, id, b.Scope)
+	if !ok {
+		return
+	}
 	// Read one byte past the cap so an oversized body is told apart from one
 	// that compacts to fit; the store re-checks the compact size.
 	body, err := io.ReadAll(io.LimitReader(r.Body, canvasdata.MaxValueBytes+1))
@@ -333,28 +342,53 @@ func (s *Server) handlePutStorage(w http.ResponseWriter, r *http.Request) {
 		s.storageFailure(w, canvasdata.ErrValueTooLarge)
 		return
 	}
-	c := claimsFrom(r.Context())
-	err = s.canvasData.Set(id, b, key, body, s.storageWriteCheck(r, id, b.Scope, c))
+	version, err := s.canvasData.Bind(id, b).Set(key, body, opts)
 	if err != nil {
+		s.storageFailure(w, err)
+		return
+	}
+	setVersionHeader(w, version)
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleDeleteStorage serves DELETE /api/canvases/{id}/data/{scope}/{key}. It
+// answers 204 even on a miss unless the caller required a matching version.
+func (s *Server) handleDeleteStorage(w http.ResponseWriter, r *http.Request) {
+	id, b, ok := s.storagePrelude(w, r)
+	if !ok {
+		return
+	}
+	opts, ok := s.storageWriteOptions(w, r, id, b.Scope)
+	if !ok {
+		return
+	}
+	if _, err := s.canvasData.Bind(id, b).Delete(r.PathValue("key"), opts); err != nil {
 		s.storageFailure(w, err)
 		return
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
 
-// handleDeleteStorage serves DELETE /api/canvases/{id}/data/{scope}/{key}. It
-// answers 204 whether or not the key existed.
-func (s *Server) handleDeleteStorage(w http.ResponseWriter, r *http.Request) {
-	id, b, ok := s.storagePrelude(w, r)
-	if !ok {
-		return
+// Exactly one strong entity tag from the provider's token alphabet. A stale
+// but well-formed token is the provider's decision under lock, not a 400.
+var storageTag = regexp.MustCompile(`^"[A-Za-z0-9_-]{1,128}"$`)
+
+func (s *Server) storageWriteOptions(w http.ResponseWriter, r *http.Request, id string, scope canvasdata.Scope) (canvasdata.WriteOptions, bool) {
+	var opts canvasdata.WriteOptions
+	match, none := r.Header.Values("If-Match"), r.Header.Values("If-None-Match")
+	switch {
+	case len(match) == 0 && len(none) == 0:
+		// Unconditional.
+	case len(match) == 1 && len(none) == 0 && storageTag.MatchString(match[0]):
+		opts.IfMatch = match[0][1 : len(match[0])-1]
+	case r.Method == http.MethodPut && len(none) == 1 && len(match) == 0 && none[0] == "*":
+		opts.CreateOnly = true
+	default:
+		storageError(w, http.StatusBadRequest, "invalid_precondition", "use one strong ETag in If-Match, or If-None-Match: * on PUT")
+		return opts, false
 	}
-	c := claimsFrom(r.Context())
-	if _, err := s.canvasData.Delete(id, b, r.PathValue("key"), s.storageWriteCheck(r, id, b.Scope, c)); err != nil {
-		s.storageFailure(w, err)
-		return
-	}
-	w.WriteHeader(http.StatusNoContent)
+	opts.Authorize = s.storageWriteCheck(r, id, scope, claimsFrom(r.Context()))
+	return opts, true
 }
 
 // Sentinels the under-lock re-check returns, mapped by storageFailure.
@@ -417,6 +451,8 @@ func (s *Server) storageFailure(w http.ResponseWriter, err error) {
 		storageError(w, http.StatusNotFound, "not_found", "canvas not found")
 	case errors.Is(err, errStorageForbidden):
 		storageError(w, http.StatusForbidden, "forbidden", "you may not write this canvas's shared data")
+	case errors.Is(err, canvasdata.ErrPrecondition):
+		storageError(w, http.StatusPreconditionFailed, "precondition_failed", "the key no longer meets the precondition; read it again before retrying")
 	case errors.Is(err, canvasdata.ErrInvalidKey):
 		storageError(w, http.StatusBadRequest, "invalid_key", err.Error())
 	case errors.Is(err, canvasdata.ErrInvalidScope):
@@ -779,14 +815,7 @@ const storageAnon = "anon"
 // already written its own response.
 var errResponded = errors.New("response written")
 
-// heldData is what a canvas changing hands or content does with the data its
-// viewers stored for the old author: canvasdata.Held, or noData on a server
-// without storage.
-type heldData interface {
-	Purge() error
-	FailClosed()
-}
-
+// noData is the held handle on a server without storage.
 type noData struct{}
 
 func (noData) Purge() error { return nil }
@@ -800,11 +829,11 @@ func (noData) FailClosed()  {}
 // fn waits, then re-checks against the result. A purge that fails leaves the
 // data as it was, and fn must then abort or undo its change. It returns fn's
 // error, logging a failed purge.
-func (s *Server) withStorageHeld(id string, fn func(d heldData) error) error {
+func (s *Server) withStorageHeld(id string, fn func(canvasdata.Held) error) error {
 	if s.canvasData == nil {
 		return fn(noData{})
 	}
-	err := s.canvasData.Hold(id, func(h *canvasdata.Held) error { return fn(h) })
+	err := s.canvasData.Hold(id, fn)
 	if canvasdata.IsPurgeFailed(err) {
 		logging.Error(logging.CategoryConfig, fmt.Errorf("purging stored data: %w", fsCause(err)))
 	}

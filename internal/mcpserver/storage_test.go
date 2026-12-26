@@ -260,6 +260,16 @@ func TestCanvasDataNeverReachesViewerScope(t *testing.T) {
 		}
 	})
 
+	t.Run("legacy hub cannot silently accept a guarded write", func(t *testing.T) {
+		wantToolError(t, callToolRaw(t, session, "set_canvas_data", map[string]any{"id": "c1", "key": "k", "value": "2", "create_only": true}))
+		wantToolError(t, callToolRaw(t, session, "delete_canvas_data", map[string]any{"id": "c1", "key": "k", "expected_version": "stale"}))
+		for _, request := range taken() {
+			if !strings.HasPrefix(request, "GET ") {
+				t.Fatalf("unguarded mutation reached old hub: %s", request)
+			}
+		}
+	})
+
 	t.Run("crafted keys and ids are refused before any request", func(t *testing.T) {
 		badKeys := []string{"", ".", "..", "../viewers", "../../viewers", "/viewers", "viewers/", "a/../../viewers",
 			"%2e%2e%2fviewers", "..%2Fviewers", ".hidden", "a b", "k?x=1", "k#f", strings.Repeat("k", canvasdata.MaxKeyLen+1)}
@@ -476,14 +486,14 @@ func TestCanvasDataAttestor(t *testing.T) {
 	// Another person may not write alice's shared data: the hub's 403.
 	res, _, _ = s.handleSetCanvasData(bob, nil, setCanvasDataInput{ID: "alices", Key: "score", Value: `0`})
 	wantToolError(t, res, "403")
-	res, _, _ = s.handleDeleteCanvasData(bob, nil, canvasDataKeyInput{ID: "alices", Key: "score"})
+	res, _, _ = s.handleDeleteCanvasData(bob, nil, deleteCanvasDataInput{ID: "alices", Key: "score"})
 	wantToolError(t, res, "403")
 	// Nor read it: alice has shared the canvas with nobody, so to bob it does
 	// not exist.
 	res, _, _ = s.handleGetCanvasData(bob, nil, canvasDataKeyInput{ID: "alices", Key: "score"})
 	wantToolError(t, res, "404")
 
-	if res, _, _ := s.handleDeleteCanvasData(alice, nil, canvasDataKeyInput{ID: "alices", Key: "score"}); res.IsError {
+	if res, _, _ := s.handleDeleteCanvasData(alice, nil, deleteCanvasDataInput{ID: "alices", Key: "score"}); res.IsError {
 		t.Fatalf("delete as the owner: %s", mustText(t, res))
 	}
 
