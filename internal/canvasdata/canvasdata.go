@@ -519,13 +519,12 @@ type held struct {
 }
 
 // Purge removes every byte stored for the held canvas, as Store.Purge does.
-// When it cannot (IsPurgeFailed), the data is left exactly as it was -- still
-// the current owner's, so not fail-closed -- and the caller must abort or undo
-// its change.
+// When it cannot (IsPurgeFailed), the caller must abort or undo its change.
+// The data remains on disk without changing the store's prior fail-closed state.
 func (h *held) Purge() error {
 	if err := h.s.discard(h.id); err != nil {
-		// Untouched on disk; reload it on next use rather than trust memory.
-		h.e.doc, h.e.err, h.e.loaded = document{}, nil, false
+		// Reload from disk on next use unless access is already blocked.
+		h.e.doc, h.e.loaded = document{}, false
 		return ErrPurgeFailed
 	}
 	h.e.doc, h.e.err, h.e.loaded = document{}, nil, true

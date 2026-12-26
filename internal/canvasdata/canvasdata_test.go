@@ -718,9 +718,8 @@ func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
 }
 
 // TestHold proves Hold's purge removes the data under the lock, that a change
-// that never purges leaves the data alone, that a purge that fails leaves the
-// data exactly as it was -- readable, not fail-closed -- and that FailClosed
-// closes it (#202 review).
+// that never purges leaves the data alone, and that a failed purge preserves
+// access for the current owner unless the store was already fail-closed.
 func TestHold(t *testing.T) {
 	s := New(t.TempDir())
 	mustSet(t, s, "demo", shared, "k", `1`)
@@ -766,9 +765,17 @@ func TestHold(t *testing.T) {
 	if v, ok := get(t, s, "demo", shared, "k"); !ok || string(v) != "3" {
 		t.Errorf("after a failed purge the data = %s, %v; want it intact", v, ok)
 	}
-	_ = s.Hold("demo", func(h Held) error { h.FailClosed(); return nil })
+	if err := s.Hold("demo", func(h Held) error { h.FailClosed(); return nil }); err != nil {
+		t.Fatal(err)
+	}
 	if _, _, err := s.Bind("demo", shared).Get("k"); !IsUnavailable(err) {
 		t.Fatalf("Get after FailClosed = %v, want unavailable", err)
+	}
+	if err := s.Hold("demo", func(h Held) error { return h.Purge() }); !IsPurgeFailed(err) {
+		t.Fatalf("Hold after FailClosed = %v, want a purge failure", err)
+	}
+	if _, _, err := s.Bind("demo", shared).Get("k"); !IsUnavailable(err) {
+		t.Fatalf("Get after failed purge of fail-closed data = %v, want unavailable", err)
 	}
 }
 
