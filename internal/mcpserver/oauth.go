@@ -3,9 +3,11 @@ package mcpserver
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
+	"slices"
 	"strings"
 	"time"
 
@@ -63,11 +65,13 @@ type OAuthConfig struct {
 	// /.well-known/openid-configuration is fetched once at startup to discover
 	// the JWKS endpoint. A non-empty Issuer turns OAuth resource mode ON.
 	Issuer string
-	// Audience is the expected `aud` claim -- the scrim MCP resource identifier
-	// the AS mints tokens for. Required whenever Issuer is set (a resource that
-	// doesn't pin its audience would accept any token the AS ever issued, for
-	// any resource). Validated as the coreoidc verifier's ClientID.
-	Audience string
+	// Audiences are the accepted `aud` values -- the identifiers the AS mints
+	// tokens for this resource under. A token must carry at least one. More than
+	// one is for a server reached at several URLs, since an RFC 8707 token names
+	// the URL its client connected to. At least one is required whenever Issuer
+	// is set (a resource that doesn't pin its audience would accept any token
+	// the AS ever issued, for any resource).
+	Audiences []string
 	// Resource is the canonical resource URL advertised in the protected-resource
 	// metadata and pointed at by the WWW-Authenticate resource_metadata parameter.
 	// Optional: when empty it is derived per-request from the inbound
@@ -80,7 +84,7 @@ type OAuthConfig struct {
 // Enabled reports whether OAuth resource mode is on (an Issuer was configured).
 func (c OAuthConfig) Enabled() bool { return c.Issuer != "" }
 
-// Validate fails closed on a misconfiguration: an Issuer with no Audience would
+// Validate fails closed on a misconfiguration: an Issuer with no audience would
 // leave the resource accepting any of the AS's tokens. A disabled config (no
 // Issuer) is always valid; a stray Resource without an Issuer is a harmless
 // no-op left for the CLI to warn about, not a hard error here.
@@ -88,7 +92,7 @@ func (c OAuthConfig) Validate() error {
 	if c.Issuer == "" {
 		return nil
 	}
-	if c.Audience == "" {
+	if len(c.Audiences) == 0 || slices.Contains(c.Audiences, "") {
 		return fmt.Errorf("oauth issuer is set but audience is missing (set the expected token aud); refusing to start an OAuth resource that pins no audience")
 	}
 	if c.Resource != "" {
@@ -137,10 +141,23 @@ func newOAuthValidator(ctx context.Context, cfg OAuthConfig) (*oauthValidator, e
 	}
 	return &oauthValidator{
 		cfg: cfg,
-		// ClientID is the coreoidc name for the required `aud` value; setting it
-		// makes Verify reject any token not audienced to this resource.
-		verifier: provider.Verifier(&coreoidc.Config{ClientID: cfg.Audience}),
+		// coreoidc's own audience check takes a single value, so it is off here
+		// and verify makes it. Never call the verifier directly.
+		verifier: provider.Verifier(&coreoidc.Config{SkipClientIDCheck: true}),
 	}, nil
+}
+
+// verify validates a raw bearer token: signature, issuer and expiry through
+// coreoidc, then that its `aud` names one of the configured audiences.
+func (o *oauthValidator) verify(ctx context.Context, raw string) (*coreoidc.IDToken, error) {
+	idt, err := o.verifier.Verify(ctx, raw)
+	if err != nil {
+		return nil, err
+	}
+	if !slices.ContainsFunc(idt.Audience, func(aud string) bool { return slices.Contains(o.cfg.Audiences, aud) }) {
+		return nil, errors.New("token audience is not one this resource accepts")
+	}
+	return idt, nil
 }
 
 // protectedResourceMetadata is the RFC 9728 document shape scrim serves at
@@ -248,7 +265,7 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 			o.challenge(w, http.StatusUnauthorized, metaURL, "", connectScope, "missing bearer token")
 			return
 		}
-		idt, err := o.verifier.Verify(r.Context(), token)
+		idt, err := o.verify(r.Context(), token)
 		if err != nil {
 			// Signature/issuer/audience/expiry all funnel here as an invalid token.
 			// The error is deliberately not surfaced to the client or logged --
