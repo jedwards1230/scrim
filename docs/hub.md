@@ -877,7 +877,7 @@ A canvas for more than one hub should check for `window.scrim?.connections`.
 | Field | Rule |
 |---|---|
 | `canvas` | The canvas id |
-| `owner` | The owner's email address. It has to belong to the account that owns the canvas *when a request is made*, so a transferred canvas, or a new one under a deleted id, doesn't inherit the connection. As with `--operator-email`, the address must be verified on that account |
+| `owner` | The owner's email address. It has to belong to the account that owns the canvas *when a request is made*, so a transferred canvas, or one somebody else creates under a deleted id, doesn't get the connection. One the same owner recreates does. As with `--operator-email`, the address must be verified on that account |
 | `name` | What the canvas calls it: 1-32 of `a-z 0-9 -`, unique per canvas |
 | `base_url` | `http` or `https`, with an optional path prefix. No credentials, query or fragment |
 | `token_env` or `token_file` | Exactly one: where to read the bearer token from. It must differ from the hub's own tokens |

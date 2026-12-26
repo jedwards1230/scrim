@@ -33,7 +33,7 @@ import (
 // One rule decides who may use a connection, for both methods: the canvas's
 // current owner, signed in to a browser session, on this hub's own pages, while
 // that same account holds the address the operator configured. So a transferred
-// canvas, or a new one under a deleted id, never inherits a connection. The
+// canvas, or somebody else's new one under a deleted id, never gets it. The
 // admin push token, a device token, a forwarded agent, a grantee and a share
 // link are all refused. So is everyone while somebody else may edit the canvas:
 // an Editor writes script that runs in the owner's page, with the owner's
