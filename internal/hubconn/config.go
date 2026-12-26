@@ -14,6 +14,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"net/http"
 	"net/url"
 	"os"
@@ -103,12 +104,12 @@ type fileRule struct {
 func Load(path string) (*Set, error) {
 	f, err := os.Open(path) //nolint:gosec // G304: an operator-supplied config path, not untrusted input
 	if err != nil {
-		return nil, fmt.Errorf("connections file: %w", err)
+		return nil, fmt.Errorf("connections file: can't be opened: %w", withoutPath(err))
 	}
 	defer f.Close() //nolint:errcheck // read-only
 	data, err := io.ReadAll(io.LimitReader(f, maxFileBytes+1))
 	if err != nil {
-		return nil, fmt.Errorf("connections file: %w", err)
+		return nil, fmt.Errorf("connections file: can't be read: %w", withoutPath(err))
 	}
 	if len(data) > maxFileBytes {
 		return nil, errors.New("connections file: larger than 1 MiB")
@@ -118,6 +119,15 @@ func Load(path string) (*Set, error) {
 		return nil, fmt.Errorf("connections file: %w", err)
 	}
 	return set, nil
+}
+
+// withoutPath reduces a file error to its reason, such as "permission denied".
+func withoutPath(err error) error {
+	var pathErr *fs.PathError
+	if errors.As(err, &pathErr) {
+		return pathErr.Err
+	}
+	return errors.New("unexpected error")
 }
 
 func parse(data []byte) (*Set, error) {

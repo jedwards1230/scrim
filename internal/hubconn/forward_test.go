@@ -293,6 +293,29 @@ func TestDoConcurrency(t *testing.T) {
 	}
 }
 
+// TestCloseTwice: closing one answer again leaves another request's place alone.
+func TestCloseTwice(t *testing.T) {
+	c := upstream(t, jsonAnswer, nil)
+	first, err := c.Do(context.Background(), get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	second, err := c.Do(context.Background(), get)
+	if err != nil {
+		t.Fatal(err)
+	}
+	first.Close()
+	first.Close()
+	if n := len(c.slots); n != 1 {
+		t.Fatalf("places held = %d with one answer open, want 1", n)
+	}
+	second.Close()
+	second.Close() // must not block with no place left to free
+	if n := len(c.slots); n != 0 {
+		t.Errorf("places held = %d with none open, want 0", n)
+	}
+}
+
 // TestDoErrorsCarryNothing: a failure's text names neither the service, the
 // path nor the token.
 func TestDoErrorsCarryNothing(t *testing.T) {

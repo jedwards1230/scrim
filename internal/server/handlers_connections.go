@@ -37,7 +37,8 @@ import (
 // admin push token, a device token, a forwarded agent, a grantee and a share
 // link are all refused. So is everyone while somebody else may edit the canvas:
 // an Editor writes script that runs in the owner's page, with the owner's
-// connections.
+// connections. Only current grants count, so a removed Editor's script is the
+// owner's to find (docs/threat-model.md).
 //
 // What this does not prove is a person's intent: the canvas's own script can
 // send any allowed request while its owner has the page open.

@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -108,11 +109,13 @@ func (c *Connection) Do(ctx context.Context, req Request) (*Response, error) {
 		<-c.slots
 		return nil, err
 	}
-	release := func() {
+	// Once: a second release would free another request's place, or block when
+	// there is none.
+	release := sync.OnceFunc(func() {
 		_ = in.Body.Close()
 		cancel()
 		<-c.slots
-	}
+	})
 	resp, err := c.reduce(ctx, in)
 	if err != nil {
 		release()
@@ -231,5 +234,5 @@ func (r *Response) Read(p []byte) (int, error) {
 	return n, err
 }
 
-// Close ends the exchange and frees its place. Call it once.
+// Close ends the exchange and frees its place. Closing again does nothing.
 func (r *Response) Close() { r.release() }

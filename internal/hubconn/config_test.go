@@ -2,9 +2,13 @@ package hubconn
 
 import (
 	"encoding/json"
+	"errors"
+	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
 	"time"
 )
@@ -172,12 +176,43 @@ func TestLoadRefusesOtherDocuments(t *testing.T) {
 			}
 		})
 	}
-	if _, err := Load(filepath.Join(t.TempDir(), "absent")); err == nil {
-		t.Error("a missing file loaded, want an error")
-	}
 	set, err := loadText(t, `{"connections":[]}`)
 	if err != nil || set.Any() {
 		t.Errorf("an empty list = %v, %v; want no connections and no error", set.Any(), err)
+	}
+}
+
+// TestLoadFileErrorsNameNoPath: a file that can't be used is reported by its
+// reason, which the operator needs, and not by where it is.
+func TestLoadFileErrorsNameNoPath(t *testing.T) {
+	dir := filepath.Join(t.TempDir(), "private-place")
+	locked := filepath.Join(dir, "locked")
+	if err := os.Mkdir(dir, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(locked, []byte(`{"connections":[]}`), 0o000); err != nil {
+		t.Fatal(err)
+	}
+	for name, c := range map[string]struct {
+		file   string
+		reason error
+	}{
+		"missing":     {filepath.Join(dir, "absent"), fs.ErrNotExist},
+		"unreadable":  {locked, fs.ErrPermission},
+		"a directory": {dir, syscall.EISDIR}, // opens, then fails to read
+	} {
+		t.Run(name, func(t *testing.T) {
+			if c.reason == fs.ErrPermission && os.Geteuid() == 0 {
+				t.Skip("root can read it")
+			}
+			_, err := Load(c.file)
+			if !errors.Is(err, c.reason) {
+				t.Fatalf("error = %v, want %v", err, c.reason)
+			}
+			if text := fmt.Sprintf("%v %+v", err, err); strings.Contains(text, "private-place") {
+				t.Errorf("error %q names the file's path", text)
+			}
+		})
 	}
 }
 
