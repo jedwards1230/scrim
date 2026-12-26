@@ -14,6 +14,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/hubconn"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/server"
 )
@@ -65,6 +66,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
 	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
 	operatorEmail := fs.String("operator-email", os.Getenv("SCRIM_OPERATOR_EMAIL"), "Accounts hubs: the operator's account email; POST /api/operator-migration moves every admin-owned canvas to that account, which must have signed in once with the address verified (env SCRIM_OPERATOR_EMAIL)")
+	connectionsFile := fs.String("connections-file", os.Getenv("SCRIM_HUB_CONNECTIONS_FILE"), "Accounts hubs: JSON file of the services canvas owners may reach from their canvases (docs/hub.md, Hub connections) (env SCRIM_HUB_CONNECTIONS_FILE)")
 	noMDNS := fs.Bool("no-mdns", true, "don't advertise the hub over mDNS (default: no mDNS -- a hub isn't meant to be casually discovered)")
 
 	// OIDC (all optional): setting --oidc-issuer turns on native OIDC login
@@ -136,6 +138,13 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		// two can never drift into a state where one credential rides HTTPS-only
 		// and the other doesn't.
 		SecureCookies: *secureCookies,
+	}
+	if *connectionsFile != "" {
+		opts.Connections, err = hubconn.Load(*connectionsFile)
+		if err != nil {
+			errOut(stderr, err)
+			return 1
+		}
 	}
 	// Only build an OIDC config when an issuer is set -- that single flag is
 	// what opts the hub into OIDC login. The remaining required fields

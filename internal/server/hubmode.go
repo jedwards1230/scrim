@@ -17,6 +17,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
+	"github.com/jedwards1230/scrim/internal/hubconn"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/principal"
@@ -93,6 +94,10 @@ type HubOptions struct {
 	// accounts, and the migration refuses there. Empty leaves the migration
 	// unconfigured.
 	OperatorEmail string
+	// Connections are the services canvas owners may reach from their canvases
+	// (handlers_connections.go). They need an owner who signs in, so NewHub
+	// refuses them on an Open hub rather than start with them silently off.
+	Connections *hubconn.Set
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
@@ -186,6 +191,12 @@ var errMissingPushToken = errors.New("hub: push token is required (--push-token 
 // equals the push token or the read token.
 var errAttestorNotDistinct = errors.New("hub: the attestor token must differ from the push token and the read token")
 
+// Why NewHub refuses the connections it was given.
+var (
+	errConnectionsNeedAccounts    = errors.New("hub: connections need an Accounts hub (--oidc-issuer): an Open hub has no signed-in canvas owner to limit them to")
+	errConnectionTokenNotDistinct = errors.New("hub: a connection's token must differ from the hub's own push, attestor and read tokens: it is sent to the connected service")
+)
+
 // NewHub returns a Server in hub mode: the same serving engine as New, plus
 // the push route and the CIDR/token gate in place of the default daemon's
 // capability-token middleware (see routes.go, hubgate.go). It fails closed
@@ -212,8 +223,18 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	if err != nil {
 		return nil, err
 	}
+	if opts.Connections.Any() {
+		if mode != HubModeAccounts {
+			return nil, errConnectionsNeedAccounts
+		}
+		if opts.Connections.UsesToken(opts.PushToken, opts.AttestorToken, opts.ReadToken) {
+			return nil, errConnectionTokenNotDistinct
+		}
+	}
 
 	s := New(cfg)
+	s.connections = opts.Connections
+	s.connectionLimiter = newRateLimiter(connectionRateBurst, connectionRatePerSec, storageLimiterKeys)
 	s.hubCfg = &hubConfig{
 		mode:          mode,
 		pushToken:     opts.PushToken,

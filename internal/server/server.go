@@ -24,6 +24,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
+	"github.com/jedwards1230/scrim/internal/hubconn"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/mdns"
 	"github.com/jedwards1230/scrim/internal/oidc"
@@ -124,6 +125,14 @@ type Server struct {
 	// storageBridgeKey keys the per-frame storage bridge nonce (see
 	// storageBridgeNonce). Random per process, hub-only, never persisted.
 	storageBridgeKey []byte
+
+	// connections are the services the operator lets a canvas's owner reach
+	// from it (handlers_connections.go), and connectionLimiter rate-limits
+	// their requests per (owner, canvas). connections is non-nil only for an
+	// Accounts hub started with some; nil leaves the routes unregistered and
+	// the page API out of canvases.
+	connections       *hubconn.Set
+	connectionLimiter *rateLimiter
 
 	// accounts is the hub's AUTHORITATIVE per-person account record, keyed on
 	// the IdP subject: created and refreshed at each OIDC login, and carrying
