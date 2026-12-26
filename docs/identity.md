@@ -248,8 +248,8 @@ these writes destroy stored data. Bearer credentials (device tokens, the admin
 token, a forwarded actor) are not ambient and are not subject to the check.
 
 **Why storage writes skip the canvas write lock.** Writes to a canvas's files
-and metadata take its per-canvas lock through `lockForWrite`, which re-checks
-`CanWrite` under it. Storage writes do not take that lock: the data is neither
+and metadata take its per-canvas lock through `lockForWrite`, which decides the
+write again under it. Storage writes do not take that lock: the data is neither
 files nor metadata, and the lock would queue every `scrim.storage.set` behind a
 whole push or copy of the canvas. Each storage write instead re-checks under the
 canvas's own **data** lock, against the canvas's current existence, owner and
@@ -628,6 +628,10 @@ any canvas, and on an Accounts hub creates none. That decision is made twice: on
 and again by the handler while it holds the canvas's lock, so a canvas that
 changes hands mid-request is refused rather than written (see
 [threat-model.md](threat-model.md#writes-are-re-authorized-under-the-canvas-lock)).
+What a role may do to a canvas is one table, `rules` in
+`internal/identity/identity.go`: the role each action needs, and which kinds of
+grant can give it. `Claims.Can` is the only function that reads it, and
+`matrix_test.go` beside it writes out the answer for every kind of caller.
 
 ### The share dialog
 
