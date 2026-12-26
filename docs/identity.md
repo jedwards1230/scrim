@@ -46,7 +46,7 @@ Every credential scrim accepts. The other docs link here rather than restating i
 
 | Credential | Who holds it | Acts as | Can and can't | Lifetime | How to revoke | Modes |
 |---|---|---|---|---|---|---|
-| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
+| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, a canvas's [connections](#hub-connections-who-may-use-one), and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
 | **Device token** (`scrim_dev_…`; older ones have no prefix) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, manages the person's own, and exercises their canvas roles. On Accounts, groups come from the last sign-in. Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | `scrim logout` (itself only) or the admin's `DELETE /api/tokens/{id}`; on Accounts, also the Devices & access page | Both; on Open it adds no read access |
 | **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | Acts with the groups in the verified token. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client, on Accounts only: revoke its agent connection | Both; on Open it adds no read access |
 | **Admin push token** | The operator, CI | No person: `admin` | Open: everything except moving ownership. Accounts: reads, fixes, transfers and migrates, but creates nothing. Refused with any `X-Scrim-Actor-*` header. Never a viewer's private storage | Until rotated | Rotate it and restart | Both |
@@ -267,6 +267,31 @@ it moves only admin-owned canvases, to the operator who held the admin token and
 so was already their author. Purging after the change was final
 would leave, on a failure, the old viewers' data on disk under the new author,
 and the failure was only remembered in memory, so a restart forgot it.
+
+### Hub connections: who may use one
+
+A [hub connection](hub.md#hub-connections) lets a canvas reach a service the
+operator configured. The shell makes each request with the viewer's session, and
+one rule covers listing, `GET` and `POST` alike:
+
+| Caller | Connections |
+|---|---|
+| The canvas's owner, browser session, from the hub's own pages | yes, where the configured `owner` is theirs |
+| The same, while anyone else has the Editor role | no (`403 shared_editing`) |
+| The same, from another origin or with no proof of origin | no (`403 cross_origin`) |
+| Grantee (any role, user, group or everyone), or signed in with a share link | no (`403 owner_only`) |
+| Signed in, no access | `404` |
+| Share-link visitor, anonymous | no (`401 login_required`) |
+| Admin push token, device token, forwarded agent | no (`403`), also beside the owner's cookie |
+
+"Theirs" means what it means everywhere on an Accounts hub: the address is bound
+to the account as verified. Ownership is read again for every request, and once
+more after its body has arrived. An owner whose address isn't the configured one
+gets an empty list and `404 connection_not_found`, the same answer as for a name
+that doesn't exist, so a canvas can't learn about other connections.
+
+An agent can't use a connection at all. If it needs the service, give it access
+to the service.
 
 ### Browser sessions (devices)
 
