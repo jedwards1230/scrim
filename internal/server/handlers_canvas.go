@@ -21,6 +21,9 @@ var frameScript string
 //go:embed assets/frame-storage.js
 var frameStorageScript string
 
+//go:embed assets/frame-connections.js
+var frameConnectionsScript string
+
 // frameSandboxPolicy is the sandbox both halves of the framed canvas carry: the
 // shell's iframe `sandbox` attribute and the Content-Security-Policy `sandbox`
 // directive on every framed response. Deliberately WITHOUT allow-same-origin
@@ -269,8 +272,14 @@ func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode can
 		// frame route has a frame token to derive that nonce from and a shell
 		// to answer it: a hub's unframed deep page gets no client.
 		if s.isHub() && mode == serveFramed {
-			client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
-			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"))
+			// Injected in one piece: a second pass would look for <head> inside the
+			// first script.
+			clients := "<script>\n" + frameStorageScript + "</script>\n"
+			if s.connections.Any() {
+				clients += "<script>\n" + frameConnectionsScript + "</script>\n"
+			}
+			clients = strings.ReplaceAll(clients, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")))
+			injected = injectAtHeadStart(injected, []byte(clients))
 		}
 	} else {
 		injected = injectReloadScript(html, id)

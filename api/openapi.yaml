@@ -115,6 +115,11 @@ tags:
       Per-canvas key/value data for sandboxed canvases (`scrim.storage`): a `shared` scope per
       canvas and a private `viewer` scope per signed-in viewer. The machine API reaches `shared`
       only. Hub-only.
+  - name: connections
+    description: >-
+      Hub connections (`scrim.connections`): an HTTP service the operator lets one canvas's owner
+      reach from that canvas, through a list of allowed requests. Present only on a hub started
+      with a connections file. Hub-only.
   - name: tokens
     description: >-
       Device tokens: user-minted bearer tokens that act fully as their owner on the machine plane
@@ -2437,6 +2442,181 @@ paths:
         '503':
           $ref: '#/components/responses/StorageError'
 
+  /api/canvases/{id}/connections:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+    get:
+      tags: [connections]
+      operationId: listCanvasConnections
+      summary: List the names of a canvas's hub connections.
+      description: >-
+        Needs the canvas's current OWNER, signed in to a browser session, on the hub's own origin
+        (checked for `GET` too). Every other credential is refused, the admin push token and a device
+        token included, and so is everyone while the canvas has an `editor` grant. The list holds
+        only connections the operator configured for this canvas and this owner's address; it never
+        says where they lead. The route exists only on a hub started with a connections file.
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The names, sorted. Empty when the owner has none here.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectionList'
+        '400':
+          $ref: '#/components/responses/ConnectionError'
+        '401':
+          $ref: '#/components/responses/ConnectionError'
+        '403':
+          $ref: '#/components/responses/ConnectionError'
+        '404':
+          $ref: '#/components/responses/ConnectionError'
+        '405':
+          $ref: '#/components/responses/ConnectionError'
+        '429':
+          $ref: '#/components/responses/ConnectionError'
+        '503':
+          $ref: '#/components/responses/ConnectionError'
+
+  /api/canvases/{id}/connections/{name}/{path}:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+      - $ref: '#/components/parameters/ConnectionName'
+      - $ref: '#/components/parameters/ConnectionPath'
+    get:
+      tags: [connections]
+      operationId: getThroughConnection
+      summary: Forward an allowed GET to a connected service.
+      description: >-
+        Same caller rule as the list. The hub sends the service the method, path, query and
+        `If-None-Match` with the connection's own bearer token, and nothing else of the request. The
+        method and path must be on the connection's allowlist. A query is at most 2048 bytes and 32
+        distinct parameters, passed on as given. Redirects are not followed.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: If-None-Match
+          in: header
+          required: false
+          schema:
+            type: string
+          description: One entity tag, passed on to the service.
+      responses:
+        '200':
+          description: >-
+            The service's own answer, with its own status: any `2xx`, `304`, `4xx` or `5xx` except the
+            ones the hub withholds as `502`. `X-Scrim-Connection: relayed` marks every answer the
+            service gave, so an error status without it is the hub's own refusal (`ConnectionError`).
+          headers:
+            X-Scrim-Connection:
+              schema:
+                type: string
+                const: relayed
+            ETag:
+              schema:
+                type: string
+              description: The service's entity tag, when it sent a valid one.
+            Retry-After:
+              schema:
+                type: integer
+              description: The service's `Retry-After`, when it was a number of seconds.
+          content:
+            application/json:
+              schema: {}
+            model/gltf-binary:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/ConnectionError'
+        '401':
+          $ref: '#/components/responses/ConnectionError'
+        '403':
+          $ref: '#/components/responses/ConnectionError'
+        '404':
+          $ref: '#/components/responses/ConnectionError'
+        '405':
+          $ref: '#/components/responses/ConnectionError'
+        '413':
+          $ref: '#/components/responses/ConnectionError'
+        '429':
+          $ref: '#/components/responses/ConnectionError'
+        '502':
+          $ref: '#/components/responses/ConnectionError'
+        '503':
+          $ref: '#/components/responses/ConnectionError'
+        '504':
+          $ref: '#/components/responses/ConnectionError'
+    post:
+      tags: [connections]
+      operationId: postThroughConnection
+      summary: Forward an allowed POST to a connected service.
+      description: >-
+        As `GET`, with an optional JSON body up to the connection's limit. The request proves the
+        owner's session, not their intent: the canvas's own script can send it.
+      security:
+        - sessionCookie: []
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema: {}
+      responses:
+        '200':
+          description: >-
+            The service's own answer, with its own status: any `2xx`, `304`, `4xx` or `5xx` except the
+            ones the hub withholds as `502`. `X-Scrim-Connection: relayed` marks every answer the
+            service gave, so an error status without it is the hub's own refusal (`ConnectionError`).
+          headers:
+            X-Scrim-Connection:
+              schema:
+                type: string
+                const: relayed
+            ETag:
+              schema:
+                type: string
+              description: The service's entity tag, when it sent a valid one.
+            Retry-After:
+              schema:
+                type: integer
+              description: The service's `Retry-After`, when it was a number of seconds.
+          content:
+            application/json:
+              schema: {}
+            model/gltf-binary:
+              schema:
+                type: string
+                format: binary
+            application/octet-stream:
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/ConnectionError'
+        '401':
+          $ref: '#/components/responses/ConnectionError'
+        '403':
+          $ref: '#/components/responses/ConnectionError'
+        '404':
+          $ref: '#/components/responses/ConnectionError'
+        '405':
+          $ref: '#/components/responses/ConnectionError'
+        '413':
+          $ref: '#/components/responses/ConnectionError'
+        '429':
+          $ref: '#/components/responses/ConnectionError'
+        '502':
+          $ref: '#/components/responses/ConnectionError'
+        '503':
+          $ref: '#/components/responses/ConnectionError'
+        '504':
+          $ref: '#/components/responses/ConnectionError'
+
   /api/canvases/{id}/data/viewers:
     parameters:
       - $ref: '#/components/parameters/CanvasId'
@@ -2735,7 +2915,8 @@ components:
         `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, mutating a
         canvas's own grants, duplicating or deleting a canvas it may write, and canvas storage
         (`/api/canvases/{id}/data/*`: `shared` with write access, the session's own `viewer` scope
-        with view access, clearing every viewer's scope with write access).
+        with view access, clearing every viewer's scope with write access), and the hub connections
+        of a canvas the session's account owns (`/api/canvases/{id}/connections/*`).
         Those are owner actions the browser must perform natively. Every one of them must prove it
         came from the hub's own origin (`Sec-Fetch-Site: same-origin`, or an `Origin` matching the
         hub's external origin, scheme, host and port), else `403`: `SameSite=Lax` keeps out a
@@ -2803,6 +2984,22 @@ components:
       schema:
         type: string
         pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
+    ConnectionName:
+      name: name
+      in: path
+      required: true
+      description: The connection's name in the operator's file.
+      schema:
+        type: string
+    ConnectionPath:
+      name: path
+      in: path
+      required: true
+      description: >-
+        The path on the connected service. Captures the entire remaining path. Segments hold only
+        `A-Z a-z 0-9 . _ ~ -` and are never empty, `.` or `..`; percent-encoding is refused.
+      schema:
+        type: string
     FilePath:
       name: path
       in: path
@@ -2941,6 +3138,25 @@ components:
         them answers its own `401`/`404` as `text/plain`. Every storage response, the gate's
         included, carries `Cache-Control: no-store`, `X-Content-Type-Options: nosniff` and a
         deny-all sandbox `Content-Security-Policy`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/StorageError'
+        text/plain:
+          schema:
+            type: string
+    ConnectionError:
+      description: >-
+        The hub refused a connection request, or the service gave no usable answer. JSON with a
+        stable `code`: `invalid_path`, `invalid_method`, `invalid_query`, `invalid_etag`,
+        `invalid_body`, `request_too_large`; `login_required`, `session_required`, `cross_origin`,
+        `not_found`, `owner_only`, `shared_editing`; `connection_not_found`, `request_not_allowed`;
+        `rate_limited` and `busy` (with `Retry-After`); `connection_timeout` (504),
+        `response_too_large` and `connection_error` (502), the last also standing for a service that
+        refused the hub's credential, redirected, or answered with an unexpected content type;
+        `unavailable`. The gate answers a session it can't accept in its own `text/plain`. Every
+        response carries the same `Cache-Control`, `X-Content-Type-Options` and
+        `Content-Security-Policy` as canvas storage.
       content:
         application/json:
           schema:
@@ -3298,9 +3514,19 @@ components:
             required: [kind, error]
       required: [mode, pinned, unpinned, kept, changes, unresolved, ambiguous, failed]
 
+    ConnectionList:
+      type: object
+      description: The names of a canvas's hub connections, for its owner.
+      properties:
+        connections:
+          type: array
+          items:
+            type: string
+      required: [connections]
+
     StorageError:
       type: object
-      description: A storage error — the common envelope plus a stable machine-readable code.
+      description: A storage or connection error — the common envelope plus a stable machine-readable code.
       properties:
         error:
           type: string

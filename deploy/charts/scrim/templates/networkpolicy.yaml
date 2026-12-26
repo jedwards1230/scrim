@@ -23,6 +23,17 @@ spec:
       {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 6 }}
   policyTypes:
     - Ingress
+  {{- with .Values.networkPolicy.hubEgress }}
+    - Egress
+  egress:
+    # DNS, without which none of the peers below has an address.
+    - ports:
+        - port: 53
+          protocol: UDP
+        - port: 53
+          protocol: TCP
+    {{- toYaml . | nindent 4 }}
+  {{- end }}
   {{- if or .Values.networkPolicy.hubFrom .Values.mcp.enabled }}
   ingress:
     - from:

@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 
 const PERSON = "person@browser.example";
 const ADMIN_TOKEN = "browser-test-admin";
+const SERVICE_TOKEN = "browser-test-service-token";
 
 // Ports come from 10000-19999: above 7777/7788, below scripts/e2e.sh's block
 // and below the ephemeral range, so a client socket can't take a server's port
@@ -172,6 +173,7 @@ class Server {
   async stop() {
     await this.scrim?.stop();
     await this.idp?.stop();
+    await this.service?.stop();
     rmSync(this.root, { recursive: true, force: true });
   }
 }
@@ -211,8 +213,36 @@ export class LocalDaemon extends Server {
   }
 }
 
+// FakeService is what a hub's connections lead to. A test sets answer; requests
+// lists what arrived.
+class FakeService {
+  constructor() {
+    this.token = SERVICE_TOKEN;
+    this.requests = [];
+    this.server = http.createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      this.requests.push({ method: req.method, url: req.url, headers: req.headers, body });
+      this.answer(req, res);
+    });
+  }
+
+  async start() {
+    const port = await freePort();
+    await new Promise((resolve) => this.server.listen(port, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${port}`;
+  }
+
+  async stop() {
+    this.server.closeAllConnections();
+    await new Promise((resolve) => this.server.close(resolve));
+  }
+}
+
 export class Hub extends Server {
-  async start(browser, roles = {}) {
+  // connections maps a canvas id to {name, allow}; each leads to this.service
+  // for the person who signs in.
+  async start(browser, roles = {}, connections = {}) {
     const idpPort = await freePort();
     this.idp = new Process(
       "fakeidp",
@@ -233,6 +263,7 @@ export class Hub extends Server {
       // Fixed, so a sign-in survives a restart as it does on a real hub.
       ...["--oidc-session-secret", "browser-test-session-secret-0123456789"],
     ];
+    if (Object.keys(connections).length) await this.connect(connections);
     await this.run();
 
     // Sign in through the browser once; specs reuse the resulting cookies.
@@ -246,6 +277,23 @@ export class Hub extends Server {
       if (Object.hasOwn(roles, id)) await this.grantPerson(id, roles[id]);
       else await this.giveToPerson(id);
     }
+  }
+
+  async connect(connections) {
+    this.service = new FakeService();
+    await this.service.start();
+    const tokenFile = path.join(this.root, "service-token");
+    writeFileSync(tokenFile, SERVICE_TOKEN);
+    const file = path.join(this.root, "connections.json");
+    const entries = Object.entries(connections).map(([canvas, connection]) => ({
+      canvas,
+      owner: PERSON,
+      base_url: this.service.url,
+      token_file: tokenFile,
+      ...connection,
+    }));
+    writeFileSync(file, JSON.stringify({ connections: entries }));
+    this.args.push("--connections-file", file);
   }
 
   async run() {

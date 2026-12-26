@@ -30,6 +30,22 @@ hub:
     clientId: scrim-hub
     redirectUrl: https://scrim.example.com/auth/callback
     postLogoutRedirectUrl: https://scrim.example.com/logged-out
+  # One canvas's owner may read and pick parts from that canvas.
+  connections:
+    - canvas: parts-board
+      owner: person@example.com
+      name: parts
+      baseUrl: http://parts.parts.svc.cluster.local:8080
+      existingSecret:
+        name: scrim-parts
+        key: token
+      allow:
+        - method: GET
+          path: /v1/items/{id}
+        - method: POST
+          path: /v1/items/{id}/reserve
+      timeout: 20s
+      maxResponseBytes: 8388608
   ingress:
     enabled: true
     className: nginx
@@ -92,6 +108,19 @@ networkPolicy:
     - namespace: ingress-nginx
       podLabels:
         app.kubernetes.io/name: ingress-nginx
+  hubEgress:
+    # The OIDC issuer, which is outside the cluster here.
+    - to:
+        - ipBlock:
+            cidr: 203.0.113.0/24
+      ports:
+        - port: 443
+    - to:
+        - namespaceSelector:
+            matchLabels:
+              kubernetes.io/metadata.name: parts
+      ports:
+        - port: 8080
   mcpFrom:
     - namespace: ingress-nginx
       podLabels:

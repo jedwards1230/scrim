@@ -158,6 +158,9 @@ admin token's alone, through a transfer or the one-time
   account on an Accounts hub: the account the
   [operator migration](#operator-migration) moves admin-owned canvases to. The
   hub warns that it is ignored on an Open hub.
+- `--connections-file PATH` (env `SCRIM_HUB_CONNECTIONS_FILE`) turns on
+  [hub connections](#hub-connections), on an Accounts hub only. It is read once,
+  at start; a hub refuses to start on a file it doesn't fully understand.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 
@@ -669,6 +672,8 @@ means the caller may set and delete keys, or post comments. A device sees
 its own permissions, not a visitor’s. For example, a device acting for an
 Editor may post comments but cannot write shared storage. Browser scripts
 can discover storage only; discussion stays in the trusted shell.
+[Hub connections](#hub-connections) aren't listed: only the canvas's owner can
+see one, with `scrim.connections.list()`.
 
 Existing features keep their defaults. To turn individual features off, start
 the hub with a comma-separated list, for example:
@@ -872,6 +877,130 @@ scope or the purge.
 **The local daemon has none of this.** Its frames get no `scrim.storage`
 client and it serves no storage routes, so a canvas meant for both should
 feature-detect `window.scrim?.storage` and fall back to memory.
+
+## Hub connections
+
+A framed canvas can't call other services: it holds no credential, and its
+requests come from an opaque origin. On an Accounts hub, the operator can connect
+one canvas to one HTTP service. The canvas's owner, signed in and looking at that
+canvas, can then use the service from it, through a short list of allowed
+requests. The hub holds the service's token; the canvas never sees it.
+
+Connections are off unless the operator configures them. An
+[Open](#hub-modes) hub has no signed-in owners, so it refuses to start with any.
+
+**In the canvas.** `scrim.connections` appears next to `scrim.storage`:
+
+```js
+const names = await scrim.connections.list();            // ["parts"]
+const res = await scrim.connections.request("parts", {
+  method: "POST",                                        // GET when left out
+  path: "/v1/items/42/reserve",
+  query: { dry_run: false },                             // optional
+  body: { rev: 7 },                                      // JSON, POST only
+});
+if (res.status === 409) showConflict(res.body);
+
+const model = await scrim.connections.request("parts", { path: "/v1/items/42", etag });
+// {status, contentType, etag, retryAfter, body}; a 304 has body null
+```
+
+`body` in the result is the parsed JSON for `application/json`, an `ArrayBuffer`
+for anything else, and `null` when there is none. `etag` in the options is sent
+as `If-None-Match`, on `GET`. `retryAfter` is in seconds.
+
+Every status the service answers with resolves, `404` and `409` included, except
+the ones the hub withholds (below). A request that got no usable answer rejects
+with an `Error` whose `.code` says why:
+
+| Code | Meaning |
+|---|---|
+| `unavailable` | The page isn't framed by the hub, or the hub can't be reached or can't read who owns the canvas |
+| `login_required`, `owner_only`, `not_found` | Not signed in, not the owner, or no longer able to see the canvas |
+| `session_required`, `cross_origin` | Not a browser session, or not from the hub's own pages |
+| `shared_editing` | Somebody else has the Editor role on this canvas. After removing them, [check its files before opening it](threat-model.md#a-connection-acts-for-the-owner-not-for-a-click) |
+| `connection_not_found` | No such connection for this canvas and its current owner |
+| `request_not_allowed` | The connection doesn't allow that method and path |
+| `invalid_path`, `invalid_method`, `invalid_query`, `invalid_body`, `invalid_etag`, `request_too_large` | The request breaks a rule below |
+| `busy`, `rate_limited` | Too many at once, or too many in a short time |
+| `connection_timeout`, `response_too_large` | The service was too slow, or its answer too large |
+| `connection_error` | Any other unusable answer. The hub's log says which kind |
+| `timeout` | The page gave up after 150 seconds with no word from the hub |
+
+A canvas for more than one hub should check for `window.scrim?.connections`.
+
+**In the operator's file.** `--connections-file` names a JSON file:
+
+```json
+{
+  "connections": [
+    {
+      "canvas": "parts-board",
+      "owner": "person@example.com",
+      "name": "parts",
+      "base_url": "https://parts.example.com/api",
+      "token_file": "/run/secrets/parts-token",
+      "allow": [
+        { "method": "GET", "path": "/v1/items/{id}" },
+        { "method": "POST", "path": "/v1/items/{id}/reserve" }
+      ],
+      "timeout": "30s",
+      "max_request_bytes": 65536,
+      "max_response_bytes": 8388608
+    }
+  ]
+}
+```
+
+| Field | Rule |
+|---|---|
+| `canvas` | The canvas id |
+| `owner` | The owner's email address. It has to belong to the account that owns the canvas *when a request is made*, so a transferred canvas, or one somebody else creates under a deleted id, doesn't get the connection. One the same owner recreates does. As with `--operator-email`, the address must be verified on that account |
+| `name` | What the canvas calls it: 1-32 of `a-z 0-9 -`, unique per canvas |
+| `base_url` | `http` or `https`, with an optional path prefix. No credentials, query or fragment |
+| `token_env` or `token_file` | Exactly one: where to read the bearer token from. It must differ from the hub's own tokens |
+| `allow` | 1-64 entries of `GET` or `POST` and a literal path. `{x}` stands for exactly one whole segment |
+| `timeout` | For the whole exchange, `1s` to `2m`. Default `30s` |
+| `max_request_bytes` | Up to 1 MiB. Default 64 KiB |
+| `max_response_bytes` | Up to 8 MiB, which is the default |
+
+The file and the tokens are read once, so a change needs a restart. An unknown
+field, a missing token or a value out of range stops the hub from starting. The
+error names the entry by position and never quotes a token. On Kubernetes, use
+the chart's
+[`hub.connections`](../deploy/charts/scrim/README.md#hub-connections) instead of
+writing the file.
+
+**What is forwarded.** The method, the path, the query, a JSON body, the
+`If-None-Match` tag and the connection's own `Authorization: Bearer` token.
+Never a cookie, the viewer's identity, their address or any other header: the
+service knows only that the hub called. A path is plain segments of letters,
+digits and `- . _ ~`; percent-encoding, empty segments, `.` and `..` are refused
+rather than cleaned up. A query is at most 32 parameters and 2048 bytes, each
+name once.
+
+**What comes back.** The status, `ETag`, `Retry-After` (in whole seconds) and
+body, with a content type of `application/json`, `model/gltf-binary` or
+`application/octet-stream`. Any other type, a redirect, a compressed body and a
+`401`, `403` or `407` become `connection_error`, without the service's details. That
+includes an error page in HTML or plain text, so a service should answer errors
+as JSON. The hub follows no redirect and uses no `HTTP_PROXY`.
+
+**Limits.** An owner gets a burst of 120 requests per canvas, refilling at 20 a
+second, apart from the storage allowance. A connection carries 16 requests at
+once, and one open page 8. A browser speaking HTTP/1.1 to the hub also shares its
+six connections among them, so slow requests hold up the page's others; serve
+the hub over HTTP/2 if a canvas loads many models.
+
+**HTTPS.** Every request, reads too, must prove it came from the hub's own pages.
+A browser sends that proof on a `GET` only over HTTPS or to `localhost`, so on a
+plain-HTTP hub reads fail with `cross_origin`.
+
+Who may use a connection is in
+[identity.md](identity.md#hub-connections-who-may-use-one). What a connection
+exposes, and what it does not prove, is in
+[threat-model.md](threat-model.md#a-connection-acts-for-the-owner-not-for-a-click).
+Read that before connecting a service that changes anything.
 
 ## Recovering a corrupt store
 

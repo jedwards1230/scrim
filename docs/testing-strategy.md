@@ -151,7 +151,8 @@ bug the other suites missed, because it depended on how the browser's
 
 `test/browser` drives the built binary with Playwright. Chromium gates PRs;
 nightly runs add Firefox and WebKit. It covers the canvas sandbox, live reload,
-`scrim.storage` persistence, and the main pages at desktop and phone width.
+`scrim.storage` persistence, `scrim.connections` through to a fake service, and
+the main pages at desktop and phone width.
 The restart, 502 and dropped-connection recovery cases run concurrently on
 separate workers so none can interrupt another's server. The last two also check
 that a canvas nobody edited keeps its in-page state across the reconnect that

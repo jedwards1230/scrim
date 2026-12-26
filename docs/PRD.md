@@ -216,7 +216,7 @@ fully usable as a standalone binary, chart or no chart.
 | Build steps, bundling, HMR, framework integration | **Firm.** Full-page reload is the model. |
 | A declarative UI / A2UI layer | **Firm.** Agents write HTML; that is the point. |
 | Rendering verification (screenshot/DOM assert) | **Firm.** The agent's own tooling (Playwright MCP, `curl`) does this. scrim serves; it does not inspect. |
-| A reverse-tunnel relay to live local daemons | **Firm — and reaffirmed by construction.** The hub is a *central store* clients push to, not a proxy. This dissolved the URL-rewriting, token-vault, and node-spoofing problems a relay carried. |
+| A reverse-tunnel relay to live local daemons | **Firm — and reaffirmed by construction.** The hub is a *central store* clients push to, not a proxy. This dissolved the URL-rewriting, token-vault, and node-spoofing problems a relay carried. [Hub connections](hub.md#hub-connections) don't change that: they reach only a service the operator listed, with the hub's own token, and only for that canvas's signed-in owner. |
 | Public-internet exposure by default | **Firm, reaffirmed 2026-09-05** (§13.8). LAN/Tailscale + IdP. Anything wider is the environment's job. |
 | An anonymous `public` grant kind | **Firm** (§13.8). `everyone` means every *authenticated* principal; `link` is the widest anonymous reach and stays a bearer secret rather than an open door. A canvas readable with no credential at all makes the hub a publishing platform, which is a different product with a different threat model. |
 | Outbound notification (email/SMTP/webhook) when a canvas is shared | **Deferred by decision** (§13.10). Sharing stays silent and the sharer sends the link. A new outbound dependency in a seven-dependency binary needs a stronger case than the one that exists today; revisit once the collaborator flow is real enough to have a complaint. |
@@ -338,6 +338,7 @@ Common to every local verb:
 (`0.0.0.0`), `--port`/`SCRIM_PORT` (`7788`), `--push-token`/`SCRIM_PUSH_TOKEN` (**required**),
 `--attestor-token-file`/`SCRIM_ATTESTOR_TOKEN_FILE` or `--attestor-token`/`SCRIM_ATTESTOR_TOKEN`,
 `--mode`/`SCRIM_HUB_MODE`, `--operator-email`/`SCRIM_OPERATOR_EMAIL`,
+`--connections-file`/`SCRIM_HUB_CONNECTIONS_FILE`,
 `--read-token`/`SCRIM_READ_TOKEN`, `--allow`/`SCRIM_HUB_ALLOW` (`127.0.0.0/8,::1/128`),
 `--idle-timeout` (disabled), `--no-mdns` (on), the `--oidc-*` family (`issuer`, `client-id`,
 `client-secret`, `redirect-url`, `post-logout-redirect-url`, `scopes`, `session-secret`,
@@ -391,6 +392,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
 | canvas storage | `GET .../data/{scope}`, `GET`/`PUT`/`DELETE .../data/{scope}/{key}`, `DELETE .../data/viewers` |
+| hub connections | `GET .../connections`, `GET`/`POST .../connections/{name}/{path...}` (the owner's browser session only; absent unless the operator configured some) |
 | ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration`, `POST /api/identity-migration` (admin push token only, Accounts hubs) |
 | accounts | `GET /api/accounts`, `PATCH /api/accounts/{sub}` (admin push token only) |
 | device self | `GET /api/whoami`, `POST /api/logout` |
@@ -935,7 +937,7 @@ as a step of `test` and module hygiene as a step of `lint`.
 | Vet | `go vet ./...` |
 | Tests, race-detected, cross-package coverage | `go test -race -coverprofile -covermode=atomic -coverpkg=./internal/...` |
 | End-to-end | `./scripts/e2e.sh` (own parallel job, port-isolated, loud skips) |
-| Real browser | `npx playwright test` in `test/browser` (own parallel job, no retries): canvas sandbox, live reload, canvas storage, comments, posted files, main pages without errors |
+| Real browser | `npx playwright test` in `test/browser` (own parallel job, no retries): canvas sandbox, live reload, canvas storage, hub connections, comments, posted files, main pages without errors |
 | Lint | `golangci-lint` (standard set + `gosec`) |
 | Module hygiene | `go mod tidy` + `git diff --exit-code` |
 | API spec validity | `vacuum lint --fail-severity error api/openapi.yaml` |

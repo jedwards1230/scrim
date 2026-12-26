@@ -86,6 +86,10 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodGet, "/api/canvases/foo/data/viewer/k"},
 		{http.MethodPut, "/api/canvases/foo/data/shared/k"},
 		{http.MethodDelete, "/api/canvases/foo/data/shared/k"},
+		// Hub connections: the local daemon has no file to configure them from.
+		{http.MethodGet, "/api/canvases/foo/connections"},
+		{http.MethodGet, "/api/canvases/foo/connections/n/p"},
+		{http.MethodPost, "/api/canvases/foo/connections/n/p"},
 		// So are the account-record admin endpoints (#187).
 		{http.MethodGet, "/api/accounts"},
 		{http.MethodPatch, "/api/accounts/sub-1"},

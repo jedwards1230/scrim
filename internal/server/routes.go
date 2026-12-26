@@ -104,6 +104,16 @@ func (s *Server) routes() http.Handler {
 		// An operator restriction must not prevent removal of private data.
 		mux.HandleFunc("DELETE /api/canvases/{id}/data/viewers", s.handlePurgeViewerStorage)
 
+		// Hub connections: requests the shell's scrim.connections bridge makes
+		// for a canvas's owner. Absent unless the operator configured some. The
+		// handler does all the authorizing. See handlers_connections.go.
+		if s.connections.Any() {
+			for _, method := range []string{"GET", "POST"} {
+				mux.HandleFunc(method+" /api/canvases/{id}/connections", s.handleConnections)
+				mux.HandleFunc(method+" /api/canvases/{id}/connections/{name}/{path...}", s.handleConnections)
+			}
+		}
+
 		// Per-canvas sharing grants (#52). GET is a read (visibility-gated like
 		// any other per-canvas read); POST/DELETE are writes authorized in
 		// withHubGate (owner/admin/forwarded actor/owning session or device).

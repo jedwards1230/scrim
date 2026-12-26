@@ -94,7 +94,7 @@
   }
 </style>
 </head>
-<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}" data-events-state="{{.EventsState}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}" data-storage-bridge="{{.StorageBridge}}"{{end}}>
+<body data-canvas-id="{{.ID}}" data-events-url="{{.EventsURL}}" data-events-state="{{.EventsState}}"{{if .StorageURL}} data-storage-url="{{.StorageURL}}" data-storage-query="{{.StorageQuery}}" data-storage-bridge="{{.StorageBridge}}"{{end}}{{if .ConnectionsURL}} data-connections-url="{{.ConnectionsURL}}"{{end}}>
 <header class="bar">
   <!-- The bar is split on purpose. Sharing is the one action a viewer reaches
        for often enough to deserve its own control, so it sits at the right as
@@ -635,6 +635,102 @@
         bad((err && err.code) || "error", (err && err.message) || "storage request failed");
       }
     );
+  });
+})();
+{{end}}{{if .ConnectionsURL}}
+(function () {
+  // The scrim.connections bridge, rendered on a hub with connections only. It
+  // answers the frame's client (assets/frame-connections.js) under the storage
+  // bridge's rules: only the frame's own window, only with this frame's nonce,
+  // and only for this page's canvas. The hub decides who may use a connection.
+  //
+  // The path is the one part of the URL a canvas chooses freely, and it is
+  // fetched with the viewer's session, so it has to be plain segments: a dot
+  // segment or an encoded one would let it name another of the hub's routes.
+  var frame = document.getElementById("canvas-frame");
+  var base = document.body.getAttribute("data-connections-url");
+  var bridge = document.body.getAttribute("data-storage-bridge") || "";
+  var MAX_IN_FLIGHT = 8;
+  var NAME_RE = /^[a-z0-9][a-z0-9-]{0,31}$/;
+  var PATH_RE = /^(\/(?!\.{1,2}(\/|$))[A-Za-z0-9._~-]+)+$/;
+  var ETAG_RE = /^(W\/)?"[!#-~]{0,256}"$/;
+  var inFlight = 0;
+
+  function fail(code, message) { return Promise.reject({ code: code, message: message }); }
+
+  function send(url, init) {
+    init.credentials = "same-origin";
+    init.cache = "no-store";
+    init.redirect = "error";
+    return fetch(url, init).catch(function () { return fail("unavailable", "could not reach the hub"); });
+  }
+
+  // A refusal is the hub's JSON {error, code}, or plain text from the gate or a
+  // proxy in front of it.
+  function refused(resp) {
+    var codes = { 401: "login_required", 403: "forbidden", 404: "not_found" };
+    return resp.json().catch(function () { return null; }).then(function (body) {
+      return fail((body && body.code) || codes[resp.status] || "unavailable", (body && body.error) || ("HTTP " + resp.status));
+    });
+  }
+
+  function list() {
+    return send(base, {}).then(function (resp) {
+      return resp.ok ? resp.json().then(function (body) { return body.connections; }) : refused(resp);
+    });
+  }
+
+  function request(d) {
+    if (typeof d.name !== "string" || !NAME_RE.test(d.name)) return fail("connection_not_found", "this canvas has no such connection");
+    if (d.method !== "GET" && d.method !== "POST") return fail("invalid_method", "method must be GET or POST");
+    if (typeof d.path !== "string" || !PATH_RE.test(d.path)) {
+      return fail("invalid_path", "path must start with / and hold plain segments of letters, digits and - . _ ~");
+    }
+    var init = { method: d.method, headers: {} };
+    if (d.body !== undefined) {
+      if (d.method !== "POST" || typeof d.body !== "string") return fail("invalid_body", "a body needs method POST");
+      init.headers["Content-Type"] = "application/json";
+      init.body = d.body;
+    }
+    if (d.etag !== undefined && d.etag !== null) {
+      if (d.method !== "GET" || typeof d.etag !== "string" || !ETAG_RE.test(d.etag)) return fail("invalid_etag", "etag must be one a response carried, on GET");
+      init.headers["If-None-Match"] = d.etag;
+    }
+    var query = Array.isArray(d.query) && d.query.length ? "?" + new URLSearchParams(d.query) : "";
+    return send(base + "/" + d.name + d.path + query, init).then(function (resp) {
+      // Without the marker it is the hub's own answer, whatever its status.
+      if (!resp.headers.has("X-Scrim-Connection")) return refused(resp);
+      var retry = resp.headers.get("Retry-After");
+      return resp.arrayBuffer().then(function (body) {
+        return {
+          status: resp.status,
+          contentType: resp.headers.get("Content-Type"),
+          etag: resp.headers.get("ETag"),
+          retryAfter: retry === null ? null : Number(retry),
+          body: body.byteLength ? body : null
+        };
+      }, function () { return fail("connection_error", "the connected service's answer broke off"); });
+    });
+  }
+
+  window.addEventListener("message", function (e) {
+    var d = e.data, port = e.ports[0];
+    if (e.source !== frame.contentWindow || !port || !d || d.scrim !== "connections") return;
+    // Ignored, not refused, like the storage bridge.
+    if (!bridge || d.bridge !== bridge) return;
+    var reject = function (err) {
+      port.postMessage({ ok: false, error: { code: (err && err.code) || "error", message: (err && err.message) || "connection request failed" } });
+    };
+    if (inFlight >= MAX_IN_FLIGHT) return reject({ code: "busy", message: "at most " + MAX_IN_FLIGHT + " connection requests may run at once" });
+    inFlight++;
+    new Promise(function (resolve) { resolve(d.op === "list" ? list() : request(d)); }).then(function (result) {
+      inFlight--;
+      // Moved, not copied: the body can be megabytes.
+      port.postMessage({ ok: true, result: result }, result.body ? [result.body] : []);
+    }, function (err) {
+      inFlight--;
+      reject(err);
+    });
   });
 })();
 {{end}}

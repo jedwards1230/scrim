@@ -16,6 +16,8 @@ export const test = base.extend({
   canvases: [{}, { option: true, scope: "worker" }],
   // These canvases stay admin-owned; the browser gets a grant instead.
   hubRoles: [{}, { option: true, scope: "worker" }],
+  // The hub's connections (Hub.start), all leading to hub.service.
+  connections: [{}, { option: true, scope: "worker" }],
   daemon: [
     async ({ canvases }, use) => {
       const daemon = new LocalDaemon(canvases);
@@ -29,10 +31,10 @@ export const test = base.extend({
     { scope: "worker" },
   ],
   hub: [
-    async ({ browser, canvases, hubRoles }, use) => {
+    async ({ browser, canvases, hubRoles, connections }, use) => {
       const hub = new Hub(canvases);
       try {
-        await hub.start(browser, hubRoles);
+        await hub.start(browser, hubRoles, connections);
         await use(hub);
       } finally {
         await hub.stop();

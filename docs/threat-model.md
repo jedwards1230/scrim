@@ -3,7 +3,7 @@
 scrim's local daemon is a loopback-only, single-user tool; its threat surface is
 small (a random capability token, owner-only file permissions, no request-path
 logging — see [Auth & privacy](cli.md#auth--privacy)). The **hub** is the network-facing
-surface, and it makes five deliberate trade-offs worth stating plainly. Each is
+surface, and it makes six deliberate trade-offs worth stating plainly. Each is
 a conscious choice with a mitigation, not an oversight. One invariant of its
 write path closes the document. What each credential can do is in one
 [table](identity.md#credentials).
@@ -220,7 +220,9 @@ access to the canvas it already is, which is nothing new.
   fail (relative URLs work), and pages opened from a canvas stay sandboxed. On
   a hub, `scrim.storage` replaces the lost storage (see
   [hub.md](hub.md#canvas-storage)).
-- **The storage bridge is the one channel back.** The shell answers
+- **The storage bridge is a channel back.** (The other is the
+  [connections bridge](#a-connection-acts-for-the-owner-not-for-a-click), on a hub
+  that has connections.) The shell answers
   `scrim.storage` messages from its own frame window, for its own canvas id,
   with the viewer's session. So canvas script can read and write the viewer's
   `viewer` data for that canvas, and its `shared` data if the viewer may write
@@ -241,6 +243,63 @@ access to the canvas it already is, which is nothing new.
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
+
+## A connection acts for the owner, not for a click
+
+A [hub connection](hub.md#hub-connections) lets canvas script send requests to a
+service that the hub authenticates to. The operator decides which canvas, which
+owner, which service and which requests. Within that list:
+
+**A request proves the owner's session, not the owner's intent.** The canvas's
+own script can send any allowed request, as often as the limits permit, whenever
+its owner has the canvas open. The shell can't tell a tap from a timer. So allow
+only what you'd accept happening without a click: nothing that spends money,
+deletes, or starts a machine. If an action needs a person's decision, the service
+has to ask for it some other way.
+
+**Whoever writes the canvas writes that script.** That is the owner, their
+devices and agents, and the holder of the admin push token. Script the canvas
+loads from elsewhere, such as a CDN, counts too. What the service returns is
+readable by that script, and a canvas can send what it reads to any site.
+
+**Removing an Editor doesn't remove what they wrote.** Connections are off while
+anyone else has the Editor role, and come back as soon as nobody does. The hub
+looks only at the current grants, so script a former Editor left in the files
+runs with the connection the next time the owner opens the canvas. After removing
+an Editor, and before opening the canvas, the owner should read through its files
+or restore a snapshot from before the Editor had access. The same goes for
+connecting a canvas that has had other Editors.
+
+What the hub does about the rest:
+
+- **The credential stays in the hub.** The token isn't in a page, an answer, an
+  error or a log, and it goes only to the configured `base_url`: no redirect is
+  followed and no proxy variable is read. A service's `401` or `403` is reported
+  as `connection_error`, since it is about the hub's token and not the viewer.
+  Over an `http` `base_url` the token crosses the network in the clear. The hub
+  trusts DNS for that name, as any client does.
+- **Only the owner's browser.** Every other credential is refused, and the owner
+  is checked against both the canvas and the operator's file on each request
+  ([table](identity.md#hub-connections-who-may-use-one)). A session cookie is
+  ambient, so the same-origin rule for writes covers reads here too.
+- **A path means one thing.** The shell, the hub and the service each parse a URL,
+  and a canvas picks part of it. Only plain segments are accepted, by the shell
+  before it builds a URL (a dot segment there would name another hub route) and
+  by the hub before it routes. Nothing is decoded or cleaned up on the way.
+- **Answers are inert.** Three content types, the storage routes' `nosniff` and
+  sandbox headers, no header of the service's own beyond `ETag` and
+  `Retry-After`, no compressed bodies, and a size limit counted while streaming.
+- **Only the canvas's own document.** The bridge has the storage bridge's window
+  and nonce checks. Its answers go to a port the asking document holds, so
+  unlike a storage reply, one that arrives after the frame has navigated away
+  reaches nobody.
+- **Logs** name a connection by its position in the file, with the kind of
+  failure. The service sees the hub's address and no viewer, so per-person
+  auditing is not possible there; each connection having a token of its own at
+  least tells them apart.
+
+**Left open:** someone with the hub's process or its configuration has every
+connection's token. Give each a token that can do no more than its `allow` list.
 
 ## Revocable OIDC sessions, at the cost of a piece of state
 

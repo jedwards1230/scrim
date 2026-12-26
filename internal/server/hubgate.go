@@ -81,7 +81,7 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// Every canvas storage response is inert data -- including the
 		// gate's own refusals below, not only what the handlers write.
-		if _, _, _, ok := storagePathOf(r.URL.Path); ok || isCommentPath(r.URL.Path) || r.URL.Path == inboxPath {
+		if _, _, _, ok := storagePathOf(r.URL.Path); ok || isCommentPath(r.URL.Path) || r.URL.Path == inboxPath || (s.connections.Any() && isConnectionPath(r.URL.Path)) {
 			storageHeaders(w)
 		}
 
@@ -250,6 +250,19 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		// next request whatever it asks for. The admin push token resolves to
 		// Admin:true and never reaches this check.
 		if !s.admitAgentConn(w, r, c, tok) {
+			return
+		}
+
+		// A connection request has one rule for every credential and method,
+		// narrower than any below, and its handler applies all of it
+		// (handlers_connections.go). An unclean path is answered here, before
+		// the mux could redirect it.
+		if s.connections.Any() && isConnectionPath(r.URL.Path) {
+			if _, _, _, ok := connectionPathOf(r.URL); !ok {
+				s.handleConnections(w, r)
+				return
+			}
+			next.ServeHTTP(w, r)
 			return
 		}
 

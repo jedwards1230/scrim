@@ -60,6 +60,11 @@ type shellData struct {
 	// StorageBridge is the nonce the frame's storage client must present
 	// (storageBridgeNonce); the bridge ignores any message without it.
 	StorageBridge string
+	// ConnectionsURL is the base of the canvas's connections
+	// (handlers_connections.go), which the shell's scrim.connections bridge
+	// calls for the frame. Empty, and the bridge not rendered, on a hub without
+	// any and on the default daemon.
+	ConnectionsURL string
 	// Sandbox is the iframe's sandbox attribute value (frameSandboxPolicy).
 	Sandbox    string
 	FaviconURL string
@@ -256,6 +261,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		OIDC:          s.oidcAuth != nil,
 		UpdatedAt:     info.ModTime.UTC().Format(time.RFC3339),
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
+	}
+	if s.connections.Any() {
+		data.ConnectionsURL = "/api/canvases/" + id + "/" + connectionsSegment
 	}
 	if data.OIDC {
 		data.Account = accountFrom(claims)

@@ -98,6 +98,51 @@ makes the hub refuse to start, so an issuer lost from the values can't quietly
 turn an Accounts hub into an Open one. The running mode is reported as
 `hub_mode` by `GET /api/status` and in the hub's startup log.
 
+### Hub connections
+
+A [hub connection](../../../docs/hub.md#hub-connections) lets one canvas's owner
+use an HTTP service from that canvas. `hub.connections` is empty by default, and
+then nothing about it renders. Each entry needs:
+
+| Key | Value |
+|---|---|
+| `canvas`, `owner`, `name`, `baseUrl` | The canvas id, its owner's email address, what the canvas calls the connection, and the service's URL |
+| `allow` | The allowed requests, each a `method` (`GET` or `POST`) and a `path` in which `{x}` stands for one segment |
+| `existingSecret.name`, `existingSecret.key` | The Secret key holding the bearer token the hub sends. The chart never takes the token itself |
+| `timeout`, `maxRequestBytes`, `maxResponseBytes` | Optional; see [the limits](../../../docs/hub.md#hub-connections) |
+
+```yaml
+hub:
+  oidc:
+    issuer: https://sso.example.com/realms/example   # required: owners sign in
+  connections:
+    - canvas: parts-board
+      owner: person@example.com
+      name: parts
+      baseUrl: http://parts.parts.svc.cluster.local:8080
+      existingSecret:
+        name: scrim-parts
+        key: token
+      allow:
+        - method: GET
+          path: /v1/items/{id}
+```
+
+The chart writes them to the ConfigMap `<hub fullname>-connections` and mounts it
+at `/etc/scrim`. The hub reads the file and the tokens once, at start:
+
+- A change to `hub.connections` restarts the hub, through a checksum annotation.
+  A changed Secret value doesn't, unless something like Reloader does it.
+- Create the Secrets first. The hub runs with strategy `Recreate`, so a missing
+  Secret key, or an entry the hub refuses, leaves **no** hub running. The render
+  catches a missing or unknown key; the hub checks the rest.
+
+Read [what a connection does not prove](../../../docs/threat-model.md#a-connection-acts-for-the-owner-not-for-a-click)
+before allowing any `POST`.
+
+If the service has a NetworkPolicy, it must admit the hub's pods. To limit what
+the hub itself may reach, use `networkPolicy.hubEgress` (below).
+
 ### Probes
 
 Both workloads use `/healthz` for liveness and readiness. The hub also serves
@@ -200,6 +245,8 @@ The chart refuses to render rather than ship an open door:
 - `mcp.oauth.issuer` set with `mcp.hubCredential: pushToken` fails: the admin
   push token speaks for no person.
 - `mcp.hubCredential: attestor` with nothing to authenticate a caller fails.
+- `hub.connections` without an OIDC issuer fails, and so does an entry with a
+  missing or unknown key.
 
 `NOTES.txt` warns when either component is running unauthenticated, since both
 are legitimate configurations for a private network but neither should be a
@@ -244,7 +291,10 @@ Everything that depends on another controller is off or empty by default:
 - **NetworkPolicy** — `networkPolicy.enabled` renders a namespace default-deny
   plus allows. `hubFrom` / `mcpFrom` name the peers let in (usually your ingress
   controller) and are empty by default: the hub then admits only the `mcp`
-  workload, and `mcp` admits nothing until a peer is listed.
+  workload, and `mcp` admits nothing until a peer is listed. Egress is
+  unrestricted unless `hubEgress` lists rules (a NetworkPolicy's
+  `spec.egress`). Then the hub reaches those peers, DNS and nothing else, so
+  include the OIDC issuer: without it nobody can sign in.
 - **Browser CIDR gate** — `hub.allowCidrs` is empty, so the hub's own default
   (loopback only) applies until you widen it. It is ignored once OIDC is on.
 - **Pod annotations** — `podAnnotations` is empty. Add e.g.

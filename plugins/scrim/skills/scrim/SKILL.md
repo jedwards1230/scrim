@@ -145,6 +145,17 @@ reach by design. Refusals come back as tool errors: the storage routes name
 a code (`quota_exceeded`, `rate_limited`, `invalid_value`, `key_not_found`,
 ...), and a canvas that isn't yours to write or see is a bare `403` or `404`.
 
+A hub's operator can also connect one canvas to one HTTP service. Its script
+then has `scrim.connections.list()` and `scrim.connections.request(name,
+{method, path, query, body, etag})`, which resolves with `{status, contentType,
+etag, retryAfter, body}`. Only the canvas's signed-in owner can use it, and no
+tool here reaches it, so check for `window.scrim?.connections` and handle a
+rejection's `.code` (`owner_only`, `connection_not_found`,
+`request_not_allowed`, ...) in the page. Giving anyone the `editor` role turns
+the canvas's connections off (`shared_editing`). Removing them turns connections back on
+with whatever they wrote still in the files, so review or restore those before
+the owner opens the canvas.
+
 The tools honor every rule below unchanged: there is **no** `open` tool and
 no browser-launch anywhere — the `link` tool only ever returns the URL, which
 you still must surface to the user (see the critical rules above). `push`
