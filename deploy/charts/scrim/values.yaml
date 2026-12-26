@@ -159,7 +159,8 @@ mcp:
   # bearer JWT validating against this issuer's JWKS with aud == audience.
   #
   # `audience` is a stable contract value, not an implementation detail - it
-  # stays constant across an IdP migration. Only the issuer moves.
+  # stays constant across an IdP migration. Only the issuer moves. A
+  # comma-separated list accepts a token for any of its values.
   oauth:
     issuer: ""
     audience: scrim-mcp
