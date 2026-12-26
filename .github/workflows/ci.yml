@@ -483,6 +483,41 @@ jobs:
           fi
           echo "empty peers render deny-all"
 
+      - name: Hub connections are off by default and take tokens from Secrets
+        # A default install must render nothing of them. With one configured the
+        # hub gets a file naming an env var, and the token only through that
+        # var's secretKeyRef; a change to the file must also change the pod
+        # template, or a connection taken away would live on in the running hub.
+        run: |
+          set -euo pipefail
+          render() { helm template scrim deploy/charts/scrim --namespace scrim "$@"; }
+          if render | grep -i 'connection\|Egress'; then echo "FAIL: a default install mentions connections or egress"; exit 1; fi
+
+          ex=deploy/charts/scrim/ci/example-values.yaml
+          hub='select(.kind == "Deployment" and .metadata.name == "scrim-hub") | .spec.template'
+          out=$(render -f "$ex")
+          entry=$(yq -N 'select(.metadata.name == "scrim-hub-connections") | .data["connections.json"]' <<<"$out" | yq -p=json -o=json -I=0 '.connections[0]')
+          env=$(yq -N '.token_env' <<<"$entry")
+          got=$(name="$env" yq -N "$hub"' | .spec.containers[0].env[] | select(.name == strenv(name)) | .valueFrom.secretKeyRef.name + "/" + .valueFrom.secretKeyRef.key' <<<"$out")
+          [ "$got" = "scrim-parts/token" ] || { echo "FAIL: token_env '$env' reads '$got', want scrim-parts/token"; exit 1; }
+          got=$(yq -N -o=json -I=0 'select(.kind == "NetworkPolicy" and .metadata.name == "scrim-hub-allow") | .spec.policyTypes' <<<"$out")
+          [ "$got" = '["Ingress","Egress"]' ] || { echo "FAIL: hubEgress rendered policyTypes $got"; exit 1; }
+
+          sum() { yq -N "$hub"' | .metadata.annotations["checksum/connections"]'; }
+          before=$(sum <<<"$out"); after=$(render -f "$ex" --set 'hub.connections[0].name=renamed' | sum)
+          [ "$before" != null ] && [ "$before" != "$after" ] || { echo "FAIL: a changed connection doesn't restart the hub"; exit 1; }
+
+          expect_fail() {
+            local want="$1"; shift
+            if out=$(render -f "$ex" "$@" 2>&1); then echo "FAIL: rendered with $*"; exit 1; fi
+            grep -q "$want" <<<"$out" || { echo "FAIL: render failed, but not on the $want guard:"; echo "$out"; exit 1; }
+          }
+          expect_fail "needs signed-in canvas owners" --set hub.oidc.issuer= --set hub.envFrom=null
+          expect_fail "unknown key token" --set 'hub.connections[0].token=inline'
+          expect_fail "existingSecret needs a name and a key" --set 'hub.connections[0].existingSecret=null'
+          expect_fail "owner is required" --set 'hub.connections[0].owner='
+          echo "connections render as configured"
+
   # Extra pressure at production limits, outside the PR gate. Scheduled runs
   # also exercise repeated concurrency, fuzz seeds/mutations and benchmarks.
   stress:

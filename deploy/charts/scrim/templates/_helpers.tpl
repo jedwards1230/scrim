@@ -158,3 +158,38 @@ Usage: include "scrim.memoryLimitEnv" (dict "container" "hub" "resources" .Value
       resource: limits.memory
 {{- end }}
 {{- end }}
+
+{{/*
+The hub's connections file (docs/hub.md, Hub connections), as JSON. The hub
+refuses to start on a file it doesn't fully understand, and its Recreate
+strategy would then leave no hub running, so the mistakes the chart can see fail
+the render instead. Tokens are never in it: each entry names the env var that
+the Deployment fills from existingSecret.
+*/}}
+{{- define "scrim.hubConnections" -}}
+{{- if not (or .Values.hub.oidc.issuer .Values.hub.envFrom (hasKey (.Values.hub.extraEnv | default dict) "SCRIM_OIDC_ISSUER")) -}}
+{{- fail "hub.connections needs signed-in canvas owners: set hub.oidc.issuer" -}}
+{{- end -}}
+{{- $known := list "canvas" "owner" "name" "baseUrl" "existingSecret" "allow" "timeout" "maxRequestBytes" "maxResponseBytes" -}}
+{{- $out := list -}}
+{{- range $i, $c := .Values.hub.connections -}}
+{{- range $k := keys $c | sortAlpha -}}
+{{- if not (has $k $known) -}}
+{{- fail (printf "hub.connections[%d]: unknown key %s (known: %s)" $i $k (join ", " $known)) -}}
+{{- end -}}
+{{- end -}}
+{{- range $k := list "canvas" "owner" "name" "baseUrl" "allow" -}}
+{{- if not (get $c $k) -}}{{- fail (printf "hub.connections[%d].%s is required" $i $k) -}}{{- end -}}
+{{- end -}}
+{{- $secret := $c.existingSecret | default dict -}}
+{{- if not (and $secret.name $secret.key) -}}
+{{- fail (printf "hub.connections[%d].existingSecret needs a name and a key: the Secret holding the service's bearer token" $i) -}}
+{{- end -}}
+{{- $e := dict "canvas" $c.canvas "owner" $c.owner "name" $c.name "base_url" $c.baseUrl "allow" $c.allow "token_env" (printf "SCRIM_CONNECTION_TOKEN_%d" $i) -}}
+{{- with $c.timeout -}}{{- $_ := set $e "timeout" . -}}{{- end -}}
+{{- if hasKey $c "maxRequestBytes" -}}{{- $_ := set $e "max_request_bytes" (int64 $c.maxRequestBytes) -}}{{- end -}}
+{{- if hasKey $c "maxResponseBytes" -}}{{- $_ := set $e "max_response_bytes" (int64 $c.maxResponseBytes) -}}{{- end -}}
+{{- $out = append $out $e -}}
+{{- end -}}
+{{- toPrettyJson (dict "connections" $out) -}}
+{{- end -}}

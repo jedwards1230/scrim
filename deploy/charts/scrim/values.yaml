@@ -73,6 +73,24 @@ hub:
     # unregistered URI yields an error page, not a redirect.
     postLogoutRedirectUrl: ""
 
+  # Hub connections: HTTP services one canvas's owner may reach from that
+  # canvas (docs/hub.md, Hub connections). Needs OIDC sign-in. Empty: off. The
+  # hub reads them at start, and a change here restarts it. e.g.
+  #   - canvas: parts-board            # the canvas id
+  #     owner: person@example.com      # must be the canvas's current owner
+  #     name: parts                    # what the canvas calls it
+  #     baseUrl: http://parts.parts.svc.cluster.local:8080
+  #     existingSecret:                # the bearer token the hub sends
+  #       name: scrim-parts
+  #       key: token
+  #     allow:                         # {x} stands for one path segment
+  #       - method: GET
+  #         path: /v1/items/{id}
+  #     timeout: 30s                   # optional, as are the two sizes
+  #     maxRequestBytes: 65536
+  #     maxResponseBytes: 8388608
+  connections: []
+
   # Extra environment for the hub, as a NAME: value map (rendered into the
   # hub ConfigMap). Use envFrom for values that must come from a Secret.
   extraEnv: {}
@@ -285,6 +303,17 @@ networkPolicy:
   enabled: false
   hubFrom: []
   mcpFrom: []
+  # Egress rules for the hub, as in a NetworkPolicy's spec.egress. Empty leaves
+  # its egress unrestricted. Once any is listed the hub reaches those peers, DNS
+  # and nothing else, so list the OIDC issuer as well as each connection. e.g.
+  #   hubEgress:
+  #     - to:
+  #         - namespaceSelector:
+  #             matchLabels:
+  #               kubernetes.io/metadata.name: parts
+  #       ports:
+  #         - port: 8080
+  hubEgress: []
 
 securityContext:
   runAsNonRoot: true

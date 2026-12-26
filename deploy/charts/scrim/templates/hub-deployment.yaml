@@ -24,9 +24,15 @@ spec:
       labels:
         {{- include "scrim.labels" . | nindent 8 }}
         {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 8 }}
-      {{- with .Values.podAnnotations }}
+      {{- if or .Values.podAnnotations .Values.hub.connections }}
       annotations:
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if .Values.hub.connections }}
+        # Read once, at start: a connection taken away must not outlive the sync.
+        checksum/connections: {{ include "scrim.hubConnections" . | sha256sum }}
+        {{- end }}
       {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
@@ -78,6 +84,17 @@ spec:
                   name: {{ include "scrim.hubOidcSecret" . }}
                   key: {{ .Values.secrets.keys.oidcClientSecret }}
             {{- end }}
+            {{- range $i, $c := .Values.hub.connections }}
+            - name: SCRIM_CONNECTION_TOKEN_{{ $i }}
+              valueFrom:
+                secretKeyRef:
+                  name: {{ $c.existingSecret.name }}
+                  key: {{ $c.existingSecret.key }}
+            {{- end }}
+            {{- if .Values.hub.connections }}
+            - name: SCRIM_HUB_CONNECTIONS_FILE
+              value: /etc/scrim/connections.json
+            {{- end }}
             {{- include "scrim.memoryLimitEnv" (dict "container" "hub" "resources" .Values.hub.resources "extraEnv" .Values.hub.extraEnv) | nindent 12 }}
           ports:
             - name: http
@@ -110,6 +127,11 @@ spec:
               mountPath: {{ .Values.hub.persistence.mountPath | default .Values.hub.dataDir }}
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.hub.connections }}
+            - name: connections
+              mountPath: /etc/scrim
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if .Values.hub.persistence.enabled }}
@@ -120,6 +142,11 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.hub.connections }}
+        - name: connections
+          configMap:
+            name: {{ include "scrim.hubFullname" . }}-connections
+        {{- end }}
       {{- with .Values.hub.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

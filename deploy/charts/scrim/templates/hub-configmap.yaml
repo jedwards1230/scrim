@@ -30,4 +30,17 @@ data:
   {{- range $k, $v := .Values.hub.extraEnv }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}
+{{- if .Values.hub.connections }}
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: {{ include "scrim.hubFullname" . }}-connections
+  labels:
+    {{- include "scrim.labels" . | nindent 4 }}
+    {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 4 }}
+data:
+  connections.json: |
+    {{- include "scrim.hubConnections" . | nindent 4 }}
+{{- end }}
 {{- end }}
