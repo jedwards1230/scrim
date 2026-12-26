@@ -2,7 +2,6 @@ package server
 
 import (
 	_ "embed"
-	"html/template"
 	"net/http"
 
 	"github.com/jedwards1230/scrim/internal/oidc"
@@ -12,7 +11,7 @@ import (
 //go:embed templates/logged-out.html.tmpl
 var loggedOutTemplateSrc string
 
-var loggedOutTemplate = template.Must(template.New("logged-out").Parse(loggedOutTemplateSrc))
+var loggedOutTemplate = mustPageTemplate("logged-out", loggedOutTemplateSrc)
 
 // loggedOutPath is the single source of truth for the post-logout landing route:
 // the mux registration (routes.go) and the gate exemption (hubgate.go) both

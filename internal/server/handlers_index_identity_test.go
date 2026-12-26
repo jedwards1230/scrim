@@ -43,20 +43,23 @@ func TestIndexIdentityChromeUnderOIDC(t *testing.T) {
 		`class="chip"`,          // identity chip present
 		`action="/auth/logout"`, // POST logout form
 		`href="/tokens"`,        // link to the my-tokens page
-		`data-share="alices"`,   // Share control on her owned canvas
-		`>Owned<`,               // owned badge
-		`title="Your access">Editor<`,
-		`>Private<`, // visibility qualifier (no grants yet)
+		`data-share="alices"`,   // Share and Delete on her own canvas
+		`data-delete="alices"`,
+		`title="Your access">Owner<`,
+		`data-shared="alices" hidden>`, // no grants yet
 	}
 	for _, w := range wants {
 		if !strings.Contains(body, w) {
 			t.Errorf("OIDC index missing %q", w)
 		}
 	}
+	if n := strings.Count(body, `class="pill"`); n != 1 {
+		t.Errorf("the card shows %d labels, want only the viewer's role", n)
+	}
 }
 
-// TestIndexSharedBadgeAndNoClaim proves a non-owner viewer sees a "Shared with
-// you" badge (never the ACL), and that a legacy admin-owned canvas offers no
+// TestIndexSharedBadgeAndNoClaim proves a non-owner viewer sees their role and
+// the owner (never the ACL), and that a legacy admin-owned canvas offers no
 // way to take it: Claim is gone (#192), and only the admin moves ownership.
 func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
@@ -76,12 +79,16 @@ func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 	if code != http.StatusOK {
 		t.Fatalf("GET / (bob) = %d, want 200", code)
 	}
-	if !strings.Contains(body, `>Shared with you<`) {
-		t.Error("shared-with recipient should see a 'Shared with you' badge")
+	for _, want := range []string{`title="Your access">Viewer<`, `title="owner">alice@example.com<`} {
+		if !strings.Contains(body, want) {
+			t.Errorf("shared-with recipient's gallery missing %q", want)
+		}
 	}
-	// Bob is not the owner, so no Share control on alice's canvas.
-	if strings.Contains(body, `data-share="alices"`) {
-		t.Error("non-owner must not get a Share control")
+	// Bob is not the owner: no menu, and not told whether others have access.
+	for _, unwanted := range []string{`data-share="alices"`, `data-delete="alices"`, `data-shared=`} {
+		if strings.Contains(body, unwanted) {
+			t.Errorf("non-owner must not get %q", unwanted)
+		}
 	}
 	if !strings.Contains(body, `data-id="legacy"`) {
 		t.Fatal("bob should see the everyone-shared legacy canvas")
@@ -93,9 +100,9 @@ func TestIndexSharedBadgeAndNoClaim(t *testing.T) {
 	}
 }
 
-// TestIndexVisibilityBadgeCountsEveryGrantKind pins the owner's badge to the
+// TestIndexSharedNoteCountsEveryGrantKind pins the owner's note to the
 // share dialog's answer: any grant at all makes a canvas Shared (#251).
-func TestIndexVisibilityBadgeCountsEveryGrantKind(t *testing.T) {
+func TestIndexSharedNoteCountsEveryGrantKind(t *testing.T) {
 	for _, g := range []canvas.Grant{
 		{Kind: canvas.GrantUser, Target: "bob@example.com"},
 		{Kind: canvas.GrantGroup, Target: "eng"},
@@ -109,8 +116,8 @@ func TestIndexVisibilityBadgeCountsEveryGrantKind(t *testing.T) {
 				t.Fatal(err)
 			}
 			body, _ := getIndexHTML(t, s, sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil))
-			if !strings.Contains(body, `data-visibility="notes">Shared<`) {
-				t.Error("the owner's badge does not say Shared")
+			if !strings.Contains(body, `data-shared="notes">Shared<`) {
+				t.Error("the owner's card does not say Shared")
 			}
 		})
 	}

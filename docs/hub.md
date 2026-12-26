@@ -81,6 +81,13 @@ gallery doesn't count as viewing a canvas. Styles and images supplied with
 the canvas can still appear. Open the canvas for the full interactive view,
 including live reload. The local daemon's gallery has no inline previews.
 
+On an Accounts hub, each card shows your role: **Owner**, **Editor**,
+**Commenter** or **Viewer**. Someone else's canvas also names its owner, and
+yours says **Shared** once anyone else has access. The **⋯** menu on your own
+cards has **Share** and **Delete**. Deleting asks first, then removes the
+canvas and its snapshots, comments and stored data for everyone; it can't be
+undone.
+
 ## Hub modes
 
 A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes
@@ -633,7 +640,7 @@ stays fully usable standalone, chart or no chart.
 
 On an Accounts hub, open **Comments** beside the canvas. Start a thread, or
 choose **Reply** under an open thread. Each message keeps its author, time
-and the canvas version reviewed. **Stale** means the canvas changed since
+and the canvas version reviewed. **Earlier version** means the canvas changed since
 then, not that the thread is resolved. A stale draft stays in the browser:
 review the new canvas before confirming that the draft still applies. These
 versions identify content, not archived copies of it.

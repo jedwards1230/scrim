@@ -242,7 +242,7 @@ func TestCanvasShellNoIdentityChromeWithoutOIDC(t *testing.T) {
 			t.Errorf("non-OIDC shell missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`class="chip"`, `data-share=`, `data-duplicate=`, `id="share-dialog"`, "Artifact by"} {
+	for _, unwanted := range []string{`class="chip"`, `data-share=`, `data-duplicate=`, `id="share-dialog"`, "Canvas by"} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("non-OIDC shell unexpectedly contains %q", unwanted)
 		}
@@ -281,9 +281,9 @@ func TestCanvasShellIdentityChromeUnderOIDC(t *testing.T) {
 		t.Fatalf("GET /c/alices/ (alice) = %d, want 200", code)
 	}
 	for _, want := range []string{
-		"Artifact by you",
+		"Your canvas",
 		"Updated ",
-		`title="Your access">Editor<`,
+		`title="Your access">Owner<`,
 		`class="chip"`,
 		`data-share="alices"`,
 		`data-duplicate="alices"`,
@@ -299,7 +299,7 @@ func TestCanvasShellIdentityChromeUnderOIDC(t *testing.T) {
 	if bobCode != http.StatusOK {
 		t.Fatalf("GET /c/alices/ (bob, view grant) = %d, want 200", bobCode)
 	}
-	if !strings.Contains(bobBody, "Artifact by alice@example.com") {
+	if !strings.Contains(bobBody, "Canvas by <bdi>alice@example.com<") {
 		t.Error("a shared viewer's shell should name the owner")
 	}
 	for _, unwanted := range []string{`data-share="alices"`, `data-duplicate="alices"`} {

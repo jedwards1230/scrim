@@ -3,8 +3,8 @@ Shared page partials for the server-rendered HTML pages (index, tokens,
 canvas shell). Every define here is ACTION-FREE -- plain CSS, markup, or JS
 with no {{...}} in it -- so html/template's contextual escaper splices the same
 text into a <style>, a <script>, or the page body without anything to escape.
-The exceptions are "account-menu" and "role-label", invoked only from page-body
-context and passed the viewer's accountData and role respectively.
+The exceptions are "hub-header" and "account-menu", invoked only from page-body
+context and passed the viewer's accountData.
 
 Wiring: each page template is parsed on top of a CLONE of this one (see
 templates.go), so a page picks a partial up simply by invoking it, and the
@@ -54,16 +54,79 @@ needs per-page data stays in the page template.
 
 {{define "theme-icon"}}<svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="12" cy="12" r="8"/><path fill="currentColor" d="M12 4a8 8 0 0 1 0 16Z"/></svg>{{end}}
 
+{{define "more-icon"}}<svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg>{{end}}
+
+{{define "hub-header-css"}}  body {
+    display: flex; flex-direction: column; min-height: 100vh; padding: 0;
+    --gutter: clamp(0.75rem, 3vw, 2rem);
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+  header {
+    display: block; max-width: none; margin: 0;
+    border-bottom: 1px solid var(--border); background: var(--card-bg);
+  }
+  .header-inner {
+    width: min(100%, 78rem); margin-inline: auto; padding-inline: var(--gutter);
+    min-height: 3.25rem; padding-block: 0.45rem;
+    display: flex; align-items: center; justify-content: space-between; gap: 0.75rem;
+  }
+  .brand { color: inherit; text-decoration: none; font-size: 1.05rem; font-weight: 700; letter-spacing: -0.025em; }
+  .header-inner .header-actions { display: flex; align-items: center; min-width: 0; gap: 0.4rem; }
+  .header-inner #theme-toggle {
+    display: grid; place-items: center; width: 2.25rem; height: 2.25rem; padding: 0;
+    border: 1px solid var(--border); border-radius: 0.5rem;
+    background: var(--card-bg); color: var(--fg); cursor: pointer;
+  }
+  .header-inner .chip {
+    display: block; max-width: min(16rem, 52vw); min-height: 2.25rem;
+    border: 1px solid var(--border); border-radius: 0.4rem; background: var(--card-bg);
+    padding: 0.3rem 0.65rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
+  }
+  .header-inner #theme-toggle:hover, .header-inner .chip:hover { background: var(--bg); border-color: var(--muted); }
+{{end}}
+
+{{define "hub-header"}}<header>
+  <div class="header-inner">
+    <a class="brand" href="/">scrim</a>
+    <div class="header-actions">
+      <button id="theme-toggle" type="button" aria-label="Toggle light/dark theme" title="Toggle light/dark theme">{{template "theme-icon"}}</button>{{if .Principal}}
+      {{template "account-menu" .}}{{end}}
+    </div>
+  </div>
+</header>
+{{end}}
+
+{{define "hub-card-css"}}  * { box-sizing: border-box; }
+  body {
+    font-family: system-ui, sans-serif; margin: 0; padding: 2rem;
+    min-height: 100vh; display: flex; align-items: center; justify-content: center;
+    background: var(--bg); color: var(--fg);
+  }
+  .card {
+    max-width: 26rem; padding: 2rem 2.25rem;
+    border: 1px solid var(--border); border-radius: 0.5rem; background: var(--card-bg);
+  }
+  h1 { margin: 0 0 0.6rem; font-size: 1.25rem; letter-spacing: -0.01em; }
+  p { margin: 0 0 1.25rem; color: var(--muted); font-size: 0.9rem; line-height: 1.55; }
+  .btn-primary {
+    display: inline-block; min-height: 2.25rem; padding: 0.5rem 1.1rem;
+    border: 0; border-radius: 0.4rem; background: var(--accent); color: var(--card-bg);
+    font: inherit; font-size: 0.9rem; font-weight: 600; text-decoration: none; cursor: pointer;
+  }
+  .btn-primary:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .ver { margin-top: 1.5rem; font-size: 0.75rem; color: var(--muted); }
+{{end}}
+
 {{define "theme-js"}}(function () {
   // Dashboard-chrome-only light/dark toggle: individual canvases are never
   // touched here -- they render exactly as their agent authored them. The
   // default follows prefers-color-scheme; the button flips an explicit
   // override that's remembered for next time.
   var toggle = document.getElementById("theme-toggle");
-  if (!toggle) return;
   var root = document.documentElement;
   var stored = localStorage.getItem("scrim-theme");
   if (stored) root.setAttribute("data-theme", stored);
+  if (!toggle) return; // a page with no button still follows the choice
   toggle.addEventListener("click", function () {
     var current = root.getAttribute("data-theme");
     var prefersDark = window.matchMedia && window.matchMedia("(prefers-color-scheme: dark)").matches;
@@ -238,8 +301,21 @@ needs per-page data stays in the page template.
   }
 {{end}}
 
-{{/* A link-only viewer has no independent role but still sees Viewer. */}}
-{{define "role-label"}}{{if eq . "editor"}}Editor{{else if eq . "commenter"}}Commenter{{else}}Viewer{{end}}{{end}}
+{{define "delete-js"}}  // Deletes a canvas after naming it in a confirmation. Resolves true once the
+  // canvas is gone (somebody else deleting it first counts), false if the
+  // viewer backed out, and rejects with a message to show. Declared inside the
+  // caller's IIFE, like timefmt-js, for the gallery and the canvas shell.
+  function deleteCanvas(id, title) {
+    if (!window.confirm("Delete “" + title + "”? This removes the canvas and its files for everyone. This can't be undone.")) return Promise.resolve(false);
+    return fetch("/api/canvases/" + encodeURIComponent(id), { method: "DELETE", credentials: "same-origin" })
+      .catch(function () { throw new Error("Couldn't reach the hub. Check your connection and try again."); })
+      .then(function (resp) {
+        if (resp.ok || resp.status === 404) return true;
+        if (resp.status === 403) throw new Error("You don't have permission to delete this canvas.");
+        throw new Error("Couldn't delete this canvas (HTTP " + resp.status + "). Try again.");
+      });
+  }
+{{end}}
 
 {{define "share-css"}}  dialog {
     border: 1px solid var(--border); border-radius: 0.75rem;
@@ -299,11 +375,11 @@ needs per-page data stays in the page template.
       <button id="grant-add" class="btn" type="button">Add</button>
     </div>
     <div id="grant-help" class="grant-help muted" aria-live="polite">
-      <p data-help="user">The person who signs in to this hub with this email. If they haven&rsquo;t signed in here yet, access starts once they do and the email is verified.</p>
+      <p data-help="user">The person who signs in to this hub with this email. Someone new gets access once they sign in and the email is verified.</p>
       <p data-help="group" hidden>Everyone your sign-in provider puts in this group. Enter the group&rsquo;s exact name. Devices use the groups from the last sign-in.</p>
       <p data-help="everyone" hidden>Everyone who can sign in to this hub. This includes future members.</p>
       <p data-help="link" hidden>Anyone who has the link, without signing in. Links are view-only. Treat it like a password: it works until you revoke it, or until the canvas is transferred to a new owner.</p>
-      <p id="role-help">Viewers can read. Commenters can also leave feedback. Editors can also change the canvas, manage feedback and send threads to agents. When several grants apply, the highest role wins. Giving Editor access requires everyone, including you, to save against a reviewed version. Unversioned pushes and watch mode will stop.</p>
+      <p id="role-help">Viewers can read, Commenters can also comment, and Editors can also change the canvas and manage comments. Once someone else can edit, unversioned pushes and watch mode stop working, including yours.</p>
     </div>
     <div id="link-output" class="link-output" hidden>
       <p id="link-note" class="muted">Copy this link now. It won&rsquo;t be shown again, and anyone who has it can view this canvas.</p>
@@ -311,7 +387,7 @@ needs per-page data stays in the page template.
       <button id="link-copy" class="btn" type="button">Copy link</button>
     </div>
   </section>
-  <p class="share-agents muted">Your own agents and devices don&rsquo;t need sharing. They act as you, so they already have your canvases. If one can&rsquo;t open them, check <a href="/tokens">Devices &amp; access</a>.</p>
+  <p class="share-agents muted">Your own agents and devices don&rsquo;t need sharing. If one can&rsquo;t open a canvas, check <a href="/tokens">Devices &amp; access</a>.</p>
 </dialog>
 {{end}}
 
@@ -459,9 +535,9 @@ needs per-page data stays in the page template.
         if (!Array.isArray(data.grants)) throw new Error("no grants in the response");
         renderGrants(data.grants);
         setSummary(summarize(data.owner, data.grants, currentOwned), false);
-        // The gallery's badge for this canvas, so it agrees without a reload.
-        document.querySelectorAll("[data-visibility]").forEach(function (badge) {
-          if (badge.getAttribute("data-visibility") === id) badge.textContent = data.grants.length ? "Shared" : "Private";
+        // The gallery's note for this canvas, so it agrees without a reload.
+        document.querySelectorAll("[data-shared]").forEach(function (note) {
+          if (note.getAttribute("data-shared") === id) note.hidden = data.grants.length === 0;
         });
       })
       .catch(function () {

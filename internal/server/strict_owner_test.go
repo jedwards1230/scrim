@@ -356,7 +356,7 @@ func TestShellReadsOwnerStrictly(t *testing.T) {
 			if rec.Code != http.StatusOK {
 				t.Fatalf("bare admin token: shell = %d, want 200", rec.Code)
 			}
-			checkOwnerLabel(t, "shell", rec.Body.String(), "Artifact by ", st.denied)
+			checkOwnerLabel(t, "shell", rec.Body.String(), "Canvas by <bdi>", st.denied)
 			if got := strings.Contains(rec.Body.String(), share); got == st.denied {
 				t.Errorf("bare admin token: Share offered = %v, want %v", got, !st.denied)
 			}

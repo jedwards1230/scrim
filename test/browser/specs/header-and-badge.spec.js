@@ -3,29 +3,112 @@ import { expect, test } from "../lib/fixtures.js";
 const LONG = "a-very-long-canvas-title-that-cannot-fit-on-a-phone";
 const files = { "index.html": "<!doctype html><title>Canvas</title><h1>Canvas</h1>" };
 
-test.use({ canvases: { badge: files, [LONG]: files } });
+test.use({ canvases: { badge: files, [LONG]: files, doomed: files, theirs: files }, hubRoles: { theirs: "commenter" } });
 
-test("the gallery badge follows sharing without a reload", async ({ hubPage: page, hub }) => {
+// A card's menu, opened.
+async function cardMenu(page, title) {
+  const more = page.getByRole("button", { name: `Actions for ${title}`, exact: true });
+  await more.click();
+  return { more, item: (name) => page.locator(".card-actions").getByRole("button", { name, exact: true }) };
+}
+
+test("a gallery card shows one role and follows sharing without a reload", async ({ hubPage: page, hub }) => {
   await page.goto(hub.url);
-  const badge = page.locator('[data-visibility="badge"]');
-  const other = page.locator(`[data-visibility="${LONG}"]`);
-  await expect(badge).toHaveText("Private");
+  const card = page.locator('.card[data-id="badge"]');
+  const shared = page.locator('[data-shared="badge"]');
+  await expect(card.locator(".pill")).toHaveText(["Owner"]);
+  await expect(shared).toBeHidden();
 
-  await page.locator('[data-share="badge"]').click();
+  const { more, item } = await cardMenu(page, "badge");
+  await item("Share…").click();
   const dialog = page.getByRole("dialog", { name: "Share" });
   await dialog.getByLabel("Email address").fill("friend@browser.example");
   await dialog.getByRole("button", { name: "Add", exact: true }).click();
   await expect(dialog.locator("#share-summary")).toHaveText("Shared with 1 person.");
-  await expect(badge).toHaveText("Shared");
-  await expect(other).toHaveText("Private");
+  await expect(shared).toBeVisible();
+  await expect(page.locator(`[data-shared="${LONG}"]`)).toBeHidden();
+  await dialog.getByRole("button", { name: "Close" }).click();
+  await expect(more).toBeFocused();
+  await expect(item("Share…")).toBeHidden();
 
   await page.reload();
-  await expect(badge).toHaveText("Shared");
+  await expect(shared).toBeVisible();
 
-  await page.locator('[data-share="badge"]').click();
+  await more.click();
+  await item("Share…").click();
   await dialog.getByRole("button", { name: /^Revoke/ }).click();
-  await expect(badge).toHaveText("Private");
+  await expect(shared).toBeHidden();
 });
+
+for (const width of [320, 390, 1280]) {
+  test(`a card's menu opens on screen and inside its card at ${width}px`, async ({ hubPage: page, hub }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(hub.url);
+    for (const title of ["badge", LONG]) {
+      await cardMenu(page, title);
+      const menu = await page.locator(".card-actions .menu:visible").boundingBox();
+      expect(menu.x).toBeGreaterThanOrEqual(0);
+      expect(menu.x + menu.width).toBeLessThanOrEqual(width);
+      const card = await page.locator("article").filter({ has: page.locator(`.card[data-id="${title}"]`) }).boundingBox();
+      expect(menu.y).toBeGreaterThanOrEqual(card.y);
+      await page.keyboard.press("Escape");
+    }
+  });
+}
+
+test("the owner deletes a canvas from the gallery", async ({ hubPage: page, hub }) => {
+  await page.goto(hub.url);
+  const status = page.locator("#gallery-status");
+  const card = page.getByRole("link", { name: "Open doomed" });
+  await expect(status).toHaveText("4 canvases");
+
+  page.once("dialog", (dialog) => dialog.dismiss());
+  await (await cardMenu(page, "doomed")).item("Delete…").click();
+  await expect(card).toBeVisible();
+
+  // A refused delete says so on the card and leaves it there.
+  await page.route("**/api/canvases/doomed", (route) => route.fulfill({ status: 500 }), { times: 1 });
+  page.once("dialog", (dialog) => dialog.accept());
+  await (await cardMenu(page, "doomed")).item("Delete…").click();
+  await expect(page.getByRole("alert")).toContainText("Couldn't delete this canvas (HTTP 500)");
+  await expect(card).toBeVisible();
+
+  let question = "";
+  page.once("dialog", (dialog) => {
+    question = dialog.message();
+    return dialog.accept();
+  });
+  await (await cardMenu(page, "doomed")).item("Delete…").click();
+  await expect(card).toHaveCount(0);
+  expect(question).toContain("Delete “doomed”?");
+  await expect(status).toHaveText("3 canvases");
+  await page.reload();
+  await expect(status).toHaveText("3 canvases");
+  await expect(card).toHaveCount(0);
+  expect((await page.goto(hub.canvasURL("doomed"))).status()).toBe(404);
+});
+
+test("a shared canvas shows the granted role and offers no menu", async ({ hubPage: page, hub }) => {
+  await page.goto(hub.url);
+  const card = page.locator("article").filter({ has: page.locator('.card[data-id="theirs"]') });
+  await expect(card.locator(".pill")).toHaveText(["Commenter"]);
+  await expect(card.getByTitle("owner")).toBeVisible();
+  await expect(card.getByRole("button")).toHaveCount(0);
+});
+
+for (const width of [320, 390, 1280]) {
+  test(`Devices & access fits a ${width}px screen`, async ({ hubPage: page, hub }) => {
+    await page.setViewportSize({ width, height: 800 });
+    await page.goto(`${hub.url}/tokens`);
+    await expect(page.getByText("This browser")).toBeVisible();
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width);
+    expect(await page.evaluate(() => window.innerWidth), "laid out at the screen's width").toBe(width);
+    await page.getByText("What revoking an agent does").click();
+    await expect(page.getByText("disable them at the identity provider")).toBeVisible();
+    await page.getByRole("link", { name: "Gallery" }).click();
+    await expect(page.getByRole("heading", { name: "Canvases" })).toBeVisible();
+  });
+}
 
 test("gallery search filters whole cards and clears an empty result", async ({ hubPage: page, hub }) => {
   await page.goto(hub.url);
@@ -35,7 +118,7 @@ test("gallery search filters whole cards and clears an empty result", async ({ h
   await search.fill("  CANVAS phone  ");
   await expect(long).toBeVisible();
   await expect(badge).toBeHidden();
-  await expect(page.getByRole("button", { name: "Share badge", exact: true })).toBeHidden();
+  await expect(page.getByRole("button", { name: "Actions for badge", exact: true })).toBeHidden();
   await search.fill("not-a-canvas");
   await expect(page.getByRole("heading", { name: "No matching canvases" })).toBeVisible();
   await page.getByRole("button", { name: "Clear search" }).click();

@@ -78,15 +78,16 @@ type shellData struct {
 	Account    accountData
 	Owned      bool
 	OwnerLabel string
-	// Role is empty for link-only access, even with a signed-in session.
+	// Role is the viewer's one role, as on the gallery's card. Empty outside
+	// OIDC, and to the admin token when the metadata cannot be read.
 	Role     string
 	Comments bool
-	// CanShare is the owner-or-admin decision reused verbatim from the
-	// gallery's decorateCanvasIdentity.
-	CanShare bool
-	// Duplicate and Delete also require owner/admin authority, not just Editor.
+	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
+	// from the gallery's decorateCanvasIdentity.
+	CanShare  bool
+	CanDelete bool
+	// Duplicate also requires owner/admin authority, not just Editor.
 	CanDuplicate bool
-	CanDelete    bool
 	// UpdatedAt (RFC 3339) and UpdatedAgo say when the canvas's files last
 	// changed. The page script keeps both current from the event stream.
 	UpdatedAt  string
@@ -275,13 +276,10 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		data.Role = ic.Role
 		data.Comments = can(identity.ReadComments) && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
 		data.Owned = ic.Owned
-		data.CanShare = ic.CanShare
+		data.CanShare = ic.CanManage
+		data.CanDelete = ic.CanManage
 		data.CanDuplicate = can(identity.Manage)
-		data.CanDelete = can(identity.Delete)
 		data.OwnerLabel = ic.OwnerLabel
-		if data.OwnerLabel == "" && !ic.Owned {
-			data.OwnerLabel = ownerOrAdmin(info.Owner).Address
-		}
 	}
 
 	// Render into a buffer, not straight into the ResponseWriter: Execute

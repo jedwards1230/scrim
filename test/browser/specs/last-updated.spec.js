@@ -34,7 +34,7 @@ test("the hub bar says when the canvas last changed", async ({ hubPage, hub }) =
   await hubPage.setViewportSize(VIEWPORTS.phone);
   await expect(hubPage.locator("#updated")).toBeHidden();
   await hubPage.locator("#menu-btn").click();
-  await expect(hubPage.locator("#canvas-menu")).toContainText("Your access: Editor");
+  await expect(hubPage.locator("#canvas-menu")).toContainText("Your canvas");
   await expect(hubPage.locator("#updated-exact")).toHaveText(/^Updated .*\d:\d\d/);
 });
 

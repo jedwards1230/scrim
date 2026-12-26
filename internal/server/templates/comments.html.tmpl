@@ -25,10 +25,6 @@
   #comments-panel h2 { margin: 0 auto 0 0; font-size: 1.05rem; }
   .comments-head, #comment-form { background: var(--card-bg); padding: 0.75rem 0.9rem; }
   .comments-head { border-bottom: 1px solid var(--border); }
-  .comments-kicker {
-    margin: 0 0 0.28rem; font-size: 0.65rem; color: var(--muted);
-    letter-spacing: 0.12em; font-weight: 700; text-transform: uppercase;
-  }
   #comment-form { border-top: 1px solid var(--border); overflow: auto; max-height: 60%; }
   #comments-panel .comment-note, #comments-status { color: var(--muted); font-size: 0.8rem; }
   #comments-status:not(:empty), #comments-error:not(:empty) { margin-top: 0.45rem; }
@@ -86,7 +82,6 @@
 
 {{define "comments-panel"}}<aside id="comments-panel" aria-labelledby="comments-heading" hidden>
   <div class="comments-head">
-    <p class="comments-kicker">Canvas feedback</p>
     <div class="comment-row">
       <h2 id="comments-heading">Comments</h2>
       <button class="btn" type="button" id="comments-refresh">Refresh</button>
@@ -325,7 +320,7 @@
     version.className = stale || unavailable ? "comment-stale" : "comment-note";
     var note = unavailable ? (thread ? "This thread is resolved." : "This thread was deleted.") :
       stale ? (anchor ? "Canvas changed. Pick the element again, or remove it to post a general comment." :
-        "Canvas changed. Review the latest version before posting your draft.") : "Current version · Ctrl/⌘ + Enter";
+        "Canvas changed. Review the latest version before posting your draft.") : "Ctrl/⌘ + Enter to post";
     if (version.textContent !== note) version.textContent = note;
     version.title = draft ? draft.version : data.version;
   }
@@ -383,10 +378,12 @@
     var time = element("time", "", relative(m.created_at));
     time.dateTime = m.created_at;
     time.title = absolute(m.created_at);
-    var stale = m.version !== data.version;
-    var stamp = element("span", stale ? "comment-stale" : "", (stale ? "Stale · earlier version " : "Current version ") + m.version.slice(-8));
-    stamp.title = m.version;
-    meta.append(time, stamp);
+    meta.append(time);
+    if (m.version !== data.version) {
+      var stamp = element("span", "comment-stale", "Earlier version");
+      stamp.title = "Written about version " + m.version;
+      meta.append(stamp);
+    }
     var text = element("p", "", m.body);
     text.dir = "auto";
     box.append(by, meta, text);
@@ -435,8 +432,6 @@
           inspect("show", show.id, thread.anchor, revision);
         });
         location.append(show);
-      } else {
-        location.append(element("span", "comment-note", "Earlier version"));
       }
       card.append(location);
     }

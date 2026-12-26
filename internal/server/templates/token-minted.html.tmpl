@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>scrim &mdash; device token created</title>
 <style>
-{{template "theme-css" .}}
+{{template "hub-theme-css" .}}
   * { box-sizing: border-box; }
   body {
     font-family: system-ui, sans-serif;
@@ -29,6 +29,10 @@
     border-radius: 0.5rem; padding: 0.35rem 0.7rem; cursor: pointer; font-size: 0.85rem;
     text-decoration: none; display: inline-block;
   }
+  .btn, .secret { min-height: 2.25rem; border-radius: 0.4rem; }
+  .btn:hover { border-color: var(--muted); }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .muted a { color: inherit; }
   .muted { color: var(--muted); font-size: 0.82rem; line-height: 1.45; }
   footer { margin-top: 2rem; color: var(--muted); font-size: 0.85rem; }
 </style>
@@ -40,23 +44,24 @@
     <dl>
       <dt>Name</dt><dd>{{if .Meta.Name}}{{.Meta.Name}}{{else}}(unnamed){{end}}</dd>
       <dt>Acts as</dt><dd>{{.Meta.OwnerEmail}}</dd>
-      <dt>Can do</dt><dd>anything you can &mdash; it acts as you, not as a restricted copy of you</dd>
+      <dt>Can do</dt><dd>anything you can</dd>
       {{- if .Meta.ExpiresAt}}
       <dt>Expires</dt><dd>after 90 days unused, and in any case by {{.Meta.ExpiresAt.UTC.Format "2 Jan 2006"}}</dd>
       {{- end}}
     </dl>
-    <label class="muted" for="secret-value">Copy this token now &mdash; it is shown only once and cannot be recovered:</label>
+    <label class="muted" for="secret-value">Copy this token now. It won&rsquo;t be shown again.</label>
     <input id="secret-value" class="secret" readonly value="{{.Value}}">
     <button id="secret-copy" class="btn" type="button">Copy token</button>
   </div>
   <p class="muted">
-    Give this token to one device only. If you didn't mean to create it, or the device is lost,
-    revoke it from <a href="/tokens">Devices &amp; access</a> &mdash; it works until you do.
+    Use it on one device only. If you lose that device, or didn&rsquo;t mean to create this, revoke it
+    on <a href="/tokens">Devices &amp; access</a>. It works until you do.
   </p>
   <a class="btn" href="/tokens">Done</a>
 </main>
 <footer>scrim {{.Version}}</footer>
 <script>
+{{template "theme-js" .}}
 (function () {
   // The URL still carries the IdP's (now spent) code and state. Swap it for
   // the Devices & access page so a reload, or Back from wherever the person

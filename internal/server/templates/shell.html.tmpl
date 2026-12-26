@@ -165,13 +165,13 @@
     <a class="gallery-link" href="/" aria-label="Gallery"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg><span class="label">Gallery</span></a>{{end}}
   <div class="bar-title menu-wrap">
     <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}">{{if not .Hub}}<span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span>{{end}}<span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
-    {{if .OIDC}}<span class="access-badge" title="Your access">{{template "role-label" .Role}}</span>{{end}}
+    {{if .Role}}<span class="access-badge" title="Your access">{{.Role}}</span>{{end}}
     <time id="updated" class="updated" datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
     <div id="canvas-menu" class="menu menu-start" aria-labelledby="menu-btn" hidden>
       {{if .Hub}}
       <div class="menu-head">
-        {{if .OIDC}}<div class="who">{{if .Owned}}Artifact by you{{else}}Artifact by {{.OwnerLabel}}{{end}}</div>
-        <div class="when">Your access: {{template "role-label" .Role}}</div>{{end}}
+        {{if .OIDC}}<div class="who">{{if .Owned}}Your canvas{{else}}Canvas by <bdi>{{.OwnerLabel}}</bdi>{{end}}</div>
+        {{if and .Role (not .Owned)}}<div class="when">Your access: {{.Role}}</div>{{end}}{{end}}
         <div id="updated-exact" class="when">Updated {{.UpdatedAgo}}</div>
       </div>
       {{end}}
@@ -191,7 +191,7 @@
   <div class="bar-actions">
     {{if not .Hub}}<button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>{{else}}{{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
     <div class="menu-wrap more-wrap">
-    <button id="more-btn" class="btn" type="button" data-menu aria-expanded="false" aria-controls="bar-more" aria-label="More" title="More"><svg width="17" height="17" viewBox="0 0 24 24" fill="currentColor" aria-hidden="true"><circle cx="5" cy="12" r="1.8"/><circle cx="12" cy="12" r="1.8"/><circle cx="19" cy="12" r="1.8"/></svg></button>
+    <button id="more-btn" class="btn" type="button" data-menu aria-expanded="false" aria-controls="bar-more" aria-label="More" title="More">{{template "more-icon"}}</button>
     <div id="bar-more" class="menu bar-more" hidden>
     {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}
     <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme" title="Toggle light/dark theme"><span class="label">Toggle light/dark theme</span>{{template "theme-icon"}}</button>{{if .Account.Principal}}
@@ -544,29 +544,21 @@
   // shellData.CanDelete), and it always confirms first, naming the canvas, so
   // it can be hit neither by accident nor blind. On success there is nothing
   // left to show here, so the shell leaves for the gallery.
+{{if .CanDelete}}{{template "delete-js" .}}{{end}}
   var delBtn = document.getElementById("menu-delete");
   if (delBtn) {
     delBtn.addEventListener("click", function () {
       clearError();
       clearNote();
-      var name = delBtn.getAttribute("data-title") || CANVAS_ID;
-      if (!window.confirm("Delete “" + name + "”? This removes the canvas and its files for everyone. This can't be undone.")) return;
       delBtn.disabled = true;
-      fetch("/api/canvases/" + encodeURIComponent(CANVAS_ID), {
-        method: "DELETE",
-        credentials: "same-origin"
-      })
-        .then(function (resp) {
-          if (resp.ok) {
-            window.location.assign("/");
-            return;
-          }
-          if (resp.status === 403) throw new Error("You don't have permission to delete this canvas.");
-          throw new Error("Couldn't delete this canvas (HTTP " + resp.status + ").");
+      deleteCanvas(CANVAS_ID, delBtn.getAttribute("data-title") || CANVAS_ID)
+        .then(function (deleted) {
+          if (deleted) window.location.assign("/");
+          else delBtn.disabled = false;
         })
         .catch(function (e) {
           delBtn.disabled = false;
-          showError(e.message || "Couldn't delete this canvas.");
+          showError(e.message);
         });
     });
   }

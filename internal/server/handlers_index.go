@@ -32,19 +32,18 @@ type indexCanvas struct {
 	// non-OIDC hub / the default daemon they are all zero, and the template's
 	// {{if $.OIDC}} guards mean they render nothing -- keeping that path's
 	// output free of any identity chrome.
-	Owned         bool   // the viewer owns this canvas
-	SharedWithYou bool   // a grant admits the viewer, who is not the owner
-	Role          string // the viewer's highest independent role, excluding links
-	Visibility    string // "Private" | "Shared" (owner/admin only; never leaks who)
-	OwnerLabel    string // owner email, shown when the canvas is not the viewer's own
-	CanShare      bool   // the viewer owns it (or is admin) -> show the Share control
+	Owned      bool   // the viewer owns this canvas
+	Role       string // the one role shown to the viewer: Owner, Admin, Editor, Commenter or Viewer
+	Shared     bool   // it has grants (owner/admin only; never leaks who)
+	OwnerLabel string // owner email, shown when the canvas is not the viewer's own
+	CanManage  bool   // the viewer owns it (or is admin) -> show the Share and Delete menu
 }
 
 type indexData struct {
-	Canvases []indexCanvas
-	Version  string
-	CanShare bool // at least one card has a Share control
-	Hub      bool
+	Canvases  []indexCanvas
+	Version   string
+	CanManage bool // at least one card has a Share and Delete menu
+	Hub       bool
 
 	// OIDC is true only on a hub with OIDC active; it gates every identity
 	// affordance in the template (account menu, badges, share dialog).
@@ -96,7 +95,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 		}
 		if oidcActive {
 			decorateCanvasIdentity(&ic, info, c)
-			data.CanShare = data.CanShare || ic.CanShare
+			data.CanManage = data.CanManage || ic.CanManage
 		}
 		data.Canvases = append(data.Canvases, ic)
 	}
@@ -114,15 +113,15 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 // decorateCanvasIdentity fills a gallery card's OIDC-only identity fields from
 // the canvas's owner + grants relative to the viewing claims. The
 // card is already known visible to the viewer (visibleTo filtered the list), so
-// this only labels HOW: owned, shared-with-you, or (for admin) whose it is.
+// this only says HOW: the viewer's role, and whose it is when it isn't theirs.
 //
-// It deliberately ships no ACL detail the viewer shouldn't see: the
-// Private/Shared qualifier is computed only for a canvas the viewer may share
-// (its owner, or admin) -- the same principals the share dialog already shows
-// the full grant list to -- and it never names another grantee.
+// It deliberately ships no ACL detail the viewer shouldn't see: whether a
+// canvas is shared is said only to those who may share it (its owner, or
+// admin) -- the same principals the share dialog already shows the full grant
+// list to -- and it never names another grantee.
 //
 // A canvas whose metadata cannot be read, which only the bare admin token is
-// still shown, gets an unknown owner and no Share control: its sharing can be
+// still shown, gets an unknown owner, no role and no menu: its sharing can be
 // neither read nor changed until the metadata is repaired.
 func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims) {
 	if info.MetaErr != nil {
@@ -130,32 +129,26 @@ func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims
 		return
 	}
 	ownerRef := ownerOrAdmin(info.Owner)
-	ic.Role = c.Role(ownerRef, info.Grants).Label()
-	ic.CanShare = c.Can(identity.Share, ownerRef, info.Grants)
-	ic.Owned = ic.CanShare && !c.Admin
-	owner := ownerRef.Address
-
-	switch {
-	case ic.Owned:
-		// The viewer's own canvas: show the coarse visibility qualifier only.
-	case c.Admin:
-		// Admin sees every canvas; label it with its owner rather than a
-		// "shared with you" relationship it doesn't really have.
-		ic.OwnerLabel = owner
-	default:
-		// Visible but not owned by this viewer -> it was shared with them.
-		ic.SharedWithYou = true
-		ic.OwnerLabel = owner
+	ic.CanManage = c.Can(identity.Share, ownerRef, info.Grants) && c.Can(identity.Delete, ownerRef, info.Grants)
+	ic.Owned = ic.CanManage && !c.Admin
+	// Any grant makes a canvas Shared, as in the share dialog's summary.
+	ic.Shared = ic.CanManage && len(info.Grants) > 0
+	if !ic.Owned {
+		ic.OwnerLabel = ownerRef.Address
 	}
 
-	// Any grant makes a canvas Shared, as in the share dialog's summary; only
-	// one with no grants is Private. Only surfaced to owner/admin.
-	if ic.CanShare {
-		if len(info.Grants) > 0 {
-			ic.Visibility = "Shared"
-		} else {
-			ic.Visibility = "Private"
-		}
+	switch role := c.Role(ownerRef, info.Grants); {
+	case c.Admin:
+		ic.Role = "Admin"
+	case role == identity.Owner:
+		ic.Role = "Owner"
+	case role == identity.Editor:
+		ic.Role = "Editor"
+	case role == identity.Commenter:
+		ic.Role = "Commenter"
+	default:
+		// Including a link-only viewer, who has no role of their own.
+		ic.Role = "Viewer"
 	}
 }
 
