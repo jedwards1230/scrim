@@ -206,7 +206,7 @@ func (s *Server) adminOwned(id string) (bool, int, error) {
 // change takes the same write lock, so the links counted here are the ones
 // the write drops.
 func (s *Server) migrateToOperator(id string, operator canvas.Ref) (bool, int, error) {
-	unlock, err := s.lockAuthorized(identity.Claims{Admin: true}, s.canWriteIfExists, id)
+	unlock, err := s.lockAuthorized(identity.Claims{Admin: true}, identity.Manage, id)
 	if err != nil {
 		return false, 0, err
 	}

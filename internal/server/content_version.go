@@ -209,7 +209,7 @@ func (s *Server) lockContentRead(w http.ResponseWriter, r *http.Request, id stri
 	c := claimsFrom(r.Context())
 	if s.visibilityEnforced() && !c.Admin {
 		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-		if err != nil || !identity.CanView(ownerOrAdmin(owner), grants, c, linkSecretFrom(r)) {
+		if err != nil || !c.WithLink(linkSecretFrom(r)).Can(identity.View, ownerOrAdmin(owner), grants) {
 			unlock()
 			s.denyRead(w, r, c)
 			return nil, false

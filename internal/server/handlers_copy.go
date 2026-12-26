@@ -66,10 +66,10 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	// under the locks: the gate checked the SOURCE (the path id) before the
 	// lock, and the TARGET comes from the body and is checked nowhere else. A
 	// copy over an existing canvas replaces its content and metadata, so it
-	// needs the same CanWrite any other write to that canvas needs (#135),
+	// needs the same permission any other owner-only write to it needs (#135),
 	// decided before the 409 so a canvas the caller cannot write answers
 	// exactly as any other forbidden write to it would.
-	unlock, ok := s.lockForWrite(w, r, from, to)
+	unlock, ok := s.lockForWrite(w, r, identity.Manage, from, to)
 	if !ok {
 		return
 	}
@@ -378,7 +378,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 // moveTargetAside moves canvas id's directory out of place for an overwrite
 // and returns where it went. On a hub that is a tombstone beside the live
 // canvases (canvas.MoveAside), which keeps the id its owner's while no
-// directory is in place (canWriteIfExists). The default daemon has no write
+// directory is in place (canIfExists). The default daemon has no write
 // check to keep, and moves it under stagingRoot as it always has.
 func (s *Server) moveTargetAside(id, stagingRoot string) (string, error) {
 	if s.isHub() {

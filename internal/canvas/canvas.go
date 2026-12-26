@@ -73,7 +73,7 @@ func (k *keyedMutex) lock(key string) func() {
 // Grant kinds. A canvas is private by default (visible only to its owner);
 // each grant on a canvas widens that visibility for one class of principal.
 // These are the exact JSON values stored in a Grant.Kind and interpreted by
-// the identity package's CanView.
+// the identity package (Claims.Can).
 const (
 	// GrantUser grants access to one principal, matched on Grant.Target
 	// (their email/principal id).
@@ -189,7 +189,7 @@ func randB64(n int) (string, error) {
 // HashLinkSecret returns the lowercase-hex SHA-256 of a share-link secret, the
 // form stored in Grant.LinkSecretHash. The raw secret is never persisted; a
 // caller presenting a ?k=<secret> is checked by hashing it and comparing
-// (constant-time) against this value -- see internal/identity.CanView.
+// (constant-time) against this value -- see internal/identity.Claims.Can.
 func HashLinkSecret(secret string) string {
 	sum := sha256.Sum256([]byte(secret))
 	return hex.EncodeToString(sum[:])

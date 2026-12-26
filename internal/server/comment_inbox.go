@@ -100,7 +100,7 @@ func (s *Server) collectInbox(id, after string, a reviewer, p *inboxPage) error 
 		return nil
 	}
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-	if err != nil || identity.Role(ownerOrAdmin(owner), grants, a.claims) != canvas.RoleEditor {
+	if err != nil || !a.claims.Can(identity.ManageComments, ownerOrAdmin(owner), grants) {
 		return nil
 	}
 	d, err := s.loadComments(id)

@@ -140,6 +140,9 @@ func TestGalleryAndShellFollowGrantRevocation(t *testing.T) {
 	} {
 		gallery, _ := getIndexHTML(t, s, bob)
 		shell, _ := shellGET(t, s, "notes", bob)
+		if !strings.Contains(shell, `id="comments-toggle"`) {
+			t.Errorf("shell hides comments from %s", tc.role)
+		}
 		for name, page := range map[string]string{"gallery": gallery, "shell": shell} {
 			if !strings.Contains(page, `title="Your access">`+tc.role+`<`) {
 				t.Errorf("%s missing %s badge", name, tc.role)

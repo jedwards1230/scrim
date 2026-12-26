@@ -69,7 +69,7 @@ type publicMessage struct {
 }
 
 func (d discussion) page(a reviewer, version string, agents []commentAgent) commentPage {
-	p := commentPage{Version: version, CanComment: a.participant(), CanManage: a.editor(), Agents: agents, Threads: make([]publicThread, 0, len(d.Threads))}
+	p := commentPage{Version: version, CanComment: a.participant, CanManage: a.moderator, Agents: agents, Threads: make([]publicThread, 0, len(d.Threads))}
 	for _, t := range d.Threads {
 		pt := publicThread{ID: t.ID, Resolved: t.Resolved, CanResolve: a.canManage(t.Messages[0].Principal), Messages: make([]publicMessage, 0, len(t.Messages))}
 		if t.Delivery != nil {
@@ -138,17 +138,18 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 		return http.StatusInternalServerError, nil
 	}
 	owner = ownerOrAdmin(owner)
-	a.role = identity.Role(owner, grants, a.claims)
-	if a.role == "" {
+	if !a.claims.Can(identity.ReadComments, owner, grants) {
 		return http.StatusNotFound, nil
 	}
+	a.participant = a.claims.Can(identity.Comment, owner, grants)
+	a.moderator = a.claims.Can(identity.ManageComments, owner, grants)
 	if !s.enabled(id, canvas.Comments) {
 		return http.StatusForbidden, nil
 	}
-	if action != "list" && !a.participant() {
+	if action != "list" && !a.participant {
 		return http.StatusForbidden, nil
 	}
-	if action == "assign" && (!a.editor() || !a.browser) {
+	if action == "assign" && (!a.moderator || !a.browser) {
 		return http.StatusForbidden, nil
 	}
 	d, err := s.loadComments(id)
@@ -200,7 +201,7 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 			},
 		}
 		if in.OfferAssignment {
-			if a.agent == "" || !a.editor() || a.claims.Account == "" {
+			if a.agent == "" || !a.moderator || a.claims.Account == "" {
 				return http.StatusForbidden, nil
 			}
 			m.Offer = a.claims.Account
@@ -262,7 +263,7 @@ func (t *reviewThread) change(a reviewer, action string, in commentInput, agents
 		}
 		return http.StatusNotFound
 	case "ack":
-		if !a.editor() || a.agent == "" {
+		if !a.moderator || a.agent == "" {
 			return http.StatusForbidden
 		}
 		if t.Delivery == nil || t.Delivery.Recipient != a.principal {

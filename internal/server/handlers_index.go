@@ -125,8 +125,8 @@ func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims
 		return
 	}
 	ownerRef := ownerOrAdmin(info.Owner)
-	ic.Role = identity.Role(ownerRef, info.Grants, c)
-	ic.CanShare = identity.CanWrite(ownerRef, c)
+	ic.Role = c.Role(ownerRef, info.Grants).Label()
+	ic.CanShare = c.Can(identity.Share, ownerRef, info.Grants)
 	ic.Owned = ic.CanShare && !c.Admin
 	owner := ownerRef.Address
 

@@ -445,7 +445,7 @@ func TestNewHubValidatesAttestor(t *testing.T) {
 }
 
 // TestAttestorCannotAssertTheAdminOwner: a legacy canvas is owned by the string
-// "admin" (ownerOrAdmin), and CanView/CanWrite match an owner against the
+// "admin" (ownerOrAdmin), and an Open hub matches an owner against the
 // caller's email -- so an attestor naming the email "admin" must be refused
 // outright, not matched against those canvases.
 func TestAttestorCannotAssertTheAdminOwner(t *testing.T) {

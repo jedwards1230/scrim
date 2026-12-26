@@ -14,6 +14,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/fileview"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -263,12 +264,15 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		// the two surfaces can't drift on who owns what.
 		var ic indexCanvas
 		decorateCanvasIdentity(&ic, info, claims)
+		can := func(a identity.Action) bool {
+			return info.MetaErr == nil && claims.Can(a, ownerOrAdmin(info.Owner), info.Grants)
+		}
 		data.Role = ic.Role
-		data.Comments = ic.Role != "" && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
+		data.Comments = can(identity.ReadComments) && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanShare
-		data.CanDuplicate = ic.CanShare
-		data.CanDelete = ic.CanShare
+		data.CanDuplicate = can(identity.Manage)
+		data.CanDelete = can(identity.Delete)
 		data.OwnerLabel = ic.OwnerLabel
 		if data.OwnerLabel == "" && !ic.Owned {
 			data.OwnerLabel = ownerOrAdmin(info.Owner).Address

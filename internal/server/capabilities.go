@@ -72,22 +72,21 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	owner = ownerOrAdmin(owner)
 	c := claimsFrom(r.Context())
-	if s.visibilityEnforced() && !identity.CanView(owner, grants, c, linkSecretFrom(r)) {
+	if s.visibilityEnforced() && !c.WithLink(linkSecretFrom(r)).Can(identity.View, owner, grants) {
 		s.denyRead(w, r, c)
 		return
 	}
 	available := make(map[string]canvas.Access, 3)
 	if s.enabled(id, canvas.SharedStorage) {
-		available[canvas.SharedStorage] = canvas.Access{Write: identity.CanWrite(owner, c)}
+		available[canvas.SharedStorage] = canvas.Access{Write: c.Can(identity.WriteShared, owner, grants)}
 	}
 	if s.enabled(id, canvas.ViewerStorage) && sessionIDFrom(r.Context()) != "" && c.Subject != "" {
 		available[canvas.ViewerStorage] = canvas.Access{Write: true}
 	}
 	if s.enabled(id, canvas.Comments) {
 		if a, ok := s.reviewer(r); ok {
-			a.role = identity.Role(owner, grants, a.claims)
-			if a.role != "" {
-				available[canvas.Comments] = canvas.Access{Write: a.participant() && !s.recoveryOnly(r, a.claims, deviceFrom(r.Context()))}
+			if a.claims.Can(identity.ReadComments, owner, grants) {
+				available[canvas.Comments] = canvas.Access{Write: a.claims.Can(identity.Comment, owner, grants) && !s.recoveryOnly(r, a.claims, deviceFrom(r.Context()))}
 			}
 		}
 	}

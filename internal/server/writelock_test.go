@@ -65,6 +65,7 @@ func aliceCallers(t *testing.T, s *Server, cookie *http.Cookie) []raceCaller {
 type writeRace struct {
 	name        string
 	sessionOK   bool                          // the session plane may make this write
+	content     bool                          // an Editor may make this write too
 	setup       func(t *testing.T, s *Server) // extra state, before the request
 	method      string                        // request method
 	path        string                        // request path
@@ -94,7 +95,7 @@ func writeRaces() []writeRace {
 	jsonBody := func(b string) func(*testing.T) []byte { return func(*testing.T) []byte { return []byte(b) } }
 	return []writeRace{
 		{
-			name: "push", method: http.MethodPost, path: "/api/push/c",
+			name: "push", content: true, method: http.MethodPost, path: "/api/push/c",
 			body: func(t *testing.T) []byte {
 				return buildTar(t, []tarEntry{regFile("index.html", "pwned")})
 			},
@@ -104,7 +105,7 @@ func writeRaces() []writeRace {
 			// The other way a canvas changes hands in the window: it did not
 			// exist at the gate (so the push was a create), and another
 			// principal created it before the lock.
-			name: "push onto a canvas created in the window", method: http.MethodPost, path: "/api/push/fresh",
+			name: "push onto a canvas created in the window", content: true, method: http.MethodPost, path: "/api/push/fresh",
 			body: func(t *testing.T) []byte {
 				return buildTar(t, []tarEntry{regFile("index.html", "pwned")})
 			},
@@ -119,15 +120,15 @@ func writeRaces() []writeRace {
 			},
 		},
 		{
-			name: "file write", method: http.MethodPut, path: "/api/canvases/c/files/index.html",
+			name: "file write", content: true, method: http.MethodPut, path: "/api/canvases/c/files/index.html",
 			body: jsonBody("pwned"), race: giveToCarol, assertClean: indexUnchanged,
 		},
 		{
-			name: "file edit", method: http.MethodPatch, path: "/api/canvases/c/files/index.html",
+			name: "file edit", content: true, method: http.MethodPatch, path: "/api/canvases/c/files/index.html",
 			body: jsonBody(`{"old_string":"hi","new_string":"pwned"}`), race: giveToCarol, assertClean: indexUnchanged,
 		},
 		{
-			name: "snapshot create", method: http.MethodPost, path: "/api/canvases/c/snapshots",
+			name: "snapshot create", content: true, method: http.MethodPost, path: "/api/canvases/c/snapshots",
 			body: jsonBody(`{"label":"x"}`), race: giveToCarol,
 			assertClean: func(t *testing.T, s *Server) {
 				entries, err := snapshot.List(s.cfg.VersionsDir(), "c")
@@ -140,7 +141,7 @@ func writeRaces() []writeRace {
 			},
 		},
 		{
-			name: "snapshot revert",
+			name: "snapshot revert", content: true,
 			setup: func(t *testing.T, s *Server) {
 				if _, err := snapshot.Create(canvas.Dir(s.canvasesDir, "c"), s.cfg.VersionsDir(), "c", "old"); err != nil {
 					t.Fatal(err)
@@ -292,6 +293,64 @@ func TestWritesRecheckAuthorizationUnderLock(t *testing.T) {
 	}
 }
 
+// TestRoleRecheckedUnderLock is the narrower race: alice loses the canvas inside
+// the window but keeps a lesser role on it. As an Editor the check under the lock
+// must refuse her every owner-only write but not the content writes; as a
+// Commenter it must refuse them all.
+func TestRoleRecheckedUnderLock(t *testing.T) {
+	for _, role := range []string{canvas.RoleEditor, canvas.RoleCommenter} {
+		t.Run(role, func(t *testing.T) { raceDownTo(t, role) })
+	}
+}
+
+func raceDownTo(t *testing.T, role string) {
+	for _, tc := range writeRaces() {
+		t.Run(tc.name, func(t *testing.T) {
+			s, auth, idp := newOIDCHub(t)
+			cookie := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+			c := aliceCallers(t, s, cookie)[0]
+			ownedCanvas(t, s, "c", "alice@example.com")
+			if tc.setup != nil {
+				tc.setup(t, s)
+			}
+			path := tc.path
+			if path == "" {
+				entries, _ := snapshot.List(s.cfg.VersionsDir(), "c")
+				path = "/api/canvases/c/snapshots/" + entries[0].Name + "/revert"
+			}
+			var body []byte
+			if tc.body != nil {
+				body = tc.body(t)
+			}
+			raced := false
+			s.hubCfg.beforeWriteLock = func([]string) {
+				s.hubCfg.beforeWriteLock = nil
+				raced = true
+				tc.race(t, s)
+				for _, id := range []string{"c", "fresh"} {
+					if !canvas.Exists(s.canvasesDir, id) {
+						continue
+					}
+					g := canvas.Grant{Kind: canvas.GrantUser, Target: "alice@example.com", Role: role}
+					if err := canvas.AddGrant(s.metaDir, id, g); err != nil {
+						t.Fatal(err)
+					}
+				}
+			}
+			rec := do(t, s, c.req(tc.method, path, body))
+			// An Editor's write is let through to the version check, which
+			// refuses it for naming no version.
+			want := http.StatusForbidden
+			if tc.content && role == canvas.RoleEditor {
+				want = http.StatusPreconditionRequired
+			}
+			if !raced || rec.Code != want {
+				t.Errorf("raced=%v: %d %q, want %d", raced, rec.Code, rec.Body.String(), want)
+			}
+		})
+	}
+}
+
 // resetCanvases empties the hub's canvases, metadata and versions, so each
 // credential's sub-test starts from the same state.
 func resetCanvases(t *testing.T, s *Server) {
@@ -348,7 +407,7 @@ func TestLockForWriteOrdersAndDedupes(t *testing.T) {
 	s.hubCfg.beforeWriteLock = func(ids []string) { got = ids }
 	r := adminReq(http.MethodPost, "/x", nil)
 	r = r.WithContext(withClaims(r.Context(), identity.Claims{Admin: true}))
-	unlock, ok := s.lockForWrite(httptest.NewRecorder(), r, "zeta", "alpha", "zeta")
+	unlock, ok := s.lockForWrite(httptest.NewRecorder(), r, identity.Manage, "zeta", "alpha", "zeta")
 	if !ok {
 		t.Fatal("admin lockForWrite refused")
 	}

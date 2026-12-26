@@ -15,6 +15,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/fileedit"
 	"github.com/jedwards1230/scrim/internal/gzipx"
+	"github.com/jedwards1230/scrim/internal/identity"
 )
 
 // maxFileBytes bounds a single file written through PUT
@@ -291,10 +292,10 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 	// mutating machine-API handlers) on the same canvas id: without the lock
 	// a PUT landing between push's two renames would write into a directory
 	// about to be swapped away, leaving the served canvas holding only the
-	// PUT file (or losing the PUT entirely). lockForEdit also re-checks the
+	// PUT file (or losing the PUT entirely). lockForWrite also re-checks the
 	// gate's authorization under the lock, so a canvas that changed hands while
 	// the body was read is refused rather than written.
-	unlock, ok := s.lockForEdit(w, r, id)
+	unlock, ok := s.lockForWrite(w, r, identity.Edit, id)
 	if !ok {
 		return
 	}
@@ -401,8 +402,8 @@ func (s *Server) handleEditCanvasFile(w http.ResponseWriter, r *http.Request) {
 	// mutating machine-API handlers) on the same canvas id, so the
 	// read-modify-write below can't interleave with a push swapping the
 	// canvas directory out from under it -- and re-check the gate's
-	// authorization under that lock (lockForEdit).
-	unlock, ok := s.lockForEdit(w, r, id)
+	// authorization under that lock (lockForWrite).
+	unlock, ok := s.lockForWrite(w, r, identity.Edit, id)
 	if !ok {
 		return
 	}

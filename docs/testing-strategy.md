@@ -125,12 +125,20 @@ what issue #8 needs. This is the single highest-value Go addition: it converts
 a once-observed shell flake into something `-race -count=100` can characterize
 in seconds.
 
-**3. The grant enforcement matrix (Go).** The largest *stated* gap
-(`scripts/e2e.sh:1496-1500`): per-grant-kind VIEW enforcement (user / group /
-everyone / link), owner-only visibility, and "a second token can't see the
-first's canvas". This is one table-driven test over
-(grant kind × viewer identity × expected status), built on the trio above. It is
-a day of work and closes the largest single hole in the security surface.
+**3. The grant enforcement matrix (Go). DONE.** Two tables, each with every
+answer written out rather than computed:
+
+- `internal/identity/matrix_test.go` asks the access decision itself: every
+  kind of caller against every action, on both kinds of hub. A new action
+  without a column fails it.
+- `internal/server/access_matrix_test.go` asks the hub over HTTP: every kind of
+  caller, in a browser and as a device or forwarded agent, against the real
+  route of each action. `TestStorageAuthzMatrix` covers the storage scopes, and
+  `TestWritesRecheckAuthorizationUnderLock` and
+  `TestRoleRecheckedUnderLock` the second decision under the canvas lock.
+
+A new action needs a row in the policy table, a column in the first matrix and,
+if it has a route, a column in the second.
 
 **4. MCP grant tool handlers (Go).** `handleShareCanvas` / `handleListGrants` at
 0%. The backends beneath them are tested; only the tool handlers aren't. Small,
@@ -416,8 +424,8 @@ consolidating the three existing wire-ups, then use it for SSE delivery, the
 daemon spawn path, and the MCP grant tool handlers. The `-race -count=100`
 daemon test is the durable answer to #8 that Phase 0 only papers over.
 
-**Phase 2 — the grant enforcement matrix (1-2 days).** The largest stated gap and
-the one with security consequences. Table-driven, on top of Phase 1's helper.
+**Phase 2 — the grant enforcement matrix. DONE** (item 3 above), on the server
+package's own test hub rather than Phase 1's helper.
 
 **Phase 3 — performance (1 day).** The five benchmarks, the allocation and
 complexity assertions, the nightly workflow, and the watcher `-race` stress test.
@@ -429,5 +437,5 @@ actually reported, or when #19 lands). The snapshot growth assertion (write it
 with #45, not before). Load generation (probably never).
 
 The honest summary: Phase 0 is hours and removes the largest risk in the repo.
-Phases 1-2 are the real work. Phase 3 is worth doing but is not urgent, and
+Phase 1 is the real work. Phase 3 is worth doing but is not urgent, and
 saying so is more useful than pretending otherwise.

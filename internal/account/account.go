@@ -32,7 +32,7 @@
 // all while disabled.
 //
 // On an Accounts hub, request-time enforcement (internal/identity's
-// CanView/CanWrite) decides by these records (#208): a credential acts as an
+// Claims.Can) decides by these records (#208): a credential acts as an
 // account, and an owner or user grant recorded only under an address matches
 // the account that address is bound to, and nobody while it is bound to none.
 // This package records the bindings; it does not decide access.

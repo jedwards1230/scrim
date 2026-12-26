@@ -11,22 +11,13 @@ import (
 	"github.com/jedwards1230/scrim/internal/identity"
 )
 
-// Governance is the default. Only content and snapshot handlers may use
-// lockForEdit. Both repeat the gate decision after staging the request, while
-// holding the same locks as changes to ownership and grants.
-func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, ids ...string) (func(), bool) {
-	return s.lockMutation(w, r, s.canWriteIfExists, ids...)
-}
-
-func (s *Server) lockForEdit(w http.ResponseWriter, r *http.Request, id string) (func(), bool) {
-	return s.lockMutation(w, r, s.canEditIfExists, id)
-}
-
-type canvasPermission func(string, identity.Claims) (bool, error)
-
-func (s *Server) lockMutation(w http.ResponseWriter, r *http.Request, check canvasPermission, ids ...string) (func(), bool) {
+// lockForWrite locks the canvases and repeats the gate's decision, that the
+// caller may do a to each of them, after staging the request and while holding
+// the same locks as changes to ownership and grants. It answers a refusal
+// itself.
+func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, a identity.Action, ids ...string) (func(), bool) {
 	c := claimsFrom(r.Context())
-	unlock, err := s.lockAuthorized(c, check, ids...)
+	unlock, err := s.lockAuthorized(c, a, ids...)
 	switch {
 	case errors.Is(err, errWriteDenied):
 		s.denyWrite(w, r, c, deviceFrom(r.Context()))
@@ -38,7 +29,7 @@ func (s *Server) lockMutation(w http.ResponseWriter, r *http.Request, check canv
 	return unlock, true
 }
 
-// errWriteDenied is lockAuthorized's refusal: c may not write one of the ids.
+// errWriteDenied is lockAuthorized's refusal: c may not do that to one of the ids.
 var errWriteDenied = errors.New("write denied")
 
 // lockCanvas serializes reads and writes in sorted order so concurrent copies
@@ -66,10 +57,10 @@ func (s *Server) lockCanvas(ids ...string) func() {
 	return release
 }
 
-func (s *Server) lockAuthorized(c identity.Claims, check canvasPermission, ids ...string) (func(), error) {
+func (s *Server) lockAuthorized(c identity.Claims, a identity.Action, ids ...string) (func(), error) {
 	release := s.lockCanvas(ids...)
 	for _, id := range ids {
-		allowed, err := check(id, c)
+		allowed, err := s.canIfExists(id, a, c)
 		if err != nil {
 			release()
 			return nil, err
@@ -82,28 +73,20 @@ func (s *Server) lockAuthorized(c identity.Claims, check canvasPermission, ids .
 	return release, nil
 }
 
-func (s *Server) canEditIfExists(id string, c identity.Claims) (bool, error) {
-	return s.authorizeExisting(id, c, true)
-}
-
-// canWriteIfExists is the write decision shared by the gate (mayWriteIfExists)
+// canIfExists is the write decision shared by the gate (userTokenMayWrite)
 // and the under-lock re-check (lockForWrite): true for an id that does not exist
 // yet or is invalid (the handler creates it, 404s, or 400s -- either way nobody
-// else's canvas is touched), otherwise identity.CanWrite against its stored
-// owner. An id whose directory is missing but which still has a metadata record
-// is decided by that record, exactly as an existing canvas is: its owner, or
-// the admin when it names none (ownerOrAdmin). The record is a canvas stranded
-// mid-swap, or one whose delete failed partway, and the leftovers under the id
-// are its owner's to keep or finish deleting. Only an id with no record at all
-// is anyone's. err is non-nil only when an existing canvas's owner cannot be read:
-// the owner is read strictly, so unreadable metadata never reads as "no owner"
-// and so as admin's -- which would hand the canvas to any credential that acts
-// as admin. The bare admin token may write anything and needs no owner.
-func (s *Server) canWriteIfExists(id string, c identity.Claims) (bool, error) {
-	return s.authorizeExisting(id, c, false)
-}
-
-func (s *Server) authorizeExisting(id string, c identity.Claims, edit bool) (bool, error) {
+// else's canvas is touched), otherwise Claims.Can, for a, against its stored owner
+// and grants. An id whose directory is missing but which still has a metadata
+// record is its owner's alone, or the admin's when it names none
+// (ownerOrAdmin), whatever a: the record is a canvas stranded mid-swap, or one
+// whose delete failed partway, and the leftovers under the id are its owner's
+// to keep or finish deleting. Only an id with no record at all is anyone's.
+// err is non-nil only when an existing canvas's owner cannot be read: the owner
+// is read strictly, so unreadable metadata never reads as "no owner" and so as
+// admin's -- which would hand the canvas to any credential that acts as admin.
+// The bare admin token may write anything and needs no owner.
+func (s *Server) canIfExists(id string, a identity.Action, c identity.Claims) (bool, error) {
 	if c.Admin {
 		return true, nil
 	}
@@ -119,7 +102,7 @@ func (s *Server) authorizeExisting(id string, c identity.Claims, edit bool) (boo
 	}
 	if err != nil || !fi.IsDir() {
 		// Only an owner can recover a stranded canvas or finish a delete.
-		edit = false
+		a = identity.Manage
 		rec, err := canvas.HasRecord(s.metaDir, id)
 		if err != nil {
 			return false, err
@@ -142,8 +125,5 @@ func (s *Server) authorizeExisting(id string, c identity.Claims, edit bool) (boo
 	if err != nil {
 		return false, err
 	}
-	if edit {
-		return identity.Role(ownerOrAdmin(owner), grants, c) == canvas.RoleEditor, nil
-	}
-	return identity.CanWrite(ownerOrAdmin(owner), c), nil
+	return c.Can(a, ownerOrAdmin(owner), grants), nil
 }

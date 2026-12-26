@@ -12,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -268,11 +269,11 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 
 		// The admin push token is the machine/bootstrap credential: it
 		// authorizes ANY method, reads included, and is a visibility superuser
-		// (see identity.CanView). It is distinct from the browser read gate
+		// (see identity.Claims.Can). It is distinct from the browser read gate
 		// (OIDC / CIDR / read-token) below. A forwarded actor is Admin=false
 		// (resolveClaims branch 1a), so it does NOT hit this bypass: it is
 		// authorized as the actor -- writes via serveWrite's machine-plane
-		// branch, reads via serveOIDCRead's CanView.
+		// branch, reads via serveOIDCRead.
 		if c.Admin {
 			next.ServeHTTP(w, r)
 			return
@@ -382,10 +383,10 @@ func hasActorHeaders(r *http.Request) bool {
 // email can own nothing and match no grant, and one with no subject is an
 // agent connection that can never be recorded or revoked.
 //
-// "admin" is what ownerOrAdmin calls a legacy canvas's owner, and CanView /
-// CanWrite match an owner against the caller's email, so an actor asserting
-// that email would read, write and delete every admin-owned canvas. No person
-// has that address, so it is refused like a missing email.
+// "admin" is what ownerOrAdmin calls a legacy canvas's owner, and an Open hub
+// matches an owner against the caller's email, so an actor asserting that email
+// would read, write and delete every admin-owned canvas. No person has that
+// address, so it is refused like a missing email.
 func completeForwardedActor(r *http.Request) bool {
 	email := strings.TrimSpace(r.Header.Get(actorHeaderEmail))
 	return email != "" && !isAdminOwner(email) &&
@@ -938,7 +939,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 
 	// A forwarded actor writes AS itself on the machine plane:
 	// authorized by the same ownership check a user token uses (creating a new
-	// canvas is always allowed; writing an existing one requires CanWrite).
+	// canvas is always allowed; writing an existing one needs its role).
 	if machineActor {
 		if !s.userTokenMayWrite(r, c) {
 			http.Error(w, "forbidden: your identity does not own this canvas", http.StatusForbidden)
@@ -966,12 +967,12 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
 			return
 		}
-		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			http.Error(w, "forbidden: cannot determine canvas ownership", http.StatusForbidden)
 			return
 		}
-		if !identity.CanWrite(ownerOrAdmin(owner), c) {
+		if !c.Can(identity.Share, ownerOrAdmin(owner), grants) {
 			// 403, not 404: the caller is a logged-in principal that named the id,
 			// so "not yours" leaks nothing it doesn't already know.
 			http.Error(w, "forbidden: you do not own this canvas", http.StatusForbidden)
@@ -984,12 +985,12 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// Canvas duplication and deletion (#126) by a browser session.
 	// Modelled exactly on the grant-mutation branch above, and CSRF-safe for
 	// the same reason: the session cookie is HttpOnly + SameSite=Lax, so no
-	// cross-site POST/DELETE can carry it. A session that may WRITE the canvas
+	// cross-site POST/DELETE can carry it. A session that owns the canvas
 	// named in the path may copy it or delete it -- the shell's Duplicate and
 	// Delete menu items are the only callers.
 	//
-	// Delete is the destructive one, and it is bounded by exactly the same
-	// CanWrite check: a view-only grantee gets 403, an anonymous caller 401,
+	// Delete is the destructive one, and it is bounded by the same rule
+	// (identity.Delete): a view-only grantee gets 403, an anonymous caller 401,
 	// and the shell renders the item only for a viewer the same decision
 	// admits (shellData.CanDelete), so the control and the gate agree.
 	//
@@ -1006,12 +1007,12 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 			http.Error(w, "bad request: invalid canvas id", http.StatusBadRequest)
 			return
 		}
-		owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 		if err != nil {
 			http.Error(w, "forbidden: cannot determine canvas ownership", http.StatusForbidden)
 			return
 		}
-		if !identity.CanWrite(ownerOrAdmin(owner), c) {
+		if !c.Can(writeAction(r.Method, r.URL.Path, id), ownerOrAdmin(owner), grants) {
 			// 403, not 404: the caller is a logged-in principal that named the id,
 			// so "not yours" leaks nothing it doesn't already know.
 			http.Error(w, "forbidden: you do not own this canvas", http.StatusForbidden)
@@ -1056,9 +1057,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 // write. Creating a brand-new canvas is always allowed (the principal will own
 // it); the daemon-lifecycle stop is admin-only; every other write -- a create
 // on an id that already exists included -- targets a canvas the principal must
-// be able to CanWrite (a not-yet-existing target is allowed -- it's a create,
-// or the handler 404s: file writes/edits and snapshot create/revert all refuse
-// a missing canvas). Every mutating handler re-checks under the canvas's lock
+// have the role for (writeAction; a not-yet-existing target is allowed -- it's
+// a create, or the handler 404s: file writes/edits and snapshot create/revert
+// all refuse a missing canvas). Every mutating handler re-checks under the canvas's lock
 // (lockForWrite), since the id may be created, or change hands, between here
 // and there.
 func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
@@ -1075,26 +1076,42 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 		if !ok {
 			return false
 		}
-		return s.mayWriteIfExists(id, c)
+		allowed, err := s.canIfExists(id, identity.Manage, c)
+		return err == nil && allowed
 	}
 	id, ok := writeTargetCanvasID(r.URL.Path)
 	if !ok {
 		// An unrecognized write target -- fail closed.
 		return false
 	}
-	// Grantees can change content, never ownership, sharing, storage,
-	// copies or lifecycle. Each handler independently chooses its required
-	// permission under the lock, not from the spelling of the URL.
+	// An owner that cannot be read refuses the write. Handlers re-run the same
+	// decision under the canvas's lock (lockForWrite), since ownership can
+	// change between here and there.
+	allowed, err := s.canIfExists(id, writeAction(r.Method, r.URL.Path, id), c)
+	return err == nil && allowed
+}
+
+// writeAction is the permission a machine-API write to canvas id needs. A
+// route it doesn't know is an owner's. Each handler independently chooses its
+// required permission under the lock, not from the spelling of the URL.
+func writeAction(method, p, id string) identity.Action {
 	base := "/api/canvases/" + id + "/"
-	p := r.URL.Path
-	if ((r.Method == http.MethodPut || r.Method == http.MethodPatch) && strings.HasPrefix(p, base+"files/")) ||
-		(r.Method == http.MethodPut && p == "/api/push/"+id) ||
-		(r.Method == http.MethodPost && (p == "/api/push/"+id || p == base+"snapshots" ||
+	if ((method == http.MethodPut || method == http.MethodPatch) && strings.HasPrefix(p, base+"files/")) ||
+		(method == http.MethodPut && p == "/api/push/"+id) ||
+		(method == http.MethodPost && (p == "/api/push/"+id || p == base+"snapshots" ||
 			(strings.HasPrefix(p, base+"snapshots/") && strings.HasSuffix(p, "/revert")))) {
-		allowed, err := s.canEditIfExists(id, c)
-		return err == nil && allowed
+		return identity.Edit
 	}
-	return s.mayWriteIfExists(id, c)
+	if isGrantMutationPath(method, p) {
+		return identity.Share
+	}
+	if isCanvasDeletePath(method, p) {
+		return identity.Delete
+	}
+	if _, scope, _, ok := storagePathOf(p); ok && scope == string(canvasdata.Shared) {
+		return identity.WriteShared
+	}
+	return identity.Manage
 }
 
 // denyWrite answers a write the caller may not make to a canvas that exists,
@@ -1110,15 +1127,6 @@ func (s *Server) denyWrite(w http.ResponseWriter, r *http.Request, c identity.Cl
 	default:
 		http.Error(w, "forbidden: you do not own this canvas", http.StatusForbidden)
 	}
-}
-
-// mayWriteIfExists is the gate's form of canWriteIfExists: an owner that cannot
-// be read refuses the write. Handlers re-run the same decision under the
-// canvas's lock (lockForWrite), since ownership can change between here and
-// there.
-func (s *Server) mayWriteIfExists(id string, c identity.Claims) bool {
-	ok, err := s.canWriteIfExists(id, c)
-	return err == nil && ok
 }
 
 // maxCreateBodyBytes bounds how much of a POST /api/canvases body the gate
@@ -1319,7 +1327,7 @@ func bearerToken(r *http.Request) (string, bool) {
 // serveOIDCRead applies private-by-default read enforcement for a hub with OIDC
 // configured. A per-canvas path (a canvas view, its SSE stream or favicon, or a
 // per-canvas machine-API read) is served only when the claims (or a presented
-// share-link secret) CanView the canvas; anything else is a general
+// share-link secret) allow identity.View; anything else is a general
 // authenticated read (the index, the canvas list, status), served to any
 // authenticated principal and privacy-filtered by the handler.
 func (s *Server) serveOIDCRead(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims) {
@@ -1327,7 +1335,7 @@ func (s *Server) serveOIDCRead(w http.ResponseWriter, r *http.Request, next http
 		// Strict: unreadable metadata must not read as admin-owned (and so as
 		// visible to whatever acts as admin); it is a denial.
 		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-		if err == nil && identity.CanView(ownerOrAdmin(owner), grants, c, linkSecretFrom(r)) {
+		if err == nil && c.WithLink(linkSecretFrom(r)).Can(identity.View, ownerOrAdmin(owner), grants) {
 			next.ServeHTTP(w, r)
 			return
 		}
@@ -1335,7 +1343,7 @@ func (s *Server) serveOIDCRead(w http.ResponseWriter, r *http.Request, next http
 		return
 	}
 	// A non-canvas read (index / list / status): any authenticated principal may
-	// reach it; the handler filters what it returns by CanView.
+	// reach it; the handler filters what it returns (visibleTo).
 	if c.Authenticated() {
 		next.ServeHTTP(w, r)
 		return

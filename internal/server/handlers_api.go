@@ -84,7 +84,7 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		// under the lock: the gate authorized this create before the lock, so a
 		// canvas another principal created in between must not be written over
 		// (a create on an existing id is a write to it).
-		unlock, ok := s.lockForWrite(w, r, body.ID)
+		unlock, ok := s.lockForWrite(w, r, identity.Manage, body.ID)
 		if !ok {
 			return
 		}
@@ -155,8 +155,8 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 	}
 	if s.isHub() {
 		// Serialize with every other mutation of this canvas and re-check the
-		// gate's CanWrite under the lock: it may have changed hands since.
-		unlock, ok := s.lockForWrite(w, r, id)
+		// gate's decision under the lock: it may have changed hands since.
+		unlock, ok := s.lockForWrite(w, r, identity.Delete, id)
 		if !ok {
 			return
 		}
@@ -189,7 +189,7 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 // files, so a failure never leaves a live canvas stripped of its
 // history or data; then the snapshots and stored data; and the metadata
 // record last, only once both are gone. Until then the record keeps the
-// owner's claim on the id (canWriteIfExists), so only the owner's retry
+// owner's claim on the id (canIfExists), so only the owner's retry
 // (deleteLeftovers) finishes the job, and no one else's create can take the
 // id and its leftovers. The stored data (#200) going after the files means a
 // storage write racing this delete either lands before the purge (and is
@@ -229,7 +229,7 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 	// an earlier attempt left. A canvas with no record is the admin's, and
 	// the mark, written as a record holding only itself, keeps what is left
 	// the admin's. An id with neither holds only snapshots or stored data,
-	// which anyone who may write the id may clear (canWriteIfExists lets
+	// which anyone who may write the id may clear (canIfExists lets
 	// anyone write an id with no record and no files); a mark there would
 	// write a record handing the id to the admin and refuse the very caller
 	// whose retry this is.
@@ -324,7 +324,7 @@ var moveCanvasBack = os.Rename
 
 // putCanvasBack moves the canvas directory tomb back to dir, trying once more
 // when the first rename fails. A failure leaves tomb in place, where it keeps
-// the id its owner's (canWriteIfExists) until the owner's next push or create
+// the id its owner's (canIfExists) until the owner's next push or create
 // puts it back (putBackSetAside).
 func putCanvasBack(tomb, dir string) error {
 	err := moveCanvasBack(tomb, dir)
@@ -347,7 +347,7 @@ var removeRecord = canvas.Delete
 // the next canvas created under the id, nor the history to anyone listing it.
 // While a record is left, only someone who may write the canvas it records --
 // its owner, or the admin when it names none -- gets this far (the gate and
-// lockForWrite decide that, canWriteIfExists). Once no record is left, anyone
+// lockForWrite decide that, canIfExists). Once no record is left, anyone
 // who may write gets here and may finish clearing the leftovers -- as any
 // create under the id would. When nothing is left at all the id is a plain
 // 404. The caller holds id's write lock.
@@ -452,7 +452,7 @@ type ownershipResponse struct {
 // is not the admin's -- and the caller simply omits the fields, since the write
 // it is reporting on already succeeded.
 //
-// The fields are also withheld (ok=false) unless c may WRITE the canvas as it
+// The fields are also withheld (ok=false) unless c may share the canvas as it
 // now stands. The gate authorized this request before the handler took its
 // per-id lock, so in a race another principal can own the canvas by the time
 // it is read back; reporting it then would hand this caller an owner email and
@@ -460,7 +460,7 @@ type ownershipResponse struct {
 // response says -- the authorization decision itself is untouched.
 func (s *Server) ownershipOf(id string, c identity.Claims) (ownershipResponse, bool) {
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-	if err != nil || !identity.CanWrite(ownerOrAdmin(owner), c) {
+	if err != nil || !c.Can(identity.Share, ownerOrAdmin(owner), grants) {
 		return ownershipResponse{}, false
 	}
 	return ownershipResponse{Owner: ownerOrAdmin(owner).Address, Visibility: s.canvasVisibility(owner, grants)}, true

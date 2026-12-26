@@ -1075,9 +1075,9 @@ func TestWriteCheckFailsOnAnUninspectableCanvas(t *testing.T) {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { _ = os.Chmod(f.s.canvasesDir, 0o700) })
-	ok, err := f.s.canWriteIfExists("adm", identity.Claims{Subject: "sub-bob", Email: "bob@example.com"})
+	ok, err := f.s.canIfExists("adm", identity.Manage, identity.Claims{Subject: "sub-bob", Email: "bob@example.com"})
 	if ok || err == nil {
-		t.Errorf("canWriteIfExists on an uninspectable canvas = %v, %v; want false and an error", ok, err)
+		t.Errorf("canIfExists on an uninspectable canvas = %v, %v; want false and an error", ok, err)
 	}
 }
 

@@ -78,10 +78,10 @@ func (s *Server) routes() http.Handler {
 		// token authorizes any method). Registered ONLY in hub mode so the
 		// default daemon gets zero new surface (hub_test.go invariant).
 		// Per-canvas machine-API reads are private-by-default enforced at the
-		// gate (withHubGate resolves claims + CanView by canvas id for any
+		// gate (withHubGate resolves claims and checks identity.View for any
 		// /api/canvases/{id}/… read under OIDC); writes are authorized there too
-		// (admin push token, or a user token whose owner CanWrite the canvas --
-		// see serveWrite/userTokenMayWrite), so these handlers need no per-route
+		// (admin push token, or a user token whose person may do that to the
+		// canvas -- see serveWrite/userTokenMayWrite), so these handlers need no per-route
 		// auth.
 		mux.HandleFunc("GET /api/canvases/{id}/files", s.handleListCanvasFiles)
 		mux.HandleFunc("GET /api/canvases/{id}/files/{path...}", s.handleReadCanvasFile)

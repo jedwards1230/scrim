@@ -15,6 +15,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/filepost"
+	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 )
 
@@ -153,10 +154,10 @@ func (s *Server) servePush(w http.ResponseWriter, r *http.Request, post bool) {
 	// sequences can't interleave (two clients racing on the aside/rename/
 	// delete steps would otherwise silently discard one's content). Pushes
 	// to DIFFERENT ids proceed in parallel. The gate authorized this push
-	// before the body was extracted; lockForEdit re-decides it under the lock,
+	// before the body was extracted; lockForWrite re-decides it under the lock,
 	// so a canvas another principal created, or one that changed hands, in the
 	// meantime is refused rather than swapped out.
-	unlock, ok := s.lockForEdit(w, r, id)
+	unlock, ok := s.lockForWrite(w, r, identity.Edit, id)
 	if !ok {
 		return
 	}
@@ -178,7 +179,7 @@ func (s *Server) servePush(w http.ResponseWriter, r *http.Request, post bool) {
 	// leave the canvas stranded as a 404 the way delete-then-rename would if
 	// its second step failed. The aside copy is a tombstone beside the live
 	// canvases (canvas.MoveAside), never listed or served, which keeps the id
-	// its owner's for as long as no directory is in place (canWriteIfExists):
+	// its owner's for as long as no directory is in place (canIfExists):
 	// if the rollback fails too, or the hub stops between the renames, the
 	// owner's next push or create puts it back (putBackSetAside), and nobody
 	// else may create over it meanwhile.
