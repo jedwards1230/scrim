@@ -71,6 +71,9 @@ func TestPostDecidesUnderTheLock(t *testing.T) {
 	}
 	// Knowing the version is no way around it.
 	versionRequest(t, s, "PUT", post, tag, postArchive(t, "notes.md", "five"), http.StatusConflict)
+	if got := snapshotsOf(t, s.cfg.VersionsDir(), "c"); len(got) != 0 {
+		t.Fatalf("refused post left recovery entries: %+v", got)
+	}
 
 	// A push still replaces whatever is there.
 	versionRequest(t, s, "POST", post, "", postArchive(t, "notes.md", "pushed"), http.StatusOK)
@@ -161,10 +164,25 @@ func TestPostRoles(t *testing.T) {
 	s.hubCfg.beforeWriteLock = func([]string) { s.hubCfg.beforeWriteLock = nil; grant("viewer") }
 	mustStatus(t, "editor role lost while uploading", editor.do(t, s, "PUT", path, body("no")), 403)
 	grant("editor")
-	mustStatus(t, "editor", editor.do(t, s, "PUT", path, body("three")), 200)
+	posted := editor.do(t, s, "PUT", path, body("three"))
+	mustStatus(t, "editor", posted, 200)
 	mustStatus(t, "stale editor", editor.do(t, s, "PUT", path, body("no")), 409)
 	if got := postedContent(t, s, "doc", "notes.md"); got != "three" {
 		t.Errorf("content = %q", got)
+	}
+	history := revisionHistory(t, s, f.ownerToken, "doc")
+	if len(history) != 1 || history[0].Revision == nil {
+		t.Fatalf("only the accepted guarded post should have an undo point: %+v", history)
+	}
+	rev := history[0].Revision
+	if rev.Operation != "post" || rev.Base != strings.Trim(tag, `"`) || rev.Result != strings.Trim(contentETag(t, posted), `"`) {
+		t.Fatalf("wrong posted revision: %+v", rev)
+	}
+	editor.headers = map[string]string{"If-Match": contentETag(t, posted)}
+	revert := "/api/canvases/doc/snapshots/" + history[0].Name + "/revert"
+	mustStatus(t, "undo post", editor.do(t, s, "POST", revert, ""), 200)
+	if got := postedContent(t, s, "doc", "notes.md"); got != "two" {
+		t.Errorf("undo restored %q, want the previous post", got)
 	}
 
 	// An Accounts hub's admin token creates nothing, by post either, and is

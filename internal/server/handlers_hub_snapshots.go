@@ -15,13 +15,14 @@ import (
 
 // snapshotResponse is one snapshot entry as returned by the hub machine API.
 type snapshotResponse struct {
-	Name      string    `json:"name"`
-	Timestamp time.Time `json:"timestamp"`
-	Label     string    `json:"label,omitempty"`
+	Name      string             `json:"name"`
+	Timestamp time.Time          `json:"timestamp"`
+	Label     string             `json:"label,omitempty"`
+	Revision  *snapshot.Revision `json:"revision,omitempty"`
 }
 
 // handleListSnapshots serves GET /api/canvases/{id}/snapshots (hub mode only):
-// every snapshot for the canvas, newest-first (matching `scrim snaps` and the
+// snapshots visible to this caller, newest-first (matching `scrim snaps` and the
 // snaps MCP tool). Bearer-gated via withHubGate. A canvas with no snapshots
 // returns an empty list, not an error. An id with no canvas is a 404, as for
 // revert: snapshots a delete could not remove are nobody's to list.
@@ -52,11 +53,26 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "listing snapshots failed")
 		return
 	}
+	// History can identify other writers. Recheck edit rights under the
+	// same lock, including on Open hubs where the read gate is network-only.
+	w.Header().Set("Cache-Control", "no-store")
+	canEdit, _ := s.canEditIfExists(id, claimsFrom(r.Context()))
 	// snapshot.List returns oldest-first; present newest-first.
 	out := make([]snapshotResponse, 0, len(entries))
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
-		out = append(out, snapshotResponse{Name: e.Name, Timestamp: e.Timestamp, Label: e.Label})
+		item := snapshotResponse{Name: e.Name, Timestamp: e.Timestamp, Label: e.Label}
+		if e.Automatic() {
+			if !canEdit {
+				continue
+			}
+			item.Revision, err = readRevision(e)
+			if err != nil {
+				writeJSONError(w, http.StatusInternalServerError, "reading canvas revision failed")
+				return
+			}
+		}
+		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
 }
@@ -126,13 +142,8 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 }
 
 // handleRevertSnapshot serves POST /api/canvases/{id}/snapshots/{name}/revert
-// (hub mode only): it reverts the canvas to the named snapshot via
-// snapshot.RevertWithSafety -- the same resolve-target-first, then
-// prerevert-safety-snapshot, then revert protocol cli.cmdRevert and the
-// revert MCP tool run, so a typo'd name fails BEFORE any prerevert snapshot
-// is taken. Bearer-gated via withHubGate. The snapshot name is required
-// (it's a path segment); RevertWithSafety validates it as a bare path
-// component before touching the filesystem.
+// (hub mode only). As in snapshot.RevertWithSafety, resolve before taking
+// the safety snapshot. On guarded writes that same snapshot is the undo.
 func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -168,32 +179,45 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	version, ok := s.beginCanvasChange(w, id)
+	versions := s.cfg.VersionsDir()
+	if _, err := snapshot.Resolve(versions, id, name); err != nil {
+		revertFailed(w, err)
+		return
+	}
+	change, ok := s.startChange(w, r, id, current, "revert")
 	if !ok {
 		return
 	}
-	entry, err := snapshot.RevertWithSafety(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, name)
-	if err != nil {
-		s.restoreCanvasVersion(id, current)
-		// A missing snapshot is the client's error (404); everything else --
-		// invalid name shapes included -- stays a generic 500 with no server
-		// paths in the body.
-		if errors.Is(err, snapshot.ErrNotFound) {
-			writeJSONError(w, http.StatusNotFound, "no such snapshot")
-			return
-		}
-		logging.Error(logging.CategoryHTTP, fmt.Errorf("revert canvas: %w", fsCause(err)))
+	if _, err := snapshot.Revert(canvas.Dir(s.canvasesDir, id), versions, id, name); err != nil {
 		if errors.Is(err, snapshot.ErrNotPutBack) {
-			// The previous contents are a tombstone, which keeps the id its
-			// owner's and is put back by the owner's next push or create
-			// (putBackSetAside).
-			logging.Error(logging.CategoryHTTP, snapshot.ErrNotPutBack)
-			writeJSONError(w, http.StatusInternalServerError, "revert failed, and the canvas's previous contents could not be put back; they are kept aside, and its owner's next push or create puts them back")
-			return
+			s.restoreCanvasVersion(id, current) // keep every recovery copy
+		} else {
+			s.rollbackChange(change)
 		}
-		writeJSONError(w, http.StatusInternalServerError, "revert failed (invalid name?)")
+		revertFailed(w, err)
 		return
 	}
-	setVersionHeader(w, version)
-	writeJSON(w, http.StatusOK, map[string]string{"reverted": id, "snapshot": entry.Name, "version": version})
+	if s.commitChange(w, change) {
+		writeJSON(w, http.StatusOK, map[string]string{"reverted": id, "snapshot": name, "version": change.result})
+	}
+}
+
+func revertFailed(w http.ResponseWriter, err error) {
+	// A missing snapshot is the client's error (404); everything else --
+	// invalid name shapes included -- stays a generic 500 with no server
+	// paths in the body.
+	if errors.Is(err, snapshot.ErrNotFound) {
+		writeJSONError(w, http.StatusNotFound, "no such snapshot")
+		return
+	}
+	logging.Error(logging.CategoryHTTP, fmt.Errorf("revert canvas: %w", fsCause(err)))
+	if errors.Is(err, snapshot.ErrNotPutBack) {
+		// The previous contents are a tombstone, which keeps the id its
+		// owner's and is put back by the owner's next push or create
+		// (putBackSetAside).
+		logging.Error(logging.CategoryHTTP, snapshot.ErrNotPutBack)
+		writeJSONError(w, http.StatusInternalServerError, "revert failed, and the canvas's previous contents could not be put back; they are kept aside, and its owner's next push or create puts them back")
+		return
+	}
+	writeJSONError(w, http.StatusInternalServerError, "revert failed (invalid name?)")
 }

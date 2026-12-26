@@ -96,10 +96,12 @@ func (s *Server) routes() http.Handler {
 		// data. Reads are gated like any per-canvas read; writes are authorized
 		// in serveWrite (a browser session in its storage branch, the machine
 		// plane by the usual write rule). See handlers_storage.go.
-		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}", s.handleListStorage)
-		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}/{key}", s.handleGetStorage)
-		mux.HandleFunc("PUT /api/canvases/{id}/data/{scope}/{key}", s.handlePutStorage)
-		mux.HandleFunc("DELETE /api/canvases/{id}/data/{scope}/{key}", s.handleDeleteStorage)
+		mux.HandleFunc("GET /api/canvases/{id}/capabilities", s.handleCapabilities)
+		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}", s.storageRoute(s.handleListStorage))
+		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}/{key}", s.storageRoute(s.handleGetStorage))
+		mux.HandleFunc("PUT /api/canvases/{id}/data/{scope}/{key}", s.storageRoute(s.handlePutStorage))
+		mux.HandleFunc("DELETE /api/canvases/{id}/data/{scope}/{key}", s.storageRoute(s.handleDeleteStorage))
+		// An operator restriction must not prevent removal of private data.
 		mux.HandleFunc("DELETE /api/canvases/{id}/data/viewers", s.handlePurgeViewerStorage)
 
 		// Per-canvas sharing grants (#52). GET is a read (visibility-gated like

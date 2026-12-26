@@ -55,11 +55,11 @@
     });
   }
 
-  function call(op, scope, key, value) {
+  function call(op, scope, key, value, expected) {
     if (!framed) return fail("unavailable", "scrim.storage needs the canvas to be opened through its scrim page");
     if (scope === undefined) scope = "viewer";
     if (scope !== "viewer" && scope !== "shared") return fail("invalid_scope", 'scope must be "viewer" or "shared"');
-    if (op !== "list" && (typeof key !== "string" || key === "")) return fail("invalid_key", "key must be a non-empty string");
+    if (op !== "list" && op !== "capabilities" && (typeof key !== "string" || key === "")) return fail("invalid_key", "key must be a non-empty string");
     var id = ++seq;
     return new Promise(function (resolve, reject) {
       var timer = setTimeout(function () {
@@ -71,36 +71,48 @@
       pending[id] = { resolve: resolve, reject: reject, timer: timer };
       // "*" because the shell's origin is not ours to name from an opaque
       // origin; the message carries only this request.
-      window.parent.postMessage({ scrim: "storage", bridge: BRIDGE, id: id, op: op, scope: scope, key: key, value: value }, "*");
+      window.parent.postMessage({ scrim: "storage", bridge: BRIDGE, id: id, op: op, scope: scope, key: key, value: value, expected: expected }, "*");
     });
   }
 
-  function scopeOf(opts) {
-    return opts && opts.scope;
+  // A handle binds one scope for its lifetime. The original scrim.storage
+  // remains available with its per-call scope and return values.
+  function storageFor(bound) {
+    function scope(opts) { return bound || (opts && opts.scope); }
+    return Object.freeze({
+      get: function (key, opts) { return call("get", scope(opts), key); },
+      read: function (key, opts) { return call("read", scope(opts), key); },
+      set: function (key, value, opts) {
+        var body;
+        try {
+          body = JSON.stringify(value);
+        } catch (e) {
+          return fail("invalid_value", "value is not JSON-serializable");
+        }
+        if (body === undefined) return fail("invalid_value", "value is not JSON-serializable");
+        // Separate operations prevent an old shell from treating a guarded
+        // request as an unconditional write during a rolling upgrade.
+        var op = opts && "expectedVersion" in opts ? "replace" : "set";
+        return call(op, scope(opts), key, body, opts && opts.expectedVersion).then(function () {});
+      },
+      delete: function (key, opts) {
+        var op = opts && "expectedVersion" in opts ? "remove" : "delete";
+        return call(op, scope(opts), key, undefined, opts && opts.expectedVersion).then(function () {});
+      },
+      list: function (opts) { return call("list", scope(opts)); }
+    });
   }
 
-  var storage = {
-    get: function (key, opts) {
-      return call("get", scopeOf(opts), key);
-    },
-    set: function (key, value, opts) {
-      var body;
-      try {
-        body = JSON.stringify(value);
-      } catch (e) {
-        return fail("invalid_value", "value is not JSON-serializable");
-      }
-      if (body === undefined) return fail("invalid_value", "value is not JSON-serializable");
-      return call("set", scopeOf(opts), key, body).then(function () {});
-    },
-    delete: function (key, opts) {
-      return call("delete", scopeOf(opts), key).then(function () {});
-    },
-    list: function (opts) {
-      return call("list", scopeOf(opts));
-    }
-  };
+  function capabilities() { return call("capabilities"); }
 
   window.scrim = window.scrim || {};
-  window.scrim.storage = Object.freeze(storage);
+  window.scrim.storage = storageFor();
+  window.scrim.capabilities = capabilities;
+  window.scrim.use = function (name) {
+    if (name !== "storage.viewer" && name !== "storage.shared") return fail("unavailable", "unknown canvas capability");
+    return capabilities().then(function (available) {
+      if (!available[name]) return fail("unavailable", "this capability is unavailable");
+      return storageFor(name.slice("storage.".length));
+    });
+  };
 })();

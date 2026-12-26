@@ -549,17 +549,36 @@
   }
 
   function perform(d) {
-    var url = base + d.scope + (d.op === "list" ? "" : "/" + encodeURIComponent(d.key)) + query;
     var init = { credentials: "same-origin", cache: "no-store" };
-    if (d.op === "set") {
+    if (d.op === "capabilities") {
+      // Only expose operations this frame can actually use. Review and
+      // agent actions belong to the trusted shell, never canvas scripts.
+      return fetch(base + "../capabilities" + query, init).then(function (resp) {
+        if (!resp.ok) return failure(resp).then(function (e) { return Promise.reject(e); });
+        return resp.json();
+      }).then(function (body) {
+        var result = {};
+        ["storage.viewer", "storage.shared"].forEach(function (name) {
+          if (body.available[name]) result[name] = body.available[name];
+        });
+        return result;
+      });
+    }
+    var url = base + d.scope + (d.op === "list" ? "" : "/" + encodeURIComponent(d.key)) + query;
+    if (d.op === "set" || d.op === "replace") {
       init.method = "PUT";
       init.headers = { "Content-Type": "application/json" };
       init.body = d.value;
-    } else if (d.op === "delete") {
+    } else if (d.op === "delete" || d.op === "remove") {
       init.method = "DELETE";
     }
+    if (d.op === "replace" || d.op === "remove") {
+      init.headers = init.headers || {};
+      if (d.expected === null) init.headers["If-None-Match"] = "*";
+      else init.headers["If-Match"] = '"' + d.expected + '"';
+    }
     return fetch(url, init).then(function (resp) {
-      if (d.op === "get" && resp.status === 404) {
+      if ((d.op === "get" || d.op === "read") && resp.status === 404) {
         return resp.json().then(function (body) {
           if (body && body.code === "key_not_found") return null;
           return Promise.reject({ code: (body && body.code) || "not_found", message: (body && body.error) || "not found" });
@@ -569,6 +588,11 @@
       }
       if (!resp.ok) return failure(resp).then(function (e) { return Promise.reject(e); });
       if (d.op === "get") return resp.json().then(function (body) { return body.value; });
+      if (d.op === "read") return resp.json().then(function (body) {
+        var tag = resp.headers.get("ETag");
+        if (!tag || !/^"[A-Za-z0-9_-]{1,128}"$/.test(tag)) return Promise.reject({code: "unavailable", message: "no key version"});
+        return { value: body.value, version: tag.slice(1, -1) };
+      });
       if (d.op === "list") return resp.json().then(function (body) { return body.keys || []; });
       return null;
     });
@@ -589,12 +613,16 @@
     };
     var bad = function (code, message) { reply({ ok: false, error: { code: code, message: message } }); };
 
-    if (d.op !== "get" && d.op !== "set" && d.op !== "delete" && d.op !== "list") return bad("invalid_op", "unknown storage operation");
+    if (["get", "read", "set", "replace", "delete", "remove", "list", "capabilities"].indexOf(d.op) < 0) return bad("invalid_op", "unknown storage operation");
+    if ((d.op === "replace" || d.op === "remove") && !(d.op === "replace" && d.expected === null) &&
+        (typeof d.expected !== "string" || !/^[A-Za-z0-9_-]{1,128}$/.test(d.expected))) {
+      return bad("invalid_precondition", "expectedVersion must be a version from read(), or null for a new key");
+    }
     if (d.scope !== "shared" && d.scope !== "viewer") return bad("invalid_scope", 'scope must be "viewer" or "shared"');
-    if (d.op !== "list" && (typeof d.key !== "string" || !KEY_RE.test(d.key))) {
+    if (d.op !== "list" && d.op !== "capabilities" && (typeof d.key !== "string" || !KEY_RE.test(d.key))) {
       return bad("invalid_key", "keys are 1-128 characters of A-Z a-z 0-9 . _ : -, starting with a letter or digit");
     }
-    if (d.op === "set" && (typeof d.value !== "string" || d.value.length > MAX_VALUE_CHARS)) {
+    if ((d.op === "set" || d.op === "replace") && (typeof d.value !== "string" || d.value.length > MAX_VALUE_CHARS)) {
       return bad(typeof d.value === "string" ? "value_too_large" : "invalid_value", "value must be JSON of at most 64 KiB");
     }
     if (inFlight >= MAX_IN_FLIGHT) return bad("busy", "too many storage calls in flight");

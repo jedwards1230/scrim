@@ -123,6 +123,16 @@ configured ignores `?k=` exactly the same way; there its reads are decided by
 the CIDR allowlist plus the optional read token. Share a local canvas by
 pushing it to a hub, or by handing over the `link` URL as-is.
 
+Use `canvas_capabilities` on a hub to check your connection’s readable
+features and write permissions. For a guarded file change, `snaps` shows
+its author and before/after versions to editors. Revert by snapshot name
+and reviewed **live** version. This undoes files only, not app records.
+
+For shared values use `set_canvas_data` with `create_only: true` for a new
+key. For a replacement or deletion pass `expected_version` from the **key**
+you read via `get_canvas_data`. On `412` preserve the draft and reconcile;
+do not drop the condition or retry blindly. Never use a file version here.
+
 On a hub, a canvas's script keeps data with `scrim.storage` (its sandbox has
 no `localStorage`). Hub mode adds `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data` and `delete_canvas_data` for that data's **shared** scope

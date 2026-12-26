@@ -657,7 +657,7 @@ Editor also moderates feedback, sends threads to agents, writes files, pushes, t
 snapshots and reverts. Use a device or agent for authoring, not browser
 cookies. **Trust editors as authors**: they can replace the entire page and
 its script, including code that reads the current viewer's canvas storage.
-The storage API itself has not changed. Only the owner or admin manages
+Shared storage still requires owner or admin rights to write. Only the owner or admin manages
 grants, duplicates or deletes; transfer stays admin-only.
 
 Old grants and new grants without a role are Viewer. Links are always Viewer.

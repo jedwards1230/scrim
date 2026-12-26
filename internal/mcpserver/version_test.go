@@ -46,6 +46,22 @@ func TestToolCanvasVersionRoundTrip(t *testing.T) {
 	if err != nil || string(data) != "first" {
 		t.Fatalf("stale edit changed file: %q, %v", data, err)
 	}
+	_, history, err := s.handleSnaps(ctx, nil, snapsInput{ID: "report"})
+	if err != nil || len(history.Snapshots) != 1 {
+		t.Fatalf("only the accepted edit should have an undo point: %+v, %v", history, err)
+	}
+	undo := history.Snapshots[0]
+	if rev := undo.Revision; rev == nil || rev.Base != listing.Version || rev.Result != updated.Version || rev.Actor.Principal != "admin" {
+		t.Fatalf("cannot identify the change: %+v", rev)
+	}
+	res, _, err = s.handleRevert(ctx, nil, revertInput{ID: "report", Snapshot: undo.Name, ExpectedVersion: updated.Version})
+	if err != nil || res.IsError {
+		t.Fatalf("restore guarded write: %+v, %v", res, err)
+	}
+	_, restored, err := s.handleListFiles(ctx, nil, listFilesInput{ID: "report"})
+	if err != nil || restored.Version == listing.Version || restored.Version == updated.Version || len(restored.Files) != 1 || restored.Files[0].Path != "index.html" {
+		t.Fatalf("restore should recover original files at a fresh revision: %+v, %v", restored, err)
+	}
 }
 
 func TestToolGrantRoles(t *testing.T) {

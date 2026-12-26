@@ -125,17 +125,30 @@ func TestConditionalCanvasWrites(t *testing.T) {
 	// Each mutation's returned version must immediately work on the next,
 	// regardless of which route made it. Revert must not revive an old token.
 	seen := map[string]bool{original: true, current: true, source: true, copied: true}
-	for _, tc := range []struct {
-		method, path, want string
-		body               []byte
+	for i, tc := range []struct {
+		method, path, want, operation, label string
+		body                                 []byte
 	}{
-		{"PATCH", file, "edited", patch},
-		{"POST", "/api/push/c", "pushed", archive},
-		{"POST", revert, "original", nil},
-		{"POST", copyPath, readIndex(t, s, "src"), overwrite},
+		{"PATCH", file, "edited", "file.edit", "preedit", patch},
+		{"POST", "/api/push/c", "pushed", "push", "prepush", archive},
+		{"POST", revert, "original", "revert", "prerevert", nil},
+		{"POST", copyPath, readIndex(t, s, "src"), "copy", "precopy", overwrite},
 	} {
+		base := current
+		before := readIndex(t, s, "c")
 		rec := versionRequest(t, s, tc.method, tc.path, current, tc.body, 200)
 		current = contentETag(t, rec)
+		entries := revisionHistory(t, s, storageCaller{bearer: hubToken}, "c")
+		if len(entries) != i+2 || entries[0].Label != tc.label || entries[0].Revision == nil {
+			t.Fatalf("want the original snapshot and one undo per write: %+v", entries)
+		}
+		rev := entries[0].Revision
+		if rev.Operation != tc.operation || rev.Actor.Principal != "admin" || rev.Base != strings.Trim(base, `"`) || rev.Result != strings.Trim(current, `"`) {
+			t.Fatalf("%s revision = %+v, want admin %s -> %s", tc.operation, rev, base, current)
+		}
+		if got := undoIndex(t, s, "c", entries[0].Name); got != before {
+			t.Fatalf("%s undo stored %q instead of destination %q", tc.operation, got, before)
+		}
 		read := versionRequest(t, s, "GET", file, "", nil, 200)
 		if seen[current] || contentETag(t, read) != current || read.Body.String() != tc.want {
 			t.Fatalf("%s %s: version %q, read %q at %q, want %q under a fresh version", tc.method, tc.path, current, read.Body.String(), contentETag(t, read), tc.want)
@@ -187,6 +200,14 @@ func TestCanvasVersionConcurrentEditors(t *testing.T) {
 	current := contentETag(t, read)
 	if read.Body.String() != winner.writer || current == tag || contentETag(t, winner.rec) != current || contentETag(t, loser.rec) != current {
 		t.Fatal("the winner's bytes, success ETag, conflict ETag and read ETag disagree")
+	}
+	entries := revisionHistory(t, s, storageCaller{bearer: hubToken}, "c")
+	if len(entries) != 1 || entries[0].Revision == nil {
+		t.Fatalf("expected only the winning write in history: %+v", entries)
+	}
+	rev := entries[0].Revision
+	if rev.Actor.Author != winner.writer+"@example.com" || rev.Base != strings.Trim(tag, `"`) || rev.Result != strings.Trim(current, `"`) {
+		t.Fatalf("history does not describe the winning write: %+v", rev)
 	}
 }
 

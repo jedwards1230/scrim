@@ -31,6 +31,7 @@ import (
 // Every method addresses the canvas's shared scope.
 type canvasDataBackend interface {
 	ListData(ctx context.Context, id string) ([]canvasdata.KeyInfo, error)
+	capabilities(ctx context.Context, id string) (canvas.Capabilities, error)
 	// GetData returns the stored value's canonical JSON encoding.
 	GetData(ctx context.Context, id, key string) (json.RawMessage, error)
 	// SetData stores value, which must be one JSON document; the hub validates
@@ -52,12 +53,12 @@ func registerDataTools(srv *mcp.Server, s *server) {
 	}, s.handleListCanvasData)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "get_canvas_data",
-		Description: "Read one value from a canvas's shared stored data. Returns the value as JSON text, canonically encoded (object keys sorted, no insignificant whitespace), so it may be spelled differently from what was stored. Hub mode only.",
+		Description: "Read one value from a canvas's shared stored data as canonical JSON text. Use its key version (not a file version) as expected_version to replace or delete safely. Hub mode only.",
 		Annotations: toolAnnotations("get_canvas_data", "Get canvas data", false, true),
 	}, s.handleGetCanvasData)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_canvas_data",
-		Description: "Store one value in a canvas's shared stored data, e.g. to seed a canvas before a person opens it; its script reads it with scrim.storage.get(key, {scope: \"shared\"}). value is JSON TEXT: one strict JSON document up to 64 KiB, so a string must be quoted (\"\\\"hello\\\"\"). Keys are 1-128 characters of A-Z a-z 0-9 . _ : - starting with a letter or digit. The shared scope holds at most 256 keys and 512 KiB. Needs write access to the canvas; last write wins. Hub mode only.",
+		Description: "Store one shared value (JSON text up to 64 KiB; quote strings). Keys are 1-128 characters of A-Z a-z 0-9 . _ : - starting with a letter or digit. Up to 256 keys and 512 KiB. Use create_only for a new key or expected_version from get_canvas_data to prevent a lost update. Omitting both is unconditional. Owner/admin only on a hub.",
 		Annotations: toolAnnotations("set_canvas_data", "Set canvas data", false, true),
 	}, s.handleSetCanvasData)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -104,31 +105,36 @@ type getCanvasDataOutput struct {
 	ID  string `json:"id"`
 	Key string `json:"key"`
 	// Value is the stored value as JSON text, in its canonical encoding.
-	Value string `json:"value"`
+	Value   string `json:"value"`
+	Version string `json:"version,omitempty"`
 }
 
 func (s *server) handleGetCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in canvasDataKeyInput) (*mcp.CallToolResult, getCanvasDataOutput, error) {
 	if msg := validateDataKey(in.ID, in.Key); msg != "" {
 		return errorResult(msg), getCanvasDataOutput{}, nil
 	}
-	val, err := s.data.GetData(ctx, in.ID, in.Key)
+	var version string
+	val, err := s.data.GetData(context.WithValue(ctx, responseVersionKey{}, &version), in.ID, in.Key)
 	if err != nil {
 		return dataErrorResult(err), getCanvasDataOutput{}, nil
 	}
-	return textResult(string(val)), getCanvasDataOutput{ID: in.ID, Key: in.Key, Value: string(val)}, nil
+	return textResult(string(val)), getCanvasDataOutput{ID: in.ID, Key: in.Key, Value: string(val), Version: version}, nil
 }
 
 // ── tool: set_canvas_data ───────────────────────────────────────────────────
 
 type setCanvasDataInput struct {
-	ID    string `json:"id" jsonschema:"canvas id (required)"`
-	Key   string `json:"key" jsonschema:"key in the canvas's shared data (required)"`
-	Value string `json:"value" jsonschema:"the value as JSON text: one JSON document up to 64 KiB, e.g. {\"theme\":\"dark\"}, [1,2], 42, true, or a quoted string \"\\\"hello\\\"\" (required)"`
+	ExpectedVersion *string `json:"expected_version,omitempty" jsonschema:"unquoted key version from get_canvas_data; re-read and reconcile on 412"`
+	CreateOnly      bool    `json:"create_only,omitempty" jsonschema:"refuse to replace an existing key; cannot combine with expected_version"`
+	ID              string  `json:"id" jsonschema:"canvas id (required)"`
+	Key             string  `json:"key" jsonschema:"key in the canvas's shared data (required)"`
+	Value           string  `json:"value" jsonschema:"the value as JSON text: one JSON document up to 64 KiB, e.g. {\"theme\":\"dark\"}, [1,2], 42, true, or a quoted string \"\\\"hello\\\"\" (required)"`
 }
 
 type canvasDataKeyOutput struct {
-	ID  string `json:"id"`
-	Key string `json:"key"`
+	Version string `json:"version,omitempty"`
+	ID      string `json:"id"`
+	Key     string `json:"key"`
 }
 
 func (s *server) handleSetCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in setCanvasDataInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
@@ -138,24 +144,64 @@ func (s *server) handleSetCanvasData(ctx context.Context, _ *mcp.CallToolRequest
 	if in.Value == "" {
 		return errorResult("value is required: one JSON document as JSON text (a string must be quoted, e.g. \"\\\"hello\\\"\")"), canvasDataKeyOutput{}, nil
 	}
+	ctx, err := s.guardData(ctx, in.ID, in.ExpectedVersion, in.CreateOnly)
+	if err != nil {
+		return dataErrorResult(err), canvasDataKeyOutput{}, nil
+	}
+	var version string
+	ctx = context.WithValue(ctx, responseVersionKey{}, &version)
 	if err := s.data.SetData(ctx, in.ID, in.Key, []byte(in.Value)); err != nil {
 		return dataErrorResult(err), canvasDataKeyOutput{}, nil
 	}
 	return textResult(fmt.Sprintf("stored %s in the shared data of %s", in.Key, in.ID)),
-		canvasDataKeyOutput{ID: in.ID, Key: in.Key}, nil
+		canvasDataKeyOutput{ID: in.ID, Key: in.Key, Version: version}, nil
 }
 
 // ── tool: delete_canvas_data ────────────────────────────────────────────────
 
-func (s *server) handleDeleteCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in canvasDataKeyInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
+type deleteCanvasDataInput struct {
+	ID              string  `json:"id" jsonschema:"canvas id (required)"`
+	Key             string  `json:"key" jsonschema:"key in the canvas's shared data (required)"`
+	ExpectedVersion *string `json:"expected_version,omitempty" jsonschema:"unquoted key version from get_canvas_data; re-read and reconcile on 412"`
+}
+
+func (s *server) handleDeleteCanvasData(ctx context.Context, _ *mcp.CallToolRequest, in deleteCanvasDataInput) (*mcp.CallToolResult, canvasDataKeyOutput, error) {
 	if msg := validateDataKey(in.ID, in.Key); msg != "" {
 		return errorResult(msg), canvasDataKeyOutput{}, nil
+	}
+	ctx, err := s.guardData(ctx, in.ID, in.ExpectedVersion, false)
+	if err != nil {
+		return dataErrorResult(err), canvasDataKeyOutput{}, nil
 	}
 	if err := s.data.DeleteData(ctx, in.ID, in.Key); err != nil {
 		return dataErrorResult(err), canvasDataKeyOutput{}, nil
 	}
 	return textResult(fmt.Sprintf("deleted %s from the shared data of %s (if it was stored)", in.Key, in.ID)),
-		canvasDataKeyOutput(in), nil
+		canvasDataKeyOutput{ID: in.ID, Key: in.Key}, nil
+}
+
+type createOnlyKey struct{}
+
+// Older hubs silently ignore conditional storage headers. Before sending a
+// guarded mutation require the capability contract, not just an MCP upgrade.
+func (s *server) guardData(ctx context.Context, id string, expected *string, createOnly bool) (context.Context, error) {
+	if expected == nil && !createOnly {
+		return ctx, nil
+	}
+	if expected != nil && (*expected == "" || createOnly) {
+		return ctx, errors.New("use a nonempty expected_version or create_only, not both")
+	}
+	caps, err := s.data.capabilities(ctx, id)
+	if err != nil {
+		return ctx, fmt.Errorf("checking hub support for guarded storage: %w", err)
+	}
+	if !caps.Available[canvas.SharedStorage].Write {
+		return ctx, errors.New("shared storage writes unavailable")
+	}
+	if createOnly {
+		return context.WithValue(ctx, createOnlyKey{}, true), nil
+	}
+	return context.WithValue(ctx, expectedVersionKey{}, *expected), nil
 }
 
 // ── shared helpers ──────────────────────────────────────────────────────────

@@ -74,12 +74,16 @@ func writePrivateMetadata(path string, data []byte) error {
 	if err := os.Rename(tmp, path); err != nil {
 		return err
 	}
+	syncMetadataDir(dir)
+	return nil
+}
+
+func syncMetadataDir(dir string) {
 	// Best effort, as in canvasdata: not all platforms can sync a directory.
 	if d, err := os.Open(dir); err == nil { //nolint:gosec // fixed directory within the hub's metadata directory
 		_ = d.Sync()
 		_ = d.Close()
 	}
-	return nil
 }
 
 func (s *Server) removeCanvasVersion(id string) error {
@@ -112,11 +116,13 @@ func (s *Server) setCanvasETag(w http.ResponseWriter, id string) bool {
 // advanceCanvasVersion starts a new incarnation, ignoring any version left
 // behind under the id by an interrupted delete.
 func (s *Server) advanceCanvasVersion(w http.ResponseWriter, id string) bool {
-	version, ok := s.beginCanvasChange(w, id)
-	if ok {
-		setVersionHeader(w, version)
+	version, err := s.newCanvasVersion(id)
+	if err != nil {
+		versionFailed(w, err)
+		return false
 	}
-	return ok
+	setVersionHeader(w, version)
+	return true
 }
 
 // The explicit grant, not the caller's own role, opts a canvas into guarded
@@ -180,18 +186,6 @@ func (s *Server) checkCanvasVersion(w http.ResponseWriter, r *http.Request, id s
 	}
 	writeJSON(w, http.StatusConflict, map[string]string{"error": msg, "version": current, "path": path})
 	return "", false
-}
-
-// beginCanvasChange durably invalidates the old token BEFORE publishing new
-// bytes. Even a crash between the two cannot leave changed content matching
-// an old If-Match. Only advertise the returned version once the write lands.
-func (s *Server) beginCanvasChange(w http.ResponseWriter, id string) (string, bool) {
-	next, err := s.newCanvasVersion(id)
-	if err != nil {
-		versionFailed(w, err)
-		return "", false
-	}
-	return next, true
 }
 
 // Restore only when no changed content was published. If even this fails,

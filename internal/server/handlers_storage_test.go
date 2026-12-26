@@ -412,7 +412,7 @@ func TestStorageWriteRacingDeleteLeavesNothing(t *testing.T) {
 		}
 		wg.Wait()
 		ownedCanvas(t, f.s, "racy", "alice@example.com")
-		keys, err := f.s.canvasData.List("racy", canvasdata.Bucket{Scope: canvasdata.Shared})
+		keys, err := f.s.canvasData.Bind("racy", canvasdata.Bucket{Scope: canvasdata.Shared}).List()
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -614,7 +614,7 @@ func TestStorageViewerScopeKeysOnSubject(t *testing.T) {
 		t.Errorf("same-email impostor listed alice's viewer keys: %s", rec.Body)
 	}
 	// Stored under the typed subject key.
-	if _, ok, err := s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-alice"})}, "diary"); err != nil || !ok {
+	if _, ok, err := s.canvasData.Bind("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-alice"})}).Get("diary"); err != nil || !ok {
 		t.Errorf("alice's value is not under sub:sub-alice: %v %v", ok, err)
 	}
 }
@@ -801,7 +801,7 @@ func TestStorageDeletePurgesDataEvenWhenMetadataRemovalFails(t *testing.T) {
 // viewerHas reports whether viewer sub has key k stored on canvas id.
 func viewerHas(t *testing.T, s *Server, id, sub, k string) bool {
 	t.Helper()
-	_, ok, err := s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}, k)
+	_, ok, err := s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}).Get(k)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -883,7 +883,7 @@ func TestStorageRevokingAccessPurgesViewerData(t *testing.T) {
 	if got := state(); got != "sub-alice" {
 		t.Fatalf("after revoking the group: viewers with data = %q", got)
 	}
-	if _, ok, _ := f.s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+	if _, ok, _ := f.s.canvasData.Bind("notes", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); !ok {
 		t.Error("revoking grants touched the shared scope")
 	}
 
@@ -941,7 +941,7 @@ func TestStorageOverwriteCopyPurgesEvenWhenMetadataFails(t *testing.T) {
 	if rec.Code != http.StatusInternalServerError {
 		t.Fatalf("overwrite copy with unwritable metadata = %d %s, want 500", rec.Code, rec.Body)
 	}
-	if _, ok, _ := f.s.canvasData.Get("other", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); ok {
+	if _, ok, _ := f.s.canvasData.Bind("other", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("k"); ok {
 		t.Error("target's shared data survived the overwrite")
 	}
 	if viewerHas(t, f.s, "other", "sub-alice", "k") {
@@ -983,7 +983,7 @@ func TestStorageTransferWipesData(t *testing.T) {
 	if viewerHas(t, f.s, "legacy", "sub-dave", "v") {
 		t.Error("another viewer's data survived the canvas changing hands")
 	}
-	if _, ok, _ := f.s.canvasData.Get("legacy", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+	if _, ok, _ := f.s.canvasData.Bind("legacy", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); ok {
 		t.Error("shared data survived the canvas changing hands")
 	}
 	// A transfer to the account that already owns it changes nothing and
@@ -1004,10 +1004,10 @@ func TestStorageNewCanvasNeverInheritsData(t *testing.T) {
 	f := newStorageFixture(t)
 	stale := func(id string) {
 		t.Helper()
-		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-old"})}, "v", []byte(`"old"`), nil); err != nil {
+		if _, err := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-old"})}).Set("v", []byte(`"old"`), canvasdata.WriteOptions{}); err != nil {
 			t.Fatal(err)
 		}
-		if err := f.s.canvasData.Set(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s", []byte(`"old"`), nil); err != nil {
+		if _, err := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Set("s", []byte(`"old"`), canvasdata.WriteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -1033,7 +1033,7 @@ func TestStorageNewCanvasNeverInheritsData(t *testing.T) {
 			if viewerHas(t, f.s, id, "sub-old", "v") {
 				t.Error("new canvas inherited viewer data")
 			}
-			if _, ok, _ := f.s.canvasData.Get(id, canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); ok {
+			if _, ok, _ := f.s.canvasData.Bind(id, canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); ok {
 				t.Error("new canvas inherited shared data")
 			}
 			moved, _ := filepath.Glob(filepath.Join(f.s.metaDir, canvasdata.DirName, canvasdata.OrphanedDirName, id+".*.json"))
@@ -1156,7 +1156,7 @@ func TestStoragePurgeViewers(t *testing.T) {
 		if viewerHas(t, f.s, "notes", "sub-bob", "v") {
 			t.Errorf("%s purge left viewer data", purger.name)
 		}
-		if _, ok, _ := f.s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Shared}, "s"); !ok {
+		if _, ok, _ := f.s.canvasData.Bind("notes", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("s"); !ok {
 			t.Errorf("%s purge removed shared data", purger.name)
 		}
 	}
@@ -1395,7 +1395,7 @@ func TestNoDataPathCarriesCanvasBytesUnsandboxed(t *testing.T) {
 		writeCanvasFile(t, s, "deep", "data/shared/k", `<script>alert(2)</script>`)
 		writeCanvasFile(t, s, "deep", "data/pic.svg", `<svg xmlns="http://www.w3.org/2000/svg"><script>alert(3)</script></svg>`)
 		writeCanvasFile(t, s, "deep", "data/notes/index.md", "# notes\n")
-		if err := s.canvasData.Set("deep", canvasdata.Bucket{Scope: canvasdata.Shared}, "k", []byte(`"stored-value"`), nil); err != nil {
+		if _, err := s.canvasData.Bind("deep", canvasdata.Bucket{Scope: canvasdata.Shared}).Set("k", []byte(`"stored-value"`), canvasdata.WriteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 		hdrs := map[string]map[string]string{
@@ -1676,8 +1676,8 @@ func TestStorageOpenHubMatrix(t *testing.T) {
 	if rec.Code != http.StatusUnauthorized || storageCode(rec) != "login_required" {
 		t.Errorf("anonymous viewer read = %d %s, want 401 login_required", rec.Code, rec.Body)
 	}
-	if v, _, _ := s.canvasData.Get("demo", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); string(v) != "1" {
-		t.Errorf("shared value = %s after refused writes, want 1", v)
+	if v, _, _ := s.canvasData.Bind("demo", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("k"); string(v.RawMessage) != "1" {
+		t.Errorf("shared value = %s after refused writes, want 1", v.RawMessage)
 	}
 
 	out, _ := newHubTestServer(t, []string{"10.0.0.0/8"}, "")
@@ -1732,11 +1732,12 @@ func TestStorageTransferRacingViewerWrite(t *testing.T) {
 	inWrite, release := make(chan struct{}), make(chan struct{})
 	writeDone := make(chan error, 1)
 	go func() {
-		writeDone <- f.s.canvasData.Set("legacy", dave, "v", []byte(`"before"`), func() (string, error) {
+		_, err := f.s.canvasData.Bind("legacy", dave).Set("v", []byte(`"before"`), canvasdata.WriteOptions{Authorize: func() (string, error) {
 			close(inWrite)
 			<-release
 			return "", nil
-		})
+		}})
+		writeDone <- err
 	}()
 	<-inWrite
 	transferred := make(chan *httptest.ResponseRecorder, 1)
@@ -1753,7 +1754,7 @@ func TestStorageTransferRacingViewerWrite(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustStatus(t, "transfer", <-transferred, 200)
-	if _, ok, _ := f.s.canvasData.Get("legacy", dave, "v"); ok {
+	if _, ok, _ := f.s.canvasData.Bind("legacy", dave).Get("v"); ok {
 		t.Error("a write that landed just before the transfer survived it")
 	}
 	mustStatus(t, "dave writes after the transfer", f.groupMember.do(t, f.s, http.MethodPut, "/api/canvases/legacy/data/viewer/v", `"after"`), 204)
@@ -1769,11 +1770,12 @@ func holdDataLock(t *testing.T, s *Server, id string, b canvasdata.Bucket, key, 
 	t.Helper()
 	in, out, done := make(chan struct{}), make(chan struct{}), make(chan error, 1)
 	go func() {
-		done <- s.canvasData.Set(id, b, key, []byte(value), func() (string, error) {
+		_, err := s.canvasData.Bind(id, b).Set(key, []byte(value), canvasdata.WriteOptions{Authorize: func() (string, error) {
 			close(in)
 			<-out
 			return "", nil
-		})
+		}})
+		done <- err
 	}()
 	<-in
 	return func() {
@@ -1813,8 +1815,8 @@ func TestStorageLosingTransferPurgesNothing(t *testing.T) {
 	}
 	release()
 	mustStatus(t, "the losing transfer", <-transferred, 409)
-	if v, ok, _ := f.s.canvasData.Get("legacy", shared, "k"); !ok || string(v) != `"alice's"` {
-		t.Errorf("the new owner's data after a losing transfer = %s, %v; want it kept", v, ok)
+	if v, ok, _ := f.s.canvasData.Bind("legacy", shared).Get("k"); !ok || string(v.RawMessage) != `"alice's"` {
+		t.Errorf("the new owner's data after a losing transfer = %s, %v; want it kept", v.RawMessage, ok)
 	}
 	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "legacy"); o.Address != "alice@example.com" {
 		t.Errorf("owner = %q, want alice", o)
@@ -1903,7 +1905,7 @@ func TestStorageChangeOfAuthorAbortsWhenPurgeFails(t *testing.T) {
 	}
 	onDisk := func(t *testing.T) bool {
 		t.Helper()
-		_, ok, err := canvasdata.New(f.s.metaDir).Get("legacy", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-dave"})}, "v")
+		_, ok, err := canvasdata.New(f.s.metaDir).Bind("legacy", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: "sub-dave"})}).Get("v")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -1970,8 +1972,8 @@ func TestStorageRevokedCredentials(t *testing.T) {
 	}
 	mustStatus(t, "revoked agent read", agent.do(t, f.s, http.MethodGet, shared, ""), 403)
 	mustStatus(t, "revoked agent write", agent.do(t, f.s, http.MethodPut, shared, `4`), 403)
-	if v, _, _ := f.s.canvasData.Get("notes", canvasdata.Bucket{Scope: canvasdata.Shared}, "k"); string(v) != "3" {
-		t.Errorf("shared value = %s, want the last write before revocation (3)", v)
+	if v, _, _ := f.s.canvasData.Bind("notes", canvasdata.Bucket{Scope: canvasdata.Shared}).Get("k"); string(v.RawMessage) != "3" {
+		t.Errorf("shared value = %s, want the last write before revocation (3)", v.RawMessage)
 	}
 }
 
@@ -2053,7 +2055,7 @@ func TestStorageTransferStampFailurePurgesNothing(t *testing.T) {
 	f := newStorageFixture(t)
 	ownedCanvas(t, f.s, "bare", "")
 	shared := canvasdata.Bucket{Scope: canvasdata.Shared}
-	if err := f.s.canvasData.Set("bare", shared, "k", []byte(`1`), nil); err != nil {
+	if _, err := f.s.canvasData.Bind("bare", shared).Set("k", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 		t.Fatal(err)
 	}
 	// Writing <meta>/bare.json needs write on the meta dir; the data file
@@ -2068,7 +2070,7 @@ func TestStorageTransferStampFailurePurgesNothing(t *testing.T) {
 	if err := os.Chmod(f.s.metaDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok, err := f.s.canvasData.Get("bare", shared, "k"); err != nil || !ok {
+	if _, ok, err := f.s.canvasData.Bind("bare", shared).Get("k"); err != nil || !ok {
 		t.Errorf("shared data after a transfer that failed to stamp: ok=%v err=%v, want it kept", ok, err)
 	}
 	if o, _, _ := canvas.GetOwnerGrants(f.s.metaDir, "bare"); o.Address != "" {
@@ -2088,7 +2090,7 @@ func TestStorageReconcileIgnoresForeignEmail(t *testing.T) {
 	hubLogin(t, f.s, f.idp, "sub-bob", "bob@example.com", true, nil)
 	hubLogin(t, f.s, f.idp, "sub-mallory", "bob@example.com", false, nil)
 	for _, sub := range []string{"sub-bob", "sub-mallory"} {
-		if err := f.s.canvasData.Set("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}, "v", []byte(`1`), nil); err != nil {
+		if _, err := f.s.canvasData.Bind("notes", canvasdata.Bucket{Scope: canvasdata.Viewer, Viewer: viewerKey(identity.Claims{Subject: sub})}).Set("v", []byte(`1`), canvasdata.WriteOptions{}); err != nil {
 			t.Fatal(err)
 		}
 	}

@@ -112,7 +112,7 @@ type Server struct {
 	// scrim.storage bridge and the /api/canvases/{id}/data machine API (#200).
 	// Non-nil only for a hub (set in NewHub): the default daemon has no storage
 	// routes and frames canvases without the storage client.
-	canvasData *canvasdata.Store
+	canvasData canvasdata.Provider
 	// storageLimiter rate-limits storage requests per (caller, canvas), and
 	// storageCanvasLimiter per canvas across all callers. Hub-only, like
 	// canvasData.

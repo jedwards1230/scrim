@@ -599,9 +599,9 @@ What the hub owes a canvas over time, independent of the archive/TTL features de
   *Descriptive* metadata is the exception and does not inherit that guarantee: title, description,
   and icon are read from the push's own query parameters and written unconditionally, so a re-push
   that omits them clears them.
-- **Snapshots are the user's, not the system's.** Nothing prunes them automatically today
-  (`#45`), and any future retention must be opt-in per canvas rather than a global default —
-  silently discarding a snapshot someone took deliberately is the one unacceptable outcome.
+- **Manual snapshots belong to the user.** The hub never prunes them to make room for
+  automatic undo points. The [guarded-write window](hub.md#concurrent-editing) is separate:
+  up to 20 recent pre-change copies per canvas for editors, owners and administrators.
 - **The hub is not a backup.** It holds what was pushed. Durability of the *source* is the
   authoring machine's problem, and `/data` is the operator's to back up (§9).
 

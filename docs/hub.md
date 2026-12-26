@@ -152,6 +152,8 @@ admin token's alone, through a transfer or the one-time
 - `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and pins the
   [hub mode](#hub-modes). Unset, the mode follows `--oidc-issuer`; a value that
   contradicts it refuses to start.
+- `--disable-capabilities` (env `SCRIM_HUB_DISABLE_CAPABILITIES`) restricts
+  [optional features](#canvas-capabilities) by name, hub-wide or on one canvas.
 - `--operator-email EMAIL` (env `SCRIM_OPERATOR_EMAIL`) names the operator's
   account on an Accounts hub: the account the
   [operator migration](#operator-migration) moves admin-owned canvases to. The
@@ -298,7 +300,7 @@ solo work, Viewer/Commenter-only sharing and the local daemon need no new steps.
 
 Read the quoted `ETag` with `GET /api/canvases/{id}/files` or a file GET.
 Keep the version that goes with the content you based the change on. Send it
-as `If-Match` on file PUT/PATCH, push, snapshot, revert or overwrite copy.
+as `If-Match` on file PUT/PATCH, push, single-file post, snapshot, revert or overwrite copy.
 Use the **destination** revision for a copy, and the **current live** revision,
 not the snapshot name, for a rollback. A collaborative target keeps its own
 grants through an overwrite, even between canvases of the same owner.
@@ -311,10 +313,29 @@ grants through an overwrite, even between canvases of the same owner.
   (unquoted value from the reviewed file or MCP `read_file`). `--watch` cannot
   do that review: an unversioned push stops on `428`, including a running watch.
 - The opaque version covers the whole canvas and survives restarts. Edits,
-  pushes, overwrite copies and reverts issue new versions. Snapshots and grant
-  changes do not. A version identifies content, not an addressable backup.
-  Take a snapshot explicitly to preserve a rollback point. Overwrite copy and
-  revert also snapshot the previous contents before replacing them.
+  pushes, posts, overwrite copies and reverts issue new versions. Snapshots and grant
+  changes do not. A version identifies content. To restore files, use the
+  corresponding snapshot **name**, not the version token.
+
+A guarded source change (a required or voluntary `If-Match`) keeps an undo
+point for the destination **before** the change. Look in `snaps` or
+`GET /api/canvases/{id}/snapshots` as an Editor, owner or admin. The
+`revision` on an undo point identifies the operation, author, optional agent
+and file, and the `base` and `result` versions. Find the change you want to
+undo, check what has changed since, and revert its named snapshot with the
+reviewed **live** version. This restores the whole canvas, not just one edit,
+and creates a new revision rather than making old writer tokens valid again.
+
+The hub keeps the latest 20 guarded undo points per canvas. It shares
+unchanged files with hard links when possible and copies otherwise. Keep
+hub-managed files private to the hub: editing them in place outside Scrim
+can change older copies too and bypasses version checks. Use a manual
+snapshot for a milestone you want to retain beyond that window. The newest
+snapshot may now be an automatic undo point. Plain solo writes still need a
+manual snapshot for history; overwrite copy and revert already save their
+previous files. Neither snapshots nor undo recover comments, permissions or
+application data. In particular, undoing an overwrite copy does not recover
+the target data that the copy purged. Keep separate backups.
 
 Upgrade the hub before relying on this protection: older hubs can ignore
 `If-Match`. Old writers still work on solo canvases, but must upgrade before
@@ -640,6 +661,44 @@ keeps the target’s discussion. Transfer keeps it for the new owner and retaine
 grantees. Deleting the canvas removes it, including inbox items; an ID cannot
 be reused until leftovers have been cleared. Treat backups as private.
 
+## Canvas capabilities
+
+On a hub, `GET /api/canvases/{id}/capabilities` and the `canvas_capabilities`
+MCP tool list the caller’s readable features under `available`. A `write` flag
+means the caller may set and delete keys, or post comments. A device sees
+its own permissions, not a visitor’s. For example, a device acting for an
+Editor may post comments but cannot write shared storage. Browser scripts
+can discover storage only; discussion stays in the trusted shell.
+
+Existing features keep their defaults. To turn individual features off, start
+the hub with a comma-separated list, for example:
+
+```sh
+scrim hub --disable-capabilities 'storage.viewer,storage.shared@poster,comments@poster'
+```
+
+Here private storage is off everywhere. On `poster` the shared store and
+review threads are also off. The restrictions apply to the canvas ID, even
+if reused. Unknown names and invalid IDs stop startup. Remove a restriction
+and restart to make retained data available again. Disabling comments also
+removes that canvas from agent inboxes. Disabling a storage scope blocks reads
+and writes through the API and existing scripts, not cleanup on revocation,
+transfer or deletion, or the owner’s viewer purge.
+
+Discovery is a point-in-time check, not an authorization token. A page
+requests a scoped handle by name; it cannot name another canvas, change the
+viewer, select a database or grant itself rights. Recheck after a refusal.
+The hub authorizes each operation even if the page skipped discovery.
+
+```js
+const features = await window.scrim?.capabilities?.();
+if (features?.["storage.shared"]?.write) {
+  const board = await scrim.use("storage.shared");
+  const previous = await board.read("cards"); // null if missing, otherwise { value, version }
+  await board.set("cards", nextCards, { expectedVersion: previous?.version ?? null });
+}
+```
+
 ## Canvas storage
 
 A canvas framed by the shell runs on an opaque origin, so `localStorage`,
@@ -676,8 +735,25 @@ There are two scopes:
 - **`shared`** is one copy per canvas. Anyone who can view the canvas reads it.
   Writing it needs write access to the canvas, so on an Open hub, where the
   browser plane is read-only, a browser can read it but not write it. Writes
-  are last-write-wins: there is no compare-and-swap, so two writers of one key
-  overwrite each other.
+  without a precondition are last-write-wins. An Editor grant on the source
+  does not confer shared storage write access.
+
+**Avoiding lost updates.** `scrim.use("storage.viewer")` and
+`scrim.use("storage.shared")` bind one scope. Both they and `scrim.storage`
+support `read(key)`, which distinguishes an absent key (`null`) from a stored
+JSON null (`{value: null, version: …}`). Keep the version with the value you
+actually reviewed. Supply it as `{expectedVersion: version}` to `set` or
+`delete`. For create-only `set`, use `{expectedVersion: null}`. If the key
+changed, the promise rejects with `precondition_failed`; preserve your draft,
+reread and reconcile. Never retry the same edit with a freshly fetched version.
+
+At the HTTP API, single-key GET and PUT return a quoted `ETag`. PUT and
+DELETE accept that tag as `If-Match`; PUT also accepts `If-None-Match: *`
+instead for create-only. A mismatch returns `412` without changing the value.
+A malformed or combined condition returns `400 invalid_precondition`. These
+key versions are independent of file history and other keys. The built-in
+store invalidates them on restart; saved values survive. Use a current hub
+before sending conditional requests; older servers can ignore these headers.
 
 **Who can read a viewer's data.** A viewer's scope is private from every
 *other viewer* of the canvas. It is **not** private from the canvas's author:
@@ -753,8 +829,8 @@ sibling subdomain write.
   fails with `500` and changes nothing, data included. A **transfer** works the
   same way, and a transfer whose `from` no longer matches (`409`) deletes
   nothing.
-- **Snapshots** and **revert** cover files only. Data is not versioned, and a
-  revert leaves it as it is.
+- **Snapshots** and **revert** cover files only. A key version is a write
+  guard, not data history; a revert leaves saved values as they are.
 - A **push** to an existing canvas replaces files and leaves data alone.
 - A **new canvas** (create, push or copy to an unused id) never inherits data
   left under its id: before the canvas exists, the hub moves any such data
