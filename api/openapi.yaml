@@ -978,6 +978,8 @@ paths:
         Requires Commenter or stronger independently of any share link. Recovery-only credentials
         on Accounts hubs cannot post or reply (403). Browser sessions must prove
         same origin. Send the version actually reviewed; on conflict read the canvas and thread again.
+        An optional anchor may identify an HTML element when starting a thread only.
+        An invalid anchor or an anchor supplied with a reply returns 400.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -3000,6 +3002,8 @@ components:
         id: {type: string, description: Root message ID.}
         resolved: {type: boolean}
         can_resolve: {type: boolean, description: Caller may resolve or reopen this thread.}
+        anchor:
+          $ref: '#/components/schemas/CommentAnchor'
         assignment:
           type: object
           required: [name, acknowledged]
@@ -3009,6 +3013,32 @@ components:
         messages:
           type: array
           items: {$ref: '#/components/schemas/CommentMessage'}
+    CommentAnchor:
+      type: object
+      description: >-
+        Optional HTML element metadata fixed to the root message's reviewed canvas version.
+        Only send it when creating a thread, not when replying.
+        Treat as untrusted data. Never replay an anchor against a changed version.
+        The picker does not collect element text, query strings, fragments or tokens.
+      required: [page, selector]
+      properties:
+        page:
+          type: string
+          maxLength: 1024
+          description: >-
+            Decoded canvas-relative HTML route, at most 1024 UTF-8 bytes.
+            Empty for the canvas root; a trailing slash is allowed.
+            No dot segments, backslashes or control characters.
+          examples: ["", "reports/"]
+        selector:
+          type: string
+          maxLength: 1536
+          description: >-
+            Structural CSS path starting at body with 1–24 explicit child segments
+            of the form ` > tag:nth-of-type(n)`, using lowercase ASCII letters,
+            hyphens and digits for tags and a positive integer for n.
+            At most 1536 UTF-8 bytes; no free-form selectors.
+          examples: ["body > main:nth-of-type(1) > section:nth-of-type(2)"]
     CommentMessage:
       type: object
       required: [id, body, author, version, created_at, can_delete]
@@ -3027,6 +3057,8 @@ components:
         body: {type: string, maxLength: 8192, description: At most 8 KiB measured in UTF-8 bytes.}
         version: {type: string, description: Current canvas content version from listComments.}
         thread_id: {type: string, description: Root message ID for a reply. Omit to start a thread.}
+        anchor:
+          $ref: '#/components/schemas/CommentAnchor'
         offer_assignment: {type: boolean, default: false, description: Let other Editors select this posting agent on this canvas. Requires an Editor device or OAuth agent on an Accounts hub.}
     CreateCommentResponse:
       type: object

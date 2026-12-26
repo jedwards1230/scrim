@@ -546,7 +546,7 @@ func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
 
 // TestDisabledAccountLosesItsFrame: the shell's sandboxed frame is served on a
 // frame token, not through the gate's account check, so disabling an account
-// must reach it through frameAuthorized's per-request re-check -- for every
+// must reach it through frameAccess's per-request re-check -- for every
 // credential a shell can be loaded with. A frame minted before the disable is
 // refused while disabled and served again once re-enabled; an unreadable
 // account store refuses it (fail closed).

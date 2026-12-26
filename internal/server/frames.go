@@ -458,7 +458,7 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 	return s.frames.mint(g)
 }
 
-// frameAuthorized reports whether tok authorizes a read of canvas id right
+// frameAccess reports whether tok authorizes a read of canvas id right
 // now. Beyond the token being live and minted for this canvas, it re-checks
 // the credential the shell was loaded with, so the frame loses access the
 // moment the shell itself would:
@@ -477,52 +477,58 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 // The local daemon and a non-OIDC hub have no per-canvas visibility to
 // re-check -- their read gate is the capability token / CIDR allowlist, which
 // the caller still applies -- so past the credential checks a live token is
-// the whole answer there.
-func (s *Server) frameAuthorized(id, tok string) bool {
+// the whole answer there. Only independently authorized browser sessions
+// get the HTML element-review helper.
+func (s *Server) frameAccess(id, tok string) (allowed, review bool) {
 	g, ok := s.frames.lookup(tok, id)
 	if !ok {
-		return false
+		return false, false
 	}
 	if g.agent != nil {
 		if ok, err := s.admitAgent(*g.agent); err != nil || !ok {
-			return false
+			return false, false
 		}
 	}
 	if g.sessionID != "" && !s.sessionLive(g.sessionID) {
-		return false
+		return false, false
 	}
 	var userTok *device.Device
 	if g.userTokenID != "" {
 		if s.devices == nil {
-			return false
+			return false, false
 		}
 		d, ok, err := s.devices.Active(g.userTokenID)
 		if err != nil || !ok {
-			return false
+			return false, false
 		}
 		userTok = &d
 		if s.HubMode() == HubModeAccounts {
 			current := s.withAccount(identity.Claims{Email: d.OwnerEmail}, s.deviceAccount(d))
 			if current.Account == "" || current.Account != g.claims.Account {
-				return false
+				return false, false
 			}
 			g.claims = current
 		}
 	}
 	if disabled, err := s.accountDisabled(g.claims, userTok, g.sessionID != "", g.agent != nil); err != nil || disabled {
-		return false
+		return false, false
 	}
-	if s.oidcAuth == nil {
-		return true
+	if s.HubMode() != HubModeAccounts {
+		return true, false
 	}
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		// Unreadable metadata admits nobody but the bare admin token, which
 		// needs no owner or grant -- as at the gate.
-		return g.claims.Admin
+		return g.claims.Admin, false
 	}
-	return g.claims.Can(identity.View, ownerOrAdmin(owner), grants) ||
-		(g.linkID != "" && hasLinkGrant(grants, g.linkID))
+	owner = ownerOrAdmin(owner)
+	if g.claims.Can(identity.View, owner, grants) {
+		review := g.sessionID != "" && s.enabled(id, canvas.Comments) &&
+			g.claims.Can(identity.ReadComments, owner, grants)
+		return true, review
+	}
+	return g.linkID != "" && hasLinkGrant(grants, g.linkID), false
 }
 
 // hasLinkGrant reports whether grants still hold the link grant named linkID.

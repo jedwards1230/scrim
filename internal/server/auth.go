@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"crypto/subtle"
 	"net/http"
 	"net/url"
@@ -164,9 +165,13 @@ func (s *Server) serveFrameRead(w http.ResponseWriter, r *http.Request, next htt
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	if !s.frameAuthorized(id, tok) {
+	allowed, review := s.frameAccess(id, tok)
+	if !allowed {
 		http.NotFound(w, r)
 		return
+	}
+	if review && r.Method == http.MethodGet {
+		r = r.WithContext(context.WithValue(r.Context(), reviewFrameKey{}, true))
 	}
 	next.ServeHTTP(w, r)
 }

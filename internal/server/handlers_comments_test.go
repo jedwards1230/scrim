@@ -39,6 +39,46 @@ func startReview(t *testing.T, s *Server, c storageCaller, path, body string) st
 	return created.ID
 }
 
+func TestCommentAnchorLifecycle(t *testing.T) {
+	f := newStorageFixture(t)
+	s := f.s
+	version := reviewGet[commentPage](t, s, f.owner, notesComments).Version
+	anchor := commentAnchor{Page: "pages/report?v.html", Selector: "body > main:nth-of-type(1) > h2:nth-of-type(2)"}
+	write := func(in commentInput, want int) {
+		t.Helper()
+		b, _ := json.Marshal(in)
+		mustStatus(t, "post anchor", f.owner.do(t, s, "POST", notesComments, string(b)), want)
+	}
+	for _, invalid := range []commentAnchor{
+		{Page: "../report.html", Selector: anchor.Selector},
+		{Page: "//example.test", Selector: anchor.Selector},
+		{Page: `pages\report.html`, Selector: anchor.Selector},
+		{Page: "pages/report\n.html", Selector: anchor.Selector},
+		{Page: strings.Repeat("a", 1025), Selector: anchor.Selector},
+		{Page: anchor.Page, Selector: "a[href]"},
+		{Page: anchor.Page, Selector: "body > h2:nth-of-type(0)"},
+		{Page: anchor.Page, Selector: "body" + strings.Repeat(" > div:nth-of-type(1)", 25)},
+	} {
+		write(commentInput{Version: version, Body: "Invalid", Anchor: &invalid}, 400)
+	}
+	write(commentInput{Version: version, Body: "Check this heading", Anchor: &anchor}, 201)
+	page := reviewGet[commentPage](t, s, f.grantee, notesComments)
+	if len(page.Threads) != 1 || page.Threads[0].Anchor == nil || *page.Threads[0].Anchor != anchor {
+		t.Fatalf("viewer did not receive the saved anchor: %+v", page.Threads)
+	}
+	thread := page.Threads[0].ID
+	write(commentInput{Version: version, ThreadID: thread, Body: "Cannot replace the anchor", Anchor: &anchor}, 400)
+	write(commentInput{Version: version, ThreadID: thread, Body: "Reply to the original location"}, 201)
+	mustStatus(t, "delete root", f.owner.do(t, s, "DELETE", notesComments+"/"+thread, ""), 204)
+	mustStatus(t, "edit canvas", f.ownerToken.do(t, s, "PUT", "/api/canvases/notes/files/index.html", "new content"), 204)
+	write(commentInput{Version: version, Body: "Cannot anchor to stale content", Anchor: &anchor}, 409)
+	updated := reviewGet[commentPage](t, s, f.grantee, notesComments)
+	got := updated.Threads[0]
+	if updated.Version == version || got.Messages[0].Version != version || got.Anchor == nil || *got.Anchor != anchor {
+		t.Fatal("editing or removing the root retargeted the thread")
+	}
+}
+
 func TestCommentAudienceAndModeration(t *testing.T) {
 	f := newStorageFixture(t)
 	s := f.s

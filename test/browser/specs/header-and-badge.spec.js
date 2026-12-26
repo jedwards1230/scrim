@@ -27,6 +27,27 @@ test("the gallery badge follows sharing without a reload", async ({ hubPage: pag
   await expect(badge).toHaveText("Private");
 });
 
+test("gallery search filters whole cards and clears an empty result", async ({ hubPage: page, hub }) => {
+  await page.goto(hub.url);
+  const search = page.getByRole("searchbox", { name: "Search canvases" });
+  const badge = page.getByRole("link", { name: "Open badge" });
+  const long = page.getByRole("link", { name: `Open ${LONG}` });
+  await search.fill("  CANVAS phone  ");
+  await expect(long).toBeVisible();
+  await expect(badge).toBeHidden();
+  await expect(page.getByRole("button", { name: "Share badge", exact: true })).toBeHidden();
+  await search.fill("not-a-canvas");
+  await expect(page.getByRole("heading", { name: "No matching canvases" })).toBeVisible();
+  await page.getByRole("button", { name: "Clear search" }).click();
+  await expect(search).toBeFocused();
+  await expect(search).toHaveValue("");
+  await expect(badge).toBeVisible();
+  await expect(long).toBeVisible();
+  await badge.click();
+  await page.getByRole("link", { name: "Gallery", exact: true }).click();
+  await expect(badge).toBeVisible();
+});
+
 test("a long title ends in an ellipsis clear of the header buttons on a phone", async ({ hubPage: page, hub }) => {
   await page.setViewportSize({ width: 390, height: 844 });
   await page.goto(hub.canvasURL(LONG));

@@ -6,7 +6,7 @@
 <title>{{.Title}} &mdash; scrim</title>
 <link rel="icon" href="{{.FaviconURL}}">
 <style>
-{{template "theme-css" .}}
+{{if .Hub}}{{template "hub-theme-css" .}}{{else}}{{template "theme-css" .}}{{end}}
   * { box-sizing: border-box; }
   html, body { height: 100%; }
   body {
@@ -88,6 +88,47 @@
     .bar { flex-wrap: wrap; gap: 0.4rem; }
     .bar-actions { margin-left: auto; flex-wrap: wrap; max-width: 100%; justify-content: flex-end; }
   }
+{{end}}{{if .Hub}}
+  :focus-visible { outline-color: var(--accent); }
+  .bar { flex-wrap: wrap; gap: 0.4rem 0.85rem; padding: 0.45rem clamp(0.75rem, 2vw, 1.5rem); }
+  .bar-leading { flex: 1 1 25rem; display: flex; align-items: center; gap: 0.55rem; min-width: 0; }
+  .gallery-link {
+    min-height: 2.25rem; flex: none; display: inline-flex; align-items: center; gap: 0.3rem;
+    padding: 0 0.35rem; color: var(--muted); border-radius: 0.4rem;
+    text-decoration: none; font-size: 0.82rem; font-weight: 600;
+  }
+  .gallery-link:hover { background: var(--bg); color: var(--fg); }
+  .bar-title { gap: 0.45rem; }
+  .bar-title h1 { flex: 0 1 auto; }
+  .title-btn {
+    width: 100%; max-width: 26rem; min-height: 2.25rem;
+    padding: 0.2rem 0.35rem; border-radius: 0.4rem; font-weight: 700;
+  }
+  .title-btn .name { min-width: 0; }
+  .updated { font-variant-numeric: tabular-nums; }
+  .access-badge { flex: none; color: var(--muted); border-radius: 0.25rem; white-space: nowrap; }
+  .bar-actions { flex-wrap: wrap; justify-content: flex-end; max-width: 100%; margin-left: auto; }
+  .bar-actions .btn, .bar-actions .chip {
+    min-height: 2.25rem; border-radius: 0.4rem;
+    background: var(--card-bg); font: inherit; font-size: 0.82rem;
+  }
+  .bar-actions .chip { display: block; max-width: min(13rem, 40vw); }
+  .bar-actions #theme-toggle { display: grid; place-items: center; width: 2.25rem; padding: 0; }
+  .bar-actions .btn:hover, .bar-actions .chip:hover { background: var(--bg); }
+  .bar-actions #comments-toggle[aria-expanded="true"], .bar-actions .btn-share {
+    background: var(--accent-soft); color: var(--fg);
+  }
+  .bar-actions .btn-share { font-weight: 700; }
+  .bar-actions .btn-share:hover { border-color: var(--muted); }
+  .menu-item-danger, .menu-error, .share-error { color: light-dark(#b42318, #ff9589); }
+  .frame { min-height: 0; }
+  @media (max-width: 52rem) {
+    .bar-leading { flex-basis: 100%; align-items: flex-start; position: relative; }
+    .bar-title { flex: 1; position: static; flex-wrap: wrap; gap: 0.2rem 0.4rem; }
+    .bar-title h1 { flex-basis: 100%; }
+    .bar-title .menu { width: min(18rem, 100%); min-width: 0; }
+    .bar-title .access-badge, .bar-title .updated { margin-inline-start: 0.35rem; }
+  }
 {{end}}
   @media (prefers-reduced-motion: reduce) {
     * { animation: none !important; transition: none !important; }
@@ -102,9 +143,11 @@
        hangs off the title at the left, where the thing being managed is
        named. Share therefore appears ONCE on this page: promoting it to the
        bar and also leaving it in the menu would be two triggers for one
-       dialog. -->
+       dialog. -->{{if .Hub}}
+  <div class="bar-leading">
+    <a class="gallery-link" href="/"><svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M19 12H5m6-6-6 6 6 6"/></svg>Gallery</a>{{end}}
   <div class="bar-title menu-wrap">
-    <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}"><span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span><span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
+    <h1><button id="menu-btn" class="title-btn" type="button" data-menu aria-expanded="false" aria-controls="canvas-menu" title="{{.Title}}">{{if not .Hub}}<span class="icon" style="background:{{.Color}}22;">{{.Icon}}</span>{{end}}<span class="name">{{.Title}}</span><span class="caret" aria-hidden="true">&#9662;</span></button></h1>
     {{if .OIDC}}<span class="access-badge" title="Your access">{{template "role-label" .Role}}</span>{{end}}
     <time id="updated" class="updated" datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
     <div id="canvas-menu" class="menu menu-start" aria-labelledby="menu-btn" hidden>
@@ -114,27 +157,26 @@
         <div id="updated-exact" class="when">Updated {{.UpdatedAgo}}</div>
       </div>
       {{end}}
-      <button class="menu-item" type="button" disabled aria-disabled="true" title="Not yet supported">Rename</button>
       {{if .CanDuplicate}}<button id="menu-duplicate" class="menu-item" type="button" data-duplicate="{{.ID}}">Duplicate</button>{{end}}
       <button id="menu-versions" class="menu-item" type="button" aria-expanded="false" aria-controls="version-list">Version history</button>
       <div id="version-list" class="versions" hidden></div>
-      <button id="menu-refresh" class="menu-item" type="button">Refresh</button>
-      <button class="menu-item" type="button" disabled aria-disabled="true" title="Not yet supported">Pin</button>
+      <button id="menu-refresh" class="menu-item" type="button">Refresh</button>{{if not .Hub}}
       <div class="menu-sep"></div>
-      <a class="menu-item" href="/">All artifacts</a>
+      <a class="menu-item" href="/">All artifacts</a>{{end}}
       {{if .CanDelete}}<div class="menu-sep"></div>
       <button id="menu-delete" class="menu-item menu-item-danger" type="button" data-delete="{{.ID}}" data-title="{{.Title}}">Delete&hellip;</button>{{end}}
       <div id="menu-note" class="menu-note" hidden></div>
       <div id="menu-error" class="menu-error" hidden></div>
     </div>
-  </div>
+  </div>{{if .Hub}}
+  </div>{{end}}
   <div class="bar-actions">
-    {{if .OIDC}}{{if .Account.Principal}}{{template "account-menu" .Account}}{{end}}{{end}}
-    <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>
+    <button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme"{{if .Hub}} title="Toggle light/dark theme"{{end}}>{{if .Hub}}{{template "theme-icon"}}{{else}}&#9788;/&#9790;{{end}}</button>
     {{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
-    {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}
+    {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}{{if .Account.Principal}}
+    {{template "account-menu" .Account}}{{end}}
   </div>
-</header>
+{{if .Comments}}{{template "comments-inspector" .}}{{end}}</header>
 <!-- Sandboxed WITHOUT allow-same-origin: the canvas runs on an opaque origin
      and cannot act as the viewer against this hub (#138). See
      handleCanvasShell for the tokens granted and why. -->
@@ -156,7 +198,8 @@
   });
 })();
 </script>
-{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"></iframe>
+
+{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"{{if .Comments}} data-frame-root="{{.FrameRoot}}"{{end}}></iframe>
 {{if .Comments}}{{template "comments-panel" .}}{{end}}
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>

@@ -7,6 +7,14 @@
   }
   .comments-open .bar { grid-column: 1 / -1; }
   .comments-open .frame { grid-area: 2 / 1; height: 100%; }
+  #comment-inspector {
+    flex: 0 0 100%; grid-column: 1 / -1; width: 100%; min-width: 0;
+    display: flex; justify-content: space-between; align-items: center; gap: 0.6rem;
+    border-top: 1px solid var(--border); padding: 0.4rem 0; font-size: 0.82rem;
+  }
+  #comment-inspector[hidden] { display: none; }
+  body.comment-inspecting .bar { flex-wrap: wrap; }
+  #comment-inspector .btn { flex: none; }
   #comments-panel:not([hidden]) {
     grid-area: 2 / 2; display: flex; flex-direction: column; min-width: 0;
     border-left: 1px solid var(--border); background: var(--bg); color: var(--fg);
@@ -17,6 +25,10 @@
   #comments-panel h2 { margin: 0 auto 0 0; font-size: 1.05rem; }
   .comments-head, #comment-form { background: var(--card-bg); padding: 0.75rem 0.9rem; }
   .comments-head { border-bottom: 1px solid var(--border); }
+  .comments-kicker {
+    margin: 0 0 0.28rem; font-size: 0.65rem; color: var(--muted);
+    letter-spacing: 0.12em; font-weight: 700; text-transform: uppercase;
+  }
   #comment-form { border-top: 1px solid var(--border); overflow: auto; max-height: 60%; }
   #comments-panel .comment-note, #comments-status { color: var(--muted); font-size: 0.8rem; }
   #comments-status:not(:empty), #comments-error:not(:empty) { margin-top: 0.45rem; }
@@ -48,20 +60,33 @@
   #comments-panel select { flex: 1; min-width: 0; }
   #comment-body { display: block; width: 100%; margin: 0.45rem 0; resize: vertical; }
   #comment-label { font-weight: 600; flex: 1; min-width: 0; }
+  #comment-location:not([hidden]), .comment-location {
+    display: flex; width: 100%; gap: 0.45rem; justify-content: space-between;
+    align-items: center; color: var(--muted); font-size: 0.78rem;
+  }
+  #comment-location, .comment-location { margin-top: 0.55rem; }
+  #comment-location .btn, .comment-location .btn { flex: none; }
   #comment-version { flex: 1; }
   #comment-submit { background: var(--fg); color: var(--card-bg); font-weight: 600; }
   #comment-review { margin-top: 0.5rem; }
   @media (max-width: 46rem) {
     body.comments-open { grid-template-columns: minmax(0, 1fr); }
     #comments-panel:not([hidden]) { grid-area: 2 / 1; z-index: 1; border-left: none; }
-    .comments-open .frame { visibility: hidden; }
+    .comments-open:not(.comment-inspecting) .frame { visibility: hidden; }
+    .comment-inspecting #comments-panel:not([hidden]) { display: none; }
     #comments-panel textarea, #comments-panel select { font-size: 1rem; }
     #comments-panel .btn { min-height: 2.4rem; }
   }
 {{end}}
 
+{{define "comments-inspector"}}<div id="comment-inspector" hidden>
+  <span id="comment-instruction" role="status"></span>
+  <button class="btn" id="comment-stop" type="button">Cancel</button>
+</div>{{end}}
+
 {{define "comments-panel"}}<aside id="comments-panel" aria-labelledby="comments-heading" hidden>
   <div class="comments-head">
+    <p class="comments-kicker">Canvas feedback</p>
     <div class="comment-row">
       <h2 id="comments-heading">Comments</h2>
       <button class="btn" type="button" id="comments-refresh">Refresh</button>
@@ -75,6 +100,11 @@
     <div class="comment-row">
       <label id="comment-label" for="comment-body">New thread</label>
       <button class="btn" type="button" id="comment-new" hidden>New thread</button>
+      <button class="btn" type="button" id="comment-pick">Pick element</button>
+    </div>
+    <div id="comment-location" hidden>
+      <span id="comment-anchor-label" dir="auto"></span>
+      <button class="btn" type="button" id="comment-clear-anchor">Remove element</button>
     </div>
     <textarea id="comment-body" rows="3" required placeholder="Add a comment…" aria-describedby="comment-version" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
     <div class="comment-row">
@@ -103,6 +133,14 @@
   var version = document.getElementById("comment-version");
   var review = document.getElementById("comment-review");
   var submit = document.getElementById("comment-submit");
+  var canvasFrame = document.getElementById("canvas-frame");
+  var inspector = document.getElementById("comment-inspector");
+  var instruction = document.getElementById("comment-instruction");
+  var stop = document.getElementById("comment-stop");
+  var pickButton = document.getElementById("comment-pick");
+  var locationRow = document.getElementById("comment-location");
+  var anchorLabel = document.getElementById("comment-anchor-label");
+  var clearAnchor = document.getElementById("comment-clear-anchor");
   var data, lastResponse, timer, pending;
   var saving = false;
   var needsRefresh = false;
@@ -126,8 +164,133 @@
   // and closing the drawer never change the version captured at first input.
   var drafts = new Map();
   var target = "";
+  var inspection, inspectionID = 0;
+  // Use only the shell-issued frame prefix. A stored page is a canvas-relative
+  // name, never a URL or a source of frame credentials.
+  var frameRoot = canvasFrame.dataset.frameRoot;
+  var selectorPattern = /^body( > [a-z][a-z0-9-]{0,47}:nth-of-type\([1-9][0-9]{0,4}\)){1,24}$/;
+
+  function describeAnchor(anchor) {
+    var tag = anchor.selector.match(/ > ([a-z][a-z0-9-]*):nth-of-type\(\d+\)$/)[1];
+    return "<" + tag + "> · " + (anchor.page || "Canvas home");
+  }
+
+  function framePath(page) {
+    return frameRoot + page.split("/").map(encodeURIComponent).join("/");
+  }
+
+  function talk(message) {
+    canvasFrame.contentWindow.postMessage(Object.assign({ scrim: "element-review" }, message), "*");
+  }
+
+  function endInspection(note, focus) {
+    if (!inspection) return;
+    var back = inspection.back;
+    clearTimeout(inspection.timeout);
+    talk({ id: inspection.id, action: "stop" });
+    inspection = null;
+    inspector.hidden = true;
+    document.body.classList.remove("comment-inspecting");
+    if (note) error.textContent = note;
+    if (focus !== false) (document.getElementById(back) || list).focus();
+  }
+
+  function sendInspection() {
+    var i = inspection;
+    i.timeout = setTimeout(function () {
+      if (i.action === "show" && !i.triedPage) openAnchorPage();
+      else endInspection(i.action === "pick" ? "Element picking is available on canvas HTML pages." : "Couldn’t show this element.");
+    }, 1500);
+    talk({ id: i.id, action: i.action, version: i.version, anchor: i.anchor });
+  }
+
+  function openAnchorPage() {
+    inspection.triedPage = true;
+    inspection.navigating = true;
+    instruction.textContent = "Opening the element’s page…";
+    inspection.timeout = setTimeout(function () { endInspection("Couldn’t open the element’s page."); }, 5000);
+    canvasFrame.src = framePath(inspection.anchor.page);
+  }
+
+  canvasFrame.addEventListener("load", function () {
+    if (!inspection || !inspection.navigating) return;
+    clearTimeout(inspection.timeout);
+    inspection.navigating = false;
+    sendInspection();
+  });
+
+  function inspect(action, back, anchor, revision) {
+    endInspection("", false);
+    error.textContent = "";
+    inspection = { id: ++inspectionID, action: action, version: revision, anchor: anchor, back: back };
+    instruction.textContent = action === "pick" ? "Starting element picker…" : "Finding the element…";
+    stop.textContent = "Cancel";
+    inspector.hidden = false;
+    document.body.classList.add("comment-inspecting");
+    stop.focus();
+    sendInspection();
+  }
+
+  window.addEventListener("message", function (e) {
+    // The canvas is untrusted even when it speaks this protocol. Accept
+    // only a reply to the shell's explicit pick/show; never save from here.
+    var d = e.data, i = inspection;
+    if (!i || e.source !== canvasFrame.contentWindow || e.origin !== "null" ||
+        !d || d.scrim !== "element-review" || d.id !== i.id || i.navigating) return;
+    if (d.result === "stale") {
+      endInspection("The canvas changed. Wait for the latest version and try again.");
+      refresh(true);
+      return;
+    }
+    if (d.version !== i.version) return;
+    clearTimeout(i.timeout);
+    if (d.result === "cancelled") endInspection();
+    else if (i.action === "pick" && d.result === "picking") {
+      instruction.textContent = "Click or tap an element on the canvas. You can also Tab to it and press Enter.";
+      // Keep Cancel in the Tab order without leaving focus on a drawer
+      // control that is now hidden on phones.
+      canvasFrame.contentWindow.focus();
+    } else if (i.action === "pick" && d.result === "picked") {
+      var a = d.anchor;
+      if (!data || !data.can_comment || data.version !== i.version ||
+          !a || typeof a.page !== "string" || a.page.length > 1024 ||
+          typeof a.selector !== "string" || a.selector.length > 1536 || !selectorPattern.test(a.selector)) {
+        endInspection("That element couldn’t be attached. Try picking again.");
+        return;
+      }
+      drafts.set("", { body: body.value, version: i.version, anchor: { page: a.page, selector: a.selector } });
+      endInspection("", false);
+      compose("");
+    } else if (i.action === "show" && d.result === "shown") {
+      instruction.textContent = "Element highlighted";
+      stop.textContent = "Back to comments";
+    } else if (i.action === "show" && d.result === "wrong-page" && !i.triedPage) {
+      openAnchorPage();
+    } else {
+      endInspection("This element isn’t on the page anymore.");
+    }
+  });
+
+  stop.addEventListener("click", function () { endInspection(); });
+  window.addEventListener("keydown", function (e) {
+    if (inspection && e.key === "Escape" && !e.isComposing) {
+      e.preventDefault();
+      endInspection();
+    }
+  });
+  pickButton.addEventListener("click", function () {
+    if (data && data.can_comment && !target && !saving && !needsRefresh) inspect("pick", pickButton.id, null, data.version);
+  });
+  clearAnchor.addEventListener("click", function () {
+    var draft = drafts.get("");
+    delete draft.anchor;
+    if (!draft.body) drafts.delete("");
+    updateComposer();
+    body.focus();
+  });
   function compose(id) {
     if (saving) return;
+    endInspection("", false);
     target = id;
     var draft = drafts.get(id);
     body.value = draft ? draft.body : "";
@@ -142,24 +305,32 @@
     var draft = drafts.get(target);
     var stale = draft && (draft.conflict || draft.version !== data.version);
     var unavailable = target && (!thread || thread.resolved);
+    var anchor = draft && draft.anchor;
     newThread.hidden = !target;
+    pickButton.hidden = !!target;
+    pickButton.textContent = anchor ? "Change element" : "Pick element";
+    pickButton.disabled = saving || needsRefresh;
+    locationRow.hidden = !anchor;
+    if (anchor) anchorLabel.textContent = describeAnchor(anchor);
+    clearAnchor.disabled = saving;
     newThread.textContent = drafts.has("") ? "Resume new thread" : "New thread";
     label.textContent = thread ? "Reply to " + thread.messages[0].author : target ? "Reply" : "New thread";
     submit.textContent = target ? "Post reply" : "Post comment";
     submit.disabled = saving || needsRefresh || unavailable || stale || !draft || !draft.body.trim();
     body.readOnly = saving;
-    review.hidden = !stale || unavailable;
+    review.hidden = !stale || unavailable || !!anchor;
     review.disabled = saving || needsRefresh;
     version.className = stale || unavailable ? "comment-stale" : "comment-note";
     var note = unavailable ? (thread ? "This thread is resolved." : "This thread was deleted.") :
-      stale ? "Canvas changed. Review the latest version before posting your draft." : "Current version · Ctrl/⌘ + Enter";
+      stale ? (anchor ? "Canvas changed. Pick the element again, or remove it to post a general comment." :
+        "Canvas changed. Review the latest version before posting your draft.") : "Current version · Ctrl/⌘ + Enter";
     if (version.textContent !== note) version.textContent = note;
     version.title = draft ? draft.version : data.version;
   }
 
   body.addEventListener("input", function () {
     var draft = drafts.get(target);
-    if (!body.value) drafts.delete(target);
+    if (!body.value && !(draft && draft.anchor)) drafts.delete(target);
     else if (draft) draft.body = body.value;
     else drafts.set(target, { body: body.value, version: data.version });
     if (target) {
@@ -188,6 +359,7 @@
     var draft = drafts.get(target);
     var payload = { body: draft.body, version: draft.version };
     if (target) payload.thread_id = target;
+    else if (draft.anchor) payload.anchor = draft.anchor;
     change("", "POST", payload);
   });
 
@@ -249,6 +421,23 @@
       }));
     }
     card.append(head);
+    if (thread.anchor) {
+      var location = element("div", "comment-location");
+      var description = element("span", "", describeAnchor(thread.anchor));
+      description.dir = "auto";
+      description.title = thread.anchor.selector;
+      location.append(description);
+      var revision = thread.messages[0].version;
+      if (revision === data.version) {
+        var show = action("show-" + thread.id, "Show element", function () {
+          inspect("show", show.id, thread.anchor, revision);
+        });
+        location.append(show);
+      } else {
+        location.append(element("span", "comment-note", "Earlier version"));
+      }
+      card.append(location);
+    }
     thread.messages.forEach(function (m) { card.append(message(m)); });
     if (thread.assignment) {
       var sent = element("div", "comment-assignment comment-note", "Sent to ");
@@ -267,7 +456,8 @@
   function render() {
     var focus = list.contains(document.activeElement) && document.activeElement.id;
     var cards = data.threads.map(threadCard);
-    if (!cards.length) cards.push(element("p", "comment-note", data.can_comment ? "No comments yet. Start a thread below." : "No comments yet."));
+    if (!cards.length) cards.push(element("p", "comment-note", data.can_comment ?
+      "No comments yet. Pick an element or start a general thread below." : "No comments yet."));
     list.replaceChildren(...cards);
     if (focus) (document.getElementById(focus) || list).focus({ preventScroll: true });
     updateComposer();
@@ -275,8 +465,8 @@
 
   function summary() {
     if (!data.can_comment) return "Read only";
-    if (!data.can_manage) return "";
-    return data.agents.length ? "Sending a thread adds it to an agent’s inbox. It doesn’t run the agent." : "No eligible agents. Sign in a device, connect an OAuth client, or ask an Editor agent to offer to receive feedback.";
+    if (!data.can_manage || !data.agents.length) return "";
+    return "Sending a thread adds it to an agent’s inbox. It doesn’t run the agent.";
   }
 
   // A response started before a write must never undo its readback. Polls
@@ -293,6 +483,7 @@
       if (!response.ok) {
         if ([401, 403, 404].includes(response.status)) {
           data = lastResponse = null;
+          endInspection("", false);
           list.replaceChildren();
           updateComposer();
         }
@@ -323,6 +514,7 @@
 
   async function change(path, method, payload) {
     if (saving) return;
+    endInspection("", false);
     if (pending) pending.abort();
     saving = true;
     error.textContent = "";
@@ -366,6 +558,7 @@
       refresh(true);
       timer = setInterval(function () { if (!document.hidden) refresh(false); }, 20000);
     } else {
+      endInspection("", false);
       clearInterval(timer);
       if (pending) pending.abort();
       toggle.focus();
@@ -376,12 +569,15 @@
   toggle.addEventListener("click", function () { setOpen(panel.hidden); });
   close.addEventListener("click", function () { setOpen(false); });
   panel.addEventListener("keydown", function (e) {
-    if (e.key === "Escape" && !e.isComposing) setOpen(false);
+    if (e.key === "Escape" && !e.isComposing && !inspection) setOpen(false);
   });
   refreshButton.addEventListener("click", function () {
     error.textContent = "";
     refresh(true);
   });
-  window.addEventListener("scrim-content-change", function () { refresh(true); });
+  window.addEventListener("scrim-content-change", function () {
+    endInspection("The canvas reloaded. Try again on the current page.");
+    refresh(true);
+  });
 })();
 {{end}}

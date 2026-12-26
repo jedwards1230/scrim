@@ -110,11 +110,14 @@ const (
 	// serveHubDeep is a hub's deep path: sandboxed (handleCanvas sets the
 	// CSP), with an HTML document navigation redirected into the shell.
 	serveHubDeep
+	// servePreview is a hub gallery thumbnail. It uses the canvas's usual root
+	// rendering with no interactive helpers or network access off the hub.
+	servePreview
 )
 
 // handleCanvasFrame serves /c/{id}/__raw/{token}/{rest...}: the canvas as the
 // shell frames it. The gate has already checked the frame token (see
-// frameAuthorized); this handler only shapes the response for an opaque-origin
+// frameAccess); this handler only shapes the response for an opaque-origin
 // document:
 //
 //   - Content-Security-Policy: sandbox puts the document on an opaque origin
@@ -129,6 +132,10 @@ const (
 //   - HTML gets the postMessage reload listener (assets/frame.js) instead of
 //     the EventSource script: the shell owns the SSE connection.
 func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
+	if r.PathValue("rest") == "" && s.wantsCanvasPreview(r) {
+		s.serveCanvasPreview(w, r)
+		return
+	}
 	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	s.serveCanvas(w, r, serveFramed)
@@ -229,13 +236,31 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 // injection; a bare fragment is first wrapped in scrim's default skeleton
 // (see wrapInSkeleton) so it gets a sensible presentation.
 func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
-	data, err := os.ReadFile(target) //nolint:gosec // target is resolved+validated by resolveServable
+	page := r.PathValue("rest")
+	var unlock func()
+	if mode == serveFramed && r.Context().Value(reviewFrameKey{}) == true && validAnchorPage(page) {
+		// Read the bytes and stamp under the same lock as a hub edit. A
+		// document still on screen after a commit must never claim that
+		// its DOM belongs to the new revision.
+		unlock = s.lockCanvas(id)
+	}
+	data, err := os.ReadFile(target) //nolint:gosec // resolved+validated by resolveServable
+	var revision string
+	if unlock != nil {
+		if err == nil {
+			revision, _ = s.canvasVersion(id)
+		}
+		unlock()
+	}
 	if err != nil {
 		http.NotFound(w, r)
 		return
 	}
 	if !looksLikeCompleteHTMLDocument(data) {
 		data = wrapInSkeleton(data)
+	}
+	if revision != "" {
+		data = injectElementReview(data, page, revision)
 	}
 	s.writeHTML(w, r, id, data, mode)
 }
@@ -258,6 +283,9 @@ func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, ht
 // no cookie and fail CORS, so they get the inert postMessage listener instead
 // (see handleCanvasFrame).
 func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode canvasServeMode) []byte {
+	if mode == servePreview {
+		return html
+	}
 	var injected []byte
 	if mode != serveDirect {
 		injected = injectFrameScript(html)

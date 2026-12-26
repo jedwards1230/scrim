@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	_ "embed"
 	"fmt"
 	"net/http"
@@ -43,10 +44,10 @@ type indexData struct {
 	Canvases []indexCanvas
 	Version  string
 	CanShare bool // at least one card has a Share control
+	Hub      bool
 
 	// OIDC is true only on a hub with OIDC active; it gates every identity
-	// affordance in the template (account menu, badges, share dialog) so a
-	// non-OIDC hub and the default daemon render exactly as before.
+	// affordance in the template (account menu, badges, share dialog).
 	OIDC bool
 	// Account carries the header account menu's identity and actions (Tokens,
 	// Log out). Zero when anonymous or non-OIDC, and the template renders the
@@ -76,7 +77,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	// non-OIDC hub have no principal and leave data.OIDC false.
 	oidcActive := s.oidcAuth != nil
 	c := claimsFrom(r.Context())
-	data := indexData{Version: version.Short(), OIDC: oidcActive}
+	data := indexData{Version: version.Short(), Hub: s.isHub(), OIDC: oidcActive}
 	if oidcActive {
 		data.Account = accountFrom(c)
 	}
@@ -84,7 +85,7 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	for _, info := range infos {
 		ic := indexCanvas{
 			ID:          info.ID,
-			Title:       info.Title,
+			Title:       cmp.Or(info.Title, info.ID),
 			Description: info.Description,
 			Icon:        info.Icon,
 			Color:       info.Color,
@@ -101,6 +102,10 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	if data.Hub {
+		w.Header().Set("Content-Security-Policy", shellCSP)
+		w.Header().Set("Cache-Control", "no-store")
+	}
 	if err := indexTemplate.Execute(w, data); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}

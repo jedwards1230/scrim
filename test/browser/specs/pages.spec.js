@@ -34,6 +34,9 @@ const PAGES = {
 
 test.use({
   canvases: { pages: { "index.html": "<!doctype html><title>Pages canvas</title><h1>Pages canvas</h1>" } },
+  // The trace snapshot script itself logs a blocked-script error in a
+  // scriptless gallery preview. Keep the network and screenshot traces.
+  trace: { mode: "retain-on-failure", snapshots: false },
 });
 
 for (const [device, viewport] of Object.entries(VIEWPORTS)) {

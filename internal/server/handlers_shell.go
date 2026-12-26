@@ -36,12 +36,14 @@ type shellData struct {
 	Title string
 	Icon  string
 	Color string
+	Hub   bool
 	// RawURL is the iframe source: the canvas's own content under
 	// /c/{id}/__raw/{frame token}/. The token, not a cookie, authorizes the
 	// sandboxed frame's requests (see frames.go); for a link-grant viewer it
 	// carries the share-link secret's authority with it, so the secret itself
 	// no longer rides in the frame URL.
-	RawURL string
+	RawURL    string
+	FrameRoot string // the server-issued prefix for opening another page in this frame
 	// EventsURL is the canvas's SSE stream, which the SHELL holds and relays to
 	// the frame as a postMessage. It carries a share-link secret forward when
 	// the viewer arrived with one: the stream is gated per-canvas exactly like
@@ -165,6 +167,10 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		s.denyRead(w, r, c)
 		return
 	}
+	if s.wantsCanvasPreview(r) {
+		s.redirectCanvasPreview(w, r, info)
+		return
+	}
 	// Resolve here, rather than letting the iframe discover it, so a page that
 	// can't be shown is a 404 and not a 404 framed in chrome. A requested page
 	// that does not exist is one, exactly as the deep path it came from would
@@ -208,17 +214,14 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	if linkID == "" {
 		linkKey = ""
 	}
-	claims, userTok := claimsFrom(r.Context()), deviceFrom(r.Context())
-	var userTokenID string
-	if userTok != nil {
-		userTokenID = userTok.ID
-	}
-	frameTok, err := s.mintFrameToken(id, info.Owner, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok))
+	claims := claimsFrom(r.Context())
+	frameTok, err := s.mintViewerFrameToken(r, info, linkID)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
-	rawURL := base + framePathSegment + "/" + frameTok + "/" + escapePagePath(page)
+	frameRoot := canvasFrameRoot(id, frameTok)
+	rawURL := frameRoot + escapePagePath(page)
 	if pageQuery != "" {
 		rawURL += "?" + pageQuery
 	}
@@ -244,7 +247,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		Title:         title,
 		Icon:          info.Icon,
 		Color:         info.Color,
+		Hub:           s.isHub(),
 		RawURL:        rawURL,
+		FrameRoot:     frameRoot,
 		EventsURL:     eventsURL,
 		EventsState:   s.hub.state(id),
 		StorageURL:    storageURL,
@@ -300,6 +305,19 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Content-Length", strconv.Itoa(buf.Len()))
 	_, _ = w.Write(buf.Bytes())
+}
+
+func (s *Server) mintViewerFrameToken(r *http.Request, info canvas.Info, linkID string) (string, error) {
+	claims, userTok := claimsFrom(r.Context()), deviceFrom(r.Context())
+	var userTokenID string
+	if userTok != nil {
+		userTokenID = userTok.ID
+	}
+	return s.mintFrameToken(info.ID, info.Owner, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok))
+}
+
+func canvasFrameRoot(id, token string) string {
+	return "/c/" + id + "/" + framePathSegment + "/" + token + "/"
 }
 
 // shellPageParam is the shell's query parameter naming the canvas page to

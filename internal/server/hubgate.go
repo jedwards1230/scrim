@@ -172,7 +172,7 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		// The shell's sandboxed canvas frame (#138). Its requests come from an
 		// opaque origin with no cookie, so the frame token in the path is the
 		// credential -- token-only, never a fall-through to the session or
-		// bearer branches below. frameAuthorized re-checks, per request, the
+		// bearer branches below. frameAccess re-checks, per request, the
 		// credential the shell was loaded with (session liveness, user-token
 		// and agent-connection revocation, the canvas's current grants), so the token is never
 		// broader than the shell request that minted it. Without OIDC the CIDR
@@ -642,7 +642,7 @@ func (s *Server) admitAccount(w http.ResponseWriter, r *http.Request, c identity
 // account behind an already-resolved credential is disabled. c is the
 // credential's claims; tok is the user token it is, if any; session marks a
 // browser session (whose claims carry its IdP subject); forwarded marks the
-// forwarded-actor plane. It is shared with frameAuthorized, which re-checks the
+// forwarded-actor plane. It is shared with frameAccess, which re-checks the
 // credential a shell was loaded with on every framed request, so the gate and
 // the frame can't disagree about who is switched off. An error is the store's
 // fail-closed state; callers treat it as a refusal.

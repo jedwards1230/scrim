@@ -15,7 +15,8 @@ async function expectBarFollowsAnEdit(page, server) {
   await expect(updated).toHaveAttribute("title", /\d/);
   await expect(updated).toBeInViewport({ ratio: 1 });
   const title = await page.locator("#menu-btn").boundingBox();
-  expect((await updated.boundingBox()).x).toBeGreaterThanOrEqual(title.x + title.width);
+  const age = await updated.boundingBox();
+  expect(age.x >= title.x + title.width || age.y >= title.y + title.height, "the update age stays clear of the title").toBe(true);
 
   await waitForLiveStream(page);
   server.writeFile("bar", "index.html", html("second"));

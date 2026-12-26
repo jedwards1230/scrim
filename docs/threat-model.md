@@ -144,6 +144,18 @@ credentials, so the canvas can `fetch()` its own files, and
 is opaque too. Canvas script can read its own frame token. That gives it read
 access to the canvas it already is, which is nothing new.
 
+- **Gallery previews run nothing.** A card frames its canvas with an empty
+  `sandbox` and a response policy of `default-src 'none'` that allows only the
+  hub's own images, styles and fonts, so opening the gallery starts no canvas
+  script and sends nothing to a third party. A preview the browser loads uses
+  the same frame token, re-checked the same way, and counts against the
+  viewer's share of the token store.
+- **The element picker trusts the canvas with nothing.** On an Accounts hub,
+  HTML framed for a signed-in viewer who may read its comments also gets a
+  picker helper. Canvas script shares that document and can forge the picker's
+  reply, so the shell accepts one only while the viewer is picking, checks its
+  version and shape, and puts it in the draft. At worst a hostile canvas names
+  the wrong element. It cannot read, write or post a comment.
 - **Deep paths are sandboxed too.** A canvas URL below the shell —
   `/c/{id}/page2.html`, a link someone was sent — never serves canvas content on
   the hub's origin. A browser's page navigation to a deep HTML page
