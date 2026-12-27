@@ -1,48 +1,12 @@
-/** How names, times and places are put into words. No DOM, so words.test.ts covers it. */
+/** How bylines and places are put into words. No DOM, so words.test.ts covers it. */
 import { agentName } from "../shared/agents.ts";
+import { personName } from "../shared/words.ts";
 import type { Anchor, Message, Thread } from "./data.ts";
 
-function splitEmail(author: string): [string, string] | null {
-  const at = author.lastIndexOf("@");
-  return at > 0 && at < author.length - 1 && !/\s/.test(author) ? [author.slice(0, at), author.slice(at + 1)] : null;
-}
-
-/**
- * The hub names a person by email address, and its comments carry no display
- * name. Show the part before the @, as written, and add the domain only when
- * two people in the discussion would otherwise look the same.
- */
-export function personName(author: string, everyone: string[]): string {
-  const email = splitEmail(author);
-  if (!email) return author || "Someone";
-  const [name, domain] = email;
-  const clash = everyone.some((other) => {
-    const split = splitEmail(other);
-    return split && split[0].toLowerCase() === name.toLowerCase() && split[1].toLowerCase() !== domain.toLowerCase();
-  });
-  return clash ? `${name} (${domain})` : name;
-}
 
 export function byline(message: Message, everyone: string[]): string {
   const person = personName(message.author, everyone);
   return message.agent ? `${agentName(message.agent)} for ${person}` : person;
-}
-
-export function when(iso: string, now: Date, locale?: string, timeZone?: string): string {
-  const date = new Date(iso);
-  if (Number.isNaN(date.getTime())) return "";
-  const format = (at: Date, options: Intl.DateTimeFormatOptions) => {
-    try {
-      return new Intl.DateTimeFormat(locale, { ...options, timeZone }).format(at);
-    } catch {
-      return new Intl.DateTimeFormat(undefined, options).format(at); // The host sent an unknown locale or zone.
-    }
-  };
-  const same = (options: Intl.DateTimeFormatOptions) => format(date, options) === format(now, options);
-  const time: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
-  if (same({ year: "numeric", month: "numeric", day: "numeric" })) return format(date, time);
-  if (same({ year: "numeric" })) return format(date, { month: "short", day: "numeric", ...time });
-  return format(date, { year: "numeric", month: "short", day: "numeric" });
 }
 
 const KINDS: [string, string][] = [

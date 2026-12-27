@@ -179,9 +179,13 @@ The comments app suite frames the app that `show_comments` opens the way a
 strict chat app does (scripts only, no network) and passes its tool calls to a
 real `scrim mcp` and hub. It checks replying, resolving and undoing, what a
 Viewer is offered, handing a comment to the chat, and what the app says when a
-call fails. The versions app suite does the same for `show_versions`: comparing,
-restoring and undoing, a page that changed meanwhile, a reopened chat, a lost
-answer, and what a Viewer sees. What needs no browser is tested in `views/src/**/*.test.ts` and in
+call fails. The card app suite does the same for `show_canvas`: sharing and
+removing access, that a share link's secret stays in its own box, that a
+reopened chat shows access as it is now, and that the fallback colors follow the
+chat's theme. The versions app suite does it for
+`show_versions`: comparing, restoring and undoing, a page that changed
+meanwhile, a reopened chat, a lost answer, and what a Viewer sees. What needs no
+browser is tested in `views/src/**/*.test.ts` and in
 `internal/mcpserver`.
 
 The flakiness worry still stands, so it sets the rules for that suite:

@@ -14,6 +14,7 @@ import (
 // every call of a linked tool, so linking one that agents use for their own
 // work (list_comments, say) would be a regression.
 var appTools = map[string]string{
+	cardApp:     "show_canvas",
 	commentsApp: "show_comments",
 	versionsApp: "show_versions",
 }

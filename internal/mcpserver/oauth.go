@@ -521,6 +521,7 @@ var toolScopes = map[string]string{
 	// canvas storage (#201, hub mode only)
 	"canvas_capabilities": scopeRead,
 	"list_comments":       scopeRead,
+	"show_canvas":         scopeRead,
 	"show_comments":       scopeRead,
 	"comment_inbox":       scopeRead,
 	"post_comment":        scopeWrite,

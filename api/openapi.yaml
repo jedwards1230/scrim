@@ -3609,7 +3609,15 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/Grant'
-      required: [owner, grants]
+        is_owner:
+          type: boolean
+          description: Whether the caller is the owner.
+        can_share:
+          type: boolean
+          description: >-
+            Whether the caller may add and remove grants, so a client can offer it. The hub checks
+            again on every change.
+      required: [owner, grants, is_owner, can_share]
 
     CreateGrantRequest:
       type: object

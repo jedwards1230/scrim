@@ -9,7 +9,7 @@ Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
-`show_versions`, hub-only too, and `show_comments`, one of the feedback tools, each open
+`show_canvas` and `show_versions`, hub-only too, and `show_comments`, one of the feedback tools, each open
 an [app in the chat](#mcp-apps).
 
 - `canvas_capabilities` (hub only) takes `id`. The `available` map lists readable
@@ -149,6 +149,7 @@ text as ever.
 
 | Tool | App | Shows |
 |---|---|---|
+| `show_canvas` (`scrim:read`, hub only) | `ui://scrim/card` | A canvas's title, description and who can open it, with Open page and, for its owner, sharing |
 | `show_comments` (`scrim:read`, hub only) | `ui://scrim/comments` | A canvas's open threads one at a time, with Reply, Resolve and Undo |
 | `show_versions` (`scrim:read`, hub only) | `ui://scrim/versions` | A canvas's snapshots, what is different now, and Restore with Undo |
 
@@ -156,6 +157,30 @@ A chat app opens the page on every call of a linked tool, so each app has a tool
 of its own next to the ones agents call for their own work. No app has access of
 its own: its buttons call the ordinary tools through the chat app, which may ask
 first, and the hub decides each call as it would for the agent.
+
+When something can't be shown, the app says so in one plain sentence. The text
+result keeps the exact error for the agent. Colors are the chat app's own, with
+a light and a dark fallback for one that sends none.
+
+### Canvas card
+
+- `show_canvas` takes `id` and puts together what `list` and `list_grants`
+  return for it. `grants` is absent when this account may view the canvas but
+  not its sharing list, and then `can_share` is false. `enforced` is false on a
+  hub without sign-in, where grants change nothing: the card says so and offers
+  no sharing. It never returns a share-link secret.
+- The app shares through `share_canvas` and `unshare_canvas`, and only where
+  `can_share` allows it. A person is shared with by the email address you type;
+  the app has no list to suggest from. An address nobody has signed in with yet
+  is marked `pending`, so a typo shows.
+- A new share link appears once, in a box to copy it from. The app doesn't log
+  it or hand it to the chat.
+- A chat opened again later shows the old answer, so the card reads the canvas
+  again when it opens. If that fails it says "As of 14:02", from `as_of`, and
+  offers to check again.
+- Removing a share link is asked about first, since it can't be undone.
+- "Open page" needs a chat app that opens links. Otherwise the card shows the
+  address.
 
 ### Canvas comments
 

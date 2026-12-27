@@ -16,6 +16,9 @@ for (const page of readdirSync(root).filter((name) => name.endsWith(".html"))) {
     plugins: [viteSingleFile()],
     build: {
       target: "es2022",
+      // New enough for light-dark(). For older ones it is rewritten to follow
+      // the system's theme, which is wrong when the chat app uses the other.
+      cssTarget: ["chrome123", "firefox120", "safari17.5"],
       rollupOptions: { input: path.join(root, page) },
       outDir: process.env.VIEWS_OUT ?? path.join(root, "../internal/mcpserver/views"),
       emptyOutDir: false, // views.go lives there too
