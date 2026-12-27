@@ -481,7 +481,7 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `rm` | write | Remove a canvas (destructive) |
 | `status` | read | Daemon/hub status |
 | `snap` / `snaps` / `revert` | write / read / write | Snapshot, list, restore (revert is destructive, safety-snapshots first) |
-| `show_versions` | read | A canvas's snapshots, compared with now and restorable, shown to a person who can edit it as an [MCP App](mcp.md#mcp-apps) in the chat (hub only) |
+| `show_versions` | read | A canvas's snapshots, compared with now and restorable, shown to the person as an [MCP App](mcp.md#mcp-apps) in the chat if they can edit it (hub only) |
 | `copy_canvas` | write | Server-side duplication; `409` unless `overwrite` |
 | `list_files` | read | Paths, sizes, mtimes — no content |
 | `read_file` | read | One file inline (≤2 MiB UTF-8), or `gzip+base64`; on a hub also as it was in a snapshot, for people who can edit |
