@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -76,6 +77,55 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleReadSnapshotFile serves GET
+// /api/canvases/{id}/snapshots/{name}/files/{path...} (hub mode only): one file
+// as it was in a snapshot, at most maxFileBytes. Whoever may read the canvas
+// may read its snapshots, except those handleListSnapshots doesn't show them:
+// naming one of those answers as if it didn't exist.
+func (s *Server) handleReadSnapshotFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := canvas.ValidateID(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	name, rel := r.PathValue("name"), r.PathValue("path")
+	if name == "" || rel == "" { // Resolve reads an empty name as "the latest"
+		writeJSONError(w, http.StatusBadRequest, "snapshot name and file path are required")
+		return
+	}
+	f := s.openSnapshotFile(w, r, id, name, rel)
+	if f == nil {
+		return
+	}
+	defer f.Close() //nolint:errcheck // read-only handle, close error not actionable
+	serveRawFile(w, r, f, maxFileBytes)
+}
+
+// openSnapshotFile releases the lock before the file is streamed: a snapshot
+// never changes, and one pruned meanwhile stays readable through the handle.
+func (s *Server) openSnapshotFile(w http.ResponseWriter, r *http.Request, id, name, rel string) *os.File {
+	unlock, ok := s.lockContentRead(w, r, id)
+	if !ok {
+		return nil
+	}
+	defer unlock()
+	if !canvas.Exists(s.canvasesDir, id) {
+		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
+		return nil
+	}
+	entry, err := snapshot.Resolve(s.cfg.VersionsDir(), id, name)
+	if err == nil && entry.Automatic() {
+		if canEdit, _ := s.canIfExists(id, identity.Edit, claimsFrom(r.Context())); !canEdit {
+			err = snapshot.ErrNotFound
+		}
+	}
+	if err != nil {
+		writeJSONError(w, http.StatusNotFound, "no such snapshot")
+		return nil
+	}
+	return openWithin(w, entry.Dir, rel)
 }
 
 // handleCreateSnapshot serves POST /api/canvases/{id}/snapshots (hub mode

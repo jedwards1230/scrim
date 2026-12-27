@@ -101,6 +101,7 @@ type canvasWire struct {
 	// leaves both empty.
 	Owner      string                `json:"owner"`
 	Visibility *apiclient.Visibility `json:"visibility"`
+	CanEdit    bool                  `json:"can_edit"`
 }
 
 func (c canvasWire) toInfo(linkBase string) CanvasInfo {
@@ -119,6 +120,7 @@ func (c canvasWire) toInfo(linkBase string) CanvasInfo {
 		SSEClients: c.SSEClients,
 		Owner:      c.Owner,
 		Visibility: c.Visibility,
+		CanEdit:    c.CanEdit,
 	}
 }
 
@@ -343,7 +345,20 @@ func (b *hubBackend) ReadFile(ctx context.Context, id, path string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	req, err := b.newRequest(ctx, http.MethodGet, b.filesURL(id, rel), nil)
+	return b.getFile(ctx, b.filesURL(id, rel))
+}
+
+// ReadSnapshotFile reads one file as it was in a snapshot.
+func (b *hubBackend) ReadSnapshotFile(ctx context.Context, id, name, path string) ([]byte, error) {
+	rel, err := cleanRelPath(path)
+	if err != nil {
+		return nil, err
+	}
+	return b.getFile(ctx, b.snapshotFilesURL(id, name, rel))
+}
+
+func (b *hubBackend) getFile(ctx context.Context, fileURL string) ([]byte, error) {
+	req, err := b.newRequest(ctx, http.MethodGet, fileURL, nil)
 	if err != nil {
 		return nil, err
 	}
@@ -527,6 +542,12 @@ func (b *hubBackend) filesPath(id, path string) string {
 // requests (ReadFile/WriteFile) that don't go through doJSON.
 func (b *hubBackend) filesURL(id, path string) string {
 	return b.baseURL + b.filesPath(id, path)
+}
+
+func (b *hubBackend) snapshotFilesURL(id, name, path string) string {
+	// The canvas's own files URL, with the snapshot named before /files/.
+	prefix := "/api/canvases/" + url.PathEscape(id)
+	return b.baseURL + prefix + "/snapshots/" + url.PathEscape(name) + strings.TrimPrefix(b.filesPath(id, path), prefix)
 }
 
 // errAttestorNeedsActor refuses a hub call that carries no verified actor
