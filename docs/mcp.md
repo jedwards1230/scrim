@@ -154,6 +154,10 @@ of its own next to the ones agents call for their own work. No app has access of
 its own: its buttons call the ordinary tools through the chat app, which may ask
 first, and the hub decides each call as it would for the agent.
 
+When something can't be shown, the app says so in one plain sentence. The text
+result keeps the exact error for the agent. Colors are the chat app's own, with
+a light and a dark fallback for one that sends none.
+
 ### Canvas card
 
 - `show_canvas` takes `id` and puts together what `list` and `list_grants`
@@ -167,6 +171,10 @@ first, and the hub decides each call as it would for the agent.
   is marked `pending`, so a typo shows.
 - A new share link appears once, in a box to copy it from. The app doesn't log
   it or hand it to the chat.
+- A chat opened again later shows the old answer, so the card reads the canvas
+  again when it opens. If that fails it says "As of 14:02", from `as_of`, and
+  offers to check again.
+- Removing a share link is asked about first, since it can't be undone.
 - "Open page" needs a chat app that opens links. Otherwise the card shows the
   address.
 

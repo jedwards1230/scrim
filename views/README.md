@@ -41,6 +41,11 @@ Rules the shared code can't enforce:
 - Text from a canvas or a person goes in as text, never as HTML. `el` does that.
 - Don't use a `<form>`. A chat app may block forms, and then a submit does
   nothing at all.
+- A chat opened again later replays the old result. If it may be out of date,
+  read it again on open, and date it if that fails.
+- Show errors in plain words (`whyNot`), without ids or tool names.
+- Color comes from the chat app: `--main` for the main button, `--accent` for
+  small accents. Don't give scrim a color of its own.
 - No heights in `vh` or similar: the frame takes its height from the page.
 - Hide what the chat app can't do (`host.canCall`, `host.canOpen`, `host.chat`).
 - A write whose answer got lost is not a failure and not a success. Read the

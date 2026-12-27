@@ -180,8 +180,9 @@ strict chat app does (scripts only, no network) and passes its tool calls to a
 real `scrim mcp` and hub. It checks replying, resolving and undoing, what a
 Viewer is offered, handing a comment to the chat, and what the app says when a
 call fails. The card app suite does the same for `show_canvas`: sharing and
-removing access, that a share link's secret stays in its own box, and that the
-fallback colors follow the chat's theme. What needs no browser is tested in `views/src/**/*.test.ts` and in
+removing access, that a share link's secret stays in its own box, that a
+reopened chat shows access as it is now, and that the fallback colors follow the
+chat's theme. What needs no browser is tested in `views/src/**/*.test.ts` and in
 `internal/mcpserver`.
 
 The flakiness worry still stands, so it sets the rules for that suite:

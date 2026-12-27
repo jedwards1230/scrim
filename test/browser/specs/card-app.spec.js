@@ -174,13 +174,13 @@ test("a long list and long names stay inside the frame", async ({ page, mcpHub: 
 });
 
 test("without the chat's colors the app still follows the chat's theme, not the system's", async ({ browser, mcpHub: hub }) => {
-  for (const [colorScheme, theme, background] of [
-    ["dark", "light", "rgb(255, 255, 255)"],
-    ["light", "dark", "rgb(35, 35, 33)"],
+  for (const [colorScheme, theme, background, main] of [
+    ["dark", "light", "rgb(255, 255, 255)", "rgb(31, 31, 29)"],
+    ["light", "dark", "rgb(35, 35, 33)", "rgb(238, 237, 232)"],
   ]) {
     const page = await (await browser.newContext({ colorScheme })).newPage();
     const { app } = await openApp(page, hub.mcpURL, "show_canvas", { id: "themed" }, { can, theme });
-    await expect(button(app, "Open page")).toBeVisible();
+    await expect(button(app, "Open page")).toHaveCSS("background-color", main);
     await expect(app.locator("body")).toHaveCSS("background-color", background);
   }
 });

@@ -165,7 +165,7 @@ class View {
   private unlink(grant: Grant) {
     return [
       this.heading("Stop this link from working?", BACK, { name: "who" }, "make"),
-      el("p", { class: "about" }, "Whoever has only this link can no longer open the page. A link can't be turned back on, but you can make a new one."),
+      el("p", { class: "about" }, "After this, whoever has only this link can't open the page. It can't be turned back on, but you can make a new link."),
       el("div", { class: "row actions" }, this.button("do", "Remove link", () => void this.remove(grant), "primary"), this.button("keep", "Keep it", () => this.go({ name: "who" }, "make"))),
       this.status(),
     ];
