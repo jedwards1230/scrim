@@ -230,7 +230,8 @@ used.
 The `mcp` workload defaults to a 256Mi limit. `/mcp` admits up to 16 requests
 at once with bodies up to 4 MiB, at most two of them file-tool calls, whose
 responses can be larger than that: a 2 MiB file can reach about 12 MB once
-JSON-escaped. While they run, memory outside the Go heap grows too: socket
+JSON-escaped. Idle `subscriptions/listen` streams are counted apart, at most 32
+of them, at about 100 KiB each. While requests run, memory outside the Go heap grows too: socket
 buffers, goroutine stacks and the runtime's own overhead. The soft limit
 cannot see that memory. In a load run within those admission limits, a 128Mi
 container at the 90% soft limit was OOM-killed, and a 256Mi container at 90%

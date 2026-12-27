@@ -248,8 +248,10 @@ answer `405`. That is what lets it serve MCP `2026-07-28` (the sessionless
 revision) alongside the legacy `initialize` handshake, and accept calls that
 carry the `io.modelcontextprotocol/protocolVersion` `_meta` key (a stateful
 go-sdk handler rejects those with `-32022`). Nothing is lost: scrim exposes
-tools only, with no resources, subscriptions, or server-to-client requests, and
-identity is resolved per request.
+tools only, with no resources or server-to-client requests, and identity is
+resolved per request. A `subscriptions/listen` stream is accepted, but nothing
+is ever sent on it after the acknowledgment except keep-alives: the tool list
+doesn't change while the server runs.
 
 `/mcp` sits behind admission control (`admission.go`). A request body is held
 in memory several times over while it is served, and a file tool holds a whole
@@ -295,7 +297,22 @@ hundreds of MiB:
   file calls one per request.
 - With OAuth on, one subject may have at most 4 requests in flight, checked
   after the bearer is validated and before any slot is taken or body read. More
-  is refused `429` with `Retry-After: 2`.
+  is refused `429` with `Retry-After: 2`. Listen streams don't count.
+- A `subscriptions/listen` stream takes none of the slots above. An MCP
+  `2026-07-28` client keeps one open for as long as it is connected, so
+  listens have limits of their own: at most 32 open at once and, with OAuth
+  on, 16 per subject. That is one each for claude.ai, a phone and about a
+  dozen Claude Code sessions, with room for reconnects. Past a limit a new
+  listen waits up to 5 seconds, then is refused `429` (the subject's limit) or
+  `503` (the total), both with `Retry-After: 2`. Only the listen is refused:
+  the client still connects, lists tools and calls them. A listen's body may
+  be at most 8 KiB, and the server ends the stream after 3 minutes, so the
+  client has to open a new one.
+- A listen is recognised by the `Mcp-Method: subscriptions/listen` header that
+  `2026-07-28` requires, before its body is read. The body is then checked, and
+  a request that isn't exactly one `subscriptions/listen` message is refused
+  `400`, so a false header doesn't get around the other limits. A listen sent
+  without the header counts as an ordinary request.
 - A request that finds no slot within 5 seconds is refused `503` with
   `Retry-After: 2`.
 

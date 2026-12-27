@@ -66,8 +66,9 @@ func IsLoopbackAddr(addr string) bool {
 //
 // /mcp sits behind admission control (admission.go): a body cap, a body read
 // deadline, and bounds on concurrent requests, on concurrent large ones, on
-// concurrent file-tool calls and, with OAuth, per subject. /healthz and the
-// metadata endpoint are outside it.
+// concurrent file-tool calls and, with OAuth, per subject. subscriptions/listen
+// streams, which clients hold open, are bounded apart from the rest. /healthz
+// and the metadata endpoint are outside it.
 //
 // The handler is stateless: every POST gets a temporary session, no
 // Mcp-Session-Id is issued, and GET/DELETE /mcp answer 405. go-sdk serves MCP
@@ -75,7 +76,8 @@ func IsLoopbackAddr(addr string) bool {
 // call carrying the `_meta` io.modelcontextprotocol/protocolVersion key with
 // -32022 -- which a forwarding proxy that speaks 2026-07-28 upstream sends even
 // on a legacy session. Nothing here needs a session: scrim exposes tools only
-// (no resources, subscriptions, or server->client requests), and identity is
+// (no resources or server->client requests; a subscriptions/listen is accepted,
+// but the tool list never changes while it runs), and identity is
 // resolved per request from the bearer (oauth.go).
 func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator) http.Handler {
 	return newHTTPHandlerWith(cfg, ver, hub, oauth, defaultAdmissionLimits, nil)
@@ -116,12 +118,14 @@ func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oa
 		// Order: authenticate (headers only) -> per-subject limit ->
 		// admission (slots, then the body read) -> scope pre-check -> SDK.
 		// A request is authenticated before it takes a slot, and one account
-		// cannot hold every slot.
-		mcpHandler = oauth.authenticate(
-			newSubjectLimiter(maxPerSubject, limits.wait, adm.log).wrap(
-				adm.wrap(oauth.scopePrecheck(mcpHandler))))
+		// cannot hold every slot. Listen streams go through the same steps
+		// with limits of their own.
+		checked := oauth.scopePrecheck(mcpHandler)
+		mcpHandler = oauth.authenticate(splitListens(
+			newListenLimiter(limits.wait, adm.log).wrap(adm.wrapListen(checked)),
+			newSubjectLimiter(maxPerSubject, limits.wait, adm.log).wrap(adm.wrap(checked))))
 	} else {
-		mcpHandler = adm.wrap(mcpHandler)
+		mcpHandler = splitListens(adm.wrapListen(mcpHandler), adm.wrap(mcpHandler))
 	}
 	mux.Handle(mcpPath, mcpHandler)
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, _ *http.Request) {

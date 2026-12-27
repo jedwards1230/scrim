@@ -48,6 +48,12 @@ import (
 //   - With OAuth on, one subject may have at most maxPerSubject requests in
 //     flight (subjectLimiter), and at most maxHeavyPerSubject file-tool calls,
 //     so one account cannot take every slot.
+//   - A subscriptions/listen stream takes none of those slots. An MCP
+//     2026-07-28 client holds one open per connection for as long as it
+//     runs, so counted as a request, four idle clients would use up a
+//     person's maxPerSubject and sixteen the server's maxInFlight. Listens
+//     have their own slots instead (wrapListen): at most maxListens at once
+//     and, with OAuth on, maxListensPerSubject per subject.
 //   - A request holding a slot must keep its response moving: each slice of
 //     it must be written within writeIdle, and the whole request served
 //     within writeCeiling of its body being read, so a client that stops
@@ -82,6 +88,23 @@ const (
 
 	// maxPerSubject bounds one OAuth subject's concurrent /mcp requests.
 	maxPerSubject = 4
+
+	// maxListensPerSubject bounds one OAuth subject's open listen streams. A
+	// client holds one per connection, so this covers claude.ai, a phone and
+	// about a dozen Claude Code sessions, with room for a reconnect that
+	// overlaps the stream it replaces.
+	maxListensPerSubject = 16
+
+	// maxListens bounds open listen streams across all subjects: two people
+	// at their own limit, or many more with a few clients each. A parked
+	// stream does no work but was measured at about 100 KiB of memory, which
+	// adds to what the requests above may use at once.
+	maxListens = 32
+
+	// maxListenBodyBytes is the largest subscriptions/listen body accepted.
+	// An honest one is a few hundred bytes, and it is held for as long as the
+	// stream is open.
+	maxListenBodyBytes = 8 << 10
 
 	// maxHeavyPerSubject bounds one OAuth subject's concurrent file-tool
 	// calls, so one account cannot hold every heavy slot.
@@ -140,6 +163,9 @@ const (
 	refusedHeavy     = "all file-tool slots busy"
 	refusedHeavyWait = "too many waiting for a file-tool slot"
 	refusedSubject   = "per-subject limit reached"
+	refusedListen    = "all listen streams in use"
+	refusedListenPer = "per-subject listen limit reached"
+	refusedListenBad = "not a listen, but labelled as one"
 	refusedHeavyPer  = "per-subject file-tool limit reached"
 	refusedOversize  = "body over the size cap"
 	refusedSlowBody  = "body not received in time"
@@ -151,6 +177,9 @@ type admission struct {
 	all   chan struct{}
 	large chan struct{}
 	heavy chan struct{}
+	// listens bounds open subscriptions/listen streams, which hold none of
+	// the slots above.
+	listens chan struct{}
 	// promoting bounds requests of unknown length that turned out large and
 	// are waiting for a large slot, each holding up to largeBodyBytes.
 	promoting chan struct{}
@@ -173,8 +202,10 @@ type admission struct {
 // admissionLimits sizes an admission controller.
 type admissionLimits struct {
 	inFlight, largeInFlight, heavyInFlight int
-	wait                                   time.Duration
-	smallRead, largeRead                   time.Duration
+	// listens is maxListens; zero means that default.
+	listens              int
+	wait                 time.Duration
+	smallRead, largeRead time.Duration
 	// writeIdle and writeCeiling are defaultWriteIdle and defaultWriteCeiling;
 	// zero means the default.
 	writeIdle, writeCeiling time.Duration
@@ -185,6 +216,7 @@ var defaultAdmissionLimits = admissionLimits{
 	inFlight:      maxInFlight,
 	largeInFlight: maxLargeInFlight,
 	heavyInFlight: maxHeavyInFlight,
+	listens:       maxListens,
 	wait:          admissionWait,
 	smallRead:     bodyReadTimeout,
 	largeRead:     largeBodyReadTimeout,
@@ -199,11 +231,15 @@ func newAdmission(l admissionLimits, logTo io.Writer) *admission {
 	if l.writeCeiling == 0 {
 		l.writeCeiling = defaultWriteCeiling
 	}
+	if l.listens == 0 {
+		l.listens = maxListens
+	}
 	log := newRefusalLog(logTo, refusalLogInterval)
 	return &admission{
 		all:           make(chan struct{}, l.inFlight),
 		large:         make(chan struct{}, l.largeInFlight),
 		heavy:         make(chan struct{}, l.heavyInFlight),
+		listens:       make(chan struct{}, l.listens),
 		promoting:     make(chan struct{}, l.inFlight),
 		heavyWaiting:  make(chan struct{}, l.inFlight),
 		heavySubjects: newSubjectLimiter(maxHeavyPerSubject, l.wait, log),
@@ -268,16 +304,7 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 		// background read of the idle connection would otherwise hit it and
 		// cancel the request's context mid-call.
 		_ = rc.SetReadDeadline(time.Time{})
-		switch {
-		case isTimeout(err):
-			a.refuse(w, http.StatusRequestTimeout, refusedSlowBody)
-			return
-		case err != nil:
-			w.Header().Set("Connection", "close")
-			http.Error(w, "could not read request body", http.StatusBadRequest)
-			return
-		case len(body) > maxRPCBodyBytes:
-			a.refuse(w, http.StatusRequestEntityTooLarge, refusedOversize)
+		if a.refuseBody(w, body, err, maxRPCBodyBytes) {
 			return
 		}
 		r.Body = &bufferedBody{Reader: bytes.NewReader(body), buf: body}
@@ -354,6 +381,97 @@ func (a *admission) wrap(next http.Handler) http.Handler {
 	})
 }
 
+// methodListen is the MCP 2026-07-28 method whose response is a stream held
+// open until the client leaves.
+const methodListen = "subscriptions/listen"
+
+// labelledListen reports whether a request says it is a listen, in the
+// Mcp-Method header MCP 2026-07-28 requires on every request. The header is
+// the client's word, read because the lane is chosen before the body is:
+// wrapListen checks it against the body, and refuses a false one.
+func labelledListen(r *http.Request) bool {
+	m := r.Header.Values("Mcp-Method")
+	return r.Method == http.MethodPost && len(m) == 1 && m[0] == methodListen
+}
+
+// splitListens sends requests labelled as listens to listen and the rest to
+// ordinary.
+func splitListens(listen, ordinary http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if labelledListen(r) {
+			listen.ServeHTTP(w, r)
+			return
+		}
+		ordinary.ServeHTTP(w, r)
+	})
+}
+
+// wrapListen returns next behind the listen lane of admission control. A
+// request here holds a listen slot and no other, so its body is capped at
+// maxListenBodyBytes and must be exactly one subscriptions/listen message:
+// anything else is refused, never served, so a false Mcp-Method header buys
+// no way round the ordinary limits. A listen without the header is served as
+// an ordinary request, under those limits.
+//
+// The stream is ended at writeCeiling, so a slot always comes back; a client
+// that still wants it opens another.
+func (a *admission) wrapListen(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.ContentLength > maxListenBodyBytes {
+			a.refuse(w, http.StatusRequestEntityTooLarge, refusedOversize)
+			return
+		}
+		var held slots
+		defer held.releaseAll()
+		if !a.take(r.Context(), &held, a.listens) {
+			a.refuse(w, http.StatusServiceUnavailable, refusedListen)
+			return
+		}
+
+		rc := http.NewResponseController(w)
+		_ = rc.SetReadDeadline(time.Now().Add(a.smallRead))
+		body, err := readUpTo(r.Body, maxListenBodyBytes+1)
+		_ = rc.SetReadDeadline(time.Time{})
+		if a.refuseBody(w, body, err, maxListenBodyBytes) {
+			return
+		}
+		if method, _, _, err := readRPCMessage(body); err != nil || method != methodListen {
+			a.refuse(w, http.StatusBadRequest, refusedListenBad)
+			return
+		}
+		r.Body = &bufferedBody{Reader: bytes.NewReader(body), buf: body}
+
+		ctx, cancel := context.WithTimeout(r.Context(), a.writeCeiling)
+		defer cancel()
+		// The write deadline falls after the stream's own end, so the last
+		// bytes can still be written.
+		iw := &idleWriter{ResponseWriter: w, rc: rc, idle: a.writeIdle}
+		iw.arm(a.writeCeiling + a.writeIdle)
+		defer func() {
+			iw.Flush()
+			_ = rc.SetWriteDeadline(time.Time{})
+		}()
+		next.ServeHTTP(iw, r.WithContext(ctx))
+	})
+}
+
+// refuseBody refuses a request whose body could not be read (err) or is over
+// limit bytes, and reports whether it did.
+func (a *admission) refuseBody(w http.ResponseWriter, body []byte, err error, limit int) bool {
+	switch {
+	case isTimeout(err):
+		a.refuse(w, http.StatusRequestTimeout, refusedSlowBody)
+	case err != nil:
+		w.Header().Set("Connection", "close")
+		http.Error(w, "could not read request body", http.StatusBadRequest)
+	case len(body) > limit:
+		a.refuse(w, http.StatusRequestEntityTooLarge, refusedOversize)
+	default:
+		return false
+	}
+	return true
+}
+
 // promote trades the general slot held by a request of unknown length that
 // turned out large for a large slot and a general one, taken in that order,
 // each with its own wait.
@@ -407,6 +525,8 @@ func (a *admission) refuse(w http.ResponseWriter, status int, reason string) {
 		msg = "this account already has a file operation in progress, retry later"
 	case http.StatusRequestTimeout:
 		msg = "request body not received in time"
+	case http.StatusBadRequest:
+		msg = "Mcp-Method header does not match the request body"
 	}
 	http.Error(w, msg, status)
 }
@@ -722,13 +842,16 @@ type bufferedBody struct {
 
 func (*bufferedBody) Close() error { return nil }
 
-// subjectLimiter bounds the concurrent /mcp requests of one OAuth subject.
+// subjectLimiter bounds the concurrent /mcp requests of one OAuth subject:
+// one limiter for ordinary requests, another for listen streams.
 // It runs after the bearer is validated and before admission, so a request it
 // refuses has taken no slot and read no body.
 type subjectLimiter struct {
 	per  int
 	wait time.Duration
 	log  *refusalLog
+	// reason and msg are what wrap logs and answers when it refuses.
+	reason, msg string
 
 	mu   sync.Mutex
 	sems map[string]*subjectSem
@@ -740,7 +863,17 @@ type subjectSem struct {
 }
 
 func newSubjectLimiter(per int, wait time.Duration, log *refusalLog) *subjectLimiter {
-	return &subjectLimiter{per: per, wait: wait, log: log, sems: map[string]*subjectSem{}}
+	return &subjectLimiter{
+		per: per, wait: wait, log: log, sems: map[string]*subjectSem{},
+		reason: refusedSubject, msg: "too many concurrent requests for this account, retry later",
+	}
+}
+
+// newListenLimiter is the subjectLimiter for listen streams.
+func newListenLimiter(wait time.Duration, log *refusalLog) *subjectLimiter {
+	l := newSubjectLimiter(maxListensPerSubject, wait, log)
+	l.reason, l.msg = refusedListenPer, "too many open listen streams for this account, retry later"
+	return l
 }
 
 // wrap returns next behind the per-subject limit. A request with no OAuth
@@ -754,9 +887,9 @@ func (l *subjectLimiter) wrap(next http.Handler) http.Handler {
 		}
 		release, ok := l.acquire(r.Context(), a.ID)
 		if !ok {
-			l.log.note(refusedSubject)
+			l.log.note(l.reason)
 			w.Header().Set("Retry-After", strconv.Itoa(retryAfterSeconds))
-			http.Error(w, "too many concurrent requests for this account, retry later", http.StatusTooManyRequests)
+			http.Error(w, l.msg, http.StatusTooManyRequests)
 			return
 		}
 		defer release()
