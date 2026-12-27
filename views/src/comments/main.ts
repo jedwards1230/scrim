@@ -3,7 +3,8 @@ import { announce, el, paint } from "../shared/dom.ts";
 import { startApp, type CallToolResult, type Host, type Outcome } from "../shared/host.ts";
 import { parseComments, type Comments, type Thread } from "./data.ts";
 import { Quotes } from "./source.ts";
-import { byline, chatText, pageOf, personName, placeOf, when } from "./words.ts";
+import { personName, when } from "../shared/words.ts";
+import { byline, chatText, pageOf, placeOf } from "./words.ts";
 import "./style.css";
 
 const MAX_REPLY_BYTES = 8 << 10;

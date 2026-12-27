@@ -17,10 +17,14 @@ import (
 
 // grantsResponse is the secret-free view GET /api/canvases/{id}/grants returns:
 // the canvas's owner plus its grants, including each grant's role. A
-// share-link grant's secret hash is NEVER serialized here.
+// share-link grant's secret hash is NEVER serialized here. IsOwner and CanShare
+// describe the caller, so a client can offer what the hub would allow. They
+// decide nothing.
 type grantsResponse struct {
-	Owner  string                  `json:"owner"`
-	Grants []apiclient.CanvasGrant `json:"grants"`
+	Owner    string                  `json:"owner"`
+	Grants   []apiclient.CanvasGrant `json:"grants"`
+	IsOwner  bool                    `json:"is_owner"`
+	CanShare bool                    `json:"can_share"`
 }
 
 // createGrantResponse is the one-time result of POST /api/canvases/{id}/grants.
@@ -60,7 +64,9 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return
 	}
-	if !claimsFrom(r.Context()).Can(identity.ListGrants, ownerOrAdmin(owner), grants) {
+	owner = ownerOrAdmin(owner)
+	c := claimsFrom(r.Context())
+	if !c.Can(identity.ListGrants, owner, grants) {
 		writeJSONError(w, http.StatusForbidden, "not permitted to view this canvas's sharing list")
 		return
 	}
@@ -68,7 +74,12 @@ func (s *Server) handleListGrants(w http.ResponseWriter, r *http.Request) {
 	if pub == nil {
 		pub = []apiclient.CanvasGrant{}
 	}
-	writeJSON(w, http.StatusOK, grantsResponse{Owner: ownerOrAdmin(owner).Address, Grants: pub})
+	writeJSON(w, http.StatusOK, grantsResponse{
+		Owner:    owner.Address,
+		Grants:   pub,
+		IsOwner:  c.Is(owner),
+		CanShare: c.Can(identity.Share, owner, grants),
+	})
 }
 
 // grantUserKey follows Claims.Is: an Open hub identifies users by exact
