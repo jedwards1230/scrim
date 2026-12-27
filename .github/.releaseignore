@@ -30,6 +30,10 @@ CLAUDE.md
 testdata/
 /test/browser/
 
+# Source of the MCP Apps. A change that matters also changes the built files in
+# internal/mcpserver/views/, which are product.
+/views/
+
 # CI-only scripts and dev build wrapper (the Dockerfile/release call go build directly;
 # release.yml runs push-chart.sh, which ships in no artifact)
 /scripts/e2e.sh

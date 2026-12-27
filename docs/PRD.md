@@ -462,7 +462,7 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-19 tools in local mode and 29 in hub mode: `path` is local only; the four storage and seven feedback tools
+19 tools in local mode and 30 in hub mode: `path` is local only; the four storage and eight feedback tools
 are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
@@ -492,6 +492,7 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `set_canvas_data` / `delete_canvas_data` | write | Write or remove one `shared` value (hub mode only) |
 | `push` | write | Pack from the MCP process's own disk and push once to a hub |
 | `list_comments`, `comment_inbox` | read | Version-stamped threads and the presenting connection’s paged inbox (hub only) |
+| `show_comments` | read | The same open threads, shown to the person as an [MCP App](mcp.md#mcp-apps) in the chat (hub only) |
 | `post_comment`, `resolve_comment`, `reopen_comment`, `delete_comment`, `acknowledge_comment` | write | Start or reply, change thread state, remove a message or acknowledge one delivery (hub only) |
 
 Transports: stdio by default; `--http ADDR` for stateless streamable HTTP at `/mcp` (health at
@@ -941,8 +942,8 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
 ## 10. Quality bar
 
 A change is complete when all of the following hold. CI enforces every row, aggregated by a `ci`
-gate job — though the mapping is not one row to one job: the ten rows below run as eight jobs
-(`test`, `e2e`, `browser`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet
+gate job — though the mapping is not one row to one job: the eleven rows below run as nine jobs
+(`test`, `e2e`, `browser`, `views`, `lint`, `spec-lint`, `govulncheck`, `build`, `chart-lint`), with vet
 as a step of `test` and module hygiene as a step of `lint`.
 
 | Gate | Command |
@@ -951,6 +952,7 @@ as a step of `test` and module hygiene as a step of `lint`.
 | Tests, race-detected, cross-package coverage | `go test -race -coverprofile -covermode=atomic -coverpkg=./internal/...` |
 | End-to-end | `./scripts/e2e.sh` (own parallel job, port-isolated, loud skips) |
 | Real browser | `npx playwright test` in `test/browser` (own parallel job, no retries): canvas sandbox, live reload, canvas storage, comments, posted files, main pages without errors |
+| MCP Apps | `npm run build` and `npm test` in `views`; the committed pages must match their source |
 | Lint | `golangci-lint` (standard set + `gosec`) |
 | Module hygiene | `go mod tidy` + `git diff --exit-code` |
 | API spec validity | `vacuum lint --fail-severity error api/openapi.yaml` |

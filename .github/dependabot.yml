@@ -2,10 +2,10 @@
 #
 # Opt-in, per-repo. Only the ecosystems this repo actually has manifests for:
 # Go modules (go.mod), GitHub Actions (.github/workflows/*.yml), the
-# hub-image Dockerfile at the repo root (base-image bumps), and the browser
-# test suite's npm packages (test/browser).
+# hub-image Dockerfile at the repo root (base-image bumps), and the npm
+# packages of the browser test suite (test/browser) and the MCP Apps (views).
 #
-# Each ecosystem carries a semver:* label so the "Release intent declared"
+# Each ecosystem but views carries a semver:* label so the "Release intent declared"
 # check passes: actions and the browser tests are CI-only (semver:none); gomod
 # and docker change the shipped binary/image (semver:patch).
 version: 2
@@ -64,4 +64,20 @@ updates:
       prefix: "deps(npm)"
     groups:
       browser-tests:
+        patterns: ["*"]
+
+  # --- MCP Apps (views) ---
+  # No semver:* label: a bump that changes a built page needs `make views` run
+  # on its branch, and the rebuilt page then makes it a patch by itself.
+  - package-ecosystem: npm
+    directory: "/views"
+    schedule:
+      interval: weekly
+      day: monday
+    open-pull-requests-limit: 5
+    labels: ["dependency", "chore"]
+    commit-message:
+      prefix: "deps(views)"
+    groups:
+      views:
         patterns: ["*"]

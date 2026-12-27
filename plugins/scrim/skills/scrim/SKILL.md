@@ -175,6 +175,11 @@ when asked (`offer_assignment: true`, Editor only). `resolve_comment` and
 `reopen_comment` take `id` and `thread_id`; `delete_comment` takes `id` and
 `comment_id`. Never share a credential between agents needing separate inboxes.
 
+When the **person** wants to see or go through a canvas's comments, call
+`show_comments` with `id`: a chat app that supports MCP Apps opens them as a
+page they can reply and resolve in. For your own reading use `list_comments`,
+since the page opens on every `show_comments` call.
+
 ## Workflow
 
 1. **Before authoring content**: check for and load the `artifact-design`

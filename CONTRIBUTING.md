@@ -7,7 +7,7 @@ live reload, viewed by a human in a browser.
 
 - [Go](https://go.dev/) (version from `go.mod`)
 - [golangci-lint](https://golangci-lint.run/)
-- [Node.js](https://nodejs.org/) (optional: 18+ for the page-script tests in `go test`, which are skipped without it except in CI; 22+ for the browser suite)
+- [Node.js](https://nodejs.org/) (optional: 18+ for the page-script tests in `go test`, which are skipped without it except in CI; 22+ for the browser suite and the MCP Apps)
 - [pre-commit](https://pre-commit.com/) (`pip install pre-commit` or `brew install pre-commit`)
 
 ## Build, test & lint
@@ -46,6 +46,9 @@ make qa
 make test-stress
 make bench
 
+# MCP Apps: rebuild the embedded pages after a change in views/
+make views
+
 # Vet
 go vet ./...
 
@@ -69,6 +72,9 @@ in `test/browser` and run e.g. `SCRIM_BROWSER=firefox make test-browser` at
 the root. Use `npx playwright show-report` in `test/browser` after a failure.
 [Testing strategy](docs/testing-strategy.md#ci-budget-and-cadence) lists what
 runs on PRs, on main and nightly.
+
+The pages in `internal/mcpserver/views/` are built from [`views/`](views/README.md)
+and committed, so building scrim needs no Node. CI fails if they are out of date.
 
 ## Documentation
 

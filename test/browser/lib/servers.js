@@ -65,13 +65,13 @@ const running = new Set();
 process.on("exit", () => running.forEach((child) => child.kill("SIGKILL")));
 
 class Process {
-  constructor(name, args, home) {
+  constructor(name, args, home, env = {}) {
     this.name = name;
     this.output = "";
     this.child = spawn(binary(name), args, {
       cwd: home,
       stdio: ["ignore", "pipe", "pipe"],
-      env: environment(home),
+      env: { ...environment(home), ...env },
     });
     running.add(this.child);
     for (const stream of [this.child.stdout, this.child.stderr]) {
@@ -170,6 +170,7 @@ class Server {
   }
 
   async stop() {
+    await this.mcp?.stop();
     await this.scrim?.stop();
     await this.idp?.stop();
     rmSync(this.root, { recursive: true, force: true });
@@ -297,6 +298,16 @@ export class Hub extends Server {
     const token = await this.mintToken(await context.newPage(), "posting CLI");
     await context.close();
     await this.runCLI(["login", "--hub", this.url, "--token-stdin"], token);
+  }
+
+  // startMCP serves the MCP tools for this hub as the owner of the device token.
+  async startMCP(token) {
+    const port = await freePort();
+    const url = `http://127.0.0.1:${port}`;
+    this.mcp = new Process("scrim", ["mcp", "--hub", this.url, "--http", `127.0.0.1:${port}`], this.root, { SCRIM_PUSH_TOKEN: token });
+    await this.mcp.waitUntil(() => responds(`${url}/healthz`));
+    this.mcpURL = `${url}/mcp`;
+    this.deviceToken = token;
   }
 
   // startLogin runs `scrim login` on a machine of its own and returns the

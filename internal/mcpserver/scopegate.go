@@ -79,9 +79,9 @@ var unscopedMethods = map[string]bool{
 	"subscriptions/listen":             true,
 }
 
-// readScopedMethods read content other than through a tool. scrim registers no
-// prompts or resources, so today they only ever fail, but a read token is
-// what they would need.
+// readScopedMethods read content other than through a tool. scrim's only
+// resources are the pages of its MCP Apps (apps.go), which hold no canvas data.
+// It registers no prompts, so those methods only ever fail.
 var readScopedMethods = map[string]bool{
 	"prompts/get":           true,
 	"resources/read":        true,

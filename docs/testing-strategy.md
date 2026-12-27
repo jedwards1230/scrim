@@ -175,6 +175,13 @@ canvas gets none of the file view's CSS or script, that HTML in a code or log
 file is text, and that a file's comments stay usable and turn stale after a
 repost.
 
+The comments app suite frames the app that `show_comments` opens the way a
+strict chat app does (scripts only, no network) and passes its tool calls to a
+real `scrim mcp` and hub. It checks replying, resolving and undoing, what a
+Viewer is offered, handing a comment to the chat, and what the app says when a
+call fails. What needs no browser is tested in `views/src/**/*.test.ts` and in
+`internal/mcpserver`.
+
 The flakiness worry still stands, so it sets the rules for that suite:
 
 - Wait on something observable, never on a fixed sleep.
@@ -389,7 +396,7 @@ skips and fails when `CI` is set and anything was skipped.
 
 | Cadence | Checks |
 |---|---|
-| Every PR, main push, manual and scheduled run | Separate race and cross-package coverage jobs, vet/lint, CLI E2E, Chromium, native and static builds, OpenAPI lint, Helm and vulnerability checks |
+| Every PR, main push, manual and scheduled run | Separate race and cross-package coverage jobs, vet/lint, CLI E2E, Chromium, the MCP Apps build and tests, native and static builds, OpenAPI lint, Helm and vulnerability checks |
 | Main push, manual and scheduled run | `make test-stress` repeats the frame-store tests at production limits with the race detector |
 | Nightly (06:23 UTC) | Also Firefox, WebKit, repeated watcher races, 30 seconds of JSON normalization fuzzing, and `make bench` |
 
