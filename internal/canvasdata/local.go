@@ -88,9 +88,12 @@ var ErrDiskLow = errors.New("canvas data: the disk is almost full, so localStora
 // of the disk free, or less than 1 GiB on a large one. That much is kept for
 // what shares the disk: canvases, comments, sign-ins. localStorage is the one
 // thing on it a page can fill by itself.
-func (s *Store) lowDisk(size int64) bool {
+func (s *Store) lowDisk(size int64) bool { return s.diskBelow(size, 1) }
+
+// diskBelow is lowDisk for the reserve divided by part.
+func (s *Store) diskBelow(size int64, part uint64) bool {
 	free, total, ok := diskSpace(s.dir)
-	return ok && free < uint64(size)+min(total/diskReservePart, diskReserve) //nolint:gosec // sizes are never negative
+	return ok && free < uint64(size)+min(total/diskReservePart, diskReserve)/part //nolint:gosec // sizes are never negative
 }
 
 // roomWriter stops a batch that would eat into the disk's reserve. Batches
@@ -288,7 +291,11 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 	// A full canvas refuses only what adds to it. Anything else goes through and
 	// is compacted at once, so what it replaced doesn't count either.
 	full, low := used+size > MaxLocalCanvasBytes, s.lowDisk(size)
-	if low && next.live > x.live {
+	// On a low disk replaced bytes are given back early. That takes room for a
+	// second copy first, for which it may borrow half of the reserve. Without
+	// that much, refuse: skipping it would let small overwrites fill the disk.
+	reclaim := low && (full || next.size > next.live+localSlack)
+	if low && next.live > x.live || reclaim && s.diskBelow(next.live, 2) {
 		return ErrDiskLow
 	}
 	if full && next.live > x.live && used-x.size+next.live > MaxLocalCanvasBytes {
@@ -344,7 +351,7 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 			syncDir(d)
 		}
 	}
-	if (full || low && next.size > next.live+localSlack || next.size > 2*next.live+localSlack) && !s.compactLocal(path, f, &next) {
+	if (full || reclaim || next.size > 2*next.live+localSlack) && !s.compactLocal(path, f, &next) {
 		// The log is complete either way, and the next save tries again. But
 		// it only grows until one succeeds.
 		logging.Error(logging.CategoryConfig, errors.New("canvas data: compacting a localStorage log failed"))

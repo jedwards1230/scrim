@@ -963,8 +963,10 @@ change until it is closed, and the browser console says it was not saved.
 The last one protects what shares the disk with it: canvases, comments and
 sign-ins. While the disk is that full, a save that would store more gets `507
 storage_full` and the page tries again every minute, so it goes through once
-there is room. Items can still be removed. The hub logs `the disk is almost
-full, so localStorage is not growing` for each refusal, which makes a good alert.
+there is room. Items can still be removed, unless the disk is so full that the
+hub can't rewrite the viewer's file without them; clearing everything always
+works. The hub logs `the disk is almost full, so localStorage is not growing`
+for each refusal, which makes a good alert.
 
 - **Saving** happens in the background, at most four times a second, and is
   retried until the hub answers. A change survives navigating inside the canvas

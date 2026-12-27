@@ -286,6 +286,44 @@ func TestLocalLeavesDiskSpace(t *testing.T) {
 	}
 }
 
+// Rewriting a log needs room for the new one beside the old. It may borrow half
+// of the reserve, and a save that would need more is refused rather than left
+// to pile up replaced bytes.
+func TestLocalCompactsWithinTheReserve(t *testing.T) {
+	const total, reserve = 5 << 30, 5 << 30 / 10
+	orig := diskSpace
+	t.Cleanup(func() { diskSpace = orig })
+	s := New(t.TempDir())
+	free := uint64(total)
+	diskSpace = func(string) (uint64, uint64, bool) { return free, total, true }
+	for _, k := range []string{"old", "kept"} {
+		if err := s.Local("c", viewerA).Apply(bigSet(k, 3<<20), nil); err != nil {
+			t.Fatal(err)
+		}
+	}
+	size := func() int64 {
+		fi, err := os.Stat(s.localPath("c", viewerA, ".log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return fi.Size()
+	}
+	before := size()
+	remove := func() error { return s.Local("c", viewerA).Apply(strings.NewReader(`["old"]`+"\n"), nil) }
+	free = reserve/2 + 2<<20
+	if err := remove(); !errors.Is(err, ErrDiskLow) || size() != before {
+		t.Fatalf("no room to rewrite: %v, log %d -> %d", err, before, size())
+	}
+	free = reserve/2 + 4<<20
+	if err := remove(); err != nil || size() > before/2+100 {
+		t.Fatalf("room to rewrite: %v, log %d -> %d", err, before, size())
+	}
+	free = 0
+	if err := s.Local("c", viewerA).Apply(strings.NewReader("[]\n"), nil); err != nil || s.Holds("c") {
+		t.Fatalf("clearing on a full disk: %v", err)
+	}
+}
+
 // A read that fails between two lines fails the batch.
 func TestLocalReadErrorBetweenLines(t *testing.T) {
 	s := New(t.TempDir())
