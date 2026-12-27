@@ -1,7 +1,7 @@
 /** A canvas and who can open it. Its owner can share it from here. */
 import { announce, el, paint } from "../shared/dom.ts";
 import { startApp, type Host, type Outcome } from "../shared/host.ts";
-import { ago, personName } from "../shared/words.ts";
+import { ago } from "../shared/words.ts";
 import { linkFrom, parseCard, type Card, type Grant, type Kind, type Role } from "./data.ts";
 import { access, addressFrom, everyoneIn, roleNote, targetInSentence, targetName } from "./words.ts";
 import "./style.css";
