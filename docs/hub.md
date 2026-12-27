@@ -362,6 +362,10 @@ and file, and the `base` and `result` versions. Find the change you want to
 undo, check what has changed since, and revert its named snapshot with the
 reviewed **live** version. This restores the whole canvas, not just one edit,
 and creates a new revision rather than making old writer tokens valid again.
+To read one old file, up to 2 MiB, use `read_file` with `snapshot` or
+`GET /api/canvases/{id}/snapshots/{name}/files/{path}`. That takes edit access
+too: anyone else who can view the canvas, share-link visitors included, gets the
+same `404` as for a snapshot that isn't there.
 
 The hub keeps the latest 20 undo points per canvas, and fewer when they take
 more than 250 MiB beyond the files they share; the newest is always kept.

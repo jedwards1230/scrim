@@ -144,7 +144,12 @@ func (s *Server) handleReadCanvasFile(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	defer f.Close() //nolint:errcheck // read-only handle, close error not actionable
+	serveRawFile(w, r, f, 0)
+}
 
+// serveRawFile answers with one canvas file's bytes, live or from a snapshot.
+// A limit above 0 refuses a larger file.
+func serveRawFile(w http.ResponseWriter, r *http.Request, f *os.File, limit int64) {
 	fi, err := f.Stat()
 	if err != nil {
 		writeJSONError(w, http.StatusInternalServerError, "stat file failed")
@@ -152,6 +157,10 @@ func (s *Server) handleReadCanvasFile(w http.ResponseWriter, r *http.Request) {
 	}
 	if fi.IsDir() {
 		writeJSONError(w, http.StatusNotFound, "file not found")
+		return
+	}
+	if limit > 0 && fi.Size() > limit {
+		writeJSONError(w, http.StatusRequestEntityTooLarge, fmtFileTooLarge())
 		return
 	}
 
@@ -201,22 +210,29 @@ func (s *Server) openVersionedFile(w http.ResponseWriter, r *http.Request, id, r
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return nil
 	}
+	f := openWithin(w, root, rel)
+	if f != nil && !s.setCanvasETag(w, id) {
+		_ = f.Close()
+		return nil
+	}
+	return f
+}
+
+// openWithin opens the file rel names under root, a canvas's directory or one
+// of its snapshots, and answers the request itself when it can't.
+func openWithin(w http.ResponseWriter, root, rel string) *os.File {
 	target, err := safeJoin(root, rel)
 	if err != nil || verifyResolvedWithin(root, target) != nil {
 		writeJSONError(w, http.StatusBadRequest, "invalid file path")
 		return nil
 	}
-	f, err := os.Open(target) //nolint:gosec // target is validated by safeJoin to stay within the canvas root
+	f, err := os.Open(target) //nolint:gosec // target is validated by safeJoin to stay within root
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
 			writeJSONError(w, http.StatusNotFound, "file not found")
 		} else {
 			writeJSONError(w, http.StatusInternalServerError, "opening file failed")
 		}
-		return nil
-	}
-	if !s.setCanvasETag(w, id) {
-		_ = f.Close()
 		return nil
 	}
 	return f

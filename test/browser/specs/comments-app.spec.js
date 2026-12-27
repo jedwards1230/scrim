@@ -10,7 +10,7 @@ const plan = {
 const heading = { page: "", selector: "body > h2:nth-of-type(1)" };
 
 test.use({
-  canvases: { reply: plan, viewed: plan, chat: plan, words: plan, changed: plan, narrow: plan, broken: plan },
+  canvases: { reply: plan, viewed: plan, chat: plan, words: plan, changed: plan, narrow: plan, broken: plan, reopened: plan, written: plan },
   hubRoles: { viewed: "commenter" },
 });
 
@@ -145,6 +145,47 @@ test("a reply to a page that changed keeps its text, and a lost answer is not ca
   await button(app, "Resolve").click();
   await expect(app.getByText(/No confirmation came back/).first()).toBeVisible();
   await expect(app.getByText("Still true?")).toBeVisible();
+});
+
+test("a reopened chat shows the comments there are now", async ({ browser, mcpHub: hub }) => {
+  const open = async (options) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_comments", { id: "reopened" }, options)).app;
+  await post(hub, "reopened", { body: "Settled since" });
+  const old = await mcpRequest(hub.mcpURL, "tools/call", { name: "show_comments", arguments: { id: "reopened" } });
+  old.structuredContent.as_of = new Date(Date.now() - 600_000).toISOString();
+  await mcpRequest(hub.mcpURL, "tools/call", { name: "resolve_comment", arguments: { id: "reopened", thread_id: old.structuredContent.threads[0].id } });
+  await post(hub, "reopened", { body: "Still open", anchor: heading });
+  const now = async (app) => {
+    await expect(app.getByRole("group", { name: "Messages" })).toContainText("Still open");
+    await expect(app.getByText("1 open comment")).toBeVisible();
+    await expect(app.getByText("Island with two stools")).toBeVisible();
+    await expect(app.getByText(/^As of/)).toHaveCount(0);
+  };
+  await now(await open({ result: old }));
+
+  let down = true;
+  const late = await open({ result: old, onCall: () => { if (down) throw new Error("connection lost"); } });
+  await expect(late.getByText(/^As of .*\d:\d\d\.$/)).toBeVisible();
+  await expect(late.getByText("Settled since")).toBeVisible();
+  down = false;
+  await button(late, "Check again").click();
+  await now(late);
+});
+
+test("a reply being written is left alone by the read on open", async ({ page, mcpHub: hub }) => {
+  await post(hub, "written", { body: "First" });
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let reads = 0;
+  const { app } = await openApp(page, hub.mcpURL, "show_comments", { id: "written" }, { onCall: async ({ name }) => { if (name === "list_comments" && ++reads === 1) await held; } });
+  await button(app, "Reply").click();
+  await app.getByRole("textbox").fill("Halfway through");
+  release();
+  await app.getByRole("textbox").press("End");
+  await app.getByRole("textbox").pressSequentially(" it");
+  await expect(app.getByRole("textbox")).toHaveValue("Halfway through it");
+  await app.getByRole("textbox").press("Enter");
+  await expect(app.getByText("Reply posted.").first()).toBeVisible();
+  expect((await list(hub, "written")).threads[0].messages.map(({ body }) => body)).toEqual(["First", "Halfway through it"]);
 });
 
 test("long words and many replies stay inside the frame", async ({ page, mcpHub: hub }) => {

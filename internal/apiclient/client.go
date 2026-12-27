@@ -92,6 +92,9 @@ type CanvasResponse struct {
 	// Visibility summarizes who can see the canvas (hub mode only; nil and
 	// omitted on the default daemon). Additive, descriptive only.
 	Visibility *Visibility `json:"visibility,omitempty"`
+	// CanEdit is set by a hub's list only: whether the caller's role lets it
+	// change files and restore snapshots. Descriptive only.
+	CanEdit bool `json:"can_edit,omitempty"`
 }
 
 // CanvasGrant is one sharing entry in a CanvasResponse, so a hub UI can render

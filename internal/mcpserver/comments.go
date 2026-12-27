@@ -9,6 +9,7 @@ import (
 	"net/url"
 	"regexp"
 	"strings"
+	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
@@ -87,6 +88,12 @@ type listCommentsOutput struct {
 	CanComment bool            `json:"can_comment"`
 	CanManage  bool            `json:"can_manage"`
 	Threads    []commentThread `json:"threads"`
+}
+
+type showCommentsOutput struct {
+	listCommentsOutput
+	// AsOf dates the answer: a chat reopened later shows it again.
+	AsOf time.Time `json:"as_of"`
 }
 
 type commentThread struct {
@@ -187,8 +194,9 @@ func (b *hubBackend) handleListComments(ctx context.Context, _ *mcp.CallToolRequ
 }
 
 // The same read as list_comments, under the same hub permission check.
-func (b *hubBackend) handleShowComments(ctx context.Context, req *mcp.CallToolRequest, in showCommentsInput) (*mcp.CallToolResult, listCommentsOutput, error) {
-	return b.handleListComments(ctx, req, listCommentsInput{ID: in.ID, OpenOnly: true})
+func (b *hubBackend) handleShowComments(ctx context.Context, req *mcp.CallToolRequest, in showCommentsInput) (*mcp.CallToolResult, showCommentsOutput, error) {
+	res, out, err := b.handleListComments(ctx, req, listCommentsInput{ID: in.ID, OpenOnly: true})
+	return res, showCommentsOutput{listCommentsOutput: out, AsOf: time.Now().UTC()}, err
 }
 
 func (b *hubBackend) handleCommentInbox(ctx context.Context, _ *mcp.CallToolRequest, in commentInboxInput) (*mcp.CallToolResult, commentInboxOutput, error) {

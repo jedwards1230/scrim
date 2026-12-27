@@ -2222,6 +2222,50 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/canvases/{id}/snapshots/{name}/files/{path}:
+    get:
+      tags: [snapshots]
+      operationId: readSnapshotFile
+      summary: Read one file as it was in a snapshot.
+      description: >-
+        Returns the raw bytes of one file, at most 2 MiB. Takes edit access, because a snapshot can
+        hold what was removed before the canvas was shared: a caller who may only view the canvas
+        gets the same `404` as for a snapshot that doesn't exist. The headers and
+        compression are those of `readCanvasFile`, except that there is no `ETag`: a snapshot isn't
+        a version to write against.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+        - name: name
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The snapshot name, exactly as returned by the list/create snapshot routes.
+        - $ref: '#/components/parameters/FilePath'
+      responses:
+        '200':
+          description: The file's raw bytes.
+          content:
+            '*/*':
+              schema:
+                type: string
+                format: binary
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/canvases/{id}/snapshots/{name}/revert:
     post:
       tags: [snapshots]
@@ -3528,6 +3572,12 @@ components:
             $ref: '#/components/schemas/Grant'
         visibility:
           $ref: '#/components/schemas/Visibility'
+        can_edit:
+          type: boolean
+          description: >-
+            `true` in a hub's list when the caller's role lets it change the canvas's files and
+            restore snapshots; otherwise omitted. A browser session still can't write files.
+            Descriptive only: the hub checks again on every change. Additive.
       required:
         - id
         - icon

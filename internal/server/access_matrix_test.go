@@ -197,6 +197,11 @@ func (h *accessHub) check(t *testing.T, table string) {
 					if rec.Code != want {
 						t.Errorf("%s = %d, want %d (%s)", op.name, rec.Code, want, strings.TrimSpace(rec.Body.String()))
 					}
+					if op.name == "old" { // the machine API reads the same version, under the same rule
+						if rec := req.do(t, h.s, http.MethodGet, docAPI+"/snapshots/"+h.snapshot+"/files/index.html", ""); rec.Code != want {
+							t.Errorf("old, as a file = %d, want %d (%s)", rec.Code, want, strings.TrimSpace(rec.Body.String()))
+						}
+					}
 					if rec.Code == http.StatusForbidden && locked && slices.Contains(refusedAtTheGate, op.name) {
 						t.Errorf("%s was refused only under the lock: the gate let it through", op.name)
 					}

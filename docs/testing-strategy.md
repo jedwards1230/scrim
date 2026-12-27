@@ -187,8 +187,10 @@ Viewer is offered, handing a comment to the chat, and what the app says when a
 call fails. The card app suite does the same for `show_canvas`: sharing and
 removing access, that a share link's secret stays in its own box, that a
 reopened chat shows access as it is now, and that the fallback colors follow the
-chat's theme. What needs no browser is tested in `views/src/**/*.test.ts` and in
-`internal/mcpserver`.
+chat's theme. The versions app suite does it for `show_versions`: comparing,
+restoring and undoing, a page that changed meanwhile, a reopened chat, a lost
+answer, and that a Viewer sees no versions. What needs no browser is tested in
+`views/src/**/*.test.ts` and in `internal/mcpserver`.
 
 The flakiness worry still stands, so it sets the rules for that suite:
 

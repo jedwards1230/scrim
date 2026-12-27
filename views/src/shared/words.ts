@@ -38,14 +38,18 @@ function format(at: Date, options: Intl.DateTimeFormatOptions, locale?: string, 
   }
 }
 
-/** A point in time: "16:02" today, "22 Dec, 19:05" this year, "26 Dec 2025" before that. */
-export function when(iso: string, now: Date, locale?: string, timeZone?: string): string {
+/**
+ * A point in time: "16:02" today, "22 Dec, 19:05" this year, "26 Dec 2025"
+ * before that. exact adds what sets two apart: the seconds, and always the time.
+ */
+export function when(iso: string, now: Date, locale?: string, timeZone?: string, exact = false): string {
+  const time: Intl.DateTimeFormatOptions = exact ? { ...TIME, second: "2-digit" } : TIME;
   const date = new Date(iso);
   if (Number.isNaN(date.getTime())) return "";
   const same = (options: Intl.DateTimeFormatOptions) => format(date, options, locale, timeZone) === format(now, options, locale, timeZone);
-  if (same(DAY)) return format(date, TIME, locale, timeZone);
-  if (same({ year: "numeric" })) return format(date, { month: "short", day: "numeric", ...TIME }, locale, timeZone);
-  return format(date, { year: "numeric", month: "short", day: "numeric" }, locale, timeZone);
+  if (same(DAY)) return format(date, time, locale, timeZone);
+  if (same({ year: "numeric" })) return format(date, { month: "short", day: "numeric", ...time }, locale, timeZone);
+  return format(date, { year: "numeric", month: "short", day: "numeric", ...(exact && time) }, locale, timeZone);
 }
 
 /** How long ago something was, for a sentence: "just now", "5 min ago", "today, 16:02", "yesterday", "22 Dec". */

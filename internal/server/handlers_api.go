@@ -135,9 +135,12 @@ func (s *Server) handleListCanvases(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	infos = s.visibleTo(infos, r)
+	c := claimsFrom(r.Context())
 	resp := make([]apiclient.CanvasResponse, 0, len(infos))
 	for _, info := range infos {
-		resp = append(resp, s.canvasResponse(info))
+		item := s.canvasResponse(info)
+		item.CanEdit = s.isHub() && info.MetaErr == nil && c.Can(identity.Edit, ownerOrAdmin(info.Owner), info.Grants)
+		resp = append(resp, item)
 	}
 	writeJSON(w, http.StatusOK, resp)
 }

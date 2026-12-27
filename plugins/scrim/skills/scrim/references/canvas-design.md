@@ -22,7 +22,7 @@ if those skills are available — this is a supplement, not a replacement.
   hub. A fetch to an
   outside service arrives with `Origin: null`, so it needs that service to
   answer CORS with `*`.
-- **On a hub, `localStorage` just works** (hub 0.53.0 or newer): synchronous,
+- **On a hub, `localStorage` just works** (hub 0.54.0 or newer): synchronous,
   saved per signed-in viewer, on all their devices, up to 64 Mi characters per
   canvas. Use it for one person's settings, drafts and progress. All of it loads
   with every page, so keep large files as canvas files. A share-link visitor's or

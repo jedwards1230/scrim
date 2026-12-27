@@ -135,7 +135,7 @@ you read via `get_canvas_data`. On `412` preserve the draft and reconcile;
 do not drop the condition or retry blindly. Never use a file version here.
 
 On a hub, a canvas's script keeps one person's state with ordinary
-`localStorage` (hub 0.53.0 or newer; saved per signed-in viewer, no tool can read
+`localStorage` (hub 0.54.0 or newer; saved per signed-in viewer, no tool can read
 it) and anything shared or seeded by you with `scrim.storage`. Hub mode adds `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data` and `delete_canvas_data` for that data's **shared** scope
 only — e.g. seed a board or settings before the user opens the canvas, which
@@ -165,6 +165,12 @@ When the **person** should get a finished hub canvas in the chat, or asks who
 can see one, call `show_canvas` with `id` once: a chat app that supports MCP
 Apps shows a card where they can open and share it. Still give them the URL. To
 check access for your own work use `list_grants`, which opens nothing.
+
+When the **person** wants to look back at a hub canvas or undo a change, call
+`show_versions` with `id`: a chat app that supports MCP Apps shows them the
+snapshots, what is different now, and a Restore button. For your own work use
+`snaps`, `read_file` with `snapshot` (a file as it was then) and `revert`,
+which open nothing. Old versions open only for people who can edit the canvas.
 
 ## Hub feedback
 

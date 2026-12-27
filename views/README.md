@@ -12,7 +12,7 @@ Dependabot bump that changes the output needs the same on its branch.
 |---|---|
 | `<app>.html`, `src/<app>/` | One app: `main.ts` draws it, the modules without a DOM have `*.test.ts` files |
 | `src/shared/host.ts` | `startApp`: connection, theme, tool calls, opening links, passing text to the chat, and the loading, error and cancelled states |
-| `src/shared/words.ts` | How people and times are named |
+| `src/shared/words.ts`, `agents.ts` | How people, times and agents are named |
 | `src/shared/dom.ts`, `base.css` | Building and repainting the page, and the shared look |
 
 ## Try a change
