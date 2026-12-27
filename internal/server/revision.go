@@ -1,14 +1,18 @@
 package server
 
 import (
+	"bytes"
 	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
+	"io/fs"
 	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -16,6 +20,11 @@ import (
 )
 
 const undoLimit = 20
+
+// undoBytes caps what one canvas's automatic snapshots add to the disk. The
+// newest is kept whatever its size: it is the undo of the write that made it.
+// A variable so a test can lower it.
+var undoBytes int64 = 250 << 20
 
 // The snapshot and sibling record are removed together on delete or id reuse.
 type canvasChange struct {
@@ -25,15 +34,21 @@ type canvasChange struct {
 
 // startChange runs under the destination lock after checkCanvasVersion. Every
 // accepted If-Match names that exact base, including mandatory Editor writes.
-// Unconditional writes keep only the existing copy/revert safety snapshots.
+// Push and post decide separately whether bytes are being overwritten.
 func (s *Server) startChange(w http.ResponseWriter, r *http.Request, id, base, operation string) (canvasChange, bool) {
+	return s.startChangeWithUndo(w, r, id, base, operation, r.Header.Get("If-Match") != "")
+}
+
+// startChangeWithUndo is startChange for a caller that decides itself whether
+// the live files need an automatic snapshot. A write whose snapshot cannot be
+// saved is refused with the live files untouched.
+func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id, base, operation string, automatic bool) (canvasChange, bool) {
 	change := canvasChange{id: id, base: base, result: rand.Text()}
-	guarded := r.Header.Get("If-Match") != ""
-	if guarded || (base != "" && (operation == "copy" || operation == "revert")) {
+	if automatic || (base != "" && (operation == "copy" || operation == "revert")) {
 		label := "pre" + strings.TrimPrefix(operation, "file.")
 		create := snapshot.Create
 		var record snapshot.Revision
-		if guarded {
+		if automatic {
 			// Same credential-bound, opaque principal and safe display labels
 			// as comments. No actor or operation comes from the payload.
 			actor, ok := s.reviewer(r)
@@ -49,7 +64,7 @@ func (s *Server) startChange(w http.ResponseWriter, r *http.Request, id, base, o
 			create = snapshot.CreateUndo
 		}
 		entry, err := create(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, label)
-		if err == nil && guarded {
+		if err == nil && automatic {
 			var data []byte
 			if data, err = json.Marshal(record); err == nil {
 				err = writePrivateMetadata(entry.Dir+".pending", data)
@@ -124,16 +139,141 @@ func (s *Server) trimUndo(change canvasChange) {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("listing recovery snapshots: %w", fsCause(err)))
 		return
 	}
+	newer := canvas.Dir(s.canvasesDir, change.id)
+	size := snapshotBytes(change.undo.Dir, newer)
+	newer = change.undo.Dir
 	kept := 1
 	for i := len(entries) - 1; i >= 0; i-- {
 		e := entries[i]
 		if !e.Automatic() || e.Name == change.undo.Name {
 			continue
 		}
-		if kept < undoLimit {
-			kept++
-		} else {
-			dropUndo(e)
+		if kept < undoLimit && size <= undoBytes {
+			if size += snapshotBytes(e.Dir, newer); size <= undoBytes {
+				kept++
+				newer = e.Dir
+				continue
+			}
+		}
+		// Once one is over a limit, so is everything older.
+		dropUndo(e)
+	}
+}
+
+// snapshotBytes is what dir holds beyond the files it shares with newer, the
+// next later version (automatic snapshots hard-link what a write left alone).
+// A file it cannot inspect counts as nothing: the count limit still applies.
+func snapshotBytes(dir, newer string) int64 {
+	var total int64
+	_ = filepath.WalkDir(dir, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || !d.Type().IsRegular() {
+			return nil
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return nil
+		}
+		if rel, err := filepath.Rel(dir, p); err == nil {
+			if other, err := os.Lstat(filepath.Join(newer, rel)); err == nil && os.SameFile(fi, other) {
+				return nil
+			}
+		}
+		total += fi.Size()
+		return nil
+	})
+	return total
+}
+
+// replacesFiles reports whether swapping staged in for live would lose
+// anything: live holds a file, and the two trees differ in a path, a file type
+// or a file's bytes. Times and modes don't count, since a push sets its own.
+func replacesFiles(live, staged string) (bool, error) {
+	files := false
+	seen := map[string]bool{}
+	differ := false
+	err := filepath.WalkDir(live, func(p string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(live, p)
+		if err != nil {
+			return err
+		}
+		seen[rel] = true
+		files = files || !d.IsDir()
+		if differ {
+			if files {
+				return filepath.SkipAll
+			}
+			return nil
+		}
+		other, err := os.Lstat(filepath.Join(staged, rel))
+		switch {
+		case errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR):
+			differ = true
+			return nil
+		case err != nil:
+			return err
+		case d.IsDir() && other.IsDir():
+			return nil
+		case !d.Type().IsRegular() || !other.Mode().IsRegular():
+			differ = true // a push stages no links, so one is never the same
+			return nil
+		}
+		same, err := sameBytes(p, filepath.Join(staged, rel))
+		differ = !same
+		return err
+	})
+	if err != nil || !files || differ {
+		return files && differ, err
+	}
+	err = filepath.WalkDir(staged, func(p string, _ fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(staged, p)
+		if err == nil && !seen[rel] {
+			differ = true
+			return filepath.SkipAll
+		}
+		return err
+	})
+	return differ, err
+}
+
+func sameBytes(a, b string) (bool, error) {
+	fa, err := os.Open(a) //nolint:gosec // a file of a canvas the caller holds the lock of
+	if err != nil {
+		return false, err
+	}
+	defer fa.Close()      //nolint:errcheck // read-only handle, close error not actionable
+	fb, err := os.Open(b) //nolint:gosec // a file of this request's own staging directory
+	if err != nil {
+		return false, err
+	}
+	defer fb.Close() //nolint:errcheck // read-only handle, close error not actionable
+	ia, err := fa.Stat()
+	if err != nil {
+		return false, err
+	}
+	ib, err := fb.Stat()
+	if err != nil || ia.Size() != ib.Size() {
+		return false, err
+	}
+	ba, bb := make([]byte, 64<<10), make([]byte, 64<<10)
+	for {
+		na, ea := io.ReadFull(fa, ba)
+		nb, eb := io.ReadFull(fb, bb)
+		if !bytes.Equal(ba[:na], bb[:nb]) {
+			return false, nil
+		}
+		for _, err := range []error{ea, eb} {
+			if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
+				return false, err
+			}
+		}
+		if ea != nil || eb != nil {
+			return true, nil
 		}
 	}
 }

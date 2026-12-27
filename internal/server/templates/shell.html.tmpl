@@ -71,11 +71,16 @@
   /* The popover chrome (.menu*, the account button) is shared with the gallery. */
 {{template "menu-css" .}}  .versions { padding: 0.1rem 0.55rem 0.4rem; }
   .versions ul { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.2rem; }
-  /* Version entries are text, not controls: no hover state and no pointer
-     cursor, because nothing serves a snapshot's content yet. */
-  .versions li { font-size: 0.78rem; color: var(--muted); display: flex; justify-content: space-between; gap: 0.5rem; cursor: default; }
-  .versions li .name { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-  .versions li .when { flex: 0 0 auto; }
+  .versions { font-size: 0.78rem; color: var(--muted); }
+  .versions ul { max-height: min(45vh, 20rem); overflow-y: auto; }
+  .versions a {
+    display: flex; align-items: baseline; justify-content: space-between; gap: 0.75rem;
+    padding: 0.35rem; border-radius: 0.35rem; color: var(--fg); text-decoration: none;
+  }
+  .versions a:hover { background: var(--bg); }
+  .versions a:focus-visible { outline-offset: -2px; }
+  .versions .name { overflow-wrap: anywhere; }
+  .versions .when { flex: 0 0 auto; color: var(--muted); }
   .menu-error { padding: 0.1rem 0.55rem 0.4rem; font-size: 0.78rem; color: #dc2626; }
   .menu-note { padding: 0.1rem 0.55rem 0.4rem; font-size: 0.78rem; color: var(--muted); }
   .menu-note a { color: inherit; }
@@ -176,8 +181,8 @@
       </div>
       {{end}}
       {{if .CanDuplicate}}<button id="menu-duplicate" class="menu-item" type="button" data-duplicate="{{.ID}}">Duplicate</button>{{end}}
-      <button id="menu-versions" class="menu-item" type="button" aria-expanded="false" aria-controls="version-list">Version history</button>
-      <div id="version-list" class="versions" hidden></div>
+      {{if or .CanHistory (not .Hub)}}<button id="menu-versions" class="menu-item" type="button" aria-expanded="false" aria-controls="version-list">Version history</button>
+      <div id="version-list" class="versions" hidden></div>{{end}}
       <button id="menu-refresh" class="menu-item" type="button">Refresh</button>{{if not .Hub}}
       <div class="menu-sep"></div>
       <a class="menu-item" href="/">All artifacts</a>{{end}}
@@ -404,14 +409,14 @@
   // Version history: an ordinal ("Version 3"), the snapshot's label when it
   // has one, and a relative age with the absolute timestamp on the entry's
   // title (two snapshots taken the same afternoon both read "2h ago", so the
-  // hover is what tells them apart). Entries are NOT clickable and carry no
-  // hover/pointer affordance -- nothing serves a snapshot's content yet
-  // (jedwards1230/scrim#127), so anything that looked like a control would be
-  // a lie. The listing endpoint is hub-only, hence the explicit "unavailable"
-  // branch for the local daemon.
+  // hover is what tells them apart). Each opens its own read-only page, which
+  // has the Restore button. On a hub only an editor gets the menu item: an old
+  // version can hold what was taken out before the canvas was shared. The
+  // listing endpoint is hub-only, hence the explicit "unavailable" branch for
+  // the local daemon.
   var versionsBtn = document.getElementById("menu-versions");
   var versionsBox = document.getElementById("version-list");
-  var versionsLoaded = false;
+  var versionLabels = {{.VersionLabels}} || {};
   var CANVAS_ID = document.body.getAttribute("data-canvas-id") || "";
 
 {{template "timefmt-js" .}}
@@ -429,25 +434,28 @@
         // ordinal: index 0 of N entries is "Version N".
         var ordinal = "Version " + (entries.length - i);
         var li = document.createElement("li");
+        var link = document.createElement("a");
+        link.href = "/c/" + encodeURIComponent(CANVAS_ID) + "/__history/" + encodeURIComponent(e.name);
         var name = document.createElement("span");
         name.className = "name";
         // textContent, never innerHTML: a snapshot label is agent-supplied.
         // The snapshot's on-disk directory name is deliberately never shown:
         // it is a timestamped internal identifier, not something for a human.
-        name.textContent = e.label ? ordinal + " — " + e.label : ordinal;
+        var label = (e.revision && versionLabels[e.revision.operation]) || e.label;
+        name.textContent = label ? ordinal + " — " + label : ordinal;
         var age = relative(e.timestamp);
         var when = document.createElement("span");
         when.className = "when";
         when.textContent = age;
         // The whole entry is one accessible string, so a screen reader
         // announces the ordinal, the label and the age together rather than
-        // two unrelated fragments -- the old markup announced an empty list
-        // item.
+        // two unrelated fragments.
         var exact = absolute(e.timestamp);
-        li.setAttribute("aria-label", name.textContent + ", " + age + (exact ? " (" + exact + ")" : ""));
-        if (exact) li.title = exact;
-        li.appendChild(name);
-        li.appendChild(when);
+        link.setAttribute("aria-label", name.textContent + ", " + age + (exact ? " (" + exact + ")" : ""));
+        if (exact) link.title = exact;
+        link.appendChild(name);
+        link.appendChild(when);
+        li.appendChild(link);
         list.appendChild(li);
       });
     }
@@ -461,7 +469,6 @@
         return resp.json();
       })
       .then(function (entries) {
-        versionsLoaded = true;
         renderVersions(entries);
       })
       .catch(function () {
@@ -472,11 +479,12 @@
       });
   }
 
-  versionsBtn.addEventListener("click", function () {
+  // Fetched on every opening: the canvas may have been pushed to since.
+  if (versionsBtn) versionsBtn.addEventListener("click", function () {
     var open = versionsBox.hidden;
     versionsBox.hidden = !open;
     versionsBtn.setAttribute("aria-expanded", open ? "true" : "false");
-    if (open && !versionsLoaded) loadVersions();
+    if (open) loadVersions();
   });
 
   // Duplicate: POST /api/canvases/{id}/copy, which a browser session may do

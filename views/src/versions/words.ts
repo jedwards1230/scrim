@@ -44,5 +44,5 @@ export function at(time: string, iso: string, now: Date, locale?: string, timeZo
 }
 
 /** Why there is nothing to look back at. Saying only "none" would read like a fault. */
-export const NONE_YET = "One is kept when someone saves it, and before some kinds of change. That hasn't happened here yet.";
+export const NONE_YET = "One is kept when someone saves it, and when a new version replaces the page. That hasn't happened here yet.";
 export const EDITORS_ONLY = "Only people who can edit this page can see its older versions.";

@@ -436,6 +436,9 @@ paths:
         files are kept moved aside and the canvas stays its owner's. A solo push puts them back.
         With Editor grants the owner must use create to restore them, then review the live files
         before pushing or copying over them. A refused push or copy does not restore the files.
+        A push that changes an existing canvas's files first saves the old ones as an undo point,
+        listed with its `revision` by the snapshots route; if they cannot be saved the response is
+        `500` and nothing changes. An identical push saves none.
       parameters:
         - $ref: '#/components/parameters/ExpectedVersion'
         - $ref: '#/components/parameters/CanvasId'
@@ -519,7 +522,8 @@ paths:
         file of that name. Anything else is `409` with nothing changed. The hub decides this under the
         canvas's lock, after putting back any files an interrupted change had moved aside. Roles,
         versions and caps are those of the push. A title, description or icon left out keeps the
-        canvas's own; a new canvas is titled with the file name. A hub that predates this operation
+        canvas's own; a new canvas is titled with the file name. A changed file's old contents are
+        saved first, as for a push. A hub that predates this operation
         answers `405`. A client must not fall back to the push then, since it replaces the canvas
         whatever it holds.
       parameters:
@@ -2138,8 +2142,9 @@ paths:
       operationId: listSnapshots
       summary: List a canvas's snapshots.
       description: >-
-        Visible snapshots newest-first, including undo points for guarded changes for editors,
-        owners and admins. A canvas with no visible snapshots returns `[]`; an id
+        Visible snapshots newest-first. Editors, owners and admins also get the undo points saved
+        before pushes, posts and guarded changes: the latest 20, or fewer when they take more than
+        250 MiB. A canvas with no visible snapshots returns `[]`; an id
         with no canvas directory returns `404`, even when snapshots are recorded under it (a canvas
         whose directory went missing: its recorded owner gets its history back by creating the
         canvas again).
@@ -2269,7 +2274,10 @@ paths:
       description: >-
         Reverts the canvas to the named snapshot. The target is resolved first (a typo'd name fails
         `404` BEFORE any pre-revert safety snapshot is taken). A pre-revert safety snapshot is taken
-        so the revert is itself undoable. An id with no canvas directory returns `404`; the recorded
+        so the revert is itself undoable. Besides the bearer credentials every machine-API write
+        takes, this accepts a same-origin browser session that may edit the canvas, which is what the
+        version page's Restore button uses, sending the live version it was opened beside as
+        `If-Match`. An id with no canvas directory returns `404`; the recorded
         owner of a canvas whose directory went missing creates the canvas again first.
       parameters:
         - $ref: '#/components/parameters/ExpectedVersion'
@@ -3995,7 +4003,7 @@ components:
           description: Optional label given at creation time.
         revision:
           type: object
-          description: A guarded source change. Reverting this entry restores its base files under a fresh version.
+          description: The change this undo point was saved before. Reverting this entry restores its base files under a fresh version.
           required: [base, result, operation, actor]
           properties:
             base:

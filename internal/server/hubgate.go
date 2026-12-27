@@ -982,7 +982,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
-	// Canvas duplication and deletion (#126) by a browser session.
+	// Canvas duplication, deletion (#126) and restore by a browser session.
 	// Modelled exactly on the grant-mutation branch above, and CSRF-safe for
 	// the same reason: the session cookie is HttpOnly + SameSite=Lax, so no
 	// cross-site POST/DELETE can carry it. A session that owns the canvas
@@ -1000,7 +1000,10 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// the path as well), tracked in jedwards1230/scrim#135. This branch does
 	// not widen it: any logged-in principal can already mint a user token and
 	// take the existing path, and the shell never sends "overwrite".
-	if (isCopyPath(r.Method, r.URL.Path) || isCanvasDeletePath(r.Method, r.URL.Path)) &&
+	//
+	// Restoring a saved version puts back files the canvas already had. It
+	// takes Edit, like any other write to its files.
+	if (isCopyPath(r.Method, r.URL.Path) || isCanvasDeletePath(r.Method, r.URL.Path) || isRevertPath(r.Method, r.URL.Path)) &&
 		s.personKey(c) != "" && tok == nil && !machineActor {
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
@@ -1276,6 +1279,14 @@ func isCopyPath(method, path string) bool {
 		return false
 	}
 	return rest[slash+1:] == "copy"
+}
+
+// isRevertPath reports whether method+path restores a saved version: POST
+// /api/canvases/{id}/snapshots/{name}/revert.
+func isRevertPath(method, path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/canvases/")
+	parts := strings.Split(rest, "/")
+	return ok && method == http.MethodPost && len(parts) == 4 && parts[1] == "snapshots" && parts[3] == "revert"
 }
 
 // isCanvasDeletePath reports whether method+path addresses whole-canvas

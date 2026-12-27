@@ -124,8 +124,9 @@ the CIDR allowlist plus the optional read token. Share a local canvas by
 pushing it to a hub, or by handing over the `link` URL as-is.
 
 Use `canvas_capabilities` on a hub to check your connection’s readable
-features and write permissions. For a guarded file change, `snaps` shows
-its author and before/after versions to editors. Revert by snapshot name
+features and write permissions. A hub saves the files a push, post or guarded
+edit replaces, so `snaps` shows editors who changed what and the before/after
+versions. People can open and restore old versions from the canvas's menu. Revert by snapshot name
 and reviewed **live** version. This undoes files only, not app records.
 
 For shared values use `set_canvas_data` with `create_only: true` for a new

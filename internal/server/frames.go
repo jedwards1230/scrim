@@ -96,6 +96,10 @@ var frameTokenLen = base64.RawURLEncoding.EncodedLen(frameTokenBytes)
 // credential on every framed request.
 type frameGrant struct {
 	canvasID string
+	// snapshot names the one saved version the token reads, and nothing live;
+	// empty for the canvas itself. An old version can hold what was taken out
+	// before the canvas was shared, so it takes Edit, not View.
+	snapshot string
 	// claims are the shell request's resolved identity, re-run through
 	// identity.Claims.Can against the canvas's current owner and grants.
 	claims identity.Claims
@@ -191,7 +195,7 @@ func (g frameGrant) reuseKey() string {
 	addresses := slices.Clone(g.claims.Addresses)
 	slices.Sort(addresses)
 	parts := []string{
-		g.canvasID, g.sessionID, g.userTokenID, g.linkID,
+		g.canvasID, g.snapshot, g.sessionID, g.userTokenID, g.linkID,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
 		g.claims.Account, fmt.Sprint(g.claims.EmailMatch),
 		fmt.Sprint(len(groups)),
@@ -441,14 +445,17 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 // linkID must name one of the canvas's link grants (matchingLink), never be
 // derived from an unmatched secret.
 func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
-	g := frameGrant{
+	return s.mintFrame(frameGrant{
 		canvasID:    id,
 		claims:      c,
 		sessionID:   sessionID,
 		userTokenID: userTokenID,
 		linkID:      linkID,
 		agent:       agent,
-	}
+	}, owner)
+}
+
+func (s *Server) mintFrame(g frameGrant, owner canvas.Ref) (string, error) {
 	// Only an Accounts hub has owners who are distinct people. On an Open
 	// hub every viewer is anonymous and most canvases are admin-owned, so
 	// charging owners would fold the whole hub into one budget.
@@ -472,18 +479,26 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 //     decision the gate uses;
 //   - on an OIDC hub, a viewer the canvas's CURRENT owner and grants no longer
 //     admit (an unshared canvas, a deleted link grant), or whose metadata can
-//     no longer be read (fail closed, as serveOIDCRead does).
+//     no longer be read (fail closed, as serveOIDCRead does);
+//   - for a saved version, on either hub mode, a viewer who may no longer edit
+//     the canvas.
 //
 // The local daemon and a non-OIDC hub have no per-canvas visibility to
 // re-check -- their read gate is the capability token / CIDR allowlist, which
 // the caller still applies -- so past the credential checks a live token is
 // the whole answer there. Only independently authorized browser sessions
-// get the HTML element-review helper.
-func (s *Server) frameAccess(id, tok string) (allowed, review bool) {
+// get the HTML element-review helper. The grant is what the token may read.
+func (s *Server) frameAccess(id, tok string) (g frameGrant, allowed, review bool) {
 	g, ok := s.frames.lookup(tok, id)
 	if !ok {
-		return false, false
+		return g, false, false
 	}
+	allowed, review = s.frameGrantAccess(g)
+	return g, allowed, review
+}
+
+func (s *Server) frameGrantAccess(g frameGrant) (allowed, review bool) {
+	id := g.canvasID
 	if g.agent != nil {
 		if ok, err := s.admitAgent(*g.agent); err != nil || !ok {
 			return false, false
@@ -513,7 +528,7 @@ func (s *Server) frameAccess(id, tok string) (allowed, review bool) {
 	if disabled, err := s.accountDisabled(g.claims, userTok, g.sessionID != "", g.agent != nil); err != nil || disabled {
 		return false, false
 	}
-	if s.HubMode() != HubModeAccounts {
+	if s.HubMode() != HubModeAccounts && g.snapshot == "" {
 		return true, false
 	}
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
@@ -523,6 +538,9 @@ func (s *Server) frameAccess(id, tok string) (allowed, review bool) {
 		return g.claims.Admin, false
 	}
 	owner = ownerOrAdmin(owner)
+	if g.snapshot != "" {
+		return g.claims.Can(identity.Edit, owner, grants), false
+	}
 	if g.claims.Can(identity.View, owner, grants) {
 		review := g.sessionID != "" && s.enabled(id, canvas.Comments) &&
 			g.claims.Can(identity.ReadComments, owner, grants)

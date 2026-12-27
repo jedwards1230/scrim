@@ -16,8 +16,8 @@ an [app in the chat](#mcp-apps).
   features for this connection. `write` means changing shared values or posting
   feedback; neither includes the other or gives permission to edit files.
   Discovery never substitutes for a grant. Viewer storage is browser-only.
-- `snaps` includes [undo points](hub.md#concurrent-editing) for guarded edits
-  when the caller can edit. Match `revision.result` to the change to undo.
+- `snaps` includes [undo points](hub.md#version-history) for pushes, posts and
+  guarded edits when the caller can edit. Match `revision.result` to the change to undo.
   Pass the entry’s `name` as `snapshot` to `revert` with the live version you
   reviewed. Reverting restores files, not stored keys or comment threads.
 - For a shared key, use `create_only: true` on `set_canvas_data` or pass the

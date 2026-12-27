@@ -165,10 +165,13 @@ func (s *Server) serveFrameRead(w http.ResponseWriter, r *http.Request, next htt
 		http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 		return
 	}
-	allowed, review := s.frameAccess(id, tok)
+	g, allowed, review := s.frameAccess(id, tok)
 	if !allowed {
 		http.NotFound(w, r)
 		return
+	}
+	if g.snapshot != "" {
+		r = r.WithContext(context.WithValue(r.Context(), historyFrameKey{}, g.snapshot))
 	}
 	if review && r.Method == http.MethodGet {
 		r = r.WithContext(context.WithValue(r.Context(), reviewFrameKey{}, true))

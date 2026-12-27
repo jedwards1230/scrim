@@ -237,12 +237,13 @@ func TestCanvasShellNoIdentityChromeWithoutOIDC(t *testing.T) {
 	body := rec.Body.String()
 
 	// The non-identity chrome is still there.
-	for _, want := range []string{`id="menu-btn"`, `>Refresh<`, `>Version history<`, `class="gallery-link" href="/"`} {
+	for _, want := range []string{`id="menu-btn"`, `>Refresh<`, `class="gallery-link" href="/"`} {
 		if !strings.Contains(body, want) {
 			t.Errorf("non-OIDC shell missing %q", want)
 		}
 	}
-	for _, unwanted := range []string{`class="chip"`, `data-share=`, `data-duplicate=`, `id="share-dialog"`, "Canvas by"} {
+	// Nor are old versions offered: nobody in this browser can edit.
+	for _, unwanted := range []string{`class="chip"`, `data-share=`, `data-duplicate=`, `id="share-dialog"`, "Canvas by", `>Version history<`} {
 		if strings.Contains(body, unwanted) {
 			t.Errorf("non-OIDC shell unexpectedly contains %q", unwanted)
 		}

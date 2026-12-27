@@ -81,9 +81,9 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 
 // handleReadSnapshotFile serves GET
 // /api/canvases/{id}/snapshots/{name}/files/{path...} (hub mode only): one file
-// as it was in a snapshot, at most maxFileBytes. A snapshot can hold what was
-// taken out before the canvas was shared, so it takes Edit, not View: anyone
-// who may only view gets the same 404 as for a snapshot that isn't there.
+// as it was in a snapshot, at most maxFileBytes. As on the version's own page
+// (handleHistoryPage), anyone who may not edit gets the same 404 as for a
+// snapshot that isn't there.
 func (s *Server) handleReadSnapshotFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -91,7 +91,7 @@ func (s *Server) handleReadSnapshotFile(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	name, rel := r.PathValue("name"), r.PathValue("path")
-	if name == "" || rel == "" { // Resolve reads an empty name as "the latest"
+	if name == "" || rel == "" {
 		writeJSONError(w, http.StatusBadRequest, "snapshot name and file path are required")
 		return
 	}
@@ -111,21 +111,13 @@ func (s *Server) openSnapshotFile(w http.ResponseWriter, r *http.Request, id, na
 		return nil
 	}
 	defer unlock()
-	if !canvas.Exists(s.canvasesDir, id) {
-		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
-		return nil
-	}
-	may, err := s.canIfExists(id, identity.Edit, claimsFrom(r.Context()))
+	entry, n, err := s.savedVersion(id, name, claimsFrom(r.Context()))
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("read snapshot file: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "reading the snapshot failed")
 		return nil
 	}
-	var entry snapshot.Entry
-	if may {
-		entry, err = snapshot.Resolve(s.cfg.VersionsDir(), id, name)
-	}
-	if !may || err != nil {
+	if n == 0 {
 		writeJSONError(w, http.StatusNotFound, "no such snapshot, or you may not edit this canvas")
 		return nil
 	}

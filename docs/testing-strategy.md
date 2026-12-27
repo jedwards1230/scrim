@@ -175,6 +175,11 @@ canvas gets none of the file view's CSS or script, that HTML in a code or log
 file is text, and that a file's comments stay usable and turn stale after a
 repost.
 
+The version history suite pushes over a canvas, restarts the hub and opens the
+old version while the live page still shows the new one. It then restores it and
+undoes that, checks that a restore stops when somebody published meanwhile, and
+that a phone fits the page.
+
 The comments app suite frames the app that `show_comments` opens the way a
 strict chat app does (scripts only, no network) and passes its tool calls to a
 real `scrim mcp` and hub. It checks replying, resolving and undoing, what a
@@ -190,7 +195,7 @@ answer, and that a Viewer sees no versions. What needs no browser is tested in
 The flakiness worry still stands, so it sets the rules for that suite:
 
 - Wait on something observable, never on a fixed sleep.
-- Change files through `post` or before the servers start. A page opened between
+- Change files through `post` or `push`, or before the servers start. A page opened between
   a change and its reload event has its frame replaced under the test.
 - `retries: 0`. A test that needs a retry has a bug; fix it.
 - Each worker runs its own servers, on its own ports and data dirs.
@@ -287,12 +292,12 @@ existing canvas of the same size. If the delete is a meaningful share of the
 total, move it to a background goroutine; that is a two-line change the benchmark
 justifies.
 
-**3. Snapshots traverse the full canvas.** Guarded hub edits hard-link
+**3. Snapshots traverse the full canvas.** Pushes, posts and guarded hub edits hard-link
 immutable files where possible, falling back to copies. A one-line edit
 can still cost O(canvas size) in time and disk on separate mounts.
-The hub prunes automatic undo points after 20 entries per canvas.
-Exercise that limit across restarts and verify deliberate snapshots survive;
-manual snapshots are not subject to the rolling limit (#45).
+The hub prunes automatic undo points after 20 entries or 250 MiB per canvas.
+Exercise those limits across restarts and verify deliberate snapshots survive;
+manual snapshots are not subject to them (#45).
 
 **4. Device and principal stores are whole-file rewrites under one global mutex.**
 `tokens.json` and `principals.json` marshal the entire list on every write

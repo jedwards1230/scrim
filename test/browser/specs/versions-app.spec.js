@@ -181,7 +181,7 @@ test("many versions and long lines stay inside the frame", async ({ page, mcpHub
 test("nothing to show is said, not left blank", async ({ browser, mcpHub: hub }) => {
   const open = async (options, id = "none") => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_versions", { id }, options)).app;
   await call(hub, "add", { id: "none", title: "Kitchen plan" });
-  await expect((await open()).locator("#root")).toHaveText(/^No earlier versions of Kitchen plan\.One is kept when someone saves it, and before some kinds of change\. That hasn't happened here yet\.$/);
+  await expect((await open()).locator("#root")).toHaveText(/^No earlier versions of Kitchen plan\.One is kept when someone saves it, and when a new version replaces the page\. That hasn't happened here yet\.$/);
   await expect((await open({ result: null })).getByText("This was stopped before it finished.")).toBeVisible();
   await expect((await open({ result: { isError: true, content: [{ type: "text", text: "hub responded 404: gone" }] } })).locator("#root")).toHaveText("This page doesn't exist, or you can't open it.");
   await expect((await open({ result: { content: [], structuredContent: { threads: [] } } })).getByText("Couldn't show the versions.")).toBeVisible();

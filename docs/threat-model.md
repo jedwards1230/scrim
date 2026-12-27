@@ -250,6 +250,13 @@ access to the canvas it already is, which is nothing new.
   already in flight when the frame navigated away reaches the new page. Only the
   canvas's own navigation opens that window, and the canvas could have sent the
   same data there itself.
+- **Old versions get less, and need more.** A saved version's page
+  (`/c/{id}/__history/{name}`, hub only) frames it on an opaque origin with
+  scripts only: no forms, popups or downloads, no storage bridge and no reload
+  messages. Its frame token names that one version and is checked against
+  *edit* access on every request, so a downgraded editor's open page stops
+  loading. The page holds a Restore button that acts with the viewer's session,
+  so it refuses to be framed itself (`frame-ancestors 'none'`).
 - **Recovery:** frame tokens do not survive a restart. The shell sees a frame
   that never reports `ready` after a reload and reloads itself, which mints a
   new token.
