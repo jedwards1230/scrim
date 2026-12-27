@@ -32,6 +32,11 @@ func TestBuiltApps(t *testing.T) {
 			if css.Len() == 0 {
 				t.Fatal("no styles in the page")
 			}
+			// Rewritten for older browsers, the fallback colors would follow
+			// the system's theme instead of the host's.
+			if !strings.Contains(css.String(), "light-dark(") || strings.Contains(css.String(), "lightningcss") {
+				t.Error("light-dark() did not survive the build (cssTarget in views/build.mjs)")
+			}
 			// Hosts size the frame to the content, so a height in viewport
 			// units stays at whatever the frame started with.
 			if got := regexp.MustCompile(`[\d.]+[sld]?v(?:h|b|min|max)\b`).FindAllString(css.String(), -1); len(got) > 0 {

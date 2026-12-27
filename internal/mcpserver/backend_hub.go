@@ -314,18 +314,21 @@ func (b *hubBackend) ListGrants(ctx context.Context, id string) (GrantsResult, e
 	var resp struct {
 		Owner  string `json:"owner"`
 		Grants []struct {
-			Kind   string `json:"kind"`
-			Role   string `json:"role"`
-			Target string `json:"target"`
-			LinkID string `json:"link_id"`
+			Kind    string `json:"kind"`
+			Role    string `json:"role"`
+			Target  string `json:"target"`
+			LinkID  string `json:"link_id"`
+			Pending bool   `json:"pending"`
 		} `json:"grants"`
+		IsOwner  bool `json:"is_owner"`
+		CanShare bool `json:"can_share"`
 	}
 	if err := b.doJSON(ctx, http.MethodGet, "/api/canvases/"+url.PathEscape(id)+"/grants", nil, &resp); err != nil {
 		return GrantsResult{}, err
 	}
-	out := GrantsResult{Owner: resp.Owner, Grants: make([]GrantEntry, 0, len(resp.Grants))}
+	out := GrantsResult{Owner: resp.Owner, IsOwner: resp.IsOwner, CanShare: resp.CanShare, Grants: make([]GrantEntry, 0, len(resp.Grants))}
 	for _, g := range resp.Grants {
-		out.Grants = append(out.Grants, GrantEntry{Role: grantRole(g.Role), Kind: g.Kind, Target: g.Target, LinkID: g.LinkID})
+		out.Grants = append(out.Grants, GrantEntry{Role: grantRole(g.Role), Kind: g.Kind, Target: g.Target, LinkID: g.LinkID, Pending: g.Pending})
 	}
 	return out, nil
 }
@@ -657,6 +660,14 @@ func (b *hubBackend) doJSON(ctx context.Context, method, path string, body, out 
 	return nil
 }
 
+// hubError is a non-2xx answer of the hub.
+type hubError struct {
+	status int
+	detail string
+}
+
+func (e *hubError) Error() string { return fmt.Sprintf("hub responded %d: %s", e.status, e.detail) }
+
 // hubStatusError turns a non-2xx hub response into an error. It surfaces the
 // hub's JSON {"error": "..."} message when present, otherwise the raw body,
 // never a URL or token.
@@ -666,9 +677,9 @@ func hubStatusError(status int, body []byte) error {
 		Error string `json:"error"`
 	}
 	if json.Unmarshal(trimmed, &je) == nil && je.Error != "" {
-		return fmt.Errorf("hub responded %d: %s", status, capExcerpt(je.Error))
+		return &hubError{status, capExcerpt(je.Error)}
 	}
-	return fmt.Errorf("hub responded %d: %s", status, capExcerpt(string(trimmed)))
+	return &hubError{status, capExcerpt(string(trimmed))}
 }
 
 // capExcerpt bounds an error-body excerpt so a large (up to ~2 MiB) hub

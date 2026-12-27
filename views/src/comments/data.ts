@@ -1,4 +1,5 @@
 /** The comment tools' result, checked field by field: a host hands it over as is. */
+import { isFields, text } from "../shared/fields.ts";
 import type { CallToolResult } from "../shared/host.ts";
 
 export interface Message {
@@ -29,10 +30,6 @@ export interface Comments {
   canComment: boolean;
   threads: Thread[];
 }
-
-type Fields = Record<string, unknown>;
-const isFields = (value: unknown): value is Fields => typeof value === "object" && value !== null && !Array.isArray(value);
-const text = (value: unknown) => (typeof value === "string" ? value : "");
 
 function structured(result: CallToolResult): unknown {
   if (isFields(result.structuredContent)) return result.structuredContent;

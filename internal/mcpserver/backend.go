@@ -109,13 +109,18 @@ type GrantEntry struct {
 	Kind   string
 	Target string
 	LinkID string
+	// Pending marks a user grant to an address no account has signed in with.
+	Pending bool
 }
 
 // GrantsResult is the outcome of a ListGrants call: the canvas's owner and its
-// current grants, carrying no secrets.
+// current grants, carrying no secrets. IsOwner and CanShare are what the hub
+// says of the caller; a hub that predates them leaves both false.
 type GrantsResult struct {
-	Owner  string
-	Grants []GrantEntry
+	Owner    string
+	Grants   []GrantEntry
+	IsOwner  bool
+	CanShare bool
 }
 
 // CanvasInfo is one canvas as returned by List/Add. URL is the view URL

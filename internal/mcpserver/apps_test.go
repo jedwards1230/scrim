@@ -13,7 +13,10 @@ import (
 // appTools maps each app to the one tool that opens it. A host opens an app on
 // every call of a linked tool, so linking one that agents use for their own
 // work (list_comments, say) would be a regression.
-var appTools = map[string]string{appURI(commentsApp): "show_comments"}
+var appTools = map[string]string{
+	cardApp:     "show_canvas",
+	commentsApp: "show_comments",
+}
 
 func TestAppsHangOnTheirOwnTool(t *testing.T) {
 	cfg := config.Config{Dir: t.TempDir()}
@@ -48,7 +51,8 @@ func TestAppsHangOnTheirOwnTool(t *testing.T) {
 			if len(linked) != len(tc.want) {
 				t.Errorf("linked apps = %v, want %v", linked, tc.want)
 			}
-			for uri, tool := range tc.want {
+			for app, tool := range tc.want {
+				uri := appURI(app)
 				if linked[uri] != tool {
 					t.Errorf("%s opens from %q, want %q", uri, linked[uri], tool)
 				}
@@ -57,7 +61,7 @@ func TestAppsHangOnTheirOwnTool(t *testing.T) {
 					t.Fatalf("reading %s: %v, %v", uri, res, err)
 				}
 				page := res.Contents[0]
-				if page.MIMEType != views.MIMEType || page.URI != uri || page.Text != views.HTML(commentsApp) {
+				if page.MIMEType != views.MIMEType || page.URI != uri || page.Text != views.HTML(app) {
 					t.Errorf("%s is not the built page: type %q, %d bytes", uri, page.MIMEType, len(page.Text))
 				}
 			}

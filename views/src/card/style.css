@@ -1,0 +1,136 @@
+h1 {
+  margin: 0;
+  font-size: 18px;
+  font-weight: 600;
+  line-height: 1.35;
+}
+
+.card {
+  display: flex;
+  align-items: flex-start;
+  gap: 16px;
+}
+
+.icon {
+  display: grid;
+  flex: none;
+  place-items: center;
+  overflow: hidden;
+  width: 56px;
+  height: 56px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+  font-size: 28px;
+}
+
+.about {
+  display: -webkit-box;
+  overflow: hidden;
+  margin-top: 6px;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 4;
+}
+
+.access {
+  margin-top: 12px;
+}
+
+.warn {
+  color: var(--warn);
+}
+
+.ok {
+  color: var(--ok);
+}
+
+.status {
+  margin-top: 8px;
+}
+
+.actions {
+  flex-wrap: wrap;
+  margin-top: 12px;
+}
+
+.actions:empty {
+  display: none;
+}
+
+.head {
+  margin-bottom: 4px;
+}
+
+.head button {
+  margin-left: -8px;
+}
+
+/* Only a list shown in full gets this tall. It keeps within the 1000px a strict host allows. */
+.people {
+  overflow-y: auto;
+  max-height: clamp(160px, var(--host-height, 1000px) - 400px, 480px);
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.people li {
+  min-height: 60px;
+  padding-block: 7px;
+  border-top: 1px solid var(--line);
+}
+
+.type {
+  margin-top: 10px;
+}
+
+.type input,
+.secret input {
+  flex: 1;
+}
+
+.choices {
+  margin-top: 8px;
+}
+
+.choices label {
+  min-height: 44px;
+  border-top: 1px solid var(--line);
+  cursor: pointer;
+}
+
+.choices input {
+  width: 18px;
+  min-height: 18px;
+  margin: 0;
+  accent-color: var(--accent);
+}
+
+.secret {
+  margin-top: 10px;
+  padding: 14px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--surface);
+}
+
+.secret .row {
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+
+.secret input {
+  flex-basis: 220px;
+}
+
+@container app (max-width: 520px) {
+  .card {
+    gap: 12px;
+  }
+
+  .icon {
+    width: 44px;
+    height: 44px;
+    font-size: 22px;
+  }
+}

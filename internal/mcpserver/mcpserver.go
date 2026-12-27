@@ -273,6 +273,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	// so in local mode they are simply absent, like `path` in hub mode.
 	if remote, ok := b.(*hubBackend); ok {
 		registerCommentTools(srv, remote)
+		registerCardTool(srv, remote)
 		mcp.AddTool(srv, &mcp.Tool{
 			Name:        "canvas_capabilities",
 			Description: "Discover which optional features this connection can read on a hub canvas. write indicates shared storage changes or posting comments, not permission to edit files or manage access.",
@@ -1069,10 +1070,11 @@ type listGrantsInput struct {
 }
 
 type grantSummary struct {
-	Role   string `json:"role"`
-	Kind   string `json:"kind"`
-	Target string `json:"target,omitempty"`
-	LinkID string `json:"link_id,omitempty"`
+	Role    string `json:"role"`
+	Kind    string `json:"kind"`
+	Target  string `json:"target,omitempty"`
+	LinkID  string `json:"link_id,omitempty"`
+	Pending bool   `json:"pending,omitempty" jsonschema:"a user grant to an address nobody has signed in with yet"`
 }
 
 type listGrantsOutput struct {

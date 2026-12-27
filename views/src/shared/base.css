@@ -16,8 +16,9 @@
   --muted: var(--color-text-secondary, light-dark(#666660, #a9a89f));
   --ok: var(--color-text-success, light-dark(#1d7a46, #6ccb93));
   --warn: var(--color-text-warning, light-dark(#8f5b00, #e6b45a));
-  --accent: light-dark(#1c5f8c, #86c1ea);
-  --on-accent: light-dark(#fff, #14140f);
+  --accent: var(--color-text-info, light-dark(#1c5f8c, #86c1ea));
+  --main: var(--color-background-inverse, light-dark(#1f1f1d, #eeede8));
+  --on-main: var(--color-text-inverse, light-dark(#fff, #14140f));
   --radius: 8px;
 }
 
@@ -80,9 +81,9 @@ button {
 }
 
 button.primary {
-  border-color: var(--accent);
-  background: var(--accent);
-  color: var(--on-accent);
+  border-color: var(--main);
+  background: var(--main);
+  color: var(--on-main);
   font-weight: 600;
 }
 
