@@ -8,7 +8,8 @@ Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 `share_canvas`, `list_grants`, `unshare_canvas`, `push` (plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
-daemon has no canvas storage). Seven [feedback tools](#reviewing-feedback) are also hub-only.
+daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
+One of them, `show_comments`, opens an [app in the chat](#mcp-apps).
 
 - `canvas_capabilities` (hub only) takes `id`. The `available` map lists readable
   features for this connection. `write` means changing shared values or posting
@@ -135,6 +136,40 @@ per agent. Clients sharing a credential share its inbox.
    `can_delete`. All five mutations, including acknowledgement, require
    `scrim:write` as well as the [canvas permission](hub.md#canvas-feedback).
 
+## MCP Apps
+
+A chat app that supports [MCP Apps](https://modelcontextprotocol.io/extensions/apps/overview)
+can show a tool's result as a small page in the conversation. Such a tool names
+its page in `_meta.ui.resourceUri`; other clients ignore that and get the same
+text as ever.
+
+| Tool | App | Shows |
+|---|---|---|
+| `show_comments` (`scrim:read`, hub only) | `ui://scrim/comments` | A canvas's open threads one at a time, with Reply, Resolve and Undo |
+
+- `show_comments` takes `id` and returns what `list_comments` returns with
+  `open_only`. It is a tool of its own because a chat app opens the page on
+  every call of a linked tool, and agents call `list_comments` for their own
+  work. Use `show_comments` when the person wants to go through the comments,
+  `list_comments` for everything else.
+- The app has no access of its own. Its buttons call `post_comment`,
+  `resolve_comment` and `reopen_comment` through the chat app, which may ask
+  first, and the hub decides each call as it would for the agent. It offers a
+  button only where `can_comment` or `can_resolve` allows it. A reply is
+  attributed to the connection, like any other post (`Chat for mara`).
+- It names people by the part of their email address before the `@`, and adds
+  the domain only if two people in the discussion share that part.
+- A comment on an element is shown with that element's text, read with
+  `read_file`. Without a picture or a live page the app can only look at the
+  file, so it shows just the kind of element ("this heading") when the canvas
+  changed since, when the page runs scripts, or when it isn't HTML.
+- "Add to message" passes a comment to the chat, quoted and marked as feedback
+  rather than instructions. It appears only if the chat app accepts that.
+
+To work on an app, see [views/README](../views/README.md). `SCRIM_VIEWS_DIR`
+names a folder whose `<app>.html` replaces the built-in page; use it only for
+development.
+
 ## Local vs hub mode
 
 - **Local mode** (default): tools operate on the local daemon and the local
@@ -247,9 +282,9 @@ temporary session, no `Mcp-Session-Id` is issued, and `GET`/`DELETE /mcp`
 answer `405`. That is what lets it serve MCP `2026-07-28` (the sessionless
 revision) alongside the legacy `initialize` handshake, and accept calls that
 carry the `io.modelcontextprotocol/protocolVersion` `_meta` key (a stateful
-go-sdk handler rejects those with `-32022`). Nothing is lost: scrim exposes
-tools only, with no resources or server-to-client requests, and identity is
-resolved per request. A `subscriptions/listen` stream is accepted, but nothing
+go-sdk handler rejects those with `-32022`). Nothing is lost: scrim
+sends no server-to-client requests, its only resources are the fixed pages of
+its [apps](#mcp-apps), and identity is resolved per request. A `subscriptions/listen` stream is accepted, but nothing
 is ever sent on it after the acknowledgment except keep-alives: the tool list
 doesn't change while the server runs.
 
@@ -271,7 +306,7 @@ hundreds of MiB:
   must arrive within 10 seconds before it gets the 30-second allowance.
 - At most 16 requests are served at once, and at most 2 of them with a body
   over 256 KiB. A body of unknown length (chunked) is classed by what arrives.
-- At most 2 calls to `list_comments`, `read_file`, `write_file`, `edit_file`,
+- At most 2 calls to `list_comments`, `show_comments`, `read_file`, `write_file`, `edit_file`,
   `post_file` or `push` run at once. A call to one takes that slot before its general slot, so a call
   waiting for one does not block lighter calls, and holds it until the
   response has been written. A waiting call still holds its body, so at most
@@ -384,7 +419,7 @@ Which methods need a scope:
 |---|---|
 | `tools/call` | the tool's own: `scrim:read` for lookups, `scrim:write` for everything else, and `scrim:write` for any tool not yet classified |
 | `initialize`, `ping`, `tools/list`, the other `*/list` methods, `server/discover`, `logging/setLevel`, `subscriptions/listen`, client notifications | none: a valid token is enough, so a client can connect and see the tool list before it holds a scrim scope |
-| `prompts/get`, `resources/read`, `resources/(un)subscribe`, `completion/complete` | `scrim:read` (scrim registers no prompts or resources, so these only ever fail) |
+| `prompts/get`, `resources/read`, `resources/(un)subscribe`, `completion/complete` | `scrim:read` (the only resources are the pages of the [apps](#mcp-apps); there are no prompts) |
 | anything else | `scrim:write` |
 
 A JSON-RPC batch (accepted by the SDK only below protocol 2025-06-18) needs the

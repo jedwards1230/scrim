@@ -75,9 +75,9 @@ func IsLoopbackAddr(addr string) bool {
 // 2026-07-28 over HTTP only in this mode, and a stateful handler rejects any
 // call carrying the `_meta` io.modelcontextprotocol/protocolVersion key with
 // -32022 -- which a forwarding proxy that speaks 2026-07-28 upstream sends even
-// on a legacy session. Nothing here needs a session: scrim exposes tools only
-// (no resources or server->client requests; a subscriptions/listen is accepted,
-// but the tool list never changes while it runs), and identity is
+// on a legacy session. Nothing here needs a session: scrim exposes tools and the
+// fixed pages of its MCP Apps (no server->client requests; a subscriptions/listen
+// is accepted, but neither list changes while it runs), and identity is
 // resolved per request from the bearer (oauth.go).
 func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator) http.Handler {
 	return newHTTPHandlerWith(cfg, ver, hub, oauth, defaultAdmissionLimits, nil)

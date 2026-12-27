@@ -136,9 +136,9 @@ func TestCommentScopeGate(t *testing.T) {
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
 	for _, scope := range []string{scopeRead, scopeWrite} {
 		token := as.mint(t, mintOpts{aud: testAudience, sub: "reviewer", scope: scope, extra: map[string]any{"email": "reviewer@example.com"}})
-		for _, tool := range []string{"list_comments", "comment_inbox", "post_comment", "resolve_comment", "reopen_comment", "delete_comment", "acknowledge_comment"} {
+		for _, tool := range []string{"list_comments", "show_comments", "comment_inbox", "post_comment", "resolve_comment", "reopen_comment", "delete_comment", "acknowledge_comment"} {
 			rec, reached := callMCP(t, v, token, rpcBody(tool))
-			allowed := scope == scopeWrite || tool == "list_comments" || tool == "comment_inbox"
+			allowed := scope == scopeWrite || tool == "list_comments" || tool == "show_comments" || tool == "comment_inbox"
 			if reached != allowed || (!allowed && rec.Code != http.StatusForbidden) {
 				t.Errorf("%s with %s: reached=%v, status=%d", tool, scope, reached, rec.Code)
 			}

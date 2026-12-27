@@ -1,0 +1,25 @@
+{
+  "name": "scrim-mcp-apps",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "The MCP Apps scrim mcp serves, one self-contained HTML file per app",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "build": "tsc --noEmit && node build.mjs",
+    "test": "node --test \"src/**/*.test.ts\"",
+    "watch": "node build.mjs --watch"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/ext-apps": "^2.2.0"
+  },
+  "devDependencies": {
+    "@modelcontextprotocol/client": "^2.6.0",
+    "@types/node": "^26.6.12",
+    "typescript": "^7.1.2",
+    "vite": "^8.4.6",
+    "vite-plugin-singlefile": "^2.3.4"
+  }
+}

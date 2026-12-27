@@ -1,4 +1,4 @@
-.PHONY: run build test test-fast test-race test-stress test-e2e test-browser bench qa vet lint clean install
+.PHONY: run build views test test-fast test-race test-stress test-e2e test-browser bench qa vet lint clean install
 
 VERSION ?= $(shell git describe --tags --always --dirty 2>/dev/null || echo dev)
 COMMIT  ?= $(shell git rev-parse --short HEAD 2>/dev/null || echo unknown)
@@ -12,6 +12,10 @@ run:
 
 build:
 	go build -ldflags "$(LDFLAGS)" -o scrim .
+
+# Rebuild the MCP Apps that the binary embeds (views/README.md).
+views:
+	cd views && npm ci && npm run build && npm test
 
 install:
 	go install -ldflags "$(LDFLAGS)" .

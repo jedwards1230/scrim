@@ -1,0 +1,116 @@
+/*
+ * Shared look of every app: the host's colors and fonts, with a fallback for
+ * each, so the page also works where the host sends none.
+ *
+ * No viewport units (vh, dvh, ...) anywhere: a host sizes the frame to the
+ * content, so a height taken from the frame sticks at whatever it started as.
+ * --host-height is the most the host gives, when it says so.
+ */
+:root {
+  color-scheme: light dark;
+  --bg: var(--color-background-primary, light-dark(#fff, #232321));
+  --surface: var(--color-background-secondary, light-dark(#f6f6f4, #2c2c29));
+  --raised: var(--color-background-primary, light-dark(#fff, #353531));
+  --line: var(--color-border-primary, light-dark(#e1e0db, #41413c));
+  --ink: var(--color-text-primary, light-dark(#1f1f1d, #eeede8));
+  --muted: var(--color-text-secondary, light-dark(#666660, #a9a89f));
+  --ok: var(--color-text-success, light-dark(#1d7a46, #6ccb93));
+  --warn: var(--color-text-warning, light-dark(#8f5b00, #e6b45a));
+  --accent: light-dark(#1c5f8c, #86c1ea);
+  --on-accent: light-dark(#fff, #14140f);
+  --radius: 8px;
+}
+
+* {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font: 15px/1.5 var(--font-sans, system-ui, -apple-system, "Segoe UI", sans-serif);
+}
+
+#root {
+  container: app / inline-size;
+  padding: calc(14px + var(--safe-top, 0px)) calc(14px + var(--safe-right, 0px)) calc(14px + var(--safe-bottom, 0px)) calc(14px + var(--safe-left, 0px));
+}
+
+p {
+  margin: 0;
+}
+
+.muted {
+  color: var(--muted);
+}
+
+.small {
+  font-size: 13px;
+}
+
+.wrap {
+  overflow-wrap: anywhere;
+}
+
+.row {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+}
+
+.grow {
+  flex: 1;
+  min-width: 0;
+}
+
+button,
+input {
+  min-height: 44px;
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  background: var(--raised);
+  color: inherit;
+  font: inherit;
+}
+
+button {
+  padding: 5px 14px;
+  cursor: pointer;
+}
+
+button.primary {
+  border-color: var(--accent);
+  background: var(--accent);
+  color: var(--on-accent);
+  font-weight: 600;
+}
+
+button.plain {
+  padding-inline: 8px;
+  border-color: transparent;
+  background: none;
+}
+
+button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+input {
+  padding: 5px 10px;
+  min-width: 0;
+}
+
+:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+}
+
+.hidden-text {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  overflow: hidden;
+  clip-path: inset(50%);
+}
