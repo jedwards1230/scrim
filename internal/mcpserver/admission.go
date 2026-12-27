@@ -526,7 +526,7 @@ func (a *admission) refuse(w http.ResponseWriter, status int, reason string) {
 	case http.StatusRequestTimeout:
 		msg = "request body not received in time"
 	case http.StatusBadRequest:
-		msg = "Mcp-Method header does not match the request body"
+		msg = "Mcp-Method says subscriptions/listen, but the body is not one such message"
 	}
 	http.Error(w, msg, status)
 }

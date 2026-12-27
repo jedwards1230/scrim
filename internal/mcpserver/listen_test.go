@@ -238,7 +238,10 @@ func (l *listenStatuses) RoundTrip(r *http.Request) (*http.Response, error) {
 	r.Header.Set("Authorization", "Bearer "+l.tok)
 	resp, err := http.DefaultTransport.RoundTrip(r)
 	if err == nil && r.Header.Get("Mcp-Method") == methodListen {
-		l.got <- resp.StatusCode
+		select {
+		case l.got <- resp.StatusCode:
+		default: // the test reads only the first
+		}
 	}
 	return resp, err
 }
