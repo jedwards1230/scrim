@@ -20,6 +20,8 @@ export interface Versions {
   file: string;
   fileCount: number;
   total: number;
+  /** Whether this person may see older versions. If not, none are listed. */
+  canEdit: boolean;
   canRestore: boolean;
   /** Newest first. */
   versions: Version[];
@@ -49,6 +51,7 @@ export function parseVersions(result: CallToolResult): Versions | null {
     file: text(data.file),
     fileCount: count(data.file_count),
     total: count(data.total),
+    canEdit: data.can_edit === true,
     canRestore: data.can_restore === true,
     versions: versions.filter(({ name }) => name),
   };

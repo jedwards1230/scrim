@@ -221,12 +221,12 @@ func TestReadSnapshotFile(t *testing.T) {
 	undo, kept := base+"/snapshots/"+entries[0].Name, base+"/snapshots/"+entries[1].Name
 
 	bob := f.grantee
-	for _, snap := range []string{undo, kept} {
-		mustStatus(t, "as an editor", bob.do(t, f.s, "GET", snap+"/files/data/plan.json", ""), 200)
+	for _, c := range []storageCaller{f.owner, f.ownerToken, bob, f.admin} {
+		for _, snap := range []string{undo, kept} {
+			mustStatus(t, c.name+" may edit", c.do(t, f.s, "GET", snap+"/files/data/plan.json", ""), 200)
+		}
 	}
-	mustStatus(t, "demote", f.owner.do(t, f.s, "POST", base+"/grants", `{"kind":"user","target":"bob@example.com","role":"viewer"}`), 200)
 	rec := bob.do(t, f.s, "GET", kept+"/files/data/plan.json", "")
-	mustStatus(t, "as a viewer", rec, 200)
 	if rec.Body.String() != page {
 		t.Errorf("read %d bytes, want the file as it was", rec.Body.Len())
 	}
@@ -236,12 +236,34 @@ func TestReadSnapshotFile(t *testing.T) {
 			t.Errorf("%s = %q, want %q", name, got, want)
 		}
 	}
-	hidden := bob.do(t, f.s, "GET", undo+"/files/data/plan.json", "")
-	missing := bob.do(t, f.s, "GET", base+"/snapshots/20200101-000000.000000000/files/data/plan.json", "")
-	mustStatus(t, "an undo point as a viewer", hidden, 404)
-	if hidden.Body.String() != missing.Body.String() {
-		t.Errorf("an undo point answers %q, a missing snapshot %q", hidden.Body, missing.Body)
+
+	// An old version can hold what was taken out before the canvas was shared.
+	// Whoever can't edit is refused, in the same words whether or not the
+	// snapshot or the file is there.
+	missing := base + "/snapshots/20200101-000000.000000000"
+	absent := f.admin.do(t, f.s, "GET", missing+"/files/data/plan.json", "")
+	mustStatus(t, "a missing snapshot", absent, 404)
+	refused := func(c storageCaller, status int, want string) {
+		t.Helper()
+		for _, target := range []string{undo + "/files/data/plan.json", kept + "/files/data/plan.json", kept + "/files/gone.html", kept + "/files/..%2f" + entries[0].Name + ".json", missing + "/files/data/plan.json"} {
+			rec := c.do(t, f.s, "GET", target, "")
+			mustStatus(t, c.name+" "+target, rec, status)
+			if want != "" && rec.Body.String() != want {
+				t.Errorf("%s: %s answers %q, want %q", c.name, target, rec.Body, want)
+			}
+		}
 	}
+	for _, role := range []string{"viewer", "commenter"} {
+		mustStatus(t, "demote", f.owner.do(t, f.s, "POST", base+"/grants", `{"kind":"user","target":"bob@example.com","role":"`+role+`"}`), 200)
+		for _, c := range []storageCaller{bob, f.granteeToken, f.granteeActor} {
+			mustStatus(t, role+" reads the page", c.do(t, f.s, "GET", base+"/files/data/plan.json", ""), 200)
+			refused(c, 404, absent.Body.String())
+		}
+	}
+	mustStatus(t, "link reads the page", f.link.do(t, f.s, "GET", base+"/files/data/plan.json", ""), 200)
+	refused(f.link, 404, absent.Body.String())
+	refused(f.stranger, 404, f.stranger.do(t, f.s, "GET", base+"/files/data/plan.json", "").Body.String())
+	refused(f.anon, 401, "")
 
 	for path, status := range map[string]int{
 		kept + "/files/data":                              404, // a directory

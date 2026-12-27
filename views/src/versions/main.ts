@@ -4,7 +4,7 @@ import { startApp, textOf, type CallToolResult, type Host, type Outcome } from "
 import { isMissing, MISSING, when } from "../shared/words.ts";
 import { parseVersions, type Version, type Versions } from "./data.ts";
 import { changes, fitting, rows, type Row } from "./diff.ts";
-import { at, reason, times, whyNone } from "./words.ts";
+import { at, EDITORS_ONLY, NONE_YET, reason, times } from "./words.ts";
 import "./style.css";
 
 const FIRST = 5;
@@ -40,9 +40,10 @@ class View {
 
   draw(focus?: string): void {
     if (this.gone) return paint(root, [el("p", {}, MISSING)]);
+    if (!this.data.canEdit) return paint(root, [el("p", {}, EDITORS_ONLY), this.age(), this.status()], focus);
     const version = this.version;
     this.times = times(this.data.versions, new Date(), this.host.locale, this.host.timeZone);
-    if (!version) return paint(root, [el("p", { class: "wrap" }, `No earlier versions of ${this.data.title}.`), el("p", { class: "muted small" }, whyNone(this.data.canRestore)), this.age(), this.status()], focus);
+    if (!version) return paint(root, [el("p", { class: "wrap" }, `No earlier versions of ${this.data.title}.`), el("p", { class: "muted small" }, NONE_YET), this.age(), this.status()], focus);
     paint(root, [this.age(), el("div", { class: "two" }, el("div", {}, this.comparison(version), this.toggle(version)), el("div", {}, this.list(), this.actions(version))), this.status()], focus);
     const pane = root.querySelector<HTMLElement>(".pane");
     if (pane && pane.scrollHeight > pane.clientHeight) pane.tabIndex = 0; // so the keyboard can scroll it
@@ -286,6 +287,7 @@ class View {
     this.gone = outcome.state === "refused" && isMissing(outcome.message);
     if (!data) return false;
     this.data = data;
+    if (!data.canEdit) this.asking = false;
     if (!this.version || !this.chosen) this.selected = data.versions[0]?.name;
     return true;
   }
@@ -338,6 +340,7 @@ class View {
     if (/^hub responded 404: file not found/.test(outcome.message)) return "none";
     if (/not UTF-8 text/.test(outcome.message)) return { problem: `${file} isn't text, so it can't be compared here.` };
     if (/^hub responded 413|exceeds the .* limit/.test(outcome.message)) return { problem: `${file} is too large to compare here.` };
+    if (/^hub responded 404: no such snapshot/.test(outcome.message)) return { problem: "This version is gone, or you can't edit this page any more." };
     return { problem: `Couldn't load ${file} to compare it.` };
   }
 }

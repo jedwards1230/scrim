@@ -234,7 +234,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleListFiles)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "read_file",
-		Description: "Read one file from a canvas and return its content inline as text. The file must be UTF-8 text and at most ~2 MiB. Pass encoding=\"gzip+base64\" to receive larger or binary files gzip-compressed then base64-encoded instead: the result is then a size summary followed by a second text block holding the encoded content. On a hub, snapshot reads the file as it was in one of the canvas's snapshots.",
+		Description: "Read one file from a canvas and return its content inline as text. The file must be UTF-8 text and at most ~2 MiB. Pass encoding=\"gzip+base64\" to receive larger or binary files gzip-compressed then base64-encoded instead: the result is then a size summary followed by a second text block holding the encoded content. On a hub, snapshot reads the file as it was in one of the canvas's snapshots, for people who can edit the canvas.",
 		Annotations: toolAnnotations("read_file", "Read canvas file", false, true),
 	}, s.handleReadFile)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -704,7 +704,7 @@ type readFileInput struct {
 	ID       string `json:"id" jsonschema:"canvas id (required)"`
 	Path     string `json:"path" jsonschema:"file path within the canvas, e.g. index.html or assets/app.js (required)"`
 	Encoding string `json:"encoding,omitempty" jsonschema:"omit for inline UTF-8 text, or set to gzip+base64 to receive content gzip-compressed then base64-encoded (for large or binary files)"`
-	Snapshot string `json:"snapshot,omitempty" jsonschema:"hub only: a snapshot name from snaps, to read the file as it was in that snapshot instead of now"`
+	Snapshot string `json:"snapshot,omitempty" jsonschema:"hub only: a snapshot name from snaps, to read the file as it was in that snapshot instead of now (needs edit access to the canvas)"`
 }
 
 // read_file declares no output schema and returns no structured content: the

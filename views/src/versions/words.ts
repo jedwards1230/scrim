@@ -44,8 +44,5 @@ export function at(time: string, iso: string, now: Date, locale?: string, timeZo
 }
 
 /** Why there is nothing to look back at. Saying only "none" would read like a fault. */
-export function whyNone(canEdit: boolean): string {
-  return canEdit
-    ? "One is kept when someone saves it, or when whoever changes the page first checks that nobody else has changed it meanwhile. That hasn't happened here yet."
-    : "Nobody has saved one. Copies kept before a change show only to people who can edit the page.";
-}
+export const NONE_YET = "One is kept when someone saves it, and before some kinds of change. That hasn't happened here yet.";
+export const EDITORS_ONLY = "Only people who can edit this page can see its older versions.";

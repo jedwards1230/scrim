@@ -81,9 +81,9 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 
 // handleReadSnapshotFile serves GET
 // /api/canvases/{id}/snapshots/{name}/files/{path...} (hub mode only): one file
-// as it was in a snapshot, at most maxFileBytes. Whoever may read the canvas
-// may read its snapshots, except those handleListSnapshots doesn't show them:
-// naming one of those answers as if it didn't exist.
+// as it was in a snapshot, at most maxFileBytes. A snapshot can hold what was
+// taken out before the canvas was shared, so it takes Edit, not View: anyone
+// who may only view gets the same 404 as for a snapshot that isn't there.
 func (s *Server) handleReadSnapshotFile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -115,14 +115,18 @@ func (s *Server) openSnapshotFile(w http.ResponseWriter, r *http.Request, id, na
 		writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 		return nil
 	}
-	entry, err := snapshot.Resolve(s.cfg.VersionsDir(), id, name)
-	if err == nil && entry.Automatic() {
-		if canEdit, _ := s.canIfExists(id, identity.Edit, claimsFrom(r.Context())); !canEdit {
-			err = snapshot.ErrNotFound
-		}
-	}
+	may, err := s.canIfExists(id, identity.Edit, claimsFrom(r.Context()))
 	if err != nil {
-		writeJSONError(w, http.StatusNotFound, "no such snapshot")
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("read snapshot file: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "reading the snapshot failed")
+		return nil
+	}
+	var entry snapshot.Entry
+	if may {
+		entry, err = snapshot.Resolve(s.cfg.VersionsDir(), id, name)
+	}
+	if !may || err != nil {
+		writeJSONError(w, http.StatusNotFound, "no such snapshot, or you may not edit this canvas")
 		return nil
 	}
 	return openWithin(w, entry.Dir, rel)

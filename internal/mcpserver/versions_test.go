@@ -1,12 +1,15 @@
 package mcpserver
 
 import (
+	"context"
 	"fmt"
 	"testing"
+
+	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 )
 
-// show_versions shows each caller the snapshots that snaps would and says
-// whether they may restore one. read_file then gives them both sides.
+// show_versions shows people who can edit the snapshots and says whether they
+// may restore one, and read_file gives them both sides. Nobody else sees any.
 func TestShowVersions(t *testing.T) {
 	as := newFakeAS(t)
 	h := startAccountsHub(t, as.server.URL, map[string]string{"alice": "alice@example.com", "bob": "bob@example.com"})
@@ -42,27 +45,46 @@ func TestShowVersions(t *testing.T) {
 	base := write("second")
 
 	_, got, _ := b.handleShowVersions(alice, nil, in)
-	if !got.CanRestore || got.File != "index.html" || got.FileCount != 1 || got.Total != 3 || len(got.Snapshots) != 3 {
+	if !got.CanEdit || !got.CanRestore || got.File != "index.html" || got.FileCount != 1 || got.Total != 3 || len(got.Snapshots) != 3 {
 		t.Fatalf("owner sees %+v", got)
 	}
 	undo := got.Snapshots[0]
 	if undo.Revision == nil || undo.Revision.Base != base || undo.Revision.Result != got.Version || got.Snapshots[1].Label != "kept" {
 		t.Fatalf("newest first, with who changed what: %+v", got.Snapshots)
 	}
-	if _, got, _ = b.handleShowVersions(ctxWithGrantedScopes(alice, []string{scopeRead}), nil, in); got.CanRestore {
-		t.Error("a connection that may only read is offered a restore")
+	if _, got, _ = b.handleShowVersions(ctxWithGrantedScopes(alice, []string{scopeRead}), nil, in); got.CanRestore || got.Total != 3 {
+		t.Errorf("a connection that may only read sees %+v", got)
 	}
 
-	_, seen, _ := b.handleShowVersions(bob, nil, in)
-	if seen.CanRestore || seen.Total != 1 || len(seen.Snapshots) != 1 || seen.Snapshots[0].Label != "kept" {
+	res, seen, _ := b.handleShowVersions(bob, nil, in)
+	if res.IsError || mustText(t, res) != "Only people who can edit report can see its older versions." {
+		t.Errorf("a viewer is told %q", mustText(t, res))
+	}
+	if seen.ID != "report" || seen.CanEdit || seen.CanRestore || seen.Snapshots == nil || len(seen.Snapshots) != 0 || seen.Total != 0 || seen.Version != "" {
 		t.Fatalf("viewer sees %+v", seen)
 	}
-	res, _, _ = s.handleReadFile(bob, nil, readFileInput{ID: "report", Path: "index.html", Snapshot: seen.Snapshots[0].Name})
-	if res.IsError || mustText(t, res) != "first" || res.Meta["version"] != nil {
-		t.Errorf("the snapshot's file: %q, %v", mustText(t, res), res.Meta)
+	old := func(who context.Context, name string) *mcp.CallToolResult {
+		res, _, _ := s.handleReadFile(who, nil, readFileInput{ID: "report", Path: "index.html", Snapshot: name})
+		return res
 	}
-	res, _, _ = s.handleReadFile(bob, nil, readFileInput{ID: "report", Path: "index.html", Snapshot: undo.Name})
-	wantToolError(t, res, "hub responded 404: no such snapshot")
+	kept := got.Snapshots[1]
+	for _, name := range []string{undo.Name, kept.Name, "20200101-000000.000000000"} {
+		wantToolError(t, old(bob, name), "hub responded 404: no such snapshot, or you may not edit this canvas")
+	}
+	if _, err := b.ShareCanvas(alice, "report", "user", "bob@example.com", "editor"); err != nil {
+		t.Fatal(err)
+	}
+	for _, who := range []context.Context{alice, bob} {
+		if res = old(who, kept.Name); res.IsError || mustText(t, res) != "first" || res.Meta["version"] != nil {
+			t.Errorf("the snapshot's file: %q, %v", mustText(t, res), res.Meta)
+		}
+	}
+	if _, seen, _ = b.handleShowVersions(bob, nil, in); !seen.CanEdit || !seen.CanRestore || seen.Total != 3 {
+		t.Errorf("editor sees %+v", seen)
+	}
+	if _, err := b.ShareCanvas(alice, "report", "user", "bob@example.com", "viewer"); err != nil {
+		t.Fatal(err)
+	}
 	res, _, _ = s.handleReadFile(alice, nil, readFileInput{ID: "report", Path: "../index.html", Snapshot: undo.Name})
 	wantToolError(t, res, "must not contain")
 
