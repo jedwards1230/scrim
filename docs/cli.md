@@ -93,8 +93,9 @@ one, so it still works when the daemon is bound to an unaddressable host like
 ## What a canvas URL serves
 
 The canvas URL (`/c/<id>/`) is scrim's own *canvas shell*: a slim bar with the
-canvas's title and a menu (version history, refresh, access level and owner-only
-duplicate/share where identity is configured, back to the gallery), wrapping the
+canvas's title and a menu (refresh, back to the gallery and, on a hub with
+sign-in, the access level, [version history](hub.md#version-history) for editors
+and owner-only duplicate/share), wrapping the
 canvas itself in a **sandboxed iframe**. The frame runs on an opaque origin, so
 canvas script can't read the shell or call scrim's API as you. The shell holds
 the one live-reload connection and tells the frame to reload, so a sub-page you

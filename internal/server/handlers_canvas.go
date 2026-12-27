@@ -113,6 +113,9 @@ const (
 	// servePreview is a hub gallery thumbnail. It uses the canvas's usual root
 	// rendering with no interactive helpers or network access off the hub.
 	servePreview
+	// serveHistory is a saved version in its frame. It is a still copy: no live
+	// reload and no storage client, so it cannot touch the canvas's data.
+	serveHistory
 )
 
 // handleCanvasFrame serves /c/{id}/__raw/{token}/{rest...}: the canvas as the
@@ -132,6 +135,10 @@ const (
 //   - HTML gets the postMessage reload listener (assets/frame.js) instead of
 //     the EventSource script: the shell owns the SSE connection.
 func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
+	if name, ok := r.Context().Value(historyFrameKey{}).(string); ok {
+		s.serveHistoryFrame(w, r, name)
+		return
+	}
 	if r.PathValue("rest") == "" && s.wantsCanvasPreview(r) {
 		s.serveCanvasPreview(w, r)
 		return
@@ -163,7 +170,12 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		http.NotFound(w, r)
 		return
 	}
-	root := canvas.Dir(s.canvasesDir, id)
+	s.serveFiles(w, r, id, canvas.Dir(s.canvasesDir, id), mode)
+}
+
+// serveFiles serves the requested path of canvas id out of root, which holds
+// the canvas's live files or one of its saved versions.
+func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root string, mode canvasServeMode) {
 	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
 		http.NotFound(w, r)
 		return
@@ -191,6 +203,10 @@ func (s *Server) serveCanvas(w http.ResponseWriter, r *http.Request, mode canvas
 		return
 	}
 	if sv.waiting {
+		if mode == serveHistory && len(sv.files) == 0 {
+			s.writeHTML(w, r, id, wrapInSkeleton([]byte("<p>This version has no files.</p>")), mode)
+			return
+		}
 		page, err := waitingPage(sv.files, sv.more)
 		if err != nil {
 			http.Error(w, "internal error", http.StatusInternalServerError)
@@ -283,7 +299,7 @@ func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, ht
 // no cookie and fail CORS, so they get the inert postMessage listener instead
 // (see handleCanvasFrame).
 func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode canvasServeMode) []byte {
-	if mode == servePreview {
+	if mode == servePreview || mode == serveHistory {
 		return html
 	}
 	var injected []byte

@@ -1,0 +1,190 @@
+package server
+
+import (
+	"bytes"
+	_ "embed"
+	"fmt"
+	"net/http"
+	"slices"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/snapshot"
+)
+
+//go:embed templates/history.html.tmpl
+var historyTemplateSrc string
+
+var historyTemplate = mustPageTemplate("history", historyTemplateSrc)
+
+const (
+	// historyPathSegment marks a saved version's page: /c/{id}/__history/{name}.
+	historyPathSegment = "__history"
+
+	// historySandboxPolicy is frameSandboxPolicy for a saved version: its
+	// script runs so that it looks as it did, but it opens, submits and
+	// downloads nothing.
+	historySandboxPolicy = "allow-scripts"
+
+	// historyCSP is shellCSP, plus no framing: the page holds a Restore button
+	// that acts with the viewer's session.
+	historyCSP = shellCSP + "; frame-ancestors 'none'"
+)
+
+// historyFrameKey carries the snapshot name a frame token was minted for from
+// the gate to handleCanvasFrame.
+type historyFrameKey struct{}
+
+// versionLabels says what an automatic snapshot was taken before, by the
+// operation its revision records.
+var versionLabels = map[string]string{
+	"push":       "Before a push",
+	"post":       "Before a post",
+	"revert":     "Before a restore",
+	"copy":       "Before a copy replaced it",
+	"file.write": "Before a file write",
+	"file.edit":  "Before a file edit",
+}
+
+type historyData struct {
+	ID, Title  string
+	FaviconURL string
+	CanvasURL  string
+	FrameURL   string
+	Sandbox    string
+	// Label is worded like the shell's list: "Version 3 — Before a push".
+	Label string
+	// By is who made the change this version was saved before.
+	By                string
+	SavedAt, SavedAgo string
+	RestoreURL        string
+	// Version is the live version this page was rendered against. A restore
+	// sends it, so it never replaces files somebody published since.
+	Version string
+}
+
+// handleHistoryPage serves GET /c/{id}/__history/{name} (hub only): one saved
+// version of a canvas, read-only, with a button that restores it. The gate has
+// checked that the caller may view the canvas. An old version takes more:
+// anyone who may not edit gets the same 404 as for a version that isn't there.
+func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if canvas.ValidateID(id) != nil {
+		http.NotFound(w, r)
+		return
+	}
+	data, ok, err := s.historyPage(r, id, r.PathValue("name"))
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("canvas history: %w", fsCause(err)))
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	if !ok {
+		http.NotFound(w, r)
+		return
+	}
+	var buf bytes.Buffer
+	if err := historyTemplate.Execute(&buf, data); err != nil {
+		http.Error(w, "internal error", http.StatusInternalServerError)
+		return
+	}
+	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", historyCSP)
+	w.Header().Set("Cache-Control", "no-store")
+	_, _ = w.Write(buf.Bytes())
+}
+
+// historyPage gathers the page's data under the canvas lock. ok is false when
+// there is nothing this caller may see.
+func (s *Server) historyPage(r *http.Request, id, name string) (data historyData, ok bool, err error) {
+	defer s.lockCanvas(id)()
+	if !canvas.Exists(s.canvasesDir, id) {
+		return data, false, nil
+	}
+	c := claimsFrom(r.Context())
+	if may, err := s.canIfExists(id, identity.Edit, c); err != nil || !may {
+		return data, false, err
+	}
+	info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
+	if err != nil {
+		return data, false, err
+	}
+	entries, err := snapshot.List(s.cfg.VersionsDir(), id)
+	if err != nil {
+		return data, false, err
+	}
+	i := slices.IndexFunc(entries, func(e snapshot.Entry) bool { return e.Name == name })
+	if i < 0 {
+		return data, false, nil
+	}
+	entry := entries[i]
+	version, err := s.canvasVersion(id)
+	if err != nil {
+		return data, false, err
+	}
+
+	label, by := entry.Label, ""
+	if entry.Automatic() {
+		rev, err := readRevision(entry)
+		if err != nil {
+			return data, false, err
+		}
+		if rev != nil {
+			label, by = versionLabels[rev.Operation], rev.Actor.Author
+			if rev.Actor.Agent != "" {
+				by += " (" + rev.Actor.Agent + ")"
+			}
+		}
+	}
+	// Entries are oldest first, so this is the number the shell's list gives.
+	number := fmt.Sprintf("Version %d", i+1)
+	if label != "" {
+		number += " — " + label
+	}
+
+	g := frameGrant{canvasID: id, snapshot: name, claims: c, sessionID: sessionIDFrom(r.Context())}
+	tok := deviceFrom(r.Context())
+	if tok != nil {
+		g.userTokenID = tok.ID
+	}
+	g.agent = s.agentActorOf(r, c, tok)
+	frameTok, err := s.mintFrame(g, info.Owner)
+	if err != nil {
+		return data, false, err
+	}
+
+	title := info.Title
+	if title == "" {
+		title = id
+	}
+	base := "/c/" + id + "/"
+	return historyData{
+		ID: id, Title: title,
+		FaviconURL: base + "favicon.ico",
+		CanvasURL:  base,
+		FrameURL:   canvasFrameRoot(id, frameTok),
+		Sandbox:    historySandboxPolicy,
+		Label:      number,
+		By:         by,
+		SavedAt:    entry.Timestamp.UTC().Format(time.RFC3339),
+		SavedAgo:   relativeAge(time.Since(entry.Timestamp)),
+		RestoreURL: "/api/canvases/" + id + "/snapshots/" + name + "/revert",
+		Version:    version,
+	}, true, nil
+}
+
+// serveHistoryFrame serves one path of a saved version to its frame. The gate
+// has just checked the token, and that its holder may still edit the canvas.
+func (s *Server) serveHistoryFrame(w http.ResponseWriter, r *http.Request, name string) {
+	id := r.PathValue("id")
+	w.Header().Set("Content-Security-Policy", "sandbox "+historySandboxPolicy)
+	w.Header().Set("Access-Control-Allow-Origin", "*")
+	entry, err := snapshot.Resolve(s.cfg.VersionsDir(), id, name)
+	if err != nil {
+		http.NotFound(w, r) // dropped from the history since the page opened
+		return
+	}
+	s.serveFiles(w, r, id, entry.Dir, serveHistory)
+}

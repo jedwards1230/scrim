@@ -421,13 +421,15 @@ or snapshot write (`428` missing, `409` stale). The opaque ETag is a live conten
 not a snapshot name or a promise that earlier bytes are retrievable. A future history store
 (#237) must preserve these anchors or map them to its manifests, including across rollback.
 
-**Intended and (not built)** — the collaboration surface of §7.9. The path *shapes* below are
-illustrative; what is decided is that each capability needs an addressable route, not the spelling:
+A saved version has its own read-only page on a hub, `GET /c/{id}/__history/{name}`, for people who
+can edit the canvas (§7.9).
+
+**Intended and (not built)** — the collaboration surface of §7.9. The path *shape* below is
+illustrative; what is decided is that the capability needs an addressable route, not the spelling:
 
 | Group | Routes |
 |---|---|
 | landing | `GET /` for an unauthenticated visitor — gate-exempt, identity-free, the same disclosure posture as `/logged-out` |
-| history | A read-only URL per snapshot, so an old version is viewable without reverting to it |
 
 Roles add no route: a role is a claim on the session, surfaced as a field on `GET /api/principals`
 and on the gallery's own render context.
@@ -569,7 +571,7 @@ principal, so a link secret never escalates into one.
 
 What is still missing, all **(not built)** and indexed in §11:
 
-- The collaborator-facing surface of §7.9 beyond the canvas shell — landing page, viewable history,
+- The collaborator-facing surface of §7.9 beyond the canvas shell and version history — landing page,
   shared-version pinning.
 - IdP tiers, separate from the per-canvas roles already enforced.
 - Any handling of a principal's departure from the IdP. Today an owner who no longer exists leaves
@@ -609,20 +611,23 @@ What the hub owes a canvas over time, independent of the archive/TTL features de
   and icon are read from the push's own query parameters and written unconditionally, so a re-push
   that omits them clears them.
 - **Manual snapshots belong to the user.** The hub never prunes them to make room for
-  automatic undo points. The [guarded-write window](hub.md#concurrent-editing) is separate:
-  up to 20 recent pre-change copies per canvas for editors, owners and administrators.
+  automatic undo points. The [undo window](hub.md#version-history) is separate: up to 20 recent
+  pre-change copies per canvas (at most 250 MiB, but always the newest) for editors, owners and
+  administrators.
+- **On a hub, an overwrite can be undone.** A push or post saves the files it replaces first, and is
+  refused if it cannot.
 - **The hub is not a backup.** It holds what was pushed. Durability of the *source* is the
   authoring machine's problem, and `/data` is the operator's to back up (§9).
 
 ### 7.9 The collaboration surface
 
-The **canvas shell** and version-stamped **comments** are built. The landing page,
-viewable history and shared-version pinning remain proposals (§11). An opaque
+The **canvas shell**, **version history** and version-stamped **comments** are built. The
+landing page and shared-version pinning remain proposals (§11). An opaque
 content version is not a retrievable snapshot.
 
 **The problem in one line.** A collaborator's entire contact with scrim is one canvas URL. The
-shell now says what it is and whose; there is still no explanation before sign-in, no way to open
-an earlier version, and no way to reply.
+shell now says what it is and whose, takes replies and shows editors earlier versions; there is
+still no explanation before sign-in.
 
 #### Canvas shell
 
@@ -698,17 +703,17 @@ given canvas exists, who owns it, or who it was shared with. "Sign in to continu
 message. §7.7's deliberate `404`-over-`403` behavior for reads the caller may not see is not
 weakened by a friendlier page.
 
-#### Version history (not built)
+#### Version history
 
-The shell's menu already lists a canvas's snapshots, as text. Intended: each is viewable
-**read-only at its own URL** without reverting to it. Restore stays the existing `revert` primitive, reached from the panel.
+On a hub, the shell's menu lists a canvas's versions, and each opens **read-only at its own URL**
+without reverting to it, in a sandboxed frame with that version's own assets and no live reload or
+stored data. Restore is the existing `revert` primitive, reached from that page and confirmed
+against the live version it was opened beside, so it never discards a newer publish unseen.
 
-This is a UI over machinery that already ships — `snap`/`snaps`/`revert` exist on the CLI, the
-machine API, and MCP — so it is not blocked on the storage work in `#106`–`#108`. Those improve
-how snapshots are *stored*; this is about a human being able to see one. The two are independent,
-and the ordering between them is a scheduling question, not a dependency.
+**It takes edit access**, for the list's menu item and for every byte of an old version: a version
+can hold what was taken out before the canvas was shared.
 
-**History is browsing, not sharing.** The panel changes what *the person looking at it* sees, and
+**History is browsing, not sharing.** The page changes what *the person looking at it* sees, and
 nothing else: opening a past version is a private act with no effect on any other viewer, and
 `revert` remains the only control that moves the canvas itself. Deciding what a *recipient* sees
 is the separate control specified next. The two read the same version list and must agree on how
@@ -743,17 +748,16 @@ moves it implicitly, and a `revert` — which changes the canvas rather than the
 silently repoint a pinned share. A recipient sees which version they are on; they cannot change it.
 Consistently with §13.10, moving the pin notifies nobody.
 
-**This depends on `jedwards1230/scrim#108`.** Nothing scrim does routinely produces a version.
-`snap` is a deliberate act, and the only automatic snapshots are defensive ones taken to make a
-destructive operation undoable — `prerevert` before a `revert`, `precopy` before an overwriting
-`copy`. The load-bearing half is unchanged: **a push creates nothing**, so the canvas an agent is
-actively pushing to accumulates no versions at all, and on today's storage there is usually
-nothing to pin to. `jedwards1230/scrim#108` (*versioning 2/3: auto-snapshot on write, debounced*) is what makes a
-push produce a version, and without it this control would list the handful of moments someone
-happened to run `snap` — a sparse, arbitrary list that is worse than no list, because it looks
-authoritative. Shipping the pin ahead of `#108` is therefore not a smaller first step; it is the
+**This depends on `jedwards1230/scrim#108`.** `snap` is a deliberate act, and the automatic
+snapshots are undo points: each holds what a push, post, copy, revert or guarded edit was about to
+replace, and only the last 20 are kept. A pin needs the opposite on both counts: the version being
+shared is the *current* one, which has no snapshot until something replaces it, and a pinned
+version must never age out. `jedwards1230/scrim#108` (*versioning 2/3: auto-snapshot on write, debounced*) is what
+makes a push produce a lasting version, and without it this control would list a rolling window
+plus the handful of moments someone happened to run `snap` — a list that is worse than no list,
+because it looks authoritative. Shipping the pin ahead of `#108` is therefore not a smaller first step; it is the
 feature with its content removed. This is the one part of §7.9 that *is* gated on the versioning
-epic — the history panel above is not.
+epic — the history above is not.
 
 **It also shifts what a version is, and §7.8 should be read accordingly.** §7.8 says snapshots are
 the user's, not the system's. Auto-snapshot on write makes that only half true: after `#108` the
@@ -1014,7 +1018,7 @@ nil on the default path; the push route only ever registers under `NewHub`; `wit
 This table lists only where intent and reality differ.
 
 The **agent-facing** product is shipped nearly whole. The **collaborator-facing** product added in
-the 2026-09-05 amendment (§7.9) has its canvas shell and little else, and the rows for it are
+the 2026-09-05 amendment (§7.9) has its canvas shell, comments and version history, and the rows for it are
 grouped at the bottom under `#124`. Read the two halves separately: "shipped is the large majority"
 was true of the product as scoped on 2026-08-22 and is not true of the product as scoped now.
 
@@ -1037,11 +1041,11 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | e2e tempfile hygiene | Two stderr temp files escape `$WORKDIR` | **bug** | `jedwards1230/scrim#93` |
 | Gateway-neutral naming | No identifier names a specific gateway. The one stored value, `cf-header` in `principals.json`, keeps its spelling so existing files load | shipped | `jedwards1230/scrim#72` |
 | MCP spec currency | Serve MCP `2026-07-28` | shipped | `jedwards1230/scrim#71` |
-| **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | partial: shell only | `jedwards1230/scrim#124` |
+| **Collaboration surface** (umbrella) | The recipient half of the product: a collaborator can tell what they are looking at, get in, see how it got here, and respond (§7.9) | partial: no landing page or pinning | `jedwards1230/scrim#124` |
 | Landing page | An identity-free page an unauthenticated visitor can read, instead of an immediate IdP bounce. Today `/logged-out` is the *only* page they can reach | not started | `jedwards1230/scrim#125` |
 | Canvas shell | `/c/<id>/` becomes a scrim-owned wrapper with the canvas in an iframe, sandboxed onto an opaque origin since `#138` (§7.9; on a hub, deeper paths are framed or CSP-sandboxed too). **Structural dependency** for comments, history, and a legible access level | shipped | `jedwards1230/scrim#126` |
-| Version history UI | A read-only URL per snapshot, browsable from the shell. `snap`/`snaps`/`revert` ship on CLI, API, and MCP; the shell lists versions but cannot open one; independent of `#106`–`#108` | not started | `jedwards1230/scrim#127` |
-| Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — pushes create no snapshots today, so there is nothing to pin to | not started | `jedwards1230/scrim#134` |
+| Version history UI | On a hub, a read-only URL per version, browsable and restorable from the shell by anyone who can edit; pushes and posts save what they replace | shipped | `jedwards1230/scrim#127` |
+| Shared-version pinning | A share is bound to a version, `Latest` (a tracking mode) by default; the owner may freeze it to a numbered one (§13.13). **Depends on `jedwards1230/scrim#108`** — a push saves only what it replaces, in a rolling window, so the current version has no lasting snapshot to pin to | not started | `jedwards1230/scrim#134` |
 | Roles | `admin`/`member`/`guest` from an IdP claim. Today ownership + a shared admin *token* is an ACL, not a user model | not started | `jedwards1230/scrim#130` |
 | Owner departure | Detect and reassign canvases whose owner left the IdP. **Blocked on `#130`** — reassignment needs a named principal entitled to do it | not started | `jedwards1230/scrim#131` |
 

@@ -223,7 +223,7 @@ func (s *Server) buildFileView(r *http.Request, id string, sv servable, mode can
 		kind = fileview.Classify(file.Name, content)
 	}
 	page := s.fileViewPage(r.Context(), file, kind, content)
-	if mode != servePreview {
+	if mode != servePreview && mode != serveHistory {
 		if sv.view {
 			page = viewScripts(id, mode, page)
 		} else {

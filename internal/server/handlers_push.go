@@ -230,7 +230,16 @@ func (s *Server) servePush(w http.ResponseWriter, r *http.Request, post bool) {
 		}
 		title = cmp.Or(title, postName)
 	}
-	change, ok := s.startChange(w, r, id, current, operation)
+	// Whatever this replaces is saved first. A first publish and an identical
+	// one lose nothing, so they leave no entry in the history.
+	replaces := false
+	if exists {
+		if replaces, err = replacesFiles(canvasDir, staging); err != nil {
+			pushFailed(w, "comparing with the previous canvas", err)
+			return
+		}
+	}
+	change, ok := s.startChangeWithUndo(w, r, id, current, operation, replaces)
 	if !ok {
 		return
 	}

@@ -71,8 +71,8 @@ func TestPostDecidesUnderTheLock(t *testing.T) {
 	}
 	// Knowing the version is no way around it.
 	versionRequest(t, s, "PUT", post, tag, postArchive(t, "notes.md", "five"), http.StatusConflict)
-	if got := snapshotsOf(t, s.cfg.VersionsDir(), "c"); len(got) != 0 {
-		t.Fatalf("refused post left recovery entries: %+v", got)
+	if got := snapshotsOf(t, s.cfg.VersionsDir(), "c"); len(got) != 2 {
+		t.Fatalf("want an entry for each of the two accepted reposts and none for a refused one: %+v", got)
 	}
 
 	// A push still replaces whatever is there.
@@ -171,8 +171,8 @@ func TestPostRoles(t *testing.T) {
 		t.Errorf("content = %q", got)
 	}
 	history := revisionHistory(t, s, f.ownerToken, "doc")
-	if len(history) != 1 || history[0].Revision == nil {
-		t.Fatalf("only the accepted guarded post should have an undo point: %+v", history)
+	if len(history) != 2 || history[0].Revision == nil || history[1].Revision == nil {
+		t.Fatalf("want an undo point for the solo repost and the editor's, and none for a refused one: %+v", history)
 	}
 	rev := history[0].Revision
 	if rev.Operation != "post" || rev.Base != strings.Trim(tag, `"`) || rev.Result != strings.Trim(contentETag(t, posted), `"`) {

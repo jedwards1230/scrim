@@ -115,8 +115,9 @@ shows passive previews; open a canvas for the full interactive view. Reviewers
 can point to an element on an HTML canvas, and your agent can pick up the
 thread from its inbox. See [Running a hub](docs/hub.md).
 
-On a hub, [guarded edits](docs/hub.md#concurrent-editing) keep named undo
-points. [Check available capabilities](docs/hub.md#canvas-capabilities) before
+On a hub, a push saves the version it replaces, and anyone who can edit the
+canvas can [open and restore it](docs/hub.md#version-history) from the browser.
+[Check available capabilities](docs/hub.md#canvas-capabilities) before
 using optional features. [Conditional storage writes](docs/hub.md#canvas-storage)
 protect a single saved value without rolling back anyone’s data when you
 restore the page. No new services or local daemon configuration are required.

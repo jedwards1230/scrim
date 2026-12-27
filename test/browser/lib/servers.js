@@ -324,6 +324,18 @@ export class Hub extends Server {
     return this.runPost(id, name, content, "--to", this.url);
   }
 
+  // push replaces a canvas with these files ({name: content}), as that person.
+  async push(id, files) {
+    const dir = mkdtempSync(path.join(this.root, "pushed-"));
+    for (const [name, content] of Object.entries(files)) {
+      const file = path.join(dir, "canvases", id, name);
+      mkdirSync(path.dirname(file), { recursive: true });
+      writeFileSync(file, content);
+    }
+    await this.runCLI(["push", id, "--to", this.url, "--dir", dir]);
+    await this.reloadSent(id);
+  }
+
   canvasURL(id) {
     return `${this.url}/c/${id}/`;
   }
