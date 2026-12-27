@@ -1,27 +1,13 @@
 // The app that show_comments opens in a chat, against a real hub and a real
 // `scrim mcp`, framed the way a strict chat app frames it.
 import { mcpRequest, openApp } from "../lib/chat.js";
-import { expect, openComments, postComment, test as base, trackErrors, VIEWPORTS } from "../lib/fixtures.js";
+import { expect, openComments, postComment, test, trackErrors, VIEWPORTS } from "../lib/fixtures.js";
 
 const plan = {
   "index.html": "<!doctype html><title>Plan</title><h1>Kitchen</h1><h2>Island with two stools</h2>",
   "live.html": "<!doctype html><title>Live</title><h1>Shuffled</h1><script>document.body.append(document.querySelector('h1'))</script>",
 };
 const heading = { page: "", selector: "body > h2:nth-of-type(1)" };
-
-const test = base.extend({
-  // The hub, plus an MCP server that acts as the person's own device.
-  mcpHub: [
-    async ({ browser, hub }, use) => {
-      const context = await browser.newContext({ storageState: hub.storageState });
-      const token = await hub.mintToken(await context.newPage(), "Chat");
-      await context.close();
-      await hub.startMCP(token);
-      await use(hub);
-    },
-    { scope: "worker" },
-  ],
-});
 
 test.use({
   canvases: { reply: plan, viewed: plan, chat: plan, words: plan, changed: plan, narrow: plan, broken: plan },
