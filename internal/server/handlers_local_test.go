@@ -223,6 +223,22 @@ func TestLocalStorageThroughAShareLink(t *testing.T) {
 	}
 }
 
+// TestLocalStorageNotInSavedVersions: a saved version's page never reaches the
+// data people have stored in the live canvas.
+func TestLocalStorageNotInSavedVersions(t *testing.T) {
+	f := newStorageFixture(t)
+	mustStatus(t, "save", f.owner.do(t, f.s, http.MethodPost, saveLocalPath, `["k","private"]`+"\n"), 204)
+	mustStatus(t, "push", f.ownerToken.do(t, f.s, http.MethodPost, "/api/push/notes", site(t, "index.html", "<h1>new</h1>")), 200)
+	_, frame := openHistory(t, f.s, f.owner, "notes", revisionHistory(t, f.s, f.owner, "notes")[0].Name)
+	if body := f.anon.do(t, f.s, http.MethodGet, frame, "").Body.String(); strings.Contains(body, frameLocalPath) {
+		t.Error("a saved version's page loads localStorage")
+	}
+	rec := f.anon.do(t, f.s, http.MethodGet, frame+frameLocalPath, "")
+	if rec.Code != http.StatusNotFound || strings.Contains(rec.Body.String(), "private") {
+		t.Errorf("localStorage through a saved version's frame = %d, want 404", rec.Code)
+	}
+}
+
 // TestLocalStorageEndsWithAccess: revoking a viewer's access cuts off a page
 // they still have open and deletes their items; the owner's stay.
 func TestLocalStorageEndsWithAccess(t *testing.T) {

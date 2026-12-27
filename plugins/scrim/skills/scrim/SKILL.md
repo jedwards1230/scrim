@@ -124,8 +124,9 @@ the CIDR allowlist plus the optional read token. Share a local canvas by
 pushing it to a hub, or by handing over the `link` URL as-is.
 
 Use `canvas_capabilities` on a hub to check your connection’s readable
-features and write permissions. For a guarded file change, `snaps` shows
-its author and before/after versions to editors. Revert by snapshot name
+features and write permissions. A hub saves the files a push, post or guarded
+edit replaces, so `snaps` shows editors who changed what and the before/after
+versions. People can open and restore old versions from the canvas's menu. Revert by snapshot name
 and reviewed **live** version. This undoes files only, not app records.
 
 For shared values use `set_canvas_data` with `create_only: true` for a new
@@ -134,7 +135,7 @@ you read via `get_canvas_data`. On `412` preserve the draft and reconcile;
 do not drop the condition or retry blindly. Never use a file version here.
 
 On a hub, a canvas's script keeps one person's state with ordinary
-`localStorage` (hub 0.52.0 or newer; saved per signed-in viewer, no tool can read
+`localStorage` (hub 0.53.0 or newer; saved per signed-in viewer, no tool can read
 it) and anything shared or seeded by you with `scrim.storage`. Hub mode adds `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data` and `delete_canvas_data` for that data's **shared** scope
 only — e.g. seed a board or settings before the user opens the canvas, which

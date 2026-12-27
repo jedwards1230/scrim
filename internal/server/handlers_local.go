@@ -59,9 +59,10 @@ func (s *Server) handleFrameLocalStorage(w http.ResponseWriter, r *http.Request)
 	h.Set("X-Content-Type-Options", "nosniff")
 	h.Set("Content-Security-Policy", "sandbox")
 
-	// The gate has just checked the token and everything behind it.
+	// The gate has just checked the token and everything behind it. A saved
+	// version's frame gets none of the canvas's stored data.
 	g, ok := s.frames.lookup(tok, id)
-	if !ok {
+	if !ok || g.snapshot != "" {
 		http.NotFound(w, r)
 		return
 	}

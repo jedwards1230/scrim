@@ -337,8 +337,25 @@ grants through an overwrite, even between canvases of the same owner.
   changes do not. A version identifies content. To restore files, use the
   corresponding snapshot **name**, not the version token.
 
-A guarded source change (a required or voluntary `If-Match`) keeps an undo
-point for the destination **before** the change. Look in `snaps` or
+### Version history
+
+A push or post that replaces files saves the old ones first, as an undo point.
+So does any guarded source change (a required or voluntary `If-Match`), an
+overwrite copy and a revert. A first publish, or one identical to what is
+there, saves nothing. If the old files cannot be saved, the write is refused
+(`500`) and the canvas is left as it was.
+
+**In the browser**, anyone who can edit the canvas opens **Version history** in
+its title menu. Each version has its own page, which shows the old files with
+their own assets while everyone else keeps seeing the current ones. It never
+reloads and cannot reach the page's stored data. **Restore this version** puts
+its files back for everyone, saving the current ones first, so a restore can be
+undone the same way. If somebody published after you opened the version, nothing
+is restored: look at the current version first. Viewers and Commenters get no
+history, because an old version can hold what was removed before the canvas was
+shared. On an Open hub browsers are anonymous, so use the CLI or the API there.
+
+**For agents and scripts**, look in `snaps` or
 `GET /api/canvases/{id}/snapshots` as an Editor, owner or admin. The
 `revision` on an undo point identifies the operation, author, optional agent
 and file, and the `base` and `result` versions. Find the change you want to
@@ -346,14 +363,17 @@ undo, check what has changed since, and revert its named snapshot with the
 reviewed **live** version. This restores the whole canvas, not just one edit,
 and creates a new revision rather than making old writer tokens valid again.
 
-The hub keeps the latest 20 guarded undo points per canvas. It shares
+The hub keeps the latest 20 undo points per canvas, and fewer when they take
+more than 250 MiB beyond the files they share; the newest is always kept.
+`scrim push --watch` can use up all 20 in a short session. The hub shares
 unchanged files with hard links when possible and copies otherwise. Keep
 hub-managed files private to the hub: editing them in place outside Scrim
 can change older copies too and bypasses version checks. Use a manual
 snapshot for a milestone you want to retain beyond that window. The newest
-snapshot may now be an automatic undo point. Plain solo writes still need a
-manual snapshot for history; overwrite copy and revert already save their
-previous files. Neither snapshots nor undo recover comments, permissions or
+snapshot may now be an automatic undo point. An unguarded write or edit of a
+single file (`write_file`, `edit_file`) on a canvas nobody else can edit still
+needs a manual snapshot for history. A version overwritten before the hub had
+this protection cannot be recovered. Neither snapshots nor undo recover comments, permissions or
 application data. In particular, undoing an overwrite copy does not recover
 the target data that the copy purged. Keep separate backups.
 
