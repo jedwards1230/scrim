@@ -181,6 +181,55 @@ func TestLocalLimits(t *testing.T) {
 	}
 }
 
+// A full canvas refuses only what makes it bigger: a viewer can always remove
+// and shrink their items, and what they have already replaced doesn't count.
+func TestLocalFullCanvasStillShrinks(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	big := strings.Repeat("x", 1000)
+	applyLocal(t, s, viewerA, `["a","1"]`+"\n"+`["b","2"]`+"\n"+`["old","`+big+`"]`+"\n")
+	fill := func(size int64) {
+		t.Helper()
+		// A sparse file, standing in for everyone else's logs.
+		f, err := os.Create(filepath.Join(s.localDir("c"), "others.log"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := errors.Join(f.Truncate(size), f.Close()); err != nil {
+			t.Fatal(err)
+		}
+	}
+	fill(MaxLocalCanvasBytes)
+	grow := func(line string) error { return s.Local("c", viewerA).Apply(strings.NewReader(line+"\n"), nil) }
+	if err := grow(`["c","3"]`); !errors.Is(err, ErrQuota) {
+		t.Fatalf("growing a full canvas: %v, want ErrQuota", err)
+	}
+	applyLocal(t, s, viewerA, `["a","9"]`+"\n")
+	applyLocal(t, s, viewerA, `["b"]`+"\n")
+	applyLocal(t, s, viewerA, `["old"]`+"\n")
+	if got := localLog(t, s, viewerA); got != `["a","9"]`+"\n" {
+		t.Fatalf("log = %q, want it rewritten to what is left", got)
+	}
+	if got := localItems(t, New(meta), viewerA); got != "map[a:9]" {
+		t.Fatalf("after a restart = %s", got)
+	}
+
+	// Just enough room once the viewer's own replaced value is gone.
+	fill(0)
+	applyLocal(t, s, viewerA, `["old","`+big+`"]`+"\n"+`["old"]`+"\n")
+	rest, err := s.localBytes("c")
+	if err != nil {
+		t.Fatal(err)
+	}
+	fill(MaxLocalCanvasBytes - rest)
+	if err := grow(`["c","3"]`); err != nil {
+		t.Fatalf("growing into the viewer's own replaced bytes: %v", err)
+	}
+	if err := grow(`["d","` + big + `` + big + `"]`); !errors.Is(err, ErrQuota) {
+		t.Fatalf("growing past them: %v, want ErrQuota", err)
+	}
+}
+
 // Saving one value over and over must not grow the log without end, nor lose
 // anything else in it.
 func TestLocalCompacts(t *testing.T) {
@@ -212,6 +261,19 @@ func TestLocalCompacts(t *testing.T) {
 
 func TestLocalUnfinishedAppendIsDropped(t *testing.T) {
 	meta := t.TempDir()
+	// A bad line that has its line end was not cut short: it is damage.
+	for _, tail := range []string{`["b"` + "\n", `["b","2` + "\n", "[\"\\\n", `["\u00` + "\n", "\n", "x\n"} {
+		s := New(t.TempDir())
+		applyLocal(t, s, viewerA, `["a","1"]`+"\n")
+		path := s.localPath("c", viewerA, ".log")
+		if err := os.WriteFile(path, []byte(`["a","1"]`+"\n"+tail), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		s = New(filepath.Dir(s.dir))
+		if _, err := s.Local("c", viewerA).Open(); !IsUnavailable(err) {
+			t.Errorf("tail %q: err = %v, want unavailable", tail, err)
+		}
+	}
 	for _, tail := range []string{`["b","2`, "[", "\x00\x00\x00", `["b"]`} {
 		s := New(meta)
 		applyLocal(t, s, viewerA, "[]\n"+`["a","1"]`+"\n")
@@ -416,6 +478,32 @@ func TestLocalFailedClearForCreateForgetsTheDocument(t *testing.T) {
 	}
 	if _, ok, err := s.Bind("c", Bucket{Scope: Shared}).Get("k"); ok || err != nil {
 		t.Fatalf("still answers with the moved document (%v, %v)", ok, err)
+	}
+}
+
+// Creating a canvas moves old data aside and never deletes it, even when the
+// move fails and the hub then restarts.
+func TestLocalFailedMoveAsideDeletesNothing(t *testing.T) {
+	s := New(t.TempDir())
+	applyLocal(t, s, viewerA, `["a","1"]`+"\n")
+	orphaned := filepath.Join(s.dir, OrphanedDirName)
+	if err := os.WriteFile(orphaned, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.ClearForCreate("c"); err == nil {
+		t.Fatal("the create went ahead")
+	}
+	if err := s.CleanTemp(); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(s.localPath("c", viewerA, ".log")); err != nil {
+		t.Fatal("localStorage was destroyed")
+	}
+	if err := errors.Join(os.Remove(orphaned), s.ClearForCreate("c")); err != nil {
+		t.Fatal(err)
+	}
+	if kept, _ := filepath.Glob(filepath.Join(orphaned, "c.*.local", "*.log")); len(kept) != 1 {
+		t.Fatalf("moved aside: %v", kept)
 	}
 }
 

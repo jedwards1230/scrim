@@ -4,9 +4,11 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"reflect"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
@@ -197,6 +199,61 @@ func TestLocalStorageSaves(t *testing.T) {
 	}
 	f.s.hubCfg.disabled = nil
 	check("enabled again")
+}
+
+// TestLocalStorageSaveLimits: a save goes to disk before it is accepted, so one
+// person can neither send a huge one nor many at once, and is the only one held
+// up when they do.
+func TestLocalStorageSaveLimits(t *testing.T) {
+	f := newStorageFixture(t)
+	start := func(c storageCaller, body io.Reader, size int64) (<-chan struct{}, *httptest.ResponseRecorder) {
+		r := httptest.NewRequest(http.MethodPost, saveLocalPath, body)
+		r.ContentLength = size
+		r.AddCookie(c.cookie)
+		r.Header.Set("Sec-Fetch-Site", "same-origin")
+		rec, done := httptest.NewRecorder(), make(chan struct{})
+		go func() { defer close(done); f.s.routes().ServeHTTP(rec, r) }()
+		return done, rec
+	}
+	never, unblock := io.Pipe()
+	done, rec := start(f.owner, never, canvasdata.MaxLocalBatchBytes+1)
+	select {
+	case <-done:
+		if rec.Code != 413 || storageCode(rec) != "value_too_large" {
+			t.Errorf("declared too large = %d %s", rec.Code, rec.Body)
+		}
+	case <-time.After(5 * time.Second):
+		t.Error("a save declared too large was read")
+	}
+	_ = unblock.Close()
+
+	var finish []func()
+	for i := range maxLocalSaves {
+		body, w := io.Pipe()
+		done, rec := start(f.owner, body, -1)
+		// Returns once the save is being read, so it holds its place.
+		if _, err := io.WriteString(w, "[]\n"); err != nil {
+			t.Fatal(err)
+		}
+		finish = append(finish, func() {
+			_ = w.Close()
+			if <-done; rec.Code != 204 {
+				t.Errorf("save %d = %d", i, rec.Code)
+			}
+		})
+	}
+	rec = f.owner.do(t, f.s, http.MethodPost, saveLocalPath, "[]\n")
+	if rec.Code != 429 || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("one save too many = %d, Retry-After %q", rec.Code, rec.Header().Get("Retry-After"))
+	}
+	mustStatus(t, "someone else meanwhile", f.grantee.do(t, f.s, http.MethodPost, saveLocalPath, "[]\n"), 204)
+	for _, fn := range finish {
+		fn()
+	}
+	mustStatus(t, "afterwards", f.owner.do(t, f.s, http.MethodPost, saveLocalPath, "[]\n"), 204)
+	if len(f.s.localSaves.n) != 0 {
+		t.Errorf("still counted: %v", f.s.localSaves.n)
+	}
 }
 
 // TestLocalStorageThroughAShareLink: a signed-in person let in only by a share

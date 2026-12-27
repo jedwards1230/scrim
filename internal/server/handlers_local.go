@@ -8,6 +8,7 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -44,7 +45,39 @@ const (
 	// localUploadTimeout replaces the server's read timeout for a save, which
 	// can be large and come from a slow phone.
 	localUploadTimeout = 10 * time.Minute
+	// maxLocalSaves is how many saves one viewer may have under way. Each can
+	// take canvasdata.MaxLocalBatchBytes of disk before it is accepted. A tab
+	// sends one at a time, so this is only reached by several tabs together.
+	maxLocalSaves = 4
 )
+
+// saveSlots counts what each viewer has under way. Its zero value is ready.
+type saveSlots struct {
+	mu sync.Mutex
+	n  map[string]int
+}
+
+// take reserves a slot for viewer, unless all of them are taken.
+func (s *saveSlots) take(viewer string) bool {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n[viewer] >= maxLocalSaves {
+		return false
+	}
+	if s.n == nil {
+		s.n = map[string]int{}
+	}
+	s.n[viewer]++
+	return true
+}
+
+func (s *saveSlots) release(viewer string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.n[viewer]--; s.n[viewer] == 0 {
+		delete(s.n, viewer)
+	}
+}
 
 // frameLocalTag is the script element that loads a frame's localStorage.
 func frameLocalTag(id, frameTok string) string {
@@ -128,6 +161,16 @@ func (s *Server) handleSaveLocalStorage(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if r.ContentLength > canvasdata.MaxLocalBatchBytes {
+		localSaveTooLarge(w)
+		return
+	}
+	if !s.localSaves.take(viewer) {
+		w.Header().Set("Retry-After", "2")
+		storageError(w, http.StatusTooManyRequests, "rate_limited", "too many saves at once; try again shortly")
+		return
+	}
+	defer s.localSaves.release(viewer)
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(localUploadTimeout))
 	check := s.storageWriteCheck(r, id, canvasdata.Viewer, claimsFrom(r.Context()))
 	switch err := s.canvasData.Local(id, viewer).Apply(r.Body, check); {
@@ -136,8 +179,12 @@ func (s *Server) handleSaveLocalStorage(w http.ResponseWriter, r *http.Request) 
 	case errors.Is(err, canvasdata.ErrInvalidValue):
 		storageError(w, http.StatusBadRequest, "invalid_value", `each line must be ["key","value"], ["key"] or [], as JSON without spaces`)
 	case errors.Is(err, canvasdata.ErrValueTooLarge):
-		storageError(w, http.StatusRequestEntityTooLarge, "value_too_large", "one save has too many changes or bytes")
+		localSaveTooLarge(w)
 	default:
 		s.storageFailure(w, err)
 	}
+}
+
+func localSaveTooLarge(w http.ResponseWriter) {
+	storageError(w, http.StatusRequestEntityTooLarge, "value_too_large", "one save has too many changes or bytes")
 }

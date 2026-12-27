@@ -245,7 +245,10 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 	if err != nil {
 		return err
 	}
-	if used+size > MaxLocalCanvasBytes {
+	// A full canvas refuses only what adds to it. Anything else goes through and
+	// is compacted at once, so what it replaced doesn't count either.
+	full := used+size > MaxLocalCanvasBytes
+	if full && next.live > x.live && used-x.size+next.live > MaxLocalCanvasBytes {
 		return fmt.Errorf("%w: this canvas's localStorage is full (%d bytes across all viewers)", ErrQuota, MaxLocalCanvasBytes)
 	}
 
@@ -298,7 +301,7 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 			syncDir(d)
 		}
 	}
-	if next.size > 2*next.live+localSlack && !s.compactLocal(path, f, &next) {
+	if (full || next.size > 2*next.live+localSlack) && !s.compactLocal(path, f, &next) {
 		// The log is complete either way, and the next save tries again. But
 		// it only grows until one succeeds.
 		logging.Error(logging.CategoryConfig, errors.New("canvas data: compacting a localStorage log failed"))
@@ -466,8 +469,8 @@ func (s *Store) localPath(id, viewer, ext string) string {
 }
 
 // setLocalAside renames every viewer's localStorage of canvas id out of reach
-// in one step and returns its new path, "" when there was none. CleanTemp
-// removes one a crash leaves. The caller holds id's data lock.
+// in one step, to be deleted, and returns its new path, "" when there was none.
+// CleanTemp removes one a crash leaves. The caller holds id's data lock.
 func (s *Store) setLocalAside(id string) (string, error) {
 	aside := filepath.Join(s.dir, ".local-"+id+"-"+strconv.FormatInt(time.Now().UnixNano(), 10)+".tmp")
 	err := os.Rename(s.localDir(id), aside)
@@ -482,24 +485,33 @@ func (s *Store) setLocalAside(id string) (string, error) {
 	return aside, nil
 }
 
+// removeAside deletes what setLocalAside set aside. That is already out of
+// everyone's reach, so failing to doesn't fail the purge: CleanTemp tries again
+// at the next start.
+func removeAside(aside string) {
+	if os.RemoveAll(aside) != nil {
+		logging.Error(logging.CategoryConfig, errors.New("canvas data: deleting purged localStorage failed; the next start tries again"))
+	}
+}
+
 // moveLocalAside moves canvas id's localStorage into OrphanedDirName, as
-// moveAside does its document. The caller holds id's data lock.
+// moveAside does its document: in one step, so it is either there or still
+// where it was. The caller holds id's data lock.
 func (s *Store) moveLocalAside(id string) error {
-	aside, err := s.setLocalAside(id)
-	if err == nil && aside == "" {
+	if _, err := os.Lstat(s.localDir(id)); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
 		return nil
 	}
-	if err == nil {
-		err = os.MkdirAll(filepath.Join(s.dir, OrphanedDirName), 0o700)
+	orphaned := filepath.Join(s.dir, OrphanedDirName)
+	if err := os.MkdirAll(orphaned, 0o700); err != nil {
+		return errors.New("canvas data: creating the orphaned-data directory failed")
 	}
-	if err == nil {
-		name := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(aside), ".local-"), ".tmp")
-		err = os.Rename(aside, filepath.Join(s.dir, OrphanedDirName, name+".local"))
-	}
-	if err != nil {
+	dst := filepath.Join(orphaned, id+"."+strconv.FormatInt(time.Now().UnixNano(), 10)+".local")
+	if err := os.Rename(s.localDir(id), dst); err != nil {
 		return errors.New("canvas data: moving data aside failed")
 	}
-	syncDir(s.dir)
+	for _, dir := range []string{orphaned, s.dir, filepath.Join(s.dir, LocalDirName)} {
+		syncDir(dir)
+	}
 	return nil
 }
 
@@ -517,6 +529,9 @@ func scanLocal(r io.Reader, fn func(localLine) error) (int64, error) {
 		start := sc.off
 		l, err := sc.line()
 		if errors.Is(err, errLocalLine) {
+			if sc.last == '\n' {
+				return start, errLocalLine
+			}
 			// Damage with no line end after it is still an unfinished line.
 			for err != nil && !errors.Is(err, io.EOF) {
 				if _, err = sc.r.ReadSlice('\n'); err == nil {
@@ -541,14 +556,16 @@ func scanLocal(r io.Reader, fn func(localLine) error) (int64, error) {
 }
 
 type localScanner struct {
-	r   *bufio.Reader
-	off int64
+	r    *bufio.Reader
+	off  int64
+	last rune // the last one read
 }
 
 func (s *localScanner) next() (byte, error) {
 	b, err := s.r.ReadByte()
 	if err == nil {
 		s.off++
+		s.last = rune(b)
 	}
 	return b, err
 }
@@ -622,6 +639,7 @@ func (s *localScanner) str(w io.Writer) (int64, error) {
 			return 0, err
 		}
 		s.off += int64(size)
+		s.last = r
 		unit := r
 		switch {
 		case r == '"':

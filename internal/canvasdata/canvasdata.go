@@ -467,7 +467,7 @@ func (s *Store) PurgeViewers(id string, authorize func() error) error {
 		}
 		if aside != "" {
 			e.local = nil
-			_ = os.RemoveAll(aside) // as in discard
+			removeAside(aside)
 		}
 		if len(e.doc.Viewers) == 0 {
 			return nil
@@ -597,8 +597,7 @@ func (s *Store) discard(id string) error {
 		return err
 	}
 	if aside != "" {
-		// Nothing can reach it any more. CleanTemp removes what this leaves.
-		_ = os.RemoveAll(aside)
+		removeAside(aside)
 	}
 	return nil
 }

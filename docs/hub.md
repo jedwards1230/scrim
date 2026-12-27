@@ -896,7 +896,8 @@ sibling subdomain write.
 - A **push** to an existing canvas replaces files and leaves data alone.
 - A **new canvas** (create, push or copy to an unused id) never inherits data
   left under its id: before the canvas exists, the hub moves any such data
-  aside into `<dir>/meta/canvas-data/orphaned/<id>.<unix-nanos>.json`. If it
+  aside into `<dir>/meta/canvas-data/orphaned/<id>.<unix-nanos>.json`
+  (`localStorage` into a `.local` directory beside it). If it
   can't, the create fails with `500` rather than hand the data on.
 - Removing a grant, or the canvas changing hands, drops data as described
   above.
@@ -951,7 +952,8 @@ changes hands, and `DELETE .../data/viewers` clears it too. Turning off the
 | one viewer's items in one canvas | 64 Mi characters, keys and values together (a browser allows about 5 million) |
 | keys | 100,000 |
 | one save | 256 MiB encoded |
-| every viewer of a canvas together, on disk | 1 GiB |
+| saves under way at once, per viewer | 4 |
+| every viewer of a canvas together, on disk | 1 GiB, past which items can still be removed or made smaller |
 
 Past the first two, `setItem` throws `QuotaExceededError` like a browser. The
 others are known only to the hub, which refuses the save: the page keeps its

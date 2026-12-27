@@ -121,6 +121,8 @@ type Server struct {
 	// from the OIDC redirect URL; "" without OIDC. See sameOrigin.
 	publicOrigin         string
 	storageCanvasLimiter *rateLimiter
+	// localSaves counts the localStorage saves each viewer has under way.
+	localSaves saveSlots
 	// storageBridgeKey keys the per-frame storage bridge nonce (see
 	// storageBridgeNonce). Random per process, hub-only, never persisted.
 	storageBridgeKey []byte

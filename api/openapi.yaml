@@ -2506,7 +2506,8 @@ paths:
         admin push token are `403`. One viewer's items hold at most 64 Mi UTF-16 code units and
         100,000 keys, and all viewers' data for a canvas 1 GiB; past any of them the answer is `413`
         `quota_exceeded`. One body holds at most 256 MiB and 200,001 lines; past either it is `413`
-        `value_too_large`. `local` is not a scope: any other method or a key
+        `value_too_large`. A full canvas still accepts changes that add nothing. A viewer with four
+        saves under way gets `429`. `local` is not a scope: any other method or a key
         under it is `400` `invalid_scope`.
       security:
         - sessionCookie: []
