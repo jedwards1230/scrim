@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"strings"
@@ -129,9 +130,14 @@ func (s *Server) handleSaveLocalStorage(w http.ResponseWriter, r *http.Request) 
 	}
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(localUploadTimeout))
 	check := s.storageWriteCheck(r, id, canvasdata.Viewer, claimsFrom(r.Context()))
-	if err := s.canvasData.Local(id, viewer).Apply(r.Body, check); err != nil {
+	switch err := s.canvasData.Local(id, viewer).Apply(r.Body, check); {
+	case err == nil:
+		w.WriteHeader(http.StatusNoContent)
+	case errors.Is(err, canvasdata.ErrInvalidValue):
+		storageError(w, http.StatusBadRequest, "invalid_value", `each line must be ["key","value"], ["key"] or [], as JSON without spaces`)
+	case errors.Is(err, canvasdata.ErrValueTooLarge):
+		storageError(w, http.StatusRequestEntityTooLarge, "value_too_large", "one save has too many changes or bytes")
+	default:
 		s.storageFailure(w, err)
-		return
 	}
-	w.WriteHeader(http.StatusNoContent)
 }

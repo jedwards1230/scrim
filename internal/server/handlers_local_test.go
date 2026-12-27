@@ -9,6 +9,7 @@ import (
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/canvasdata"
 )
 
 const saveLocalPath = "/api/canvases/notes/data/local"
@@ -156,8 +157,13 @@ func TestLocalStorageSaves(t *testing.T) {
 		}
 	}
 	check("after two saves")
-	if code, name := save(`["a","4"]` + "\n" + `{"b":1}` + "\n"); code != 400 || name != "invalid_value" {
-		t.Errorf("bad line = %d %s, want 400 invalid_value", code, name)
+	rec := f.owner.do(t, f.s, http.MethodPost, saveLocalPath, `["a","4"]`+"\n"+`{"b":1}`+"\n")
+	if rec.Code != 400 || storageCode(rec) != "invalid_value" || !strings.Contains(rec.Body.String(), "line") {
+		t.Errorf("bad line = %d %s, want 400 invalid_value about the line", rec.Code, rec.Body)
+	}
+	rec = f.owner.do(t, f.s, http.MethodPost, saveLocalPath, strings.Repeat("[]\n", 2*canvasdata.MaxLocalKeys+2))
+	if rec.Code != 413 || storageCode(rec) != "value_too_large" || !strings.Contains(rec.Body.String(), "one save") {
+		t.Errorf("too many changes = %d %s, want 413 value_too_large about the save", rec.Code, rec.Body)
 	}
 	check("after a refused save")
 	want = map[string]string{"c": "5"}

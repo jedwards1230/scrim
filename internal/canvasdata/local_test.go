@@ -8,6 +8,7 @@ import (
 	"io"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 )
@@ -312,6 +313,110 @@ func TestLocalIsRemovedWithTheRest(t *testing.T) {
 			t.Fatal("a purge that failed still removed localStorage")
 		}
 	})
+}
+
+// However a key is escaped it is the same key: a removal in one form must not
+// leave the value set in another, nor count it twice.
+func TestLocalKeyEscapesAreOneKey(t *testing.T) {
+	for _, forms := range [][]string{
+		{`a`, `\u0061`},
+		{`/`, `\/`, `\u002f`, `\u002F`},
+		{`\n`, `\u000a`, `\u000A`},
+		{`😀`, `\ud83d\ude00`, `\uD83D\uDE00`},
+	} {
+		for _, set := range forms {
+			for _, remove := range forms {
+				s := New(t.TempDir())
+				applyLocal(t, s, viewerA, `["`+set+`","1"]`+"\n")
+				applyLocal(t, s, viewerA, `["`+remove+`"]`+"\n")
+				if s.Holds("c") {
+					t.Errorf("set as %s, removed as %s: still stored", set, remove)
+				}
+			}
+		}
+	}
+	s := New(t.TempDir())
+	applyLocal(t, s, viewerA, `["\ud83d","1"]`+"\n"+`["\ude00","2"]`+"\n"+`["\ud83d"]`+"\n")
+	if got := localLog(t, s, viewerA); !s.Holds("c") || !strings.Contains(got, `["\ude00","2"]`) {
+		t.Errorf("lone surrogates are separate keys, got %q", got)
+	}
+}
+
+// The first save creates directories, and a crash right after it must not lose
+// them.
+func TestLocalFirstSaveSyncsNewDirectories(t *testing.T) {
+	var synced []string
+	orig := fsync
+	fsync = func(f *os.File) error {
+		synced = append(synced, filepath.Base(f.Name()))
+		return orig(f)
+	}
+	t.Cleanup(func() { fsync = orig })
+	s := New(t.TempDir())
+	applyLocal(t, s, viewerA, `["a","1"]`+"\n")
+	for _, dir := range []string{"c", LocalDirName, DirName} {
+		if !slices.Contains(synced, dir) {
+			t.Errorf("synced %v, not %s", synced, dir)
+		}
+	}
+}
+
+// One damaged record must not keep the viewers beside it from losing their
+// data, and must not be passed over in silence.
+func TestLocalReconcileGoesPastADamagedRecord(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "c", Bucket{Scope: Viewer, Viewer: viewerB}, "k", "1")
+	viewers := []string{viewerA, viewerB, "sub:Yw"}
+	for _, damaged := range viewers {
+		for _, v := range viewers {
+			applyLocal(t, s, v, `["a","1"]`+"\n")
+		}
+		if err := os.WriteFile(s.localPath("c", damaged, ".json"), []byte("{"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+		err := s.ReconcileViewers("c", func(string, []string) bool { return false })
+		if !IsUnavailable(err) {
+			t.Errorf("err = %v, want it to report the damaged record", err)
+		}
+		for _, v := range viewers {
+			if v == damaged {
+				if _, err := s.Local("c", v).Open(); !IsUnavailable(err) {
+					t.Errorf("the damaged viewer's data is still served: %v", err)
+				}
+			} else if got := localLog(t, s, v); got != "" {
+				t.Errorf("a viewer without access keeps %q", got)
+			}
+		}
+		if _, ok, _ := s.Bind("c", Bucket{Scope: Viewer, Viewer: viewerB}).Get("k"); ok {
+			t.Error("a viewer without access keeps their viewer scope")
+		}
+		if err := s.Purge("c"); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// A create that could not move the old localStorage away has already moved the
+// old document, so nothing may still answer from memory.
+func TestLocalFailedClearForCreateForgetsTheDocument(t *testing.T) {
+	if os.Geteuid() == 0 {
+		t.Skip("root ignores directory permissions")
+	}
+	s := New(t.TempDir())
+	mustSet(t, s, "c", Bucket{Scope: Shared}, "k", "1")
+	applyLocal(t, s, viewerA, `["a","1"]`+"\n")
+	local := filepath.Join(s.dir, LocalDirName)
+	if err := os.Chmod(local, 0o500); err != nil { //nolint:gosec // a directory needs its x bit
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(local, 0o700) }) //nolint:gosec // as above
+	if err := s.ClearForCreate("c"); err == nil {
+		t.Fatal("the create went ahead")
+	}
+	if _, ok, err := s.Bind("c", Bucket{Scope: Shared}).Get("k"); ok || err != nil {
+		t.Fatalf("still answers with the moved document (%v, %v)", ok, err)
+	}
 }
 
 // A reader that opened the log keeps what it opened, whatever happens next.

@@ -467,7 +467,7 @@ func (s *Store) PurgeViewers(id string, authorize func() error) error {
 		}
 		if aside != "" {
 			e.local = nil
-			_ = os.RemoveAll(aside)
+			_ = os.RemoveAll(aside) // as in discard
 		}
 		if len(e.doc.Viewers) == 0 {
 			return nil
@@ -484,9 +484,7 @@ func (s *Store) PurgeViewers(id string, authorize func() error) error {
 // a viewer stored while they had access does not outlive that access.
 func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []string) bool) error {
 	return s.locked(id, func(e *entry) error {
-		if err := s.reconcileLocal(id, e, keep); err != nil {
-			return err
-		}
+		localErr := s.reconcileLocal(id, e, keep)
 		var drop []string
 		for v, vd := range e.doc.Viewers {
 			if !keep(v, slices.Clone(vd.Links)) {
@@ -494,7 +492,7 @@ func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []str
 			}
 		}
 		if len(drop) == 0 {
-			return nil
+			return localErr
 		}
 		next := e.doc.clone()
 		for _, v := range drop {
@@ -503,7 +501,7 @@ func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []str
 		if len(next.Viewers) == 0 {
 			next.Viewers = nil
 		}
-		return s.commit(id, e, next)
+		return errors.Join(localErr, s.commit(id, e, next))
 	})
 }
 
@@ -593,12 +591,13 @@ func (s *Store) discard(id string) error {
 		return fmt.Errorf("%w: %w", ErrPurgeFailed, err)
 	}
 	if err := s.discardDocument(id); err != nil {
-		if aside != "" {
-			_ = os.Rename(aside, s.localDir(id))
+		if aside != "" && os.Rename(aside, s.localDir(id)) != nil {
+			err = fmt.Errorf("%w; localStorage could not be put back and is gone", err)
 		}
 		return err
 	}
 	if aside != "" {
+		// Nothing can reach it any more. CleanTemp removes what this leaves.
 		_ = os.RemoveAll(aside)
 	}
 	return nil
@@ -666,6 +665,9 @@ func (s *Store) ClearForCreate(id string) error {
 	e := s.entryFor(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// A move that fails halfway leaves disk and memory apart, so read the disk
+	// again on next use. A sticky e.err stays.
+	e.doc, e.local, e.loaded = document{}, nil, false
 	if err := s.moveAside(id); err != nil && !s.isTombstone(id) {
 		return err
 	}

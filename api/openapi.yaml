@@ -2504,8 +2504,9 @@ paths:
         `[]` clears. All of it is stored, or none. Allowed only to a signed-in browser session that
         can view the canvas, from the hub's own origin; a device token, a forwarded actor and the
         admin push token are `403`. One viewer's items hold at most 64 Mi UTF-16 code units and
-        100,000 keys, one body 256 MiB, and all viewers' data for a canvas 1 GiB; past any of them
-        the answer is `413` `quota_exceeded`. `local` is not a scope: any other method or a key
+        100,000 keys, and all viewers' data for a canvas 1 GiB; past any of them the answer is `413`
+        `quota_exceeded`. One body holds at most 256 MiB and 200,001 lines; past either it is `413`
+        `value_too_large`. `local` is not a scope: any other method or a key
         under it is `400` `invalid_scope`.
       security:
         - sessionCookie: []

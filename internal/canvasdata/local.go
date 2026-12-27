@@ -17,9 +17,11 @@ import (
 	"strings"
 	"syscall"
 	"time"
+	"unicode/utf16"
 	"unicode/utf8"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // localStorage. A framed canvas has no localStorage of its own, so the hub
@@ -69,8 +71,9 @@ const (
 // errLocalLine is a line that is not one of the three forms above.
 var errLocalLine = fmt.Errorf("%w: not a localStorage change", ErrInvalidValue)
 
-// localKey identifies a key by the hash of its JSON encoding, so the index
-// stays small however long keys are.
+// localKey identifies a key by a hash of its UTF-16 code units, so the index
+// stays small however long keys are, and a key is the same one however it was
+// escaped.
 type localKey [16]byte
 
 // localLine is one change and where its line sits in the file it came from.
@@ -290,23 +293,27 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 		return errors.New("canvas data: writing data file failed")
 	}
 	if x.size == 0 {
-		syncDir(dir)
+		// The directories above may be new as well.
+		for _, d := range []string{dir, filepath.Dir(dir), s.dir} {
+			syncDir(d)
+		}
 	}
-	if next.size > 2*next.live+localSlack {
-		// Best effort: the log is complete either way, and the next save
-		// tries again.
-		s.compactLocal(path, f, &next)
+	if next.size > 2*next.live+localSlack && !s.compactLocal(path, f, &next) {
+		// The log is complete either way, and the next save tries again. But
+		// it only grows until one succeeds.
+		logging.Error(logging.CategoryConfig, errors.New("canvas data: compacting a localStorage log failed"))
 	}
 	e.setLocal(viewer, &next)
 	return nil
 }
 
-// compactLocal replaces the log at path, open as f, with its live lines.
-func (s *Store) compactLocal(path string, f *os.File, x *localIndex) {
+// compactLocal replaces the log at path, open as f, with its live lines, and
+// reports whether it did. If not, the log is as it was.
+func (s *Store) compactLocal(path string, f *os.File, x *localIndex) bool {
 	live := slices.SortedFunc(maps.Values(x.keys), func(a, b localLine) int { return int(a.off - b.off) })
 	tmp, err := os.CreateTemp(s.dir, ".local-*.tmp")
 	if err != nil {
-		return
+		return false
 	}
 	defer func() {
 		_ = tmp.Close()
@@ -317,17 +324,18 @@ func (s *Store) compactLocal(path string, f *os.File, x *localIndex) {
 	var size int64
 	for _, l := range live {
 		if _, err := io.Copy(w, io.NewSectionReader(f, l.off, l.size)); err != nil {
-			return
+			return false
 		}
 		l.off = size
 		size += l.size
 		keys[l.key] = l
 	}
 	if w.Flush() != nil || fsync(tmp) != nil || tmp.Close() != nil || os.Rename(tmp.Name(), path) != nil {
-		return
+		return false
 	}
 	syncDir(filepath.Dir(path))
 	x.keys, x.size = keys, size
+	return true
 }
 
 // localIndex returns the index of viewer's log, reading the log the first
@@ -400,8 +408,10 @@ func (s *Store) dropLocal(id, viewer string, e *entry) error {
 	return nil
 }
 
-// reconcileLocal is ReconcileViewers for localStorage. The caller holds id's
-// data lock.
+// reconcileLocal is ReconcileViewers for localStorage. A record that cannot be
+// read does not stop it: whose it is stays unknown, so its log is not served
+// either, and the error is returned once everyone else is dealt with. The
+// caller holds id's data lock.
 func (s *Store) reconcileLocal(id string, e *entry, keep func(viewer string, links []string) bool) error {
 	ents, err := os.ReadDir(s.localDir(id))
 	if errors.Is(err, fs.ErrNotExist) {
@@ -410,21 +420,20 @@ func (s *Store) reconcileLocal(id string, e *entry, keep func(viewer string, lin
 	if err != nil {
 		return errUnreadable
 	}
+	var failed error
 	for _, de := range ents {
 		if !strings.HasSuffix(de.Name(), ".json") {
 			continue
 		}
 		rec, err := s.readLocalRecord(filepath.Join(s.localDir(id), de.Name()))
 		if err != nil {
-			return err
+			e.local = nil // every log's next use reads its record again
+		} else if !keep(rec.Viewer, rec.Links) {
+			err = s.dropLocal(id, rec.Viewer, e)
 		}
-		if !keep(rec.Viewer, rec.Links) {
-			if err := s.dropLocal(id, rec.Viewer, e); err != nil {
-				return err
-			}
-		}
+		failed = errors.Join(failed, err)
 	}
-	return nil
+	return failed
 }
 
 // localBytes is what every viewer's log of canvas id takes on disk.
@@ -597,7 +606,7 @@ func (s *localScanner) line() (localLine, error) {
 }
 
 // str reads the rest of a JSON string whose opening quote has been read,
-// copying its bytes to w, and returns its length in UTF-16 code units. An
+// writing its UTF-16 code units to w, and returns how many there are. An
 // escaped surrogate counts as the one unit it is, paired or not: a browser's
 // localStorage keeps lone surrogates, so this does too.
 func (s *localScanner) str(w io.Writer) (int64, error) {
@@ -613,6 +622,7 @@ func (s *localScanner) str(w io.Writer) (int64, error) {
 			return 0, err
 		}
 		s.off += int64(size)
+		unit := r
 		switch {
 		case r == '"':
 			_, _ = w.Write(buf)
@@ -624,27 +634,31 @@ func (s *localScanner) str(w io.Writer) (int64, error) {
 			if err != nil {
 				return 0, err
 			}
-			buf = append(buf, '\\', c)
 			if c == 'u' {
+				unit = 0
 				for range 4 {
 					h, err := s.next()
 					if err != nil {
 						return 0, err
 					}
-					if !strings.ContainsRune("0123456789abcdefABCDEF", rune(h)) {
+					digit := strings.IndexByte("0123456789abcdef", h|0x20)
+					if digit < 0 || h < '0' {
 						return 0, errLocalLine
 					}
-					buf = append(buf, h)
+					unit = unit<<4 | rune(digit) //nolint:gosec // digit is below 16
 				}
-			} else if !strings.ContainsRune(`"\/bfnrt`, rune(c)) {
+			} else if i := strings.IndexByte(`"\/bfnrt`, c); i >= 0 {
+				unit = rune("\"\\/\b\f\n\r\t"[i])
+			} else {
 				return 0, errLocalLine
 			}
-		default:
-			buf = utf8.AppendRune(buf, r)
-			if r > 0xFFFF {
-				units++
-			}
+		case r > 0xFFFF:
+			var high rune
+			high, unit = utf16.EncodeRune(r)
+			buf = append(buf, byte(high>>8), byte(high)) //nolint:gosec // a surrogate is 16 bits
+			units++
 		}
+		buf = append(buf, byte(unit>>8), byte(unit))
 		units++
 	}
 }
