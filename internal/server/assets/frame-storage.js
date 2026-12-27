@@ -3,8 +3,8 @@
   // a hub's shell. Injected at the top of <head> -- before any canvas script
   // runs -- into HTML served under /c/{id}/__raw/{token}/ on a hub only.
   //
-  // The framed canvas runs on an opaque origin, so localStorage and friends
-  // throw and the canvas holds no credential. This client asks the shell (the
+  // The framed canvas runs on an opaque origin, so the browser's storage
+  // throws and the canvas holds no credential. This client asks the shell (the
   // direct parent) to make each call on the viewer's behalf; the shell checks
   // the message came from its own frame, calls the hub for THIS canvas only,
   // and posts the result back. Nothing here can name another canvas.

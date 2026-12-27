@@ -1,6 +1,9 @@
 package canvasdata
 
-import "encoding/json"
+import (
+	"encoding/json"
+	"io"
+)
 
 // Provider owns storage for a hub. Bind selects one key space using the
 // server's validated canvas id and bucket, never a viewer supplied by a client.
@@ -9,6 +12,10 @@ import "encoding/json"
 // Errors must be safe to log, without paths, identifiers or values.
 type Provider interface {
 	Bind(id string, b Bucket) Keyspace
+
+	// Local selects one viewer's localStorage for a canvas. Everything below
+	// that removes a viewer's or a canvas's data removes it too.
+	Local(id, viewer string) LocalStorage
 
 	// PurgeViewers reauthorizes under the data lock before removing only
 	// viewer data. ReconcileViewers keeps only viewers still granted access.
@@ -42,6 +49,16 @@ type Keyspace interface {
 	Get(key string) (Value, bool, error)
 	Set(key string, value []byte, opts WriteOptions) (version string, err error)
 	Delete(key string, opts WriteOptions) (removed bool, err error)
+}
+
+// LocalStorage is what a canvas's localStorage holds for one viewer, as a log
+// of JSON lines: ["key","value"] sets, ["key"] removes and [] clears.
+type LocalStorage interface {
+	// Open returns lines that replay to the current contents.
+	Open() (io.ReadCloser, error)
+	// Apply commits every change in the log it is given, or none. It runs
+	// authorize under the canvas's data lock first.
+	Apply(changes io.Reader, authorize Authorize) error
 }
 
 // Value pairs canonical JSON with its opaque version. Providers return

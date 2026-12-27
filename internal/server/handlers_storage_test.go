@@ -548,12 +548,22 @@ func TestFrameStorageClientInjection(t *testing.T) {
 	if rec.Code != http.StatusOK || client < 0 || early < 0 || client > early {
 		t.Fatalf("hub frame: code %d, client at %d, canvas script at %d; want the client before the canvas's first script", rec.Code, client, early)
 	}
+	if local := strings.Index(body, frameLocalPath); local < client || local > early {
+		t.Errorf("hub frame: localStorage at %d, want it between the client (%d) and the canvas's first script (%d)", local, client, early)
+	}
 
 	local := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true})
 	writeCanvas(t, local, "demo", doc)
 	rec = storageCaller{name: "browser"}.do(t, local, http.MethodGet, frameURL(t, local, "demo"), "")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "scrim.storage") {
 		t.Fatalf("default daemon frame: code %d, storage client present = %v; want none", rec.Code, strings.Contains(rec.Body.String(), "scrim.storage"))
+	}
+	if strings.Contains(rec.Body.String(), frameLocalPath) {
+		t.Error("default daemon frame loads the hub's localStorage")
+	}
+	rec = storageCaller{name: "browser"}.do(t, local, http.MethodGet, frameURL(t, local, "demo")+frameLocalPath, "")
+	if rec.Code != http.StatusNotFound {
+		t.Errorf("default daemon: GET %s = %d, want 404", frameLocalPath, rec.Code)
 	}
 
 	// The shell carries the bridge on a hub only, too.

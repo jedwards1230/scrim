@@ -731,10 +731,18 @@ if (features?.["storage.shared"]?.write) {
 
 ## Canvas storage
 
-A canvas framed by the shell runs on an opaque origin, so `localStorage`,
-`sessionStorage`, IndexedDB and cookies all throw inside it. On a hub, a canvas
-gets **`scrim.storage`** instead: a small promise API injected at the top of the
-framed page.
+A canvas framed by the shell runs on an opaque origin, where the browser's own
+`localStorage`, `sessionStorage`, IndexedDB and cookies all throw. A hub gives a
+canvas two replacements:
+
+- **[`localStorage`](#localstorage)** works as in any web page, saved on the hub
+  for each signed-in viewer. Use it for one person's state, or for a page that
+  already uses it.
+- **`scrim.storage`** is a small promise API with a `shared` scope that everyone
+  who can view the canvas reads, key versions, and a machine API for agents. It
+  is injected at the top of the framed page.
+
+`sessionStorage`, IndexedDB and cookies still throw.
 
 ```js
 await scrim.storage.set("prefs", { theme: "dark" });           // viewer scope
@@ -759,7 +767,7 @@ There are two scopes:
 
 - **`viewer`** (the default) is one copy per person per canvas, keyed by their
   IdP subject (stored as the typed key `sub:<base64url(subject)>`) rather than their
-  email. It is the replacement for `localStorage`. Only a browser session has
+  email. Only a browser session has
   one: a share-link visitor and every visitor to an **Open** hub have no
   principal, so calls reject with code `login_required`.
 - **`shared`** is one copy per canvas. Anyone who can view the canvas reads it.
@@ -898,6 +906,57 @@ browser session's. `scrim mcp --hub` exposes the same `shared` routes as
 `list_canvas_data`, `get_canvas_data`, `set_canvas_data` and
 `delete_canvas_data` (see [mcp.md](mcp.md)); it has no tool for the `viewer`
 scope or the purge.
+
+### localStorage
+
+```js
+localStorage.theme = "dark";              // there after a reload, and on the viewer's other devices
+const seen = JSON.parse(localStorage.getItem("seen") ?? "[]");
+```
+
+Reads and writes are synchronous and start working before the page's first
+script, so an existing page needs no change. Each signed-in viewer has their own
+copy per canvas, kept apart from their `scrim.storage` data. Access, privacy and
+lifecycle are those of the `viewer` scope above: the canvas's author can read it
+through their script, it goes when the viewer's access does or the canvas
+changes hands, and `DELETE .../data/viewers` clears it too. Turning off the
+`storage.viewer` capability turns saving off, and keeps what is saved.
+
+| Limit | Value |
+|---|---|
+| one viewer's items in one canvas | 64 Mi characters, keys and values together (a browser allows about 5 million) |
+| keys | 100,000 |
+| one save | 256 MiB encoded |
+| every viewer of a canvas together, on disk | 1 GiB |
+
+Past the first two, `setItem` throws `QuotaExceededError` like a browser. The
+others are known only to the hub, which refuses the save: the page keeps its
+change until it is closed, and the browser console says it was not saved.
+
+- **Saving** happens in the background, at most four times a second, and is
+  retried until the hub answers. A change survives navigating inside the canvas
+  and, when small (about 20,000 characters), closing the tab right after making
+  it. With more than that unsaved, the browser asks before leaving.
+- **Without a sign-in** (a share-link visitor, an Open hub) and with
+  `storage.viewer` off, it works but is kept only until the tab is closed or
+  reloaded.
+- **Two tabs** each keep the copy they loaded and see the other's changes after a
+  reload; there are no `storage` events. Saves are per key, last write wins.
+- **All of it loads with each page**, before the page's own scripts. Large data
+  makes the page slower to open.
+- A frame nested inside the canvas has no `localStorage` of its own.
+
+The items arrive in a script the hub adds to each framed page,
+`__scrim/local-storage.js`, so a canvas file at that path is not served in the
+frame. If that script fails to load, `localStorage` throws, so a page never
+mistakes a failed load for empty storage.
+
+On disk, each viewer of a canvas has an append-only log,
+`<dir>/meta/canvas-data/local/<id>/<hash>.log`, beside a small `.json` record
+naming the viewer (both `0600`). It is rewritten with only the current items once
+more than half of it is out of date. A line cut short by a crash is dropped on
+the next read. Any other damage answers `503` for that viewer and canvas until
+the file is repaired or their data is purged.
 
 **The local daemon has none of this.** Its frames get no `scrim.storage`
 client and it serves no storage routes, so a canvas meant for both should

@@ -289,8 +289,9 @@ func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode can
 	var injected []byte
 	if mode != serveDirect {
 		injected = injectFrameScript(html)
-		// A hub's frame also gets the scrim.storage client (#200), at the top
-		// of <head> so it exists before any canvas script runs. The default
+		// A hub's frame also gets the scrim.storage client (#200) and its
+		// localStorage (handlers_local.go), at the top of <head> so both exist
+		// before any canvas script runs. The default
 		// daemon has no storage, so its frames are left exactly as they were.
 		// The client carries this frame's bridge nonce, so the shell answers it
 		// and not a foreign page later navigated into the same frame. Only the
@@ -298,7 +299,7 @@ func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode can
 		// to answer it: a hub's unframed deep page gets no client.
 		if s.isHub() && mode == serveFramed {
 			client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
-			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"))
+			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"+frameLocalTag(id, r.PathValue("frame"))))
 		}
 	} else {
 		injected = injectReloadScript(html, id)

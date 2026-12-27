@@ -133,8 +133,9 @@ key. For a replacement or deletion pass `expected_version` from the **key**
 you read via `get_canvas_data`. On `412` preserve the draft and reconcile;
 do not drop the condition or retry blindly. Never use a file version here.
 
-On a hub, a canvas's script keeps data with `scrim.storage` (its sandbox has
-no `localStorage`). Hub mode adds `list_canvas_data`, `get_canvas_data`,
+On a hub, a canvas's script keeps one person's state with ordinary
+`localStorage` (hub 0.52.0 or newer; saved per signed-in viewer, no tool can read
+it) and anything shared or seeded by you with `scrim.storage`. Hub mode adds `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data` and `delete_canvas_data` for that data's **shared** scope
 only — e.g. seed a board or settings before the user opens the canvas, which
 reads them with `scrim.storage.get(key, {scope: "shared"})`. `value` is JSON

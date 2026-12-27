@@ -111,7 +111,8 @@ Load your own files by **relative** URL (`fetch('data.json')`,
 `<img src="chart.png">`), which inherit the frame token. An absolute path such as `/c/<id>/data.json` has no credential inside
 the frame and fails. `localStorage`, `sessionStorage`, IndexedDB and
 `document.cookie` throw on an opaque origin, so keep state in memory or in the
-URL. Windows a canvas opens (`target="_blank"`, `window.open`) inherit the
+URL. (A hub [provides `localStorage`](hub.md#localstorage); the local daemon
+does not.) Windows a canvas opens (`target="_blank"`, `window.open`) inherit the
 sandbox. `alert`/`confirm`, forms, downloads, fullscreen and clipboard writes
 still work.
 

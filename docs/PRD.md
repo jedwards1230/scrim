@@ -395,7 +395,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | push/post/copy | `POST /api/push/{id}`, `PUT /api/push/{id}`, `POST /api/canvases/{id}/copy` |
 | snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
-| canvas storage | `GET .../data/{scope}`, `GET`/`PUT`/`DELETE .../data/{scope}/{key}`, `DELETE .../data/viewers` |
+| canvas storage | `GET .../data/{scope}`, `GET`/`PUT`/`DELETE .../data/{scope}/{key}`, `DELETE .../data/viewers`, `POST .../data/local` |
 | ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration`, `POST /api/identity-migration` (admin push token only, Accounts hubs) |
 | accounts | `GET /api/accounts`, `PATCH /api/accounts/{sub}` (admin push token only) |
 | device self | `GET /api/whoami`, `POST /api/logout` |
@@ -553,7 +553,7 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   ceiling rather than a second ACL.
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json`, `meta/tokens.json`
   (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json`
-  (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/identity-migration.pins.json`,
+  (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/canvas-data/local/<id>/`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,
   `meta/comments/<id>.json` (§7.9).
 
@@ -659,7 +659,7 @@ still reach `parent.document`. An opaque origin shapes three things:
   forgetting the token, reloads the shell, which mints a new one.
 
 What the sandbox takes from a canvas: `localStorage`, `sessionStorage`, IndexedDB and
-`document.cookie` throw (on a hub, `scrim.storage` replaces them); a fetch by **absolute** path
+`document.cookie` throw (on a hub, `scrim.storage` and a hub-saved `localStorage` replace them); a fetch by **absolute** path
 (`/c/<id>/data.json`) or to any other hub URL carries no session and fails (relative URLs work); a
 CORS-preflighted fetch of its own files is refused; and a window it opens stays sandboxed, so an
 external site opened from a canvas link runs without its own cookies or storage.

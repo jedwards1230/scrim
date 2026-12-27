@@ -35,6 +35,9 @@ import (
 //	DELETE /api/canvases/{id}/data/{scope}/{key}   remove one value
 //	DELETE /api/canvases/{id}/data/viewers         clear every viewer's scope
 //
+// A canvas's localStorage is a second private store per viewer, under the same
+// rules as the viewer scope: see handlers_local.go.
+//
 // Hub-only (routes.go), like every other per-canvas machine-API route. The
 // canvas itself never calls these: it runs on an opaque origin, so a request it
 // made would carry no cookie and could not read the response. The SHELL page
@@ -57,7 +60,7 @@ import (
 //     the account record (internal/account) uses, so the data already belongs
 //     to the account when ownership moves onto `sub` (#192), and a disabled
 //     account is refused by the gate (admitAccount) before it gets here. Only a
-//     BROWSER SESSION has one: it is the localStorage replacement, so a
+//     BROWSER SESSION has one: it is a person's own state in a page, so a
 //     credential that is not a person at a browser (the admin push token, a
 //     device token, a forwarded agent) is refused, and so is a viewer with no
 //     principal at all (a share-link visitor, every visitor to a hub without
@@ -166,16 +169,23 @@ func (s *Server) storageBucket(w http.ResponseWriter, r *http.Request) (canvasda
 	if scope == canvasdata.Shared {
 		return canvasdata.Bucket{Scope: scope}, true
 	}
+	viewer, ok := s.storageViewer(w, r)
+	return canvasdata.Bucket{Scope: scope, Viewer: viewer}, ok
+}
+
+// storageViewer names whose private data a request may reach, writing the
+// refusal itself when it is nobody's.
+func (s *Server) storageViewer(w http.ResponseWriter, r *http.Request) (string, bool) {
 	c := claimsFrom(r.Context())
 	if sessionIDFrom(r.Context()) == "" || c.Subject == "" {
 		if !c.Authenticated() {
 			storageError(w, http.StatusUnauthorized, "login_required", "viewer storage needs a signed-in viewer")
-			return canvasdata.Bucket{}, false
+			return "", false
 		}
 		storageError(w, http.StatusForbidden, "viewer_unavailable", "viewer storage is only available to a signed-in browser session")
-		return canvasdata.Bucket{}, false
+		return "", false
 	}
-	return canvasdata.Bucket{Scope: scope, Viewer: viewerKey(c)}, true
+	return viewerKey(c), true
 }
 
 // viewerKey is the typed key a session's viewer scope is stored under:
@@ -486,8 +496,9 @@ func (s *Server) storageFailure(w http.ResponseWriter, err error) {
 // origin (sameOrigin), as it does for every session-plane write.
 func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request, next http.Handler, c identity.Claims, id, rawScope, key string) {
 	purge := rawScope == viewersScope && key == "" && r.Method == http.MethodDelete
+	local := rawScope == localScope && key == "" && r.Method == http.MethodPost
 	scope, ok := canvasdata.ParseScope(rawScope)
-	if !ok && !purge {
+	if !ok && !purge && !local {
 		storageError(w, http.StatusBadRequest, "invalid_scope", `scope must be "shared" or "viewer"`)
 		return
 	}
