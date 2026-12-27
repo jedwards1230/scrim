@@ -5,15 +5,18 @@
   gap: 18px;
 }
 
-/* Keeps a long comparison within the 1000px a strict host allows. */
 .pane {
-  overflow-y: auto;
   min-height: 160px;
-  max-height: clamp(160px, var(--host-height, 1000px) - 640px, 320px);
   padding: 12px 14px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: var(--surface);
+}
+
+/* Only a comparison shown in full scrolls. It keeps within the 1000px a strict host allows. */
+.pane.whole {
+  overflow-y: auto;
+  max-height: clamp(160px, var(--host-height, 1000px) - 640px, 320px);
 }
 
 .pane > * + * {

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { changes, rows, type Row } from "./diff.ts";
+import { changes, fitting, rows, type Row } from "./diff.ts";
 
 const lines = (text: string) => (text ? text.split("") : []);
 const show = (row: Row) => (row.kind === "gap" ? "..." : row.kind === "missing" ? `(${row.count})` : row.kind === "changed" ? `[${row.text}]` : row.text);
@@ -58,4 +58,12 @@ test("a huge file and a huge line stay small", () => {
   const [before, after] = [`${"x".repeat(5000)}old${"y".repeat(5000)}`, `${"x".repeat(5000)}new${"y".repeat(5000)}`];
   const [row] = rows("new", [before], [after], changes([before], [after]));
   assert.ok(row?.kind === "changed" && row.text.length < 250 && row.text.includes("new"), "shows where the line changed");
+});
+
+test("a comparison starts with what fits without scrolling", () => {
+  const same = (text: string): Row => ({ kind: "same", text });
+  assert.equal(fitting([same("a"), { kind: "gap" }]), 2);
+  assert.equal(fitting(Array.from({ length: 30 }, () => same("a"))), 10);
+  assert.equal(fitting([same("x".repeat(200)), same("x".repeat(200))]), 1);
+  assert.equal(fitting([same("x".repeat(900))]), 1);
 });

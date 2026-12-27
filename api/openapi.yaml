@@ -2225,8 +2225,9 @@ paths:
       description: >-
         Returns the raw bytes of one file, at most 2 MiB. Whoever may read the canvas may read the
         snapshots that listing shows them. An undo point named by a caller who may not edit answers
-        `404`, like a snapshot that doesn't exist. The response has no `ETag`: a snapshot isn't a
-        version to write against.
+        `404`, like a snapshot that doesn't exist. The headers and
+        compression are those of `readCanvasFile`, except that there is no `ETag`: a snapshot isn't
+        a version to write against.
       security:
         - pushToken: []
         - sessionCookie: []

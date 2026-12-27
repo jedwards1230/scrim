@@ -100,6 +100,13 @@ export function rows(side: "old" | "new", a: string[], b: string[], found: Chang
   return out;
 }
 
+/** How many rows to show at first, so that the page needs no scroll box: about ten lines of 40 characters. */
+export function fitting(lines: Row[]): number {
+  let room = 10;
+  const end = lines.findIndex((row) => (room -= "text" in row ? Math.ceil((row.text.length + 1) / 40) : 1) < 0);
+  return end < 0 ? lines.length : Math.max(1, end);
+}
+
 /** Cuts a very long line down to where it starts to differ from the other one. */
 function clip(line: string, other = ""): string {
   if (line.length <= MAX_LINE) return line;

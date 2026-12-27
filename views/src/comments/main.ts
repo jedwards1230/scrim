@@ -3,6 +3,7 @@ import { announce, el, paint } from "../shared/dom.ts";
 import { startApp, type CallToolResult, type Host, type Outcome } from "../shared/host.ts";
 import { parseComments, type Comments, type Thread } from "./data.ts";
 import { Quotes } from "./source.ts";
+import { isMissing, MISSING } from "../shared/words.ts";
 import { byline, chatText, pageOf, personName, placeOf, when } from "./words.ts";
 import "./style.css";
 
@@ -15,6 +16,12 @@ class View {
   private busy = "";
   private note = "";
   private problem = false;
+  private opening = true; // until the comments have been read again
+  /** Whether the hub may have changed since this.data was read. */
+  private old = false;
+  private gone = false;
+  private reads = 0;
+  private reading: Promise<unknown> = Promise.resolve();
   private resolved: string | null = null; // the thread Undo reopens
   private readonly replies = new Map<string, string>(); // unsent text by thread; an entry means the box is open
   private readonly quotes = new Map<string, string>();
@@ -30,12 +37,43 @@ class View {
     this.source = new Quotes(host, canvas);
   }
 
+  /**
+   * A chat opened again shows the old answer, so read it anew. Quietly: nothing
+   * is announced, and nothing moves under someone who is writing a reply.
+   */
+  async freshen(): Promise<void> {
+    if (this.host.canCall && this.canvas) await this.refresh(undefined, () => this.replies.size === 0);
+    else this.old = true;
+    this.opening = false;
+    if (!this.busy || this.gone) this.draw();
+  }
+
+  private async checkAgain(): Promise<void> {
+    this.start("Checking…");
+    const read = await this.refresh(this.data.threads[this.current]?.id);
+    this.say(read ? "" : "Still couldn't check.", true);
+    this.draw(read ? "resolve" : "again");
+  }
+
+  /** Dates what is shown once it may be out of date. */
+  private age(): HTMLElement | false {
+    if (!this.old || this.busy) return false;
+    const time = when(this.data.asOf, new Date(), this.host.locale, this.host.timeZone);
+    return el(
+      "div",
+      { class: "row" },
+      el("p", { class: "muted small" }, time ? `As of ${time}.` : "This may be out of date."),
+      this.host.canCall && Boolean(this.canvas) && el("button", { type: "button", class: "plain", key: "again", onclick: () => void this.checkAgain() }, "Check again"),
+    );
+  }
+
   draw(focus?: string): void {
+    if (this.gone) return paint(root, [el("p", {}, MISSING)]);
     const { threads } = this.data;
     const thread = threads[this.current];
     if (!thread) {
       const others = this.canvas ? ` on ${this.canvas}` : "";
-      return paint(root, [el("p", { class: "wrap" }, `No open comments${others}.`), this.status()], focus);
+      return paint(root, [el("p", { class: "wrap" }, `No open comments${others}.`), this.age(), this.status()], focus);
     }
     const count = threads.length === 1 ? "1 open comment" : `Comment ${this.current + 1} of ${threads.length} open`;
     const step = (by: number, key: string) => el("button", { type: "button", class: "plain", key, disabled: Boolean(this.busy), onclick: () => this.go(by) }, by < 0 ? "Previous" : "Next");
@@ -44,6 +82,7 @@ class View {
       [
         el("div", { class: "row head" }, el("p", { class: "muted small grow" }, count), threads.length > 1 && step(-1, "previous"), threads.length > 1 && step(1, "next")),
         el("div", { class: "two" }, this.place(thread), el("div", { class: "side" }, this.messages(thread), this.stale(thread), this.replies.has(thread.id) ? this.replyBox(thread) : this.actions(thread))),
+        this.age(),
         this.status(),
       ],
       focus,
@@ -142,6 +181,7 @@ class View {
   private start(busy: string): void {
     this.say("");
     this.resolved = null;
+    this.reads++; // An answer still on its way was read before this change.
     this.busy = busy;
     announce(busy);
     this.draw();
@@ -169,7 +209,8 @@ class View {
   }
 
   private async findQuote(thread: Thread): Promise<void> {
-    if (!thread.anchor || this.quotes.has(thread.id) || this.isStale(thread) || !this.host.canCall || !this.canvas) return;
+    // One file call at a time is all a person gets, and reading comments is one.
+    if (this.opening || !thread.anchor || this.quotes.has(thread.id) || this.isStale(thread) || !this.host.canCall || !this.canvas) return;
     this.quotes.set(thread.id, "");
     const quote = await this.source.find(thread.anchor, thread.messages[0]!.version);
     if (!quote) return;
@@ -237,9 +278,16 @@ class View {
   }
 
   /** Reads the open threads again and stays on the given thread, if it is still open. */
-  private async refresh(id: string | undefined): Promise<boolean> {
-    const outcome = await this.host.read("list_comments", { id: this.canvas, open_only: true });
+  private async refresh(id: string | undefined, wanted = () => true): Promise<boolean> {
+    const turn = ++this.reads;
+    await this.reading;
+    const reading = this.host.read("list_comments", { id: this.canvas, open_only: true });
+    this.reading = reading;
+    const outcome = await reading;
+    if (turn !== this.reads || !wanted()) return false;
     const data = outcome.state === "done" ? parseComments(outcome.result) : null;
+    this.old = !data;
+    this.gone = outcome.state === "refused" && isMissing(outcome.message);
     if (!data) return false;
     if (data.version !== this.data.version) this.quotes.clear();
     this.data = data;
@@ -261,7 +309,7 @@ class View {
     else if (status === "403") this.say(`You may not ${action === "reply" ? "reply" : `${action} this comment`} here.`, true);
     else if (status === "404") this.say(`That comment is gone.${now}`, true);
     else if (status === "413") this.say("This page has no room for more comments.", true);
-    else this.say(`That didn't work: ${outcome.message || "no reason given"}`, true);
+    else this.say(`That didn't work.${now}`, true);
     this.draw();
   }
 }
@@ -273,6 +321,8 @@ startApp({
   show(result: CallToolResult, args, host) {
     const data = parseComments(result);
     if (!data) throw new Error("not a comments result");
-    new View(typeof args.id === "string" ? args.id : "", host, data).draw();
+    const view = new View(typeof args.id === "string" ? args.id : "", host, data);
+    view.draw();
+    void view.freshen();
   },
 });

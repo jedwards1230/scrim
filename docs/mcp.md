@@ -160,11 +160,13 @@ first, and the hub decides each call as it would for the agent.
 ### Canvas comments
 
 - `show_comments` takes `id` and returns what `list_comments` returns with
-  `open_only`. Use it when the person wants to go through the comments,
+  `open_only`, and `as_of`. Use it when the person wants to go through the comments,
   `list_comments` for everything else.
 - Its buttons call `post_comment`, `resolve_comment` and `reopen_comment`. It
   offers a button only where `can_comment` or `can_resolve` allows it. A reply is
   attributed to the connection, like any other post (`Chat for mara`).
+- A chat opened again later shows the old answer, so the app reads the comments
+  again when it opens, and says "As of 14:02" if that fails.
 - It names people by the part of their email address before the `@`, and adds
   the domain only if two people in the discussion share that part.
 - A comment on an element is shown with that element's text, read with
@@ -185,7 +187,13 @@ first, and the hub decides each call as it would for the agent.
 - Restore asks in the app first, then calls `revert` with the live version as
   `expected_version`. So a page somebody changed meanwhile is left alone, and
   the hub keeps an undo point, which is what Undo restores. A restore replaces
-  every file of the canvas, not only the one compared.
+  every file of the canvas, not only the one compared. Undo is offered only
+  while the page is still what the restore made of it.
+- Versions kept in the same minute are shown with seconds. A chat opened again
+  later shows the old answer, so the app reads the versions again when it opens,
+  and says "As of 14:02", from `as_of`, if that fails.
+- A canvas has no versions until someone takes a snapshot or writes with
+  `expected_version`. The app says so instead of showing an empty list.
 
 To work on an app, see [views/README](../views/README.md). `SCRIM_VIEWS_DIR`
 names a folder whose `<app>.html` replaces the built-in page; use it only for

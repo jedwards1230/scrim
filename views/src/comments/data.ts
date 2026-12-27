@@ -25,6 +25,8 @@ export interface Thread {
 }
 
 export interface Comments {
+  /** When the server put this together; list_comments leaves it out. */
+  asOf: string;
   version: string;
   canComment: boolean;
   threads: Thread[];
@@ -64,5 +66,5 @@ export function parseComments(result: CallToolResult): Comments | null {
     }));
     return { id: text(thread.id), resolved: thread.resolved === true, canResolve: thread.can_resolve === true, anchor, messages };
   });
-  return { version: text(data.version), canComment: data.can_comment === true, threads: threads.filter((thread) => thread.id && thread.messages.length > 0) };
+  return { asOf: text(data.as_of), version: text(data.version), canComment: data.can_comment === true, threads: threads.filter((thread) => thread.id && thread.messages.length > 0) };
 }

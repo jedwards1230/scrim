@@ -3,12 +3,11 @@ import { announce, el, paint } from "../shared/dom.ts";
 import { startApp, textOf, type CallToolResult, type Host, type Outcome } from "../shared/host.ts";
 import { isMissing, MISSING, when } from "../shared/words.ts";
 import { parseVersions, type Version, type Versions } from "./data.ts";
-import { changes, rows, type Row } from "./diff.ts";
+import { changes, fitting, rows, type Row } from "./diff.ts";
 import { at, reason, times, whyNone } from "./words.ts";
 import "./style.css";
 
 const FIRST = 5;
-const FIRST_LINES = 12;
 const root = document.getElementById("root")!;
 
 /** A file as it was or is: its text, "none" when it wasn't there, or why it can't be shown. */
@@ -126,16 +125,19 @@ class View {
     const title = found.length === 1 ? `1 place in ${file} is different now.` : `${found.length} places in ${file} are different now.`;
     const lines = rows(this.side, a, b, found);
     const which = this.key(version, `${this.side} ${file}`);
-    const cut = this.wholeOf === which || lines.length <= FIRST_LINES + 2 ? 0 : lines.length - FIRST_LINES;
-    return pane(
+    const whole = this.wholeOf === which;
+    const cut = whole ? 0 : lines.length - fitting(lines);
+    const shown = pane(
       title,
       this.others(),
       el("div", { class: "code" }, ...lines.slice(0, lines.length - cut).map((row) => this.row(row))),
       cut > 0 && el("button", { type: "button", class: "plain", key: "lines", onclick: () => {
         this.wholeOf = which;
         this.draw(`pane ${version.name} ${this.side}`);
-      } }, `Show ${cut} more lines`),
+      } }, `Show ${cut} more ${cut === 1 ? "line" : "lines"}`),
     );
+    if (whole) shown.classList.add("whole");
+    return shown;
   }
 
   private row(row: Row): HTMLElement {
