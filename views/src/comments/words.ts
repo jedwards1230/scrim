@@ -3,7 +3,6 @@ import { agentName } from "../shared/agents.ts";
 import { personName } from "../shared/words.ts";
 import type { Anchor, Message, Thread } from "./data.ts";
 
-
 export function byline(message: Message, everyone: string[]): string {
   const person = personName(message.author, everyone);
   return message.agent ? `${agentName(message.agent)} for ${person}` : person;
