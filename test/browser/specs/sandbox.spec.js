@@ -11,10 +11,10 @@ test.use({ canvases: { sandbox: FILES } });
 // value if nothing was.
 const attempt = (expression) => `(() => { try { return ["value", ${expression}]; } catch (e) { return ["threw", e.name]; } })()`;
 
-async function expectSandboxed(page) {
+async function expectSandboxed(page, blocked) {
   const frame = await canvasFrame(page);
   expect.soft(await frame.evaluate(() => self.origin), "the frame's origin is opaque").toBe("null");
-  for (const expression of ["parent.document.title", "document.cookie", "localStorage.length"]) {
+  for (const expression of ["parent.document.title", "document.cookie", ...blocked]) {
     expect.soft(await frame.evaluate(attempt(expression)), expression).toEqual(["threw", "SecurityError"]);
   }
 }
@@ -29,13 +29,14 @@ async function expectOwnFilesWork(page) {
 
 test("a local canvas is isolated from its shell but can load its own files", async ({ page, daemon }) => {
   await page.goto(daemon.canvasURL("sandbox"));
-  await expectSandboxed(page);
+  await expectSandboxed(page, ["localStorage.length", "sessionStorage.length"]);
   await expectOwnFilesWork(page);
 });
 
 test("a hub canvas is isolated from its shell but can load its own files", async ({ hubPage, hub }) => {
   await hubPage.goto(hub.canvasURL("sandbox"));
-  await expectSandboxed(hubPage);
+  // The hub stands in for localStorage: see local-storage.spec.js.
+  await expectSandboxed(hubPage, ["sessionStorage.length"]);
   await expectOwnFilesWork(hubPage);
 });
 

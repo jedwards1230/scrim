@@ -230,8 +230,21 @@ access to the canvas it already is, which is nothing new.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
   and `document.cookie` throw, fetches by absolute path or to other hub URLs
   fail (relative URLs work), and pages opened from a canvas stay sandboxed. On
-  a hub, `scrim.storage` replaces the lost storage (see
-  [hub.md](hub.md#canvas-storage)).
+  a hub, `scrim.storage` and a stand-in for `localStorage` replace the lost
+  storage (see [hub.md](hub.md#canvas-storage)).
+- **The frame URL also reads the viewer's `localStorage`.** Each framed page
+  loads its viewer's items from `__scrim/local-storage.js` under the frame
+  token, because the frame has no cookie. So the token gives whoever holds it
+  that viewer's items for that canvas, as well as the canvas's files. The
+  canvas's script can see the token, but it can already read the items
+  directly. The gate re-checks the session behind the token on each request, and
+  a token minted without a session gets no items. Saving never uses the token:
+  it goes through the shell with the viewer's session, under the bridge's
+  checks below.
+- **`localStorage` can take disk space.** A viewer can store up to 64 Mi
+  characters in each canvas they can see, and all viewers of one canvas up to
+  1 GiB. Nothing caps the total across canvases, so a hub shared with people you
+  don't trust needs its volume watched.
 - **The storage bridge is the one channel back.** The shell answers
   `scrim.storage` messages from its own frame window, for its own canvas id,
   with the viewer's session. So canvas script can read and write the viewer's

@@ -27,6 +27,9 @@
 // can re-decide a write against the canvas's current state at the moment it
 // lands (see the server's storage handlers for why that is the right lock).
 //
+// A viewer's localStorage is a third kind, kept apart from the other two: see
+// local.go. The rest of this comment is about the document that holds them.
+//
 // Storage follows the internal/session pattern, one document per canvas: a
 // whole-file JSON document at <metaDir>/canvas-data/<id>.json, written
 // atomically (temp file, fsync, rename, fsync of the directory), cached in
@@ -235,10 +238,18 @@ type entry struct {
 	mu     sync.Mutex
 	loaded bool
 	doc    document
+	// local indexes the localStorage logs read so far, by viewer key (see
+	// local.go).
+	local map[string]*localIndex
 	// err is a STICKY failure (a corrupt file, data that could not be
 	// purged): every access returns it until the data is purged or the hub
 	// restarts. A transient read error is never stored here.
 	err error
+}
+
+// reset makes the canvas's data empty in memory, or err to every access.
+func (e *entry) reset(err error) {
+	e.doc, e.local, e.err, e.loaded = document{}, nil, err, true
 }
 
 // Store is the hub's canvas data store. Construct it with New. It is safe for
@@ -450,6 +461,14 @@ func (s *Store) PurgeViewers(id string, authorize func() error) error {
 				return err
 			}
 		}
+		aside, err := s.setLocalAside(id)
+		if err != nil {
+			return errors.New("canvas data: removing data file failed")
+		}
+		if aside != "" {
+			e.local = nil
+			removeAside(aside)
+		}
 		if len(e.doc.Viewers) == 0 {
 			return nil
 		}
@@ -465,6 +484,7 @@ func (s *Store) PurgeViewers(id string, authorize func() error) error {
 // a viewer stored while they had access does not outlive that access.
 func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []string) bool) error {
 	return s.locked(id, func(e *entry) error {
+		localErr := s.reconcileLocal(id, e, keep)
 		var drop []string
 		for v, vd := range e.doc.Viewers {
 			if !keep(v, slices.Clone(vd.Links)) {
@@ -472,7 +492,7 @@ func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []str
 			}
 		}
 		if len(drop) == 0 {
-			return nil
+			return localErr
 		}
 		next := e.doc.clone()
 		for _, v := range drop {
@@ -481,7 +501,7 @@ func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []str
 		if len(next.Viewers) == 0 {
 			next.Viewers = nil
 		}
-		return s.commit(id, e, next)
+		return errors.Join(localErr, s.commit(id, e, next))
 	})
 }
 
@@ -504,10 +524,10 @@ func (s *Store) Purge(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := s.discard(id); err != nil {
-		e.doc, e.err, e.loaded = document{}, ErrPurgeFailed, true
+		e.reset(ErrPurgeFailed)
 		return err
 	}
-	e.doc, e.err, e.loaded = document{}, nil, true
+	e.reset(nil)
 	return nil
 }
 
@@ -524,10 +544,10 @@ type held struct {
 func (h *held) Purge() error {
 	if err := h.s.discard(h.id); err != nil {
 		// Reload from disk on next use unless access is already blocked.
-		h.e.doc, h.e.loaded = document{}, false
+		h.e.doc, h.e.local, h.e.loaded = document{}, nil, false
 		return ErrPurgeFailed
 	}
-	h.e.doc, h.e.err, h.e.loaded = document{}, nil, true
+	h.e.reset(nil)
 	return nil
 }
 
@@ -535,7 +555,7 @@ func (h *held) Purge() error {
 // restarts, as a failed Store.Purge does: for a change that could neither
 // purge the data nor undo itself, so the data must not reach the new author.
 func (h *held) FailClosed() {
-	h.e.doc, h.e.err, h.e.loaded = document{}, ErrPurgeFailed, true
+	h.e.reset(ErrPurgeFailed)
 }
 
 // Hold runs fn with canvas id's data lock held, for a canvas changing hands or
@@ -559,9 +579,33 @@ func IsPurgeFailed(err error) bool {
 	return errors.Is(err, ErrPurgeFailed)
 }
 
-// discard makes canvas id's data durably gone: removed, else moved aside, else
-// truncated to the empty-file tombstone. The caller holds id's data lock.
+// discard makes canvas id's data durably gone, or leaves all of it where it
+// was. The caller holds id's data lock.
 func (s *Store) discard(id string) error {
+	aside, err := s.setLocalAside(id)
+	if err != nil {
+		var le *os.LinkError
+		if errors.As(err, &le) {
+			err = le.Err
+		}
+		return fmt.Errorf("%w: %w", ErrPurgeFailed, err)
+	}
+	if err := s.discardDocument(id); err != nil {
+		if aside != "" && os.Rename(aside, s.localDir(id)) != nil {
+			err = fmt.Errorf("%w; localStorage could not be put back and is gone", err)
+		}
+		return err
+	}
+	if aside != "" {
+		removeAside(aside)
+	}
+	return nil
+}
+
+// discardDocument makes canvas id's document durably gone: removed, else moved
+// aside, else truncated to the empty-file tombstone. The caller holds id's
+// data lock.
+func (s *Store) discardDocument(id string) error {
 	err := os.Remove(s.path(id))
 	if err == nil || errors.Is(err, fs.ErrNotExist) {
 		// Make the removal durable, as write() does its rename: a crash must
@@ -620,10 +664,16 @@ func (s *Store) ClearForCreate(id string) error {
 	e := s.entryFor(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	// A move that fails halfway leaves disk and memory apart, so read the disk
+	// again on next use. A sticky e.err stays.
+	e.doc, e.local, e.loaded = document{}, nil, false
 	if err := s.moveAside(id); err != nil && !s.isTombstone(id) {
 		return err
 	}
-	e.doc, e.err, e.loaded = document{}, nil, true
+	if err := s.moveLocalAside(id); err != nil {
+		return err
+	}
+	e.reset(nil)
 	return nil
 }
 
@@ -633,6 +683,9 @@ func (s *Store) ClearForCreate(id string) error {
 func (s *Store) Holds(id string) bool {
 	if canvas.ValidateID(id) != nil {
 		return false
+	}
+	if _, err := os.Lstat(s.localDir(id)); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+		return true
 	}
 	fi, err := os.Lstat(s.path(id))
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
@@ -668,8 +721,9 @@ func (s *Store) moveAside(id string) error {
 }
 
 // CleanTemp removes temp files a write abandoned (a crash between create and
-// rename). It touches nothing else: which data belongs to a live canvas is
-// decided when an id is created (ClearForCreate), never by a sweep.
+// rename) and localStorage a purge had set aside. It touches nothing else:
+// which data belongs to a live canvas is decided when an id is created
+// (ClearForCreate), never by a sweep.
 func (s *Store) CleanTemp() error {
 	ents, err := os.ReadDir(s.dir)
 	if err != nil {
@@ -680,8 +734,9 @@ func (s *Store) CleanTemp() error {
 	}
 	for _, de := range ents {
 		name := de.Name()
-		if de.Type().IsRegular() && strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp") {
-			_ = os.Remove(filepath.Join(s.dir, name))
+		if strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp") &&
+			(de.Type().IsRegular() || (de.IsDir() && strings.HasPrefix(name, ".local-"))) {
+			_ = os.RemoveAll(filepath.Join(s.dir, name))
 		}
 	}
 	return nil
@@ -810,7 +865,13 @@ func (s *Store) write(id string, d document) error {
 	if err := os.MkdirAll(s.dir, 0o700); err != nil {
 		return errors.New("canvas data: creating data dir failed")
 	}
-	tmp, err := os.CreateTemp(s.dir, "."+id+"-*.json.tmp")
+	return writeAtomic(s.dir, s.path(id), data)
+}
+
+// writeAtomic writes data to dst through a temp file in tmpDir: fsync, rename,
+// fsync of dst's directory.
+func writeAtomic(tmpDir, dst string, data []byte) error {
+	tmp, err := os.CreateTemp(tmpDir, "."+strings.TrimSuffix(filepath.Base(dst), ".json")+"-*.json.tmp")
 	if err != nil {
 		return errors.New("canvas data: creating temp data file failed")
 	}
@@ -832,10 +893,10 @@ func (s *Store) write(id string, d document) error {
 	if err := tmp.Close(); err != nil {
 		return errors.New("canvas data: closing temp data file failed")
 	}
-	if err := os.Rename(tmpPath, s.path(id)); err != nil {
+	if err := os.Rename(tmpPath, dst); err != nil {
 		return errors.New("canvas data: renaming data file into place failed")
 	}
-	syncDir(s.dir)
+	syncDir(filepath.Dir(dst))
 	return nil
 }
 

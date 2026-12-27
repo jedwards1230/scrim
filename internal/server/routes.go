@@ -101,6 +101,9 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("GET /api/canvases/{id}/data/{scope}/{key}", s.storageRoute(s.handleGetStorage))
 		mux.HandleFunc("PUT /api/canvases/{id}/data/{scope}/{key}", s.storageRoute(s.handlePutStorage))
 		mux.HandleFunc("DELETE /api/canvases/{id}/data/{scope}/{key}", s.storageRoute(s.handleDeleteStorage))
+		// A framed canvas's localStorage: see handlers_local.go.
+		mux.HandleFunc("POST /api/canvases/{id}/data/"+localScope, s.handleSaveLocalStorage)
+		mux.HandleFunc("GET /c/{id}/"+framePathSegment+"/{frame}/"+frameLocalPath, s.handleFrameLocalStorage)
 		// An operator restriction must not prevent removal of private data.
 		mux.HandleFunc("DELETE /api/canvases/{id}/data/viewers", s.handlePurgeViewerStorage)
 

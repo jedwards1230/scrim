@@ -209,6 +209,10 @@ for a forwarded agent) and are built to reach `shared` only: they never
 request a `viewer` scope or the purge, even with a credential the purge would
 accept.
 
+A canvas's [`localStorage`](hub.md#localstorage) follows the "`viewer`" column:
+one copy per signed-in browser session that can view the canvas, and nobody
+else.
+
 A `viewer` scope is keyed by the session's IdP subject, as the typed key
 `sub:<base64url(subject)>` (encoded, so a subject with a space or non-ASCII
 characters works too), not by its email. A subject is stable and never reassigned; an

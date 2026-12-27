@@ -17,11 +17,19 @@ if those skills are available — this is a supplement, not a replacement.
 - **The canvas runs in a sandboxed frame** (opaque origin, no
   `allow-same-origin`). Load the canvas's own files by **relative** URL
   (`fetch('data.json')`, `<img src="chart.png">`): those carry the frame's
-  credential, an absolute `/c/<id>/...` path does not. `localStorage`,
-  `sessionStorage`, IndexedDB and `document.cookie` throw. A fetch to an
+  credential, an absolute `/c/<id>/...` path does not. `sessionStorage`,
+  IndexedDB and `document.cookie` throw, and so does `localStorage` outside a
+  hub. A fetch to an
   outside service arrives with `Origin: null`, so it needs that service to
   answer CORS with `*`.
-- **Persist state with `scrim.storage`, hub only.** On a hub the frame has
+- **On a hub, `localStorage` just works** (hub 0.54.0 or newer): synchronous,
+  saved per signed-in viewer, on all their devices, up to 64 Mi characters per
+  canvas. Use it for one person's settings, drafts and progress. All of it loads
+  with every page, so keep large files as canvas files. A share-link visitor's or
+  an Open hub visitor's items last until they reload. On the local daemon it
+  throws: wrap the first read in `try` and fall back to memory.
+- **Share state, or let an agent read it, with `scrim.storage`, hub only.** The
+  frame has
   `scrim.storage.get(key)` / `.set(key, value)` / `.delete(key)` / `.list()`,
   all promises; values are any JSON, up to 64 KiB. Default scope is private to
   the signed-in viewer; pass `{scope: "shared"}` for one copy everyone who can

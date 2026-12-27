@@ -713,6 +713,89 @@
       }
     );
   });
+
+  // The frame's localStorage (assets/frame-local.js) posts its changes here,
+  // under the same two checks. This page outlives the frame's document, so it
+  // owns getting them saved: one request at a time, everything newer waiting
+  // and merged per key, retried until the hub answers.
+  var SAVE_EVERY_MS = 250;
+  var KEEPALIVE_CHARS = 20000; // a browser lets 64 KiB outlive the page
+  var gen = "", posted = 0, saved = 0;
+  var waiting = { clear: false, ops: new Map() };
+  var saving = null, saveTimer = null, savedAt = 0, retryMs = 0;
+
+  function isEmpty(b) { return !b.clear && !b.ops.size; }
+  function encode(b) { return (b.clear ? "[]\n" : "") + Array.from(b.ops.values()).join(""); }
+  function merge(b, clear, ops) {
+    if (clear) { b.clear = true; b.ops = new Map(); }
+    ops.forEach(function (line, k) { b.ops.delete(k); b.ops.set(k, line); });
+  }
+  function answer(error) {
+    frame.contentWindow.postMessage({ scrim: "local-saved", gen: gen, seq: saved, error: error }, "*");
+  }
+  function schedule() {
+    if (saving || saveTimer !== null || isEmpty(waiting)) return;
+    saveTimer = setTimeout(save, Math.max(0, savedAt + (retryMs || SAVE_EVERY_MS) - Date.now()));
+  }
+  function save() {
+    clearTimeout(saveTimer);
+    saveTimer = null;
+    var batch = waiting, upTo = posted, body = encode(batch);
+    waiting = { clear: false, ops: new Map() };
+    saving = batch;
+    savedAt = Date.now();
+    var retry = function (after) {
+      merge(batch, waiting.clear, waiting.ops);
+      waiting = batch;
+      retryMs = after || Math.min(30000, (retryMs || 500) * 2);
+    };
+    fetch(base + "local" + query, {
+      method: "POST", credentials: "same-origin", cache: "no-store", body: body,
+      headers: { "Content-Type": "application/x-ndjson" }, keepalive: body.length < KEEPALIVE_CHARS
+    }).then(function (resp) {
+      if (resp.status === 429 || resp.status >= 500) {
+        retry(1000 * Number(resp.headers.get("Retry-After")));
+        return;
+      }
+      retryMs = 0;
+      saved = upTo;
+      if (resp.ok) answer();
+      else return failure(resp).then(function (e) { answer(e.message); });
+    }, function () { retry(); }).then(function () {
+      saving = null;
+      schedule();
+    });
+  }
+  window.addEventListener("message", function (e) {
+    if (e.source !== frame.contentWindow) return;
+    var d = e.data;
+    if (!d || !bridge || d.bridge !== bridge || typeof d.gen !== "string") return;
+    if (d.scrim === "local-sync") {
+      if (d.gen === gen) answer();
+      return;
+    }
+    if (d.scrim !== "local-set" || typeof d.seq !== "number" || !Array.isArray(d.ops)) return;
+    var ops = new Map();
+    var ok = d.ops.every(function (op) {
+      if (!Array.isArray(op) || typeof op[0] !== "string" || (op[1] !== null && typeof op[1] !== "string")) return false;
+      ops.set(op[0], JSON.stringify(op[1] === null ? [op[0]] : [op[0], op[1]]) + "\n");
+      return true;
+    });
+    if (!ok) return;
+    if (d.gen !== gen) { gen = d.gen; saved = 0; }
+    posted = d.seq;
+    merge(waiting, d.clear === true, ops);
+    schedule();
+  });
+  // Leaving with changes unsaved: a small batch is sent on the way out and
+  // outlives the page. A large one can't, so ask the viewer to wait.
+  window.addEventListener("beforeunload", function (e) {
+    var left = saving ? encode(saving).length : 0;
+    if (left >= KEEPALIVE_CHARS || encode(waiting).length >= KEEPALIVE_CHARS) e.preventDefault();
+  });
+  window.addEventListener("pagehide", function () {
+    if (!isEmpty(waiting)) save();
+  });
 })();
 {{end}}
 {{if .CanShare}}
