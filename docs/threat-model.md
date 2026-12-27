@@ -243,8 +243,10 @@ access to the canvas it already is, which is nothing new.
   checks below.
 - **`localStorage` can take disk space.** A viewer can store up to 64 Mi
   characters in each canvas they can see, and all viewers of one canvas up to
-  1 GiB. Nothing caps the total across canvases, so a hub shared with people you
-  don't trust needs its volume watched.
+  1 GiB. Nothing caps the total across canvases, but it stops growing while
+  less than a tenth of the disk (at most 1 GiB) is free, so it can't take the
+  rest of the hub down with it. It can still keep others from saving, so watch
+  the volume on a hub shared with people you don't trust.
 - **The storage bridge is the one channel back.** The shell answers
   `scrim.storage` messages from its own frame window, for its own canvas id,
   with the viewer's session. So canvas script can read and write the viewer's

@@ -954,10 +954,17 @@ changes hands, and `DELETE .../data/viewers` clears it too. Turning off the
 | one save | 256 MiB encoded |
 | saves under way at once, per viewer | 4 |
 | every viewer of a canvas together, on disk | 1 GiB, past which items can still be removed or made smaller |
+| free disk space localStorage leaves alone | a tenth of the hub's disk, at most 1 GiB |
 
 Past the first two, `setItem` throws `QuotaExceededError` like a browser. The
 others are known only to the hub, which refuses the save: the page keeps its
 change until it is closed, and the browser console says it was not saved.
+
+The last one protects what shares the disk with it: canvases, comments and
+sign-ins. While the disk is that full, a save that would store more gets `507
+storage_full` and the page tries again every minute, so it goes through once
+there is room. Items can still be removed. The hub logs `the disk is almost
+full, so localStorage is not growing` for each refusal, which makes a good alert.
 
 - **Saving** happens in the background, at most four times a second, and is
   retried until the hub answers. A change survives navigating inside the canvas

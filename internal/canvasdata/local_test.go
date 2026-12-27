@@ -230,6 +230,81 @@ func TestLocalFullCanvasStillShrinks(t *testing.T) {
 	}
 }
 
+// Whatever shares the disk keeps some of it: localStorage stops growing before
+// the disk is full, can still shrink, and grows again once there is room.
+func TestLocalLeavesDiskSpace(t *testing.T) {
+	const gib = 1 << 30
+	orig := diskSpace
+	t.Cleanup(func() { diskSpace = orig })
+	for _, c := range []struct{ total, reserve uint64 }{{5 * gib, 5 * gib / 10}, {1000 * gib, gib}} {
+		s := New(t.TempDir())
+		set := func(line string) error { return s.Local("c", viewerA).Apply(strings.NewReader(line+"\n"), nil) }
+		free := c.reserve + 1000
+		diskSpace = func(string) (uint64, uint64, bool) { return free, c.total, true }
+		if err := set(`["a","12345"]`); err != nil {
+			t.Fatalf("with room: %v", err)
+		}
+		free = c.reserve
+		if err := set(`["b","1"]`); !errors.Is(err, ErrDiskLow) {
+			t.Fatalf("growing with the disk low: %v, want ErrDiskLow", err)
+		}
+		if err := errors.Join(set(`["a","123"]`), set(`["none"]`)); err != nil {
+			t.Fatalf("shrinking with the disk low: %v", err)
+		}
+		if got := localItems(t, s, viewerA); got != "map[a:123]" {
+			t.Fatalf("items = %s", got)
+		}
+		if err := set(`["a"]`); err != nil || s.Holds("c") {
+			t.Fatalf("removing the last item with the disk low: %v", err)
+		}
+		// A large batch is stopped while it is still being read, wherever in it
+		// the disk runs low, and leaves nothing behind.
+		looks := 0
+		diskSpace = func(string) (uint64, uint64, bool) {
+			if looks++; looks > 3 {
+				return c.reserve, c.total, true
+			}
+			return c.total, c.total, true
+		}
+		many := strings.NewReader(strings.Repeat(`["k","`+strings.Repeat("x", 1014)+`"]`+"\n", 20<<10))
+		if err := s.Local("c", viewerA).Apply(many, nil); !errors.Is(err, ErrDiskLow) {
+			t.Fatalf("a large batch: %v, want ErrDiskLow", err)
+		}
+		if read := many.Size() - int64(many.Len()); read > 5<<20 {
+			t.Errorf("read %d bytes of a batch that didn't fit", read)
+		}
+		if tmp, _ := filepath.Glob(filepath.Join(s.dir, ".*")); len(tmp) != 0 {
+			t.Errorf("temp files left: %v", tmp)
+		}
+		diskSpace = func(string) (uint64, uint64, bool) { return 0, 0, false }
+		if err := set(`["b","1"]`); err != nil {
+			t.Fatalf("with the disk unreadable: %v", err)
+		}
+	}
+	if free, total, ok := orig(t.TempDir()); !ok || total == 0 || free > total {
+		t.Errorf("the real disk: %d of %d, %v", free, total, ok)
+	}
+}
+
+// A read that fails between two lines fails the batch.
+func TestLocalReadErrorBetweenLines(t *testing.T) {
+	s := New(t.TempDir())
+	cut := errors.New("cut")
+	r := io.MultiReader(strings.NewReader(`["a","1"]`+"\n"), &failOnce{err: cut}, strings.NewReader(`["b","1"]`+"\n"))
+	if err := s.Local("c", viewerA).Apply(r, nil); !errors.Is(err, cut) || s.Holds("c") {
+		t.Fatalf("err = %v, want the read error and nothing stored", err)
+	}
+}
+
+// failOnce fails its first read and then ends.
+type failOnce struct{ err error }
+
+func (f *failOnce) Read([]byte) (int, error) {
+	err := f.err
+	f.err = io.EOF
+	return 0, err
+}
+
 // Saving one value over and over must not grow the log without end, nor lose
 // anything else in it.
 func TestLocalCompacts(t *testing.T) {
