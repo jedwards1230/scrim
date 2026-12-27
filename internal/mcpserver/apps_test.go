@@ -16,6 +16,7 @@ import (
 var appTools = map[string]string{
 	cardApp:     "show_canvas",
 	commentsApp: "show_comments",
+	versionsApp: "show_versions",
 }
 
 func TestAppsHangOnTheirOwnTool(t *testing.T) {

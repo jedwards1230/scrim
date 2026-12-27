@@ -179,6 +179,7 @@ func (s *Server) routes() http.Handler {
 		// segment shadows a canvas file of that name.
 		mux.HandleFunc("GET /c/{id}/"+historyPathSegment+"/{name}", s.handleHistoryPage)
 		mux.HandleFunc("GET /api/canvases/{id}/snapshots", s.handleListSnapshots)
+		mux.HandleFunc("GET /api/canvases/{id}/snapshots/{name}/files/{path...}", s.handleReadSnapshotFile)
 		mux.HandleFunc("POST /api/canvases/{id}/snapshots", s.handleCreateSnapshot)
 		mux.HandleFunc("POST /api/canvases/{id}/snapshots/{name}/revert", s.handleRevertSnapshot)
 

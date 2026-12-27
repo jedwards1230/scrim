@@ -143,6 +143,8 @@ type CanvasInfo struct {
 	// owners). Descriptive -- the hub, not this field, enforces visibility.
 	Owner      string
 	Visibility *apiclient.Visibility
+	// CanEdit is set by List in hub mode only.
+	CanEdit bool
 }
 
 // FileEntry is one file in a canvas as returned by ListFiles: a

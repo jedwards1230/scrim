@@ -1,15 +1,7 @@
 /** How bylines and places are put into words. No DOM, so words.test.ts covers it. */
+import { agentName } from "../shared/agents.ts";
 import { personName } from "../shared/words.ts";
 import type { Anchor, Message, Thread } from "./data.ts";
-
-/** The hub labels an agent "Device: NAME", "OAuth: CLIENT ID" or "Forwarded agent". */
-function agentName(agent: string): string {
-  if (agent.startsWith("Device: ")) return agent.slice("Device: ".length);
-  if (!agent.startsWith("OAuth: ")) return "An agent";
-  const client = agent.slice("OAuth: ".length);
-  // A client id can be the address of the client's metadata document.
-  return client.startsWith("https://") && URL.canParse(client) ? new URL(client).hostname : client;
-}
 
 export function byline(message: Message, everyone: string[]): string {
   const person = personName(message.author, everyone);

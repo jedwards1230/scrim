@@ -5,10 +5,12 @@ import (
 	"maps"
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 	"testing"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/snapshot"
 )
 
@@ -191,5 +193,129 @@ func TestRevisionRetentionAndLifecycle(t *testing.T) {
 	versionRequest(t, s, "POST", snaps+"/"+entries[0].Name+"/revert", created, nil, 404)
 	if got := versionRequest(t, s, "GET", "/api/canvases/c/files", "", nil, 200); contentETag(t, got) != created {
 		t.Fatal("failed revert changed the new incarnation")
+	}
+}
+
+// A viewer may read every snapshot listed to them, and nothing tells them that
+// the undo points, which are not, exist at all.
+func TestReadSnapshotFile(t *testing.T) {
+	f := newStorageFixture(t)
+	const base = "/api/canvases/notes"
+	mustStatus(t, "grant", f.owner.do(t, f.s, "POST", base+"/grants", `{"kind":"user","target":"bob@example.com","role":"editor"}`), 200)
+	write := func(path, body string) {
+		t.Helper()
+		c := f.admin
+		c.headers = map[string]string{"If-Match": contentETag(t, c.do(t, f.s, "GET", base+"/files", ""))}
+		if rec := c.do(t, f.s, map[bool]string{true: "POST", false: "PUT"}[path == "/snapshots"], base+path, body); rec.Code >= 300 {
+			t.Fatalf("%s = %d (%s)", path, rec.Code, rec.Body)
+		}
+	}
+	page := `{"rows":[` + strings.Repeat("1,", gzipReadMinBytes) + `1]}`
+	write("/files/data/plan.json", page)
+	write("/snapshots", `{"label":"kept"}`)
+	write("/files/data/plan.json", "{}")
+	entries := revisionHistory(t, f.s, f.admin, "notes")
+	if len(entries) != 3 || entries[0].Revision == nil || entries[1].Label != "kept" {
+		t.Fatalf("history = %+v", entries)
+	}
+	undo, kept := base+"/snapshots/"+entries[0].Name, base+"/snapshots/"+entries[1].Name
+
+	bob := f.grantee
+	for _, c := range []storageCaller{f.owner, f.ownerToken, bob, f.admin} {
+		for _, snap := range []string{undo, kept} {
+			mustStatus(t, c.name+" may edit", c.do(t, f.s, "GET", snap+"/files/data/plan.json", ""), 200)
+		}
+	}
+	rec := bob.do(t, f.s, "GET", kept+"/files/data/plan.json", "")
+	if rec.Body.String() != page {
+		t.Errorf("read %d bytes, want the file as it was", rec.Body.Len())
+	}
+	// Old pages are as untrusted as live ones, and no version to write against.
+	for name, want := range map[string]string{"Content-Security-Policy": "sandbox", "Cache-Control": "no-store", "X-Content-Type-Options": "nosniff", "ETag": ""} {
+		if got := rec.Header().Get(name); got != want {
+			t.Errorf("%s = %q, want %q", name, got, want)
+		}
+	}
+
+	// An old version can hold what was taken out before the canvas was shared.
+	// Whoever can't edit is refused, in the same words whether or not the
+	// snapshot or the file is there.
+	missing := base + "/snapshots/20200101-000000.000000000"
+	absent := f.admin.do(t, f.s, "GET", missing+"/files/data/plan.json", "")
+	mustStatus(t, "a missing snapshot", absent, 404)
+	refused := func(c storageCaller, status int, want string) {
+		t.Helper()
+		for _, target := range []string{undo + "/files/data/plan.json", kept + "/files/data/plan.json", kept + "/files/gone.html", kept + "/files/..%2f" + entries[0].Name + ".json", missing + "/files/data/plan.json"} {
+			rec := c.do(t, f.s, "GET", target, "")
+			mustStatus(t, c.name+" "+target, rec, status)
+			if want != "" && rec.Body.String() != want {
+				t.Errorf("%s: %s answers %q, want %q", c.name, target, rec.Body, want)
+			}
+		}
+	}
+	for _, role := range []string{"viewer", "commenter"} {
+		mustStatus(t, "demote", f.owner.do(t, f.s, "POST", base+"/grants", `{"kind":"user","target":"bob@example.com","role":"`+role+`"}`), 200)
+		for _, c := range []storageCaller{bob, f.granteeToken, f.granteeActor} {
+			mustStatus(t, role+" reads the page", c.do(t, f.s, "GET", base+"/files/data/plan.json", ""), 200)
+			refused(c, 404, absent.Body.String())
+		}
+	}
+	mustStatus(t, "link reads the page", f.link.do(t, f.s, "GET", base+"/files/data/plan.json", ""), 200)
+	refused(f.link, 404, absent.Body.String())
+	refused(f.stranger, 404, f.stranger.do(t, f.s, "GET", base+"/files/data/plan.json", "").Body.String())
+	refused(f.anon, 401, "")
+
+	for path, status := range map[string]int{
+		kept + "/files/data":                              404, // a directory
+		kept + "/files/gone.html":                         404,
+		kept + "/files/":                                  400,
+		kept + "/files/..%2f" + entries[0].Name + ".json": 400, // beside the snapshots, who changed what
+		base + "/snapshots/..%2fother/files/index.html":   404,
+		base + "/snapshots/latest/files/index.html":       404,
+	} {
+		rec := f.admin.do(t, f.s, "GET", path, "")
+		mustStatus(t, path, rec, status)
+		if strings.Contains(rec.Body.String(), f.s.cfg.Dir) {
+			t.Errorf("%s shows a server path: %s", path, rec.Body)
+		}
+	}
+
+	big, err := snapshot.Resolve(f.s.cfg.VersionsDir(), "notes", entries[1].Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(big.Dir, "big.bin"), make([]byte, maxFileBytes+1), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "too large", f.admin.do(t, f.s, "GET", kept+"/files/big.bin", ""), 413)
+	if err := os.Symlink(f.s.cfg.Dir, filepath.Join(big.Dir, "out")); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "a link out of the snapshot", f.admin.do(t, f.s, "GET", kept+"/files/out/config.json", ""), 400)
+}
+
+// can_edit is what decides whether an app offers a restore.
+func TestListSaysWhoMayEdit(t *testing.T) {
+	f := newStorageFixture(t)
+	canEdit := func(c storageCaller) bool {
+		t.Helper()
+		var list []apiclient.CanvasResponse
+		if err := json.Unmarshal(c.do(t, f.s, "GET", "/api/canvases", "").Body.Bytes(), &list); err != nil {
+			t.Fatal(err)
+		}
+		i := slices.IndexFunc(list, func(c apiclient.CanvasResponse) bool { return c.ID == "notes" })
+		if i < 0 {
+			t.Fatalf("%s doesn't see the canvas", c.name)
+		}
+		return list[i].CanEdit
+	}
+	for _, role := range []string{"viewer", "commenter", "editor"} {
+		mustStatus(t, "grant", f.owner.do(t, f.s, "POST", "/api/canvases/notes/grants", `{"kind":"user","target":"bob@example.com","role":"`+role+`"}`), 200)
+		if got := canEdit(f.granteeToken); got != (role == "editor") {
+			t.Errorf("%s: can_edit = %v", role, got)
+		}
+	}
+	if !canEdit(f.owner) || !canEdit(f.admin) {
+		t.Error("the owner and the admin may edit")
 	}
 }

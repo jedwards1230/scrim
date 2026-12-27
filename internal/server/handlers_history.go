@@ -96,30 +96,41 @@ func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
+// savedVersion finds one saved version and its number, the one the shell's list
+// gives it. The number is 0 when there is no such version, and when the caller
+// may not edit the canvas: an old version can hold what was taken out before
+// the canvas was shared. The caller holds the canvas's lock.
+func (s *Server) savedVersion(id, name string, c identity.Claims) (snapshot.Entry, int, error) {
+	if !canvas.Exists(s.canvasesDir, id) {
+		return snapshot.Entry{}, 0, nil
+	}
+	if may, err := s.canIfExists(id, identity.Edit, c); err != nil || !may {
+		return snapshot.Entry{}, 0, err
+	}
+	entries, err := snapshot.List(s.cfg.VersionsDir(), id) // oldest first
+	if err != nil {
+		return snapshot.Entry{}, 0, err
+	}
+	i := slices.IndexFunc(entries, func(e snapshot.Entry) bool { return e.Name == name })
+	if i < 0 {
+		return snapshot.Entry{}, 0, nil
+	}
+	return entries[i], i + 1, nil
+}
+
 // historyPage gathers the page's data under the canvas lock. ok is false when
 // there is nothing this caller may see.
 func (s *Server) historyPage(r *http.Request, id, name string) (data historyData, ok bool, err error) {
 	defer s.lockCanvas(id)()
-	if !canvas.Exists(s.canvasesDir, id) {
-		return data, false, nil
-	}
 	c := claimsFrom(r.Context())
-	if may, err := s.canIfExists(id, identity.Edit, c); err != nil || !may {
+	entry, n, err := s.savedVersion(id, name, c)
+	if err != nil || n == 0 {
 		return data, false, err
 	}
 	info, err := canvas.GetStrict(s.canvasesDir, s.metaDir, id)
 	if err != nil {
 		return data, false, err
 	}
-	entries, err := snapshot.List(s.cfg.VersionsDir(), id)
-	if err != nil {
-		return data, false, err
-	}
-	i := slices.IndexFunc(entries, func(e snapshot.Entry) bool { return e.Name == name })
-	if i < 0 {
-		return data, false, nil
-	}
-	entry := entries[i]
 	version, err := s.canvasVersion(id)
 	if err != nil {
 		return data, false, err
@@ -138,8 +149,7 @@ func (s *Server) historyPage(r *http.Request, id, name string) (data historyData
 			}
 		}
 	}
-	// Entries are oldest first, so this is the number the shell's list gives.
-	number := fmt.Sprintf("Version %d", i+1)
+	number := fmt.Sprintf("Version %d", n)
 	if label != "" {
 		number += " — " + label
 	}

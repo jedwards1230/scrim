@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"os"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -76,6 +77,51 @@ func (s *Server) handleListSnapshots(w http.ResponseWriter, r *http.Request) {
 		out = append(out, item)
 	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// handleReadSnapshotFile serves GET
+// /api/canvases/{id}/snapshots/{name}/files/{path...} (hub mode only): one file
+// as it was in a snapshot, at most maxFileBytes. As on the version's own page
+// (handleHistoryPage), anyone who may not edit gets the same 404 as for a
+// snapshot that isn't there.
+func (s *Server) handleReadSnapshotFile(w http.ResponseWriter, r *http.Request) {
+	id := r.PathValue("id")
+	if err := canvas.ValidateID(id); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
+	name, rel := r.PathValue("name"), r.PathValue("path")
+	if name == "" || rel == "" {
+		writeJSONError(w, http.StatusBadRequest, "snapshot name and file path are required")
+		return
+	}
+	f := s.openSnapshotFile(w, r, id, name, rel)
+	if f == nil {
+		return
+	}
+	defer f.Close() //nolint:errcheck // read-only handle, close error not actionable
+	serveRawFile(w, r, f, maxFileBytes)
+}
+
+// openSnapshotFile releases the lock before the file is streamed: a snapshot
+// never changes, and one pruned meanwhile stays readable through the handle.
+func (s *Server) openSnapshotFile(w http.ResponseWriter, r *http.Request, id, name, rel string) *os.File {
+	unlock, ok := s.lockContentRead(w, r, id)
+	if !ok {
+		return nil
+	}
+	defer unlock()
+	entry, n, err := s.savedVersion(id, name, claimsFrom(r.Context()))
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, fmt.Errorf("read snapshot file: %w", fsCause(err)))
+		writeJSONError(w, http.StatusInternalServerError, "reading the snapshot failed")
+		return nil
+	}
+	if n == 0 {
+		writeJSONError(w, http.StatusNotFound, "no such snapshot, or you may not edit this canvas")
+		return nil
+	}
+	return openWithin(w, entry.Dir, rel)
 }
 
 // handleCreateSnapshot serves POST /api/canvases/{id}/snapshots (hub mode

@@ -393,7 +393,7 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 |---|---|
 | files | `GET .../files`, `GET`/`PUT`/`PATCH .../files/{path...}` |
 | push/post/copy | `POST /api/push/{id}`, `PUT /api/push/{id}`, `POST /api/canvases/{id}/copy` |
-| snapshots | `GET`/`POST .../snapshots`, `POST .../snapshots/{name}/revert` |
+| snapshots | `GET`/`POST .../snapshots`, `GET .../snapshots/{name}/files/{path...}`, `POST .../snapshots/{name}/revert` |
 | grants | `GET`/`POST .../grants`, `DELETE .../grants/{grantRef}` |
 | canvas storage | `GET .../data/{scope}`, `GET`/`PUT`/`DELETE .../data/{scope}/{key}`, `DELETE .../data/viewers` |
 | ownership | `POST /api/canvases/{id}/transfer`, `POST /api/operator-migration`, `POST /api/identity-migration` (admin push token only, Accounts hubs) |
@@ -464,7 +464,7 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-19 tools in local mode and 31 in hub mode: `path` is local only; `show_canvas`, the four storage and the eight feedback tools
+19 tools in local mode and 32 in hub mode: `path` is local only; `show_canvas`, `show_versions`, the four storage and the eight feedback tools
 are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
@@ -481,9 +481,10 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `rm` | write | Remove a canvas (destructive) |
 | `status` | read | Daemon/hub status |
 | `snap` / `snaps` / `revert` | write / read / write | Snapshot, list, restore (revert is destructive, safety-snapshots first) |
+| `show_versions` | read | A canvas's snapshots, compared with now and restorable, shown to the person as an [MCP App](mcp.md#mcp-apps) in the chat if they can edit it (hub only) |
 | `copy_canvas` | write | Server-side duplication; `409` unless `overwrite` |
 | `list_files` | read | Paths, sizes, mtimes — no content |
-| `read_file` | read | One file inline (≤2 MiB UTF-8), or `gzip+base64` |
+| `read_file` | read | One file inline (≤2 MiB UTF-8), or `gzip+base64`; on a hub also as it was in a snapshot, for people who can edit |
 | `write_file` | write | Write one file (plain or `gzip+base64`) |
 | `edit_file` | write | Exact-string replacement; single or transactional `edits` batch |
 | `post_file` | write | One text file (≤2 MiB) into a canvas of its own; returns the URL of its rendered page (§7.10) |
