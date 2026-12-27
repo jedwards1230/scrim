@@ -48,6 +48,17 @@ export const test = base.extend({
     },
     { scope: "worker" },
   ],
+  // The hub, plus an MCP server that acts as the person's own device.
+  mcpHub: [
+    async ({ browser, hub }, use) => {
+      const context = await browser.newContext({ storageState: hub.storageState });
+      const token = await hub.mintToken(await context.newPage(), "Chat");
+      await context.close();
+      await hub.startMCP(token);
+      await use(hub);
+    },
+    { scope: "worker" },
+  ],
   // A page signed in to the hub. Playwright applies the config's `use` options
   // and tracing to contexts made this way too.
   hubPage: async ({ hub, browser }, use) => {
