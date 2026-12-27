@@ -54,6 +54,7 @@ test("the owner shares a page with a person, changes their mind, and shares it w
   await button(app, "Share with everyone who signs in").click();
   await app.getByRole("radio", { name: "View, comment and change it" }).check();
   await button(app, "Share with everyone who signs in").click();
+  await expect(app.getByText("You, the household group and everyone who signs in can open this page.")).toBeVisible();
   expect(await grants(hub, "shared")).toEqual([
     { kind: "group", target: "household", role: "viewer" },
     { kind: "everyone", role: "editor" },

@@ -11,7 +11,8 @@ Dependabot bump that changes the output needs the same on its branch.
 | Path | |
 |---|---|
 | `<app>.html`, `src/<app>/` | One app: `main.ts` draws it, the modules without a DOM have `*.test.ts` files |
-| `src/shared/host.ts` | `startApp`: connection, theme, tool calls, passing text to the chat, and the loading, error and cancelled states |
+| `src/shared/host.ts` | `startApp`: connection, theme, tool calls, opening links, passing text to the chat, and the loading, error and cancelled states |
+| `src/shared/words.ts` | How people and times are named |
 | `src/shared/dom.ts`, `base.css` | Building and repainting the page, and the shared look |
 
 ## Try a change
@@ -32,7 +33,7 @@ is read on every request, so calling the tool again shows the new build.
 2. In `internal/mcpserver`, call `registerApp` and give one tool
    `Meta: appMeta("<app>")`. A chat app opens the page on every call of that
    tool, so don't link one that agents call for their own work. Add the pair to
-   `appTools` in `apps_test.go`.
+   `appTools` in `apps_test.go`, and the tool to `toolScopes` in `oauth.go`.
 3. Cover what needs a browser in `test/browser` with `openApp` (`lib/chat.js`).
 
 Rules the shared code can't enforce:
@@ -41,6 +42,6 @@ Rules the shared code can't enforce:
 - Don't use a `<form>`. A chat app may block forms, and then a submit does
   nothing at all.
 - No heights in `vh` or similar: the frame takes its height from the page.
-- Hide what the chat app can't do (`host.canCall`, `host.chat`).
+- Hide what the chat app can't do (`host.canCall`, `host.canOpen`, `host.chat`).
 - A write whose answer got lost is not a failure and not a success. Read the
   state again and show that.

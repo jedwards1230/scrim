@@ -9,7 +9,8 @@ Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
-One of them, `show_comments`, opens an [app in the chat](#mcp-apps).
+`show_canvas`, hub-only too, and `show_comments`, one of the feedback tools, each open
+an [app in the chat](#mcp-apps).
 
 - `canvas_capabilities` (hub only) takes `id`. The `available` map lists readable
   features for this connection. `write` means changing shared values or posting
@@ -145,17 +146,37 @@ text as ever.
 
 | Tool | App | Shows |
 |---|---|---|
+| `show_canvas` (`scrim:read`, hub only) | `ui://scrim/card` | A canvas's title, description and who can open it, with Open page and, for its owner, sharing |
 | `show_comments` (`scrim:read`, hub only) | `ui://scrim/comments` | A canvas's open threads one at a time, with Reply, Resolve and Undo |
 
+A chat app opens the page on every call of a linked tool, so each app has a tool
+of its own next to the ones agents call for their own work. No app has access of
+its own: its buttons call the ordinary tools through the chat app, which may ask
+first, and the hub decides each call as it would for the agent.
+
+### Canvas card
+
+- `show_canvas` takes `id` and puts together what `list` and `list_grants`
+  return for it. `grants` is absent when this account may view the canvas but
+  not its sharing list, and then `can_share` is false. `enforced` is false on a
+  hub without sign-in, where grants change nothing: the card says so and offers
+  no sharing. It never returns a share-link secret.
+- The app shares through `share_canvas` and `unshare_canvas`, and only where
+  `can_share` allows it. A person is shared with by the email address you type;
+  the app has no list to suggest from. An address nobody has signed in with yet
+  is marked `pending`, so a typo shows.
+- A new share link appears once, in a box to copy it from. The app doesn't log
+  it or hand it to the chat.
+- "Open page" needs a chat app that opens links. Otherwise the card shows the
+  address.
+
+### Canvas comments
+
 - `show_comments` takes `id` and returns what `list_comments` returns with
-  `open_only`. It is a tool of its own because a chat app opens the page on
-  every call of a linked tool, and agents call `list_comments` for their own
-  work. Use `show_comments` when the person wants to go through the comments,
+  `open_only`. Use it when the person wants to go through the comments,
   `list_comments` for everything else.
-- The app has no access of its own. Its buttons call `post_comment`,
-  `resolve_comment` and `reopen_comment` through the chat app, which may ask
-  first, and the hub decides each call as it would for the agent. It offers a
-  button only where `can_comment` or `can_resolve` allows it. A reply is
+- Its buttons call `post_comment`, `resolve_comment` and `reopen_comment`. It
+  offers a button only where `can_comment` or `can_resolve` allows it. A reply is
   attributed to the connection, like any other post (`Chat for mara`).
 - It names people by the part of their email address before the `@`, and adds
   the domain only if two people in the discussion share that part.

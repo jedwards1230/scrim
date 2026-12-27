@@ -462,7 +462,7 @@ and on the gallery's own render context.
 
 ### 7.5 MCP tools
 
-19 tools in local mode and 30 in hub mode: `path` is local only; the four storage and eight feedback tools
+19 tools in local mode and 31 in hub mode: `path` is local only; `show_canvas`, the four storage and the eight feedback tools
 are hub only. Every tool carries
 annotations, with `ReadOnlyHint` derived from the same scope map that enforces OAuth, so the two
 cannot drift. Two rules bound that map rather than appearing in it: a tool absent from it requires
@@ -487,6 +487,7 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `post_file` | write | One text file (≤2 MiB) into a canvas of its own; returns the URL of its rendered page (§7.10) |
 | `share_canvas` | write | Grant `user`/`group`/`everyone`/`link`; link returns a one-time secret. In local mode a user/group/everyone grant is recorded but not enforced and the result says so; a link grant is refused and nothing is recorded |
 | `list_grants` | read | Owner + current grants, no secrets |
+| `show_canvas` | read | A canvas and who can open it, shown to the person as an [MCP App](mcp.md#mcp-apps) in the chat (hub only) |
 | `unshare_canvas` | write | Remove one grant by link id, email, group name or `everyone` (destructive) |
 | `list_canvas_data` / `get_canvas_data` | read | Keys, or one value, of a canvas's `shared` storage (hub mode only) |
 | `set_canvas_data` / `delete_canvas_data` | write | Write or remove one `shared` value (hub mode only) |
