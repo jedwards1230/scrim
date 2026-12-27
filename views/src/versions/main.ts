@@ -53,6 +53,10 @@ class View {
     return when(version.timestamp, new Date(), this.host.locale, this.host.timeZone);
   }
 
+  private at(version: Version): string {
+    return at(version.timestamp, new Date(), this.host.locale, this.host.timeZone);
+  }
+
   private key(version: Version | null, file: string): string {
     return JSON.stringify([version?.name ?? null, version ? "" : this.data.version, file]);
   }
@@ -61,7 +65,7 @@ class View {
     const file = this.fileOf(version);
     const [old, now] = [this.contents.get(this.key(version, file)), this.contents.get(this.key(null, file))];
     const pane = (title: string, ...shown: (HTMLElement | false)[]) =>
-      el("div", { class: "pane", key: `pane ${version.name} ${this.side}`, role: "group", "aria-label": this.side === "old" ? at(version.timestamp, new Date(), this.host.locale, this.host.timeZone) : "Now" }, el("p", { class: "small wrap" }, title), ...shown);
+      el("div", { class: "pane", key: `pane ${version.name} ${this.side}`, role: "group", "aria-label": this.side === "old" ? this.at(version) : "Now" }, el("p", { class: "small wrap" }, title), ...shown);
 
     if (!file) return pane("This canvas has no files now, so there is nothing to compare.");
     if (!this.host.canCall) return pane("This chat app can't load the versions to compare them.");
@@ -76,7 +80,7 @@ class View {
     const found = changes(a, b);
     if (found.length === 0) return pane(`${file} is the same now.`, this.others());
     const title = found.length === 1 ? `1 place in ${file} is different now.` : `${found.length} places in ${file} are different now.`;
-    return pane(title, el("div", { class: "code" }, ...rows(this.side, a, b, found).map((row) => this.row(row))), this.others());
+    return pane(title, this.others(), el("div", { class: "code" }, ...rows(this.side, a, b, found).map((row) => this.row(row))));
   }
 
   private row(row: Row): HTMLElement {
@@ -87,12 +91,12 @@ class View {
 
   /** A restore brings back every file, and only one of them is compared. */
   private others(): HTMLElement | false {
-    return this.data.fileCount > 1 && el("p", { class: "muted small" }, `This canvas has ${this.data.fileCount} files. The others aren't compared.`);
+    return this.data.fileCount > 1 && el("p", { class: "muted small" }, `This canvas has ${this.data.fileCount} files. Only this one is compared.`);
   }
 
   private toggle(version: Version): HTMLElement {
     const button = (side: "old" | "new", label: string) => el("button", { type: "button", key: side, "aria-pressed": String(this.side === side), onclick: () => this.show(side) }, label);
-    return el("div", { class: "toggle", role: "group", "aria-label": "Compare" }, button("old", at(version.timestamp, new Date(), this.host.locale, this.host.timeZone)), button("new", "Now"));
+    return el("div", { class: "toggle", role: "group", "aria-label": "Compare" }, button("old", this.at(version)), button("new", "Now"));
   }
 
   private show(side: "old" | "new"): void {
@@ -143,7 +147,7 @@ class View {
     return el(
       "div",
       { class: "after", role: "group", "aria-label": "Confirm" },
-      el("p", {}, `Replace the page as it is now, for everyone who can open it, with the one from ${time}? The one it replaces is saved first.`),
+      el("p", {}, `Replace the page and all its files, for everyone who can open it, with what was there ${this.at(version).replace(/^./, (first) => first.toLowerCase())}? What is there now is saved first.`),
       // The way out comes first in line for a second Enter.
       el("div", { class: "row after" }, button("yes", "Replace the page", "primary", () => void this.restore(version)), button("no", "Cancel", "", () => this.ask(false))),
     );
@@ -226,7 +230,7 @@ class View {
     const before = this.data.version;
     const read = await this.refresh();
     const now = read ? " This is how things stand now." : "";
-    const status = /^hub responded (\d{3})/.exec(outcome.message)?.[1];
+    const status = /^(?:hub responded |canvas (?:version )?conflict \()(\d{3})/.exec(outcome.message)?.[1];
     if (outcome.state === "unknown") {
       const how = !read ? "" : this.data.version === before ? " The page hasn't changed." : " The page has changed: look at it before you try again.";
       this.say(`No confirmation came back.${how || " Check the page before you try again."}`, true);
