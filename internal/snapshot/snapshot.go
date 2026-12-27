@@ -287,6 +287,24 @@ func CreateUndo(canvasDir, versionsDir, id, label string) (Entry, error) {
 	return create(canvasDir, versionsDir, id, label, true)
 }
 
+// partialPrefix marks an undo copy that is not finished. List skips it.
+const partialPrefix = ".snapshot-"
+
+// removePartial drops the copies a stopped hub left unfinished: the caller
+// holds the canvas's lock, so none is in progress. One that cannot be removed
+// must not block the write; the next save tries again.
+func removePartial(dir string) {
+	entries, err := os.ReadDir(dir)
+	if err != nil {
+		return
+	}
+	for _, e := range entries {
+		if strings.HasPrefix(e.Name(), partialPrefix) {
+			_ = os.RemoveAll(filepath.Join(dir, e.Name()))
+		}
+	}
+}
+
 func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) {
 	if err := canvas.ValidateID(id); err != nil {
 		return Entry{}, err
@@ -314,7 +332,8 @@ func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) 
 		if err := os.MkdirAll(parent, 0o700); err != nil {
 			return Entry{}, err
 		}
-		tmp, err := os.MkdirTemp(parent, ".snapshot-*")
+		removePartial(parent)
+		tmp, err := os.MkdirTemp(parent, partialPrefix+"*")
 		if err != nil {
 			return Entry{}, err
 		}

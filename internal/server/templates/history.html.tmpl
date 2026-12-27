@@ -1,0 +1,132 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{.Label}} of {{.Title}} &mdash; scrim</title>
+<link rel="icon" href="{{.FaviconURL}}">
+<style>
+{{template "hub-theme-css" .}}
+  * { box-sizing: border-box; }
+  [hidden] { display: none !important; }
+  html, body { height: 100%; }
+  body {
+    font-family: system-ui, sans-serif; margin: 0;
+    display: flex; flex-direction: column;
+    background: var(--bg); color: var(--fg);
+  }
+  :focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+  .bar {
+    flex: none; display: flex; align-items: center; gap: 0.4rem 0.85rem;
+    padding: 0.45rem clamp(0.75rem, 2vw, 1.5rem);
+    border-bottom: 1px solid var(--border); background: var(--accent-soft);
+  }
+  .about { flex: 1 1 0; min-width: 0; }
+  h1 { margin: 0; font-size: 0.95rem; overflow-wrap: anywhere; }
+  .about p { margin: 0.1rem 0 0; color: var(--muted); font-size: 0.78rem; overflow-wrap: anywhere; }
+  .btn {
+    flex: none; display: inline-flex; align-items: center; gap: 0.3rem; min-height: 2.25rem;
+    padding: 0.3rem 0.7rem; border: 1px solid var(--border); border-radius: 0.4rem;
+    background: var(--card-bg); color: var(--fg); cursor: pointer;
+    font: inherit; font-size: 0.82rem; font-weight: 600; text-decoration: none;
+  }
+  .btn:hover { border-color: var(--muted); }
+  .btn-primary { border-color: transparent; background: var(--accent); color: var(--card-bg); }
+  .btn[disabled] { opacity: 0.6; cursor: default; }
+  .frame { flex: 1 1 auto; min-height: 0; width: 100%; border: 0; background: var(--card-bg); }
+  dialog {
+    width: min(26rem, calc(100vw - 2rem)); padding: 1.25rem;
+    border: 1px solid var(--border); border-radius: 0.5rem;
+    background: var(--card-bg); color: var(--fg);
+  }
+  dialog::backdrop { background: rgba(0, 0, 0, 0.45); }
+  dialog h2 { margin: 0 0 0.6rem; font-size: 1.05rem; }
+  dialog p { margin: 0 0 0.75rem; font-size: 0.88rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .muted { color: var(--muted); }
+  #restore-error { color: light-dark(#b42318, #ff9589); }
+  .actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1.1rem; }
+  @media (max-width: 40rem) {
+    .bar { flex-wrap: wrap; }
+    .about { flex-basis: 100%; }
+    .bar .btn-primary { margin-left: auto; }
+  }
+</style>
+</head>
+<body>
+<header class="bar">
+  <div class="about">
+    <h1>{{.Label}}</h1>
+    <p><bdi>{{.Title}}</bdi> &middot; <time id="saved" datetime="{{.SavedAt}}">Saved {{.SavedAgo}}</time>{{if .By}} &middot; Next change by <bdi>{{.By}}</bdi>{{end}}</p>
+  </div>
+  <a class="btn" href="{{.CanvasURL}}">Current version</a>
+  <button id="restore" class="btn btn-primary" type="button">Restore this version</button>
+</header>
+<!-- An old version is as untrusted as the live canvas, and gets less: no
+     forms, popups or downloads, no live reload and no scrim.storage. -->
+<iframe class="frame" src="{{.FrameURL}}" title="{{.Label}} of {{.Title}}" sandbox="{{.Sandbox}}"></iframe>
+<dialog id="restore-dialog" aria-labelledby="restore-title">
+  <h2 id="restore-title">Restore this version?</h2>
+  <div id="restore-ask">
+    <p>This replaces every file of <strong><bdi>{{.Title}}</bdi></strong> for everyone who can open it.</p>
+    <p class="muted">The files it has now are saved to the version history first. Sharing, comments and data saved by the page stay as they are.</p>
+  </div>
+  <p id="restore-error" role="alert" hidden></p>
+  <div class="actions">
+    <button id="restore-cancel" class="btn" type="button">Cancel</button>
+    <a id="restore-review" class="btn btn-primary" href="{{.CanvasURL}}" hidden>See the current version</a>
+    <button id="restore-confirm" class="btn btn-primary" type="button">Restore</button>
+  </div>
+</dialog>
+<script>
+{{template "theme-js" .}}
+(function () {
+{{template "timefmt-js" .}}
+  showAge(document.getElementById("saved"), {{.SavedAt}}, "Saved ");
+
+  var dialog = document.getElementById("restore-dialog");
+  var ask = document.getElementById("restore-ask");
+  var error = document.getElementById("restore-error");
+  var confirm = document.getElementById("restore-confirm");
+  var review = document.getElementById("restore-review");
+
+  document.getElementById("restore").addEventListener("click", function () { dialog.showModal(); });
+  document.getElementById("restore-cancel").addEventListener("click", function () { dialog.close(); });
+
+  function fail(message) {
+    error.textContent = message;
+    error.hidden = false;
+    confirm.disabled = false;
+  }
+
+  confirm.addEventListener("click", function () {
+    error.hidden = true;
+    confirm.disabled = true;
+    fetch({{.RestoreURL}}, {
+      method: "POST",
+      credentials: "same-origin",
+      headers: { "If-Match": '"' + {{.Version}} + '"' }
+    }).then(function (resp) {
+      if (resp.ok) {
+        window.location.assign({{.CanvasURL}});
+        return;
+      }
+      if (resp.status === 409) {
+        // Trying again from here would only throw the newer files away unseen.
+        document.getElementById("restore-title").textContent = "Nothing was restored";
+        ask.hidden = true;
+        confirm.hidden = true;
+        review.hidden = false;
+        fail("This canvas has changed since you opened this page. Look at the current version, then open this one again from its version history.");
+        return;
+      }
+      if (resp.status === 404) return fail("This version is no longer in the history.");
+      if (resp.status === 401 || resp.status === 403) return fail("You can’t edit this canvas any more, or you are signed out.");
+      fail("Couldn’t restore this version (HTTP " + resp.status + ").");
+    }, function () {
+      fail("Couldn’t reach the hub. Check the current version before trying again.");
+    });
+  });
+})();
+</script>
+</body>
+</html>

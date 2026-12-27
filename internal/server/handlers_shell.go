@@ -82,6 +82,10 @@ type shellData struct {
 	// OIDC, and to the admin token when the metadata cannot be read.
 	Role     string
 	Comments bool
+	// CanHistory offers the saved versions, which only an editor may open.
+	// VersionLabels words the automatic ones, by operation.
+	CanHistory    bool
+	VersionLabels map[string]string
 	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
@@ -275,6 +279,8 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		}
 		data.Role = ic.Role
 		data.Comments = can(identity.ReadComments) && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
+		data.CanHistory = can(identity.Edit)
+		data.VersionLabels = versionLabels
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanManage
 		data.CanDelete = ic.CanManage

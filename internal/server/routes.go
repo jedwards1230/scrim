@@ -175,6 +175,9 @@ func (s *Server) routes() http.Handler {
 		// non-OIDC reader) reach it; it is NOT part of the machine API (an HTML
 		// page, like the index, so it stays out of api/openapi.yaml).
 		mux.HandleFunc("GET /tokens", s.handleTokensPage)
+		// One saved version of a canvas, for its editors. Like __raw, the
+		// segment shadows a canvas file of that name.
+		mux.HandleFunc("GET /c/{id}/"+historyPathSegment+"/{name}", s.handleHistoryPage)
 		mux.HandleFunc("GET /api/canvases/{id}/snapshots", s.handleListSnapshots)
 		mux.HandleFunc("POST /api/canvases/{id}/snapshots", s.handleCreateSnapshot)
 		mux.HandleFunc("POST /api/canvases/{id}/snapshots/{name}/revert", s.handleRevertSnapshot)

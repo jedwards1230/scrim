@@ -26,8 +26,8 @@ func TestShellVersionEntriesAreOrdinalledAndTimestamped(t *testing.T) {
 
 	for _, want := range []string{
 		`var ordinal = "Version " + (entries.length - i);`, // newest-first -> highest ordinal
-		`if (exact) li.title = exact;`,                     // absolute timestamp on hover
-		`li.setAttribute("aria-label"`,                     // announced as one string, not an empty <li>
+		`if (exact) link.title = exact;`,                   // absolute timestamp on hover
+		`link.setAttribute("aria-label"`,                   // announced as one string
 		`then.toLocaleString()`,                            // in the viewer's own timezone
 	} {
 		if !strings.Contains(body, want) {
@@ -35,17 +35,9 @@ func TestShellVersionEntriesAreOrdinalledAndTimestamped(t *testing.T) {
 		}
 	}
 	// The on-disk directory name (e.g. 20260907-191407.867492521-after-review)
-	// is an internal identifier; a version entry must never fall back to it.
-	if strings.Contains(body, "e.name") {
-		t.Error("version entries must not render the raw snapshot directory name")
-	}
-	// ...and they must not pretend to be controls: no pointer cursor, no
-	// button/link markup, since nothing serves a snapshot's content yet.
-	if strings.Contains(body, ".versions li:hover") {
-		t.Error("version entries must carry no hover affordance")
-	}
-	if !strings.Contains(body, "cursor: default;") {
-		t.Error("version entries should keep the default cursor (they are text, not controls)")
+	// is an internal identifier: an entry links to it and never shows it.
+	if strings.Count(body, "e.name") != 1 || !strings.Contains(body, `"/__history/" + encodeURIComponent(e.name)`) {
+		t.Error("the raw snapshot directory name belongs in an entry's link and nowhere else")
 	}
 }
 

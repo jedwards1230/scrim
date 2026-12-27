@@ -811,3 +811,37 @@ func TestDeleteAllIsAllOrNothing(t *testing.T) {
 		t.Error("tombstone left after the retried DeleteAll")
 	}
 }
+
+// TestCreateUndoRemovesPartialCopies: a hub stopped while copying leaves a
+// directory that List never shows, so the next save has to clear it. The live
+// files it shares by hard link, and finished snapshots, stay.
+func TestCreateUndoRemovesPartialCopies(t *testing.T) {
+	live, versions := t.TempDir(), t.TempDir()
+	index := filepath.Join(live, "index.html")
+	if err := os.WriteFile(index, []byte("live"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	manual, err := Create(live, versions, "c1", "mine")
+	if err != nil {
+		t.Fatal(err)
+	}
+	partial := filepath.Join(Dir(versions, "c1"), partialPrefix+"123")
+	if err := os.Mkdir(partial, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Link(index, filepath.Join(partial, "index.html")); err != nil {
+		t.Fatal(err)
+	}
+	undo, err := CreateUndo(live, versions, "c1", "prepush")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Lstat(partial); !errors.Is(err, fs.ErrNotExist) {
+		t.Errorf("partial copy after the next save: %v, want it gone", err)
+	}
+	for _, dir := range []string{live, manual.Dir, undo.Dir} {
+		if got, err := os.ReadFile(filepath.Join(dir, "index.html")); err != nil || string(got) != "live" {
+			t.Errorf("%s = %q, %v", dir, got, err)
+		}
+	}
+}
