@@ -10,7 +10,7 @@ const plan = {
 const heading = { page: "", selector: "body > h2:nth-of-type(1)" };
 
 test.use({
-  canvases: { reply: plan, viewed: plan, chat: plan, words: plan, changed: plan, narrow: plan, broken: plan, reopened: plan },
+  canvases: { reply: plan, viewed: plan, chat: plan, words: plan, changed: plan, narrow: plan, broken: plan, reopened: plan, written: plan },
   hubRoles: { viewed: "commenter" },
 });
 
@@ -172,11 +172,11 @@ test("a reopened chat shows the comments there are now", async ({ browser, mcpHu
 });
 
 test("a reply being written is left alone by the read on open", async ({ page, mcpHub: hub }) => {
-  await post(hub, "narrow", { body: "First" });
+  await post(hub, "written", { body: "First" });
   let release;
   const held = new Promise((resolve) => (release = resolve));
   let reads = 0;
-  const { app } = await openApp(page, hub.mcpURL, "show_comments", { id: "narrow" }, { onCall: async ({ name }) => { if (name === "list_comments" && ++reads === 1) await held; } });
+  const { app } = await openApp(page, hub.mcpURL, "show_comments", { id: "written" }, { onCall: async ({ name }) => { if (name === "list_comments" && ++reads === 1) await held; } });
   await button(app, "Reply").click();
   await app.getByRole("textbox").fill("Halfway through");
   release();
@@ -185,7 +185,7 @@ test("a reply being written is left alone by the read on open", async ({ page, m
   await expect(app.getByRole("textbox")).toHaveValue("Halfway through it");
   await app.getByRole("textbox").press("Enter");
   await expect(app.getByText("Reply posted.").first()).toBeVisible();
-  expect((await list(hub, "narrow")).threads[0].messages.map(({ body }) => body)).toEqual(["First", "Halfway through it"]);
+  expect((await list(hub, "written")).threads[0].messages.map(({ body }) => body)).toEqual(["First", "Halfway through it"]);
 });
 
 test("long words and many replies stay inside the frame", async ({ page, mcpHub: hub }) => {
