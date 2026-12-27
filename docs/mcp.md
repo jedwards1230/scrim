@@ -9,7 +9,8 @@ Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
-One of them, `show_comments`, opens an [app in the chat](#mcp-apps).
+`show_versions`, hub-only too, and `show_comments`, one of the feedback tools, each open
+an [app in the chat](#mcp-apps).
 
 - `canvas_capabilities` (hub only) takes `id`. The `available` map lists readable
   features for this connection. `write` means changing shared values or posting
@@ -37,6 +38,9 @@ One of them, `show_comments`, opens an [app in the chat](#mcp-apps).
   result: a client that shows the model only a structured result when one is
   present would otherwise never show it the file. With `gzip+base64` the
   result is two text blocks, a size summary and then the encoded file.
+- On a hub, `read_file` with `snapshot` (a name from `snaps`) reads the file as
+  it was in that snapshot. It needs no more than reading the canvas does, finds
+  only snapshots that `snaps` lists for you, and returns no version.
 - `post_file` puts one markdown, code or log file (`name`, `content`, optional
   `title`, `id` and `expected_version`) in a canvas of its own and returns the URL of its
   [rendered page](cli.md#posting-a-file). Without `id` every call makes a
@@ -146,16 +150,20 @@ text as ever.
 | Tool | App | Shows |
 |---|---|---|
 | `show_comments` (`scrim:read`, hub only) | `ui://scrim/comments` | A canvas's open threads one at a time, with Reply, Resolve and Undo |
+| `show_versions` (`scrim:read`, hub only) | `ui://scrim/versions` | A canvas's snapshots, what is different now, and Restore with Undo |
+
+A chat app opens the page on every call of a linked tool, so each app has a tool
+of its own next to the ones agents call for their own work. No app has access of
+its own: its buttons call the ordinary tools through the chat app, which may ask
+first, and the hub decides each call as it would for the agent.
+
+### Canvas comments
 
 - `show_comments` takes `id` and returns what `list_comments` returns with
-  `open_only`. It is a tool of its own because a chat app opens the page on
-  every call of a linked tool, and agents call `list_comments` for their own
-  work. Use `show_comments` when the person wants to go through the comments,
+  `open_only`. Use it when the person wants to go through the comments,
   `list_comments` for everything else.
-- The app has no access of its own. Its buttons call `post_comment`,
-  `resolve_comment` and `reopen_comment` through the chat app, which may ask
-  first, and the hub decides each call as it would for the agent. It offers a
-  button only where `can_comment` or `can_resolve` allows it. A reply is
+- Its buttons call `post_comment`, `resolve_comment` and `reopen_comment`. It
+  offers a button only where `can_comment` or `can_resolve` allows it. A reply is
   attributed to the connection, like any other post (`Chat for mara`).
 - It names people by the part of their email address before the `@`, and adds
   the domain only if two people in the discussion share that part.
@@ -165,6 +173,19 @@ text as ever.
   changed since, when the page runs scripts, or when it isn't HTML.
 - "Add to message" passes a comment to the chat, quoted and marked as feedback
   rather than instructions. It appears only if the chat app accepts that.
+
+### Canvas versions
+
+- `show_versions` takes `id` and returns the newest 50 snapshots that `snaps`
+  would (`total` counts all), the live `version`, the canvas's main `file`, and
+  `can_restore`, whether this account and connection may restore one.
+- The app compares one file as it was with the same file now, line by line, and
+  shows no picture: scrim doesn't render pages. For an undo point that is the
+  file that was changed, otherwise the main one. It reads both with `read_file`.
+- Restore asks in the app first, then calls `revert` with the live version as
+  `expected_version`. So a page somebody changed meanwhile is left alone, and
+  the hub keeps an undo point, which is what Undo restores. A restore replaces
+  every file of the canvas, not only the one compared.
 
 To work on an app, see [views/README](../views/README.md). `SCRIM_VIEWS_DIR`
 names a folder whose `<app>.html` replaces the built-in page; use it only for

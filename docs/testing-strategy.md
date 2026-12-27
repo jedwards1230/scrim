@@ -179,7 +179,9 @@ The comments app suite frames the app that `show_comments` opens the way a
 strict chat app does (scripts only, no network) and passes its tool calls to a
 real `scrim mcp` and hub. It checks replying, resolving and undoing, what a
 Viewer is offered, handing a comment to the chat, and what the app says when a
-call fails. What needs no browser is tested in `views/src/**/*.test.ts` and in
+call fails. The versions app suite does the same for `show_versions`: comparing,
+restoring and undoing, a page that changed meanwhile, a lost answer, and what a
+Viewer sees. What needs no browser is tested in `views/src/**/*.test.ts` and in
 `internal/mcpserver`.
 
 The flakiness worry still stands, so it sets the rules for that suite:
