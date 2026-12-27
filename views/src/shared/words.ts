@@ -20,6 +20,13 @@ export function personName(author: string, everyone: string[]): string {
   return clash ? `${name} (${domain})` : name;
 }
 
+/** The hub's "not found" also covers what this person may not see, so claim neither. */
+export const MISSING = "This page doesn't exist, or you can't open it.";
+export const isMissing = (message: string): boolean => /^(canvas not found|hub responded 404|canvas: invalid id)/.test(message);
+
+/** What a person reads when scrim refused to show something. Its own words are for the agent. */
+export const whyNot = (message: string, subject: string): string => (isMissing(message) ? MISSING : `Couldn't load ${subject}.`);
+
 const TIME: Intl.DateTimeFormatOptions = { hour: "numeric", minute: "2-digit" };
 const DAY: Intl.DateTimeFormatOptions = { year: "numeric", month: "numeric", day: "numeric" };
 

@@ -11,6 +11,7 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { el, paint } from "./dom.ts";
+import { whyNot } from "./words.ts";
 import "./base.css";
 
 export type { CallToolResult };
@@ -137,7 +138,7 @@ export function startApp({ name, root, subject, show }: AppOptions): void {
     args = params.arguments ?? {};
   };
   app.ontoolresult = (result) => {
-    if (result.isError) return problem(`Couldn't load ${subject}.`, textOf(result));
+    if (result.isError) return problem(whyNot(textOf(result), subject));
     try {
       show(result, args, host);
     } catch (error) {
@@ -145,7 +146,7 @@ export function startApp({ name, root, subject, show }: AppOptions): void {
       problem(`Couldn't show ${subject}.`, "The answer wasn't in the expected form.");
     }
   };
-  app.ontoolcancelled = () => problem(`Loading ${subject} was cancelled.`);
+  app.ontoolcancelled = () => problem("This was stopped before it finished.");
   app.onhostcontextchanged = applyContext;
   app.onerror = (error) => console.error(error);
   app.onteardown = async () => ({});

@@ -6,7 +6,7 @@ import { expect, test, trackErrors, VIEWPORTS } from "../lib/fixtures.js";
 const plan = { "index.html": "<!doctype html><title>Plan</title><h1>Kitchen</h1>" };
 
 test.use({
-  canvases: { shared: plan, linked: plan, refused: plan, named: plan, open: plan, crowded: plan, themed: plan },
+  canvases: { shared: plan, linked: plan, refused: plan, named: plan, open: plan, crowded: plan, themed: plan, reopened: plan, removed: plan },
   hubRoles: { named: "editor" },
 });
 
@@ -43,7 +43,7 @@ test("the owner shares a page with a person, changes their mind, and shares it w
   await button(app, "Remove access for mara").click();
   await expect(app.getByText("No longer shared with mara.").first()).toBeVisible();
   // A second Enter must not remove whoever moved up.
-  await expect(button(app, "Back")).toBeFocused();
+  await expect(button(app, "‹ Back to page")).toBeFocused();
   expect(await grants(hub, "shared")).toEqual([]);
 
   await app.getByRole("textbox", { name: "A group's exact name" }).fill("household");
@@ -86,8 +86,10 @@ test("a share link is shown once, works, and goes nowhere but its own box", asyn
   expect(logged.join("\n")).not.toContain(secret);
 
   await button(app, "Change access").click();
+  await expect(app.getByText("Whoever gets the link can view the page, without signing in")).toBeVisible();
   await expect(button(app, "Make link")).toBeVisible(); // To replace it, make a new one first.
   await button(app, "Remove access for Anyone with the link").click();
+  await button(app, "Remove link").click();
   await expect(app.getByText("That link no longer works.").first()).toBeVisible();
   expect(await asStranger()).not.toBe(200);
 });
@@ -105,7 +107,7 @@ test("a person who may not share is offered nothing to share with", async ({ bro
 test("a hub without sign-in is not said to keep anyone out", async ({ page, mcpHub: hub }) => {
   const result = await mcpRequest(hub.mcpURL, "tools/call", { name: "show_canvas", arguments: { id: "open" } });
   result.structuredContent.enforced = false;
-  const { app } = await openApp(page, hub.mcpURL, "show_canvas", { id: "open" }, { can, result });
+  const { app } = await openApp(page, hub.mcpURL, "show_canvas", { id: "open" }, { can, result, onCall: () => result });
   await expect(app.getByText("Anyone who can reach this hub can open this page, because the hub has no sign-in.")).toBeVisible();
   await expect(app.getByRole("button")).toHaveText(["Open page"]);
 });
@@ -122,8 +124,40 @@ test("a refused or lost change is not called done", async ({ page, mcpHub: hub }
   };
   await button(app, "Make link").click();
   await expect(app.getByText(/^No confirmation came back/).first()).toBeVisible();
-  await button(app, "Back").click();
+  await button(app, "‹ Back to page").click();
   await expect(app.getByText("Only you can open this page.")).toBeVisible();
+});
+
+test("a reopened chat shows how access stands now, not how it stood", async ({ browser, mcpHub: hub }) => {
+  const open = async (id, options) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_canvas", { id }, { can, ...options })).app;
+  const old = await mcpRequest(hub.mcpURL, "tools/call", { name: "show_canvas", arguments: { id: "reopened" } });
+  old.structuredContent.as_of = new Date(Date.now() - 600_000).toISOString();
+  await call(hub, "share_canvas", { id: "reopened", target_kind: "user", target: "mara@example.com" });
+
+  const app = await open("reopened", { result: old });
+  await expect(app.getByText("You and mara can open this page.")).toBeVisible();
+  await expect(app.getByText(/^As of/)).toHaveCount(0);
+
+  // If it can't be read again, the old answer is dated.
+  let down = true;
+  const late = await open("reopened", { result: old, onCall: () => { if (down) throw new Error("connection lost"); } });
+  await expect(late.getByText("Only you can open this page.")).toBeVisible();
+  await expect(late.getByText(/^As of .*\d:\d\d\.$/)).toBeVisible();
+  down = false;
+  await button(late, "Check again").click();
+  await expect(late.getByText("You and mara can open this page.")).toBeVisible();
+  await expect(late.getByText(/^As of/)).toHaveCount(0);
+
+  const last = await mcpRequest(hub.mcpURL, "tools/call", { name: "show_canvas", arguments: { id: "removed" } });
+  await call(hub, "rm", { id: "removed" });
+  await expect((await open("removed", { result: last })).locator("#root")).toHaveText("This page doesn't exist, or you can't open it.");
+});
+
+test("a page that isn't there, or a stopped call, is told in plain words", async ({ browser, mcpHub: hub }) => {
+  const open = async (id, options) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_canvas", { id }, options)).app.locator("#root");
+  await expect(await open("nope")).toHaveText("This page doesn't exist, or you can't open it.");
+  await expect(await open("nope", { result: { isError: true, content: [{ type: "text", text: "hub responded 502: bad gateway" }] } })).toHaveText("Couldn't load the page.");
+  await expect(await open("nope", { result: null })).toHaveText("This was stopped before it finished.");
 });
 
 test("a long list and long names stay inside the frame", async ({ page, mcpHub: hub }) => {

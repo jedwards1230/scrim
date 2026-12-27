@@ -162,8 +162,8 @@ test("long words and many replies stay inside the frame", async ({ page, mcpHub:
 
 test("a failed, cancelled or unknown answer says so instead of showing nothing", async ({ browser, mcpHub: hub }) => {
   const open = async (id, result) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_comments", { id }, { result })).app;
-  await expect(await open("missing").then((app) => app.locator("body"))).toContainText(/Couldn't load the comments\.\s*hub responded 404/);
-  await expect((await open("broken", null)).getByText("Loading the comments was cancelled.")).toBeVisible();
+  await expect((await open("missing")).getByText("This page doesn't exist, or you can't open it.")).toBeVisible();
+  await expect((await open("broken", null)).getByText("This was stopped before it finished.")).toBeVisible();
   await expect((await open("broken", { content: [{ type: "text", text: "hello" }] })).getByText("Couldn't show the comments.")).toBeVisible();
   await expect((await open("broken")).getByText("No open comments on broken.")).toBeVisible();
 });

@@ -1,20 +1,24 @@
 /** A canvas and who can open it. Its owner can share it from here. */
 import { announce, el, paint } from "../shared/dom.ts";
 import { startApp, type Host, type Outcome } from "../shared/host.ts";
-import { ago } from "../shared/words.ts";
+import { ago, isMissing, MISSING, when } from "../shared/words.ts";
 import { linkFrom, parseCard, type Card, type Grant, type Kind, type Role } from "./data.ts";
 import { access, addressFrom, everyoneIn, roleNote, targetInSentence, targetName } from "./words.ts";
 import "./style.css";
 
 const root = document.getElementById("root")!;
 type Target = { kind: Kind; target: string };
-type Step = { name: "home" } | { name: "who" } | { name: "role"; to: Target } | { name: "link"; address: string };
+type Step = { name: "home" } | { name: "who" } | { name: "role"; to: Target } | { name: "unlink"; grant: Grant } | { name: "link"; address: string };
 
 const CHOICES: [Role, string][] = [
   ["viewer", "View the page"],
   ["commenter", "View and comment"],
   ["editor", "View, comment and change it"],
 ];
+
+const BACK = "‹ Back to access";
+/** People and groups listed before "Show N more". Everyone and links always show. */
+const FIRST = 4;
 
 class View {
   private step: Step = { name: "home" };
@@ -23,6 +27,11 @@ class View {
   private busy = "";
   private note = "";
   private problem = false;
+  private all = false;
+  /** Whether the hub may have changed since this.card was read. */
+  private stale = false;
+  private gone = false;
+  private reads = 0;
 
   constructor(
     private card: Card,
@@ -30,13 +39,32 @@ class View {
   ) {}
 
   draw(focus?: string): void {
+    if (this.gone) return paint(root, [el("p", {}, MISSING)]);
     const { step } = this;
     if (step.name === "home") paint(root, this.home(), focus);
     else if (step.name === "who") paint(root, this.who(), focus);
     else if (step.name === "role") paint(root, this.roles(step.to), focus);
+    else if (step.name === "unlink") paint(root, this.unlink(step.grant), focus);
     else paint(root, this.link(step.address), focus);
     const list = root.querySelector<HTMLElement>(".people");
     if (list && list.scrollHeight > list.clientHeight) list.tabIndex = 0; // so the keyboard can scroll it
+  }
+
+  /**
+   * A chat opened again shows the old answer, so read it anew. Quietly: nothing
+   * is announced, and a step someone is already in stays as it is.
+   */
+  async freshen(): Promise<void> {
+    if (this.host.canCall) await this.refresh();
+    else this.stale = true;
+    if (this.gone || (this.step.name === "home" && !this.busy)) this.draw();
+  }
+
+  private async checkAgain(): Promise<void> {
+    this.start("Checking…");
+    const read = await this.refresh();
+    this.say(read ? "" : "Still couldn't check.", true);
+    this.draw(!read ? "again" : this.step.name === "home" ? "open" : "back");
   }
 
   private home() {
@@ -54,6 +82,7 @@ class View {
           updated && el("p", { class: "muted small" }, `Updated ${updated}`),
           card.description && el("p", { class: "about wrap" }, card.description),
           el("p", { class: "access wrap" }, access(card)),
+          this.age(),
           this.status(),
           el(
             "div",
@@ -76,20 +105,28 @@ class View {
   private who() {
     const { grants, people } = this;
     const links = grants.filter((grant) => grant.kind === "link");
+    const named = grants.filter((grant) => grant.kind === "user" || grant.kind === "group");
+    const cut = this.all || named.length <= FIRST + 1 ? [] : named.slice(FIRST);
     const row = (name: string, detail: string | false, action: HTMLElement) => el("li", { class: "row" }, el("div", { class: "grow wrap" }, el("p", {}, name), detail && el("p", { class: "muted small" }, detail)), action);
     return [
-      this.heading("Who should be able to open it?", { name: "home" }, "share"),
+      this.heading("Who should be able to open it?", "‹ Back to page", { name: "home" }, "share"),
+      this.age(),
       this.status(),
       el(
         "ul",
         { class: "people", key: "people", "aria-label": "People and links" },
-        ...grants.map((grant, i) => {
-          const name = targetName(grant, people);
-          const which = grant.kind === "link" && links.length > 1 ? `, link ${grant.linkId}` : "";
-          return row(name + which, roleNote(grant), this.button(`remove ${i}`, "Remove", () => void this.remove(grant), "", `Remove access for ${name}${which}`));
+        ...grants.filter((grant) => !cut.includes(grant)).map((grant, i) => {
+          const which = grant.kind === "link" && links.length > 1 ? `, link ${links.indexOf(grant) + 1}` : "";
+          const name = targetName(grant, people) + which;
+          const remove = () => (grant.kind === "link" ? this.go({ name: "unlink", grant }, "keep") : void this.remove(grant));
+          return row(name, roleNote(grant), this.button(`remove ${i}`, "Remove", remove, "", `Remove access for ${name}`));
         }),
+        cut.length > 0 && el("li", { class: "row" }, this.button("more", `Show ${cut.length} more`, () => {
+          this.all = true;
+          this.draw(`remove ${FIRST}`);
+        }, "plain")),
         !grants.some((grant) => grant.kind === "everyone") && row("Everyone who signs in", false, this.button("everyone", "Share", () => this.choose({ kind: "everyone", target: "" }), "", "Share with everyone who signs in")),
-        row(links.length ? "Another link" : "Anyone with the link", false, this.button("make", "Make link", () => void this.makeLink())),
+        row(links.length ? "Another link" : "Anyone with the link", "Whoever gets the link can view the page, without signing in", this.button("make", "Make link", () => void this.makeLink())),
       ),
       this.typeIn("user", "A person's email address", () => {
         const address = addressFrom(this.typed.user);
@@ -125,10 +162,19 @@ class View {
     return el("div", { class: "row type" }, input, this.button(`share ${kind}`, "Share", share, "", kind === "user" ? "Share with this person" : "Share with this group"));
   }
 
+  private unlink(grant: Grant) {
+    return [
+      this.heading("Stop this link from working?", BACK, { name: "who" }, "make"),
+      el("p", { class: "about" }, "Whoever has only this link can no longer open the page. A link can't be turned back on, but you can make a new one."),
+      el("div", { class: "row actions" }, this.button("do", "Remove link", () => void this.remove(grant), "primary"), this.button("keep", "Keep it", () => this.go({ name: "who" }, "make"))),
+      this.status(),
+    ];
+  }
+
   private roles(to: Target) {
     const name = targetInSentence(to, this.people);
     return [
-      this.heading(`What can ${to.kind === "user" ? name : "they"} do?`, { name: "who" }, to.kind === "everyone" ? "everyone" : to.kind),
+      this.heading(`What can ${to.kind === "user" ? name : "they"} do?`, BACK, { name: "who" }, to.kind === "everyone" ? "everyone" : to.kind),
       // The address in full, as this is where a typo would share it with a stranger.
       el("p", { class: "muted small wrap" }, to.kind === "user" ? to.target : targetName(to, this.people)),
       el(
@@ -172,8 +218,21 @@ class View {
     return el("button", { type: "button", class: kind, key, disabled: Boolean(this.busy), "aria-label": name, onclick }, label);
   }
 
-  private heading(title: string, back: Step, focus: string) {
-    return el("div", { class: "row head" }, el("h1", { class: "grow wrap" }, title), this.button("back", "Back", () => this.go(back, focus), "plain"));
+  private heading(title: string, label: string, back: Step, focus: string) {
+    return el("div", { class: "head" }, this.button("back", label, () => this.go(back, focus), "plain"), el("h1", { class: "wrap" }, title));
+  }
+
+  /** Dates what is shown once it may be out of date. */
+  private age(): HTMLElement | false {
+    if (!this.stale || this.busy) return false;
+    const { host } = this;
+    const at = when(this.card.asOf, new Date(), host.locale, host.timeZone);
+    return el(
+      "div",
+      { class: "row age" },
+      el("p", { class: "muted small" }, at ? `As of ${at}.` : "This may be out of date."),
+      host.canCall && this.button("again", "Check again", () => void this.checkAgain(), "plain"),
+    );
   }
 
   private status(): HTMLElement | false {
@@ -210,6 +269,7 @@ class View {
   }
 
   private go(step: Step, focus: string, note = ""): void {
+    if (step.name === "home") this.all = false;
     this.step = step;
     this.say(note);
     this.draw(focus);
@@ -260,15 +320,20 @@ class View {
     const outcome = await this.host.write("unshare_canvas", { id: this.card.id, target_kind: grant.kind, grant: grant.kind === "link" ? grant.linkId : grant.kind === "everyone" ? "everyone" : grant.target });
     if (outcome.state !== "done") return this.failed(outcome);
     const read = await this.refresh();
+    this.step = { name: "who" };
     // Not "can no longer open it": a group or another link may still let them in.
     this.say(`${grant.kind === "link" ? "That link no longer works." : `No longer shared with ${name}.`}${read ? "" : " Couldn't load the new list."}`);
     this.draw("back"); // Not the next Remove, or a second Enter would remove that too.
   }
 
   private async refresh(): Promise<boolean> {
+    const turn = ++this.reads;
     const outcome = await this.host.read("show_canvas", { id: this.card.id });
+    if (turn !== this.reads) return false; // A later read, after a change, knows better.
     const card = outcome.state === "done" ? parseCard(outcome.result) : null;
     if (card) this.card = card;
+    this.stale = !card;
+    this.gone = outcome.state === "refused" && isMissing(outcome.message);
     return card !== null;
   }
 
@@ -276,10 +341,12 @@ class View {
   private async failed(outcome: Exclude<Outcome, { state: "done" }>): Promise<void> {
     const read = await this.refresh();
     if (!this.canShare) this.step = { name: "home" };
-    const [, status, detail] = /^hub responded (\d{3}): (.*)/s.exec(outcome.message) ?? [];
-    if (outcome.state === "unknown") this.say(`No confirmation came back, so check before you try again.${read ? " This is how access stands now." : ""}`, true);
+    const [, status] = /^hub responded (\d{3})/.exec(outcome.message) ?? [];
+    const now = read ? " This is how access stands now." : "";
+    if (outcome.state === "unknown") this.say(`No confirmation came back, so check before you try again.${now}`, true);
     else if (status === "403") this.say("You may not change who can open this page.", true);
-    else this.say(`That didn't work: ${detail || outcome.message || "no reason given"}`, true);
+    else if (status === "400") this.say("That address or name wasn't accepted.", true);
+    else this.say(`That didn't work.${now}`, true);
     this.draw();
   }
 }
@@ -291,6 +358,8 @@ startApp({
   show(result, _args, host) {
     const card = parseCard(result);
     if (!card) throw new Error("not a show_canvas result");
-    new View(card, host).draw();
+    const view = new View(card, host);
+    view.draw();
+    void view.freshen();
   },
 });

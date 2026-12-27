@@ -5,7 +5,7 @@ import { access, addressFrom, roleNote, targetInSentence, targetName } from "./w
 
 const grant = (kind: Grant["kind"], target = "", fields: Partial<Grant> = {}): Grant => ({ kind, target, role: "viewer", linkId: "", pending: false, ...fields });
 const card = (fields: Partial<Card>): Card => ({
-  id: "plan", title: "Plan", description: "", url: "https://scrim.example/c/plan/", icon: "", modifiedAt: "", owner: "ines@example.com", isOwner: true, canShare: true, enforced: true, grants: [], ...fields,
+  id: "plan", title: "Plan", description: "", url: "https://scrim.example/c/plan/", icon: "", modifiedAt: "", asOf: "", owner: "ines@example.com", isOwner: true, canShare: true, enforced: true, grants: [], ...fields,
 });
 const mara = grant("user", "mara@example.com");
 

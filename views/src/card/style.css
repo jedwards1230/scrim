@@ -57,7 +57,15 @@ h1 {
   display: none;
 }
 
-/* Keeps a long list within the 1000px a strict host allows. */
+.head {
+  margin-bottom: 4px;
+}
+
+.head button {
+  margin-left: -8px;
+}
+
+/* Only a list shown in full gets this tall. It keeps within the 1000px a strict host allows. */
 .people {
   overflow-y: auto;
   max-height: clamp(160px, var(--host-height, 1000px) - 400px, 480px);

@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"strings"
 	"testing"
+	"time"
 )
 
 // show_canvas shows each caller what list and list_grants would, says whether
@@ -23,6 +24,9 @@ func TestShowCanvas(t *testing.T) {
 	res, got, _ := b.handleShowCanvas(alice, nil, in)
 	if res.IsError || !got.IsOwner || !got.CanShare || !got.Enforced || got.Grants == nil || len(*got.Grants) != 0 {
 		t.Fatalf("owner of an unshared canvas sees %+v", got)
+	}
+	if time.Since(got.AsOf).Abs() > time.Minute {
+		t.Errorf("as_of = %v, want the time of the call", got.AsOf)
 	}
 	if got.URL != "https://scrim.example/c/report/" || !strings.Contains(mustText(t, res), "visible to: only alice@example.com") {
 		t.Errorf("url %q, text %q", got.URL, mustText(t, res))

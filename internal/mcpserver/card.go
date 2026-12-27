@@ -40,7 +40,9 @@ type showCanvasOutput struct {
 	URL         string    `json:"url"`
 	Icon        string    `json:"icon,omitempty"`
 	ModifiedAt  time.Time `json:"modified_at"`
-	Owner       string    `json:"owner,omitempty"`
+	// AsOf dates the answer: a chat reopened later shows it again.
+	AsOf  time.Time `json:"as_of"`
+	Owner string    `json:"owner,omitempty"`
 	// Enforced is false on a hub without sign-in, where grants change nothing.
 	Enforced bool `json:"enforced"`
 	IsOwner  bool `json:"is_owner"`
@@ -69,7 +71,8 @@ func (b *hubBackend) handleShowCanvas(ctx context.Context, _ *mcp.CallToolReques
 	}
 	c := canvases[i]
 	out := showCanvasOutput{
-		ID: c.ID, Title: c.Title, Description: c.Description, URL: c.URL, Icon: c.Icon, ModifiedAt: c.ModifiedAt,
+		AsOf: time.Now().UTC(),
+		ID:   c.ID, Title: c.Title, Description: c.Description, URL: c.URL, Icon: c.Icon, ModifiedAt: c.ModifiedAt,
 		Owner: c.Owner, Enforced: c.Visibility != nil && c.Visibility.Enforced,
 	}
 

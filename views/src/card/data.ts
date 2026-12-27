@@ -24,6 +24,8 @@ export interface Card {
   url: string;
   icon: string;
   modifiedAt: string;
+  /** When the server put this together. */
+  asOf: string;
   owner: string;
   isOwner: boolean;
   canShare: boolean;
@@ -57,6 +59,7 @@ export function parseCard(result: CallToolResult): Card | null {
     url: webAddress(data.url),
     icon: text(data.icon),
     modifiedAt: text(data.modified_at),
+    asOf: text(data.as_of),
     owner: text(data.owner),
     isOwner: data.is_owner === true,
     canShare: data.can_share === true,
