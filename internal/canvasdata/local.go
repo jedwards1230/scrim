@@ -63,6 +63,15 @@ const (
 	// maxLocalBatchOps bounds the memory a batch's index takes. A page sends
 	// at most one change per key.
 	maxLocalBatchOps = 2*MaxLocalKeys + 1
+	// diskReserve is the most free disk space localStorage leaves alone, and
+	// diskReservePart the part of a smaller disk (see lowDisk).
+	diskReserve     = 1 << 30
+	diskReservePart = 10
+	// diskCheckEvery is how much of a batch is written between looks at the
+	// disk. A batch smaller than this can always be read, so a viewer can still
+	// remove items when the disk is low.
+	diskCheckEvery = 1 << 20
+
 	// localSlack is how many superseded bytes a log may carry before it is
 	// worth rewriting.
 	localSlack = 1 << 20
@@ -70,6 +79,40 @@ const (
 
 // errLocalLine is a line that is not one of the three forms above.
 var errLocalLine = fmt.Errorf("%w: not a localStorage change", ErrInvalidValue)
+
+// ErrDiskLow refuses a localStorage change that would grow what is stored while
+// the disk is low. It passes once there is room again.
+var ErrDiskLow = errors.New("canvas data: the disk is almost full, so localStorage is not growing")
+
+// lowDisk reports whether writing size more bytes would leave less than a tenth
+// of the disk free, or less than 1 GiB on a large one. That much is kept for
+// what shares the disk: canvases, comments, sign-ins. localStorage is the one
+// thing on it a page can fill by itself.
+func (s *Store) lowDisk(size int64) bool { return s.diskBelow(size, 1) }
+
+// diskBelow is lowDisk for the reserve divided by part.
+func (s *Store) diskBelow(size int64, part uint64) bool {
+	free, total, ok := diskSpace(s.dir)
+	return ok && free < uint64(size)+min(total/diskReservePart, diskReserve)/part //nolint:gosec // sizes are never negative
+}
+
+// roomWriter stops a batch that would eat into the disk's reserve. Batches
+// being written at the same time see each other in the free space.
+type roomWriter struct {
+	s         *Store
+	w         io.Writer
+	unchecked int
+}
+
+func (r *roomWriter) Write(p []byte) (int, error) {
+	if r.unchecked += len(p); r.unchecked >= diskCheckEvery {
+		r.unchecked = 0
+		if r.s.lowDisk(int64(len(p))) {
+			return 0, ErrDiskLow
+		}
+	}
+	return r.w.Write(p)
+}
 
 // localKey identifies a key by a hash of its UTF-16 code units, so the index
 // stays small however long keys are, and a key is the same one however it was
@@ -199,7 +242,7 @@ func (s *Store) spoolLocal(changes io.Reader) (*os.File, []localLine, int64, err
 		return nil, nil, 0, errors.New("canvas data: creating temp data file failed")
 	}
 	var lines []localLine
-	size, err := scanLocal(io.TeeReader(io.LimitReader(changes, MaxLocalBatchBytes+1), f), func(l localLine) error {
+	size, err := scanLocal(io.TeeReader(io.LimitReader(changes, MaxLocalBatchBytes+1), &roomWriter{s: s, w: f}), func(l localLine) error {
 		if len(lines) == maxLocalBatchOps {
 			return ErrValueTooLarge
 		}
@@ -247,7 +290,14 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 	}
 	// A full canvas refuses only what adds to it. Anything else goes through and
 	// is compacted at once, so what it replaced doesn't count either.
-	full := used+size > MaxLocalCanvasBytes
+	full, low := used+size > MaxLocalCanvasBytes, s.lowDisk(size)
+	// On a low disk replaced bytes are given back early. That takes room for a
+	// second copy first, for which it may borrow half of the reserve. Without
+	// that much, refuse: skipping it would let small overwrites fill the disk.
+	reclaim := low && (full || next.size > next.live+localSlack)
+	if low && next.live > x.live || reclaim && s.diskBelow(next.live, 2) {
+		return ErrDiskLow
+	}
 	if full && next.live > x.live && used-x.size+next.live > MaxLocalCanvasBytes {
 		return fmt.Errorf("%w: this canvas's localStorage is full (%d bytes across all viewers)", ErrQuota, MaxLocalCanvasBytes)
 	}
@@ -301,7 +351,7 @@ func (s *Store) appendLocal(id, viewer, link string, e *entry, x *localIndex, ba
 			syncDir(d)
 		}
 	}
-	if (full || next.size > 2*next.live+localSlack) && !s.compactLocal(path, f, &next) {
+	if (full || reclaim || next.size > 2*next.live+localSlack) && !s.compactLocal(path, f, &next) {
 		// The log is complete either way, and the next save tries again. But
 		// it only grows until one succeeds.
 		logging.Error(logging.CategoryConfig, errors.New("canvas data: compacting a localStorage log failed"))
@@ -525,6 +575,8 @@ func scanLocal(r io.Reader, fn func(localLine) error) (int64, error) {
 	for {
 		if _, err := sc.r.Peek(1); errors.Is(err, io.EOF) {
 			return sc.off, nil
+		} else if err != nil {
+			return sc.off, err // Peek reports it once only
 		}
 		start := sc.off
 		l, err := sc.line()

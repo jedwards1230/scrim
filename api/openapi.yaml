@@ -2507,8 +2507,9 @@ paths:
         100,000 keys, and all viewers' data for a canvas 1 GiB; past any of them the answer is `413`
         `quota_exceeded`. One body holds at most 256 MiB and 200,001 lines; past either it is `413`
         `value_too_large`. A full canvas still accepts changes that add nothing. A viewer with four
-        saves under way gets `429`. `local` is not a scope: any other method or a key
-        under it is `400` `invalid_scope`.
+        saves under way gets `429`. While less than a tenth of the hub's disk (at most 1 GiB) is
+        free, a change that would store more is `507` `storage_full` with `Retry-After`. `local` is
+        not a scope: any other method or a key under it is `400` `invalid_scope`.
       security:
         - sessionCookie: []
       parameters:
@@ -2538,6 +2539,8 @@ paths:
         '429':
           $ref: '#/components/responses/StorageError'
         '503':
+          $ref: '#/components/responses/StorageError'
+        '507':
           $ref: '#/components/responses/StorageError'
 
   /api/canvases/{id}/data/viewers:
@@ -3035,10 +3038,10 @@ components:
     StorageError:
       description: >-
         A refused storage request. The storage handlers answer JSON with a stable `code`
-        (`invalid_scope`, `invalid_key`, `invalid_value`, `value_too_large`, `quota_exceeded`,
+        (`invalid_scope`, `invalid_key`, `invalid_value`, `incomplete` (503, an upload cut short), `value_too_large`, `quota_exceeded`,
         `capability_disabled` (403), `invalid_precondition` (400), `precondition_failed` (412),
         `login_required`, `viewer_unavailable`, `forbidden`, `cross_origin`, `not_found`,
-        `key_not_found`, `rate_limited` (with `Retry-After`; limited per person per canvas, and per
+        `key_not_found`, `storage_full` (507, with `Retry-After`), `rate_limited` (with `Retry-After`; limited per person per canvas, and per
         canvas overall for signed-in callers other than the canvas's owner), `storage_unavailable` — the canvas's data file cannot be read or does not
         validate, and the hub fails closed rather than treating it as empty). The gate in front of
         them answers its own `401`/`404` as `text/plain`. Every storage response, the gate's

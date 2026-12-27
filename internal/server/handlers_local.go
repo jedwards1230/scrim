@@ -13,6 +13,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // localStorage for framed canvases.
@@ -173,16 +174,40 @@ func (s *Server) handleSaveLocalStorage(w http.ResponseWriter, r *http.Request) 
 	defer s.localSaves.release(viewer)
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(localUploadTimeout))
 	check := s.storageWriteCheck(r, id, canvasdata.Viewer, claimsFrom(r.Context()))
-	switch err := s.canvasData.Local(id, viewer).Apply(r.Body, check); {
+	body := &uploadReader{r: r.Body}
+	switch err := s.canvasData.Local(id, viewer).Apply(body, check); {
 	case err == nil:
 		w.WriteHeader(http.StatusNoContent)
+	case body.failed:
+		// The viewer left or their connection dropped. Not logged: nothing is
+		// wrong with the hub. If the shell is still there, a 5xx has it retry.
+		storageError(w, http.StatusServiceUnavailable, "incomplete", "the save did not arrive in full")
 	case errors.Is(err, canvasdata.ErrInvalidValue):
 		storageError(w, http.StatusBadRequest, "invalid_value", `each line must be ["key","value"], ["key"] or [], as JSON without spaces`)
 	case errors.Is(err, canvasdata.ErrValueTooLarge):
 		localSaveTooLarge(w)
+	case errors.Is(err, canvasdata.ErrDiskLow):
+		// The shell keeps the change and tries again, so it is saved once
+		// someone has made room.
+		logging.Error(logging.CategoryConfig, err)
+		w.Header().Set("Retry-After", "60")
+		storageError(w, http.StatusInsufficientStorage, "storage_full", "the hub's disk is almost full; the change is not saved yet")
 	default:
 		s.storageFailure(w, err)
 	}
+}
+
+// uploadReader notes whether reading r failed, to tell a broken upload from a
+// storage failure.
+type uploadReader struct {
+	r      io.Reader
+	failed bool
+}
+
+func (u *uploadReader) Read(p []byte) (int, error) {
+	n, err := u.r.Read(p)
+	u.failed = u.failed || err != nil && !errors.Is(err, io.EOF)
+	return n, err
 }
 
 func localSaveTooLarge(w http.ResponseWriter) {

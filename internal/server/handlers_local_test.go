@@ -1,6 +1,7 @@
 package server
 
 import (
+	"bytes"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -8,10 +9,12 @@ import (
 	"reflect"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 const saveLocalPath = "/api/canvases/notes/data/local"
@@ -253,6 +256,53 @@ func TestLocalStorageSaveLimits(t *testing.T) {
 	mustStatus(t, "afterwards", f.owner.do(t, f.s, http.MethodPost, saveLocalPath, "[]\n"), 204)
 	if len(f.s.localSaves.n) != 0 {
 		t.Errorf("still counted: %v", f.s.localSaves.n)
+	}
+}
+
+// lowDisk is a store whose disk has no room for more localStorage.
+type lowDisk struct{ canvasdata.Provider }
+
+func (lowDisk) Local(string, string) canvasdata.LocalStorage { return lowDiskLocal{} }
+
+type lowDiskLocal struct{ canvasdata.LocalStorage }
+
+func (lowDiskLocal) Apply(io.Reader, canvasdata.Authorize) error { return canvasdata.ErrDiskLow }
+
+// TestLocalStorageDiskLow: the shell retries what it is told to (5xx), so a
+// page's changes wait for room. The log line is what the operator alerts on.
+func TestLocalStorageDiskLow(t *testing.T) {
+	f := newStorageFixture(t)
+	f.s.canvasData = lowDisk{f.s.canvasData}
+	var log bytes.Buffer
+	logging.SetOutput(&log)
+	t.Cleanup(func() { logging.SetOutput(nil) })
+	rec := f.owner.do(t, f.s, http.MethodPost, saveLocalPath, `["a","1"]`+"\n")
+	if rec.Code != 507 || storageCode(rec) != "storage_full" || rec.Header().Get("Retry-After") == "" {
+		t.Errorf("save = %d %s, Retry-After %q", rec.Code, rec.Body, rec.Header().Get("Retry-After"))
+	}
+	if !strings.Contains(log.String(), "the disk is almost full, so localStorage is not growing") || strings.Contains(log.String(), "notes") {
+		t.Errorf("log = %q", log.String())
+	}
+}
+
+// TestLocalStorageUploadCutShort: someone closing their tab is not a fault of
+// the hub's, so it must not look like one in the log.
+func TestLocalStorageUploadCutShort(t *testing.T) {
+	f := newStorageFixture(t)
+	var log bytes.Buffer
+	logging.SetOutput(&log)
+	t.Cleanup(func() { logging.SetOutput(nil) })
+	r := httptest.NewRequest(http.MethodPost, saveLocalPath,
+		io.MultiReader(strings.NewReader(`["a","1"]`+"\n"), iotest.ErrReader(io.ErrUnexpectedEOF)))
+	r.AddCookie(f.owner.cookie)
+	r.Header.Set("Sec-Fetch-Site", "same-origin")
+	rec := httptest.NewRecorder()
+	f.s.routes().ServeHTTP(rec, r)
+	if rec.Code != 503 || storageCode(rec) != "incomplete" || log.Len() != 0 {
+		t.Errorf("cut short = %d %s, logged %q", rec.Code, rec.Body, log.String())
+	}
+	if items, _ := localItems(t, f.s, frameOf(t, f.s, f.owner, "notes")); len(items) != 0 {
+		t.Errorf("stored %v", items)
 	}
 }
 
