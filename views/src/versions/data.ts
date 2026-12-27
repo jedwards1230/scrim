@@ -7,11 +7,14 @@ export interface Version {
   timestamp: string;
   label: string;
   /** Only on the copies the hub makes before a change, and only for those who may edit. */
-  change: { operation: string; path: string; base: string; author: string; agent: string } | null;
+  change: { operation: string; path: string; base: string; result: string; author: string; agent: string } | null;
 }
 
 export interface Versions {
   id: string;
+  title: string;
+  /** When the server put this together. */
+  asOf: string;
   /** Of the live files; a restore names it, so it can't replace a page nobody saw. */
   version: string;
   file: string;
@@ -35,11 +38,13 @@ export function parseVersions(result: CallToolResult): Versions | null {
       name: text(entry.name),
       timestamp: text(entry.timestamp),
       label: text(entry.label),
-      change: isFields(revision) ? { operation: text(revision.operation), path: text(revision.path), base: text(revision.base), author: text(actor.author), agent: text(actor.agent) } : null,
+      change: isFields(revision) ? { operation: text(revision.operation), path: text(revision.path), base: text(revision.base), result: text(revision.result), author: text(actor.author), agent: text(actor.agent) } : null,
     };
   });
   return {
     id: text(data.id),
+    title: text(data.title) || text(data.id),
+    asOf: text(data.as_of),
     version: text(data.version),
     file: text(data.file),
     fileCount: count(data.file_count),

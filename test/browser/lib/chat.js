@@ -33,24 +33,27 @@ export async function mcpRequest(url, method, params) {
 // openApp calls the tool and shows its app. can lists the host's capabilities;
 // result stands in for the tool's own result, and null means the call was
 // cancelled. onCall sees every tool call of the app first and may answer it.
-// Returns the app's frame and all it handed to the chat.
-export async function openApp(page, url, tool, args, { can = {}, result, onCall = () => undefined } = {}) {
+// theme is the chat's own, whatever the system's is. Returns the app's frame,
+// all it handed to the chat and the pages it had opened.
+export async function openApp(page, url, tool, args, { can = {}, result, theme = "light", onCall = () => undefined } = {}) {
   const { tools } = await mcpRequest(url, "tools/list", {});
   const uri = tools.find(({ name }) => name === tool)._meta.ui.resourceUri;
   const { contents } = await mcpRequest(url, "resources/read", { uri });
   const opened = result === undefined ? await mcpRequest(url, "tools/call", { name: tool, arguments: args }) : result;
   const handed = [];
+  const links = [];
 
   const answers = {
     "ui/initialize": () => ({
       protocolVersion: "2026-01-26",
       hostInfo: { name: "test chat", version: "1" },
       hostCapabilities: { serverTools: {}, ...can },
-      hostContext: { theme: "light", locale: "en-GB", timeZone: "UTC" },
+      hostContext: { theme, locale: "en-GB", timeZone: "UTC" },
     }),
     "tools/call": async (params) => (await onCall(params)) ?? mcpRequest(url, "tools/call", params),
     "ui/message": (params) => (handed.push(params), {}),
     "ui/update-model-context": (params) => (handed.push(params), {}),
+    "ui/open-link": ({ url }) => (links.push(url), {}),
   };
   await page.exposeFunction("fromApp", async ({ id, method, params }) => {
     if (method === "ui/notifications/initialized") {
@@ -69,5 +72,5 @@ export async function openApp(page, url, tool, args, { can = {}, result, onCall 
     route.fulfill({ contentType: "text/html; charset=utf-8", headers: { "Content-Security-Policy": APP_POLICY }, body: contents[0].text }),
   );
   await page.goto(CHAT);
-  return { app: page.frameLocator("iframe"), handed };
+  return { app: page.frameLocator("iframe"), handed, links };
 }

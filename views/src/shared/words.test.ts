@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { ago, personName, when } from "./words.ts";
+import { ago, MISSING, personName, when, whyNot } from "./words.ts";
 
 test("a person is named without the full address", () => {
   const people = ["mara@example.com", "theo.b@example.com", "Hub administrator"];
@@ -44,4 +44,9 @@ test("how long ago is told in the words a person would use", () => {
   assert.equal(at("whenever"), "");
   assert.equal(ago("2026-01-01T09:00:00Z", new Date("2026-01-02T09:00:00Z"), "en-GB", "UTC"), "yesterday");
   assert.equal(ago("2025-12-31T09:00:00Z", new Date("2026-01-01T09:00:00Z"), "en-GB", "UTC"), "yesterday");
+});
+
+test("why something can't be shown is told without the server's own words", () => {
+  for (const message of ["canvas not found: plan", "hub responded 404: not found", 'canvas: invalid id: "../x" (must match ^[a-z]+$)']) assert.equal(whyNot(message, "the page"), MISSING);
+  for (const message of ["hub responded 502: bad gateway", "dial tcp: lookup hub: host not found", ""]) assert.equal(whyNot(message, "the page"), "Couldn't load the page.");
 });

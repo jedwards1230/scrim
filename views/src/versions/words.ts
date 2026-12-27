@@ -19,9 +19,33 @@ export function reason({ label, change }: Version, everyone: string[]): string {
   return label ? `Saved as "${label}"` : "Saved";
 }
 
-/** "At 16:48" for today, "On 22 Dec, 19:05" for a day before. */
-export function at(iso: string, now: Date, locale?: string, timeZone?: string): string {
-  const time = when(iso, now, locale, timeZone);
+/**
+ * How to say when each version was kept, by name, so that no two read the same:
+ * to the minute if that is enough, then to the second, then numbered.
+ */
+export function times(versions: Version[], now: Date, locale?: string, timeZone?: string): Map<string, string> {
+  const short = versions.map(({ timestamp }) => when(timestamp, now, locale, timeZone));
+  const exact = versions.map(({ timestamp }) => when(timestamp, now, locale, timeZone, true));
+  const count = (list: string[], time: string) => list.filter((other) => other === time).length;
+  return new Map(
+    versions.map(({ name }, i) => {
+      if (count(short, short[i]!) === 1) return [name, short[i]!];
+      const number = count(exact, exact[i]!) > 1 ? ` (${count(exact.slice(i), exact[i]!)})` : "";
+      return [name, exact[i]! + number];
+    }),
+  );
+}
+
+/** "At 16:48" for today, "On 22 Dec, 19:05" for a day before. time is how times() says it. */
+export function at(time: string, iso: string, now: Date, locale?: string, timeZone?: string): string {
   // when() names the day only for another day than the one it is told is today.
-  return `${time === when(iso, new Date(iso), locale, timeZone) ? "At" : "On"} ${time}`;
+  const today = when(iso, now, locale, timeZone) === when(iso, new Date(iso), locale, timeZone);
+  return `${today ? "At" : "On"} ${time}`;
+}
+
+/** Why there is nothing to look back at. Saying only "none" would read like a fault. */
+export function whyNone(canEdit: boolean): string {
+  return canEdit
+    ? "One is kept when someone saves it, or when whoever changes the page first checks that nobody else has changed it meanwhile. That hasn't happened here yet."
+    : "Nobody has saved one. Copies kept before a change show only to people who can edit the page.";
 }

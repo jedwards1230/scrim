@@ -39,7 +39,9 @@ type showVersionsOutput struct {
 	ID         string    `json:"id"`
 	Title      string    `json:"title,omitempty"`
 	ModifiedAt time.Time `json:"modified_at"`
-	Version    string    `json:"version" jsonschema:"the live files' version, for revert's expected_version"`
+	// AsOf dates the answer: a chat reopened later shows it again.
+	AsOf    time.Time `json:"as_of"`
+	Version string    `json:"version" jsonschema:"the live files' version, for revert's expected_version"`
 	// File is empty when the canvas has no files now.
 	File       string            `json:"file,omitempty" jsonschema:"the canvas's main file, index.html if it has one"`
 	FileCount  int               `json:"file_count"`
@@ -79,7 +81,7 @@ func (b *hubBackend) handleShowVersions(ctx context.Context, _ *mcp.CallToolRequ
 	}
 
 	out := showVersionsOutput{
-		ID: c.ID, Title: c.Title, ModifiedAt: c.ModifiedAt, Version: version, File: mainFile(files), FileCount: len(files),
+		ID: c.ID, Title: c.Title, ModifiedAt: c.ModifiedAt, AsOf: time.Now().UTC(), Version: version, File: mainFile(files), FileCount: len(files),
 		Snapshots: make([]snapshotSummary, 0, min(len(snaps), maxShownVersions)), Total: len(snaps),
 	}
 	for _, s := range snaps[:min(len(snaps), maxShownVersions)] {

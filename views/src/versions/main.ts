@@ -1,13 +1,14 @@
 /** Shows a canvas's earlier versions, what is different now, and brings one back. */
 import { announce, el, paint } from "../shared/dom.ts";
 import { startApp, textOf, type CallToolResult, type Host, type Outcome } from "../shared/host.ts";
-import { when } from "../shared/words.ts";
+import { isMissing, MISSING, when } from "../shared/words.ts";
 import { parseVersions, type Version, type Versions } from "./data.ts";
 import { changes, rows, type Row } from "./diff.ts";
-import { at, reason } from "./words.ts";
+import { at, reason, times, whyNone } from "./words.ts";
 import "./style.css";
 
 const FIRST = 5;
+const FIRST_LINES = 12;
 const root = document.getElementById("root")!;
 
 /** A file as it was or is: its text, "none" when it wasn't there, or why it can't be shown. */
@@ -17,6 +18,13 @@ class View {
   private selected: string | undefined; // a version's name
   private side: "old" | "new" = "old";
   private all = false;
+  private wholeOf = ""; // the comparison shown in full
+  private chosen = false; // whether the person picked a version
+  /** Whether the hub may have changed since this.data was read. */
+  private stale = false;
+  private times = new Map<string, string>();
+  private gone = false;
+  private reads = 0;
   private asking = false; // whether to restore the selected version
   private busy = "";
   private note = "";
@@ -32,12 +40,48 @@ class View {
   }
 
   draw(focus?: string): void {
+    if (this.gone) return paint(root, [el("p", {}, MISSING)]);
     const version = this.version;
-    if (!version) return paint(root, [el("p", { class: "wrap" }, `No earlier versions of ${this.data.id}.`), this.status()], focus);
-    paint(root, [el("div", { class: "two" }, el("div", {}, this.comparison(version), this.toggle(version)), el("div", {}, this.list(), this.actions(version))), this.status()], focus);
+    this.times = times(this.data.versions, new Date(), this.host.locale, this.host.timeZone);
+    if (!version) return paint(root, [el("p", { class: "wrap" }, `No earlier versions of ${this.data.title}.`), el("p", { class: "muted small" }, whyNone(this.data.canRestore)), this.age(), this.status()], focus);
+    paint(root, [this.age(), el("div", { class: "two" }, el("div", {}, this.comparison(version), this.toggle(version)), el("div", {}, this.list(), this.actions(version))), this.status()], focus);
     const pane = root.querySelector<HTMLElement>(".pane");
     if (pane && pane.scrollHeight > pane.clientHeight) pane.tabIndex = 0; // so the keyboard can scroll it
     void this.load(version);
+  }
+
+  /** A chat opened again shows the old answer, so read it anew. Nothing is announced unless it matters. */
+  async freshen(): Promise<void> {
+    const before = this.data.version;
+    if (this.host.canCall) await this.refresh();
+    else this.stale = true;
+    if (this.busy && !this.gone) return;
+    if (this.asking) {
+      if (this.data.version === before && !this.gone) return;
+      this.asking = false;
+      this.say("The page has changed, so look at it again before you restore a version.", true);
+    }
+    this.draw();
+  }
+
+  private async checkAgain(): Promise<void> {
+    this.start("Checking…");
+    const read = await this.refresh();
+    this.say(read ? "" : "Still couldn't check.", true);
+    this.draw(read ? this.selected : "again");
+  }
+
+  /** Dates what is shown once it may be out of date. */
+  private age(): HTMLElement | false {
+    if (!this.stale || this.busy) return false;
+    const { host } = this;
+    const time = when(this.data.asOf, new Date(), host.locale, host.timeZone);
+    return el(
+      "div",
+      { class: "row" },
+      el("p", { class: "muted small" }, time ? `As of ${time}.` : "This may be out of date."),
+      host.canCall && el("button", { type: "button", class: "plain", key: "again", onclick: () => void this.checkAgain() }, "Check again"),
+    );
   }
 
   private get version(): Version | undefined {
@@ -50,11 +94,11 @@ class View {
   }
 
   private time(version: Version): string {
-    return when(version.timestamp, new Date(), this.host.locale, this.host.timeZone);
+    return this.times.get(version.name) ?? "";
   }
 
   private at(version: Version): string {
-    return at(version.timestamp, new Date(), this.host.locale, this.host.timeZone);
+    return at(this.time(version), version.timestamp, new Date(), this.host.locale, this.host.timeZone);
   }
 
   private key(version: Version | null, file: string): string {
@@ -67,7 +111,7 @@ class View {
     const pane = (title: string, ...shown: (HTMLElement | false)[]) =>
       el("div", { class: "pane", key: `pane ${version.name} ${this.side}`, role: "group", "aria-label": this.side === "old" ? this.at(version) : "Now" }, el("p", { class: "small wrap" }, title), ...shown);
 
-    if (!file) return pane("This canvas has no files now, so there is nothing to compare.");
+    if (!file) return pane("This page has no files now, so there is nothing to compare.");
     if (!this.host.canCall) return pane("This chat app can't load the versions to compare them.");
     if (!old || !now || old instanceof Promise || now instanceof Promise) return pane(`Comparing ${file}…`);
     if (typeof old === "object" && "problem" in old) return pane(old.problem);
@@ -80,7 +124,18 @@ class View {
     const found = changes(a, b);
     if (found.length === 0) return pane(`${file} is the same now.`, this.others());
     const title = found.length === 1 ? `1 place in ${file} is different now.` : `${found.length} places in ${file} are different now.`;
-    return pane(title, this.others(), el("div", { class: "code" }, ...rows(this.side, a, b, found).map((row) => this.row(row))));
+    const lines = rows(this.side, a, b, found);
+    const which = this.key(version, `${this.side} ${file}`);
+    const cut = this.wholeOf === which || lines.length <= FIRST_LINES + 2 ? 0 : lines.length - FIRST_LINES;
+    return pane(
+      title,
+      this.others(),
+      el("div", { class: "code" }, ...lines.slice(0, lines.length - cut).map((row) => this.row(row))),
+      cut > 0 && el("button", { type: "button", class: "plain", key: "lines", onclick: () => {
+        this.wholeOf = which;
+        this.draw(`pane ${version.name} ${this.side}`);
+      } }, `Show ${cut} more lines`),
+    );
   }
 
   private row(row: Row): HTMLElement {
@@ -91,7 +146,7 @@ class View {
 
   /** A restore brings back every file, and only one of them is compared. */
   private others(): HTMLElement | false {
-    return this.data.fileCount > 1 && el("p", { class: "muted small" }, `This canvas has ${this.data.fileCount} files. Only this one is compared.`);
+    return this.data.fileCount > 1 && el("p", { class: "muted small" }, `This page has ${this.data.fileCount} files. Only this one is compared.`);
   }
 
   private toggle(version: Version): HTMLElement {
@@ -101,6 +156,7 @@ class View {
 
   private show(side: "old" | "new"): void {
     this.side = side;
+    this.chosen = true;
     this.draw();
   }
 
@@ -127,6 +183,7 @@ class View {
 
   private select(version: Version): void {
     this.selected = version.name;
+    this.chosen = true;
     this.side = "old";
     this.asking = false;
     if (!this.undo) this.say("");
@@ -155,6 +212,7 @@ class View {
 
   private ask(asking: boolean): void {
     this.asking = asking;
+    this.chosen = true;
     this.undo = undefined;
     this.say("");
     this.draw(asking ? "no" : "restore");
@@ -191,8 +249,9 @@ class View {
     const outcome = await this.revert(version.name);
     if (outcome.state !== "done") return this.failed(outcome);
     const read = await this.refresh();
-    // What was replaced is the copy whose base is the version this named.
-    this.undo = read ? this.data.versions.find(({ change }) => change?.operation === "revert" && change.base === replaced)?.name : undefined;
+    // What was replaced is the copy whose base is the version this named. No
+    // Undo if somebody changed the page after that: it would undo theirs too.
+    this.undo = read ? this.data.versions.find(({ change }) => change?.operation === "revert" && change.base === replaced && change.result === this.data.version)?.name : undefined;
     this.side = "new";
     this.say(`Restored the page from ${time}. The one it replaced is saved too.`);
     this.draw(this.undo ? "undo" : "restore");
@@ -217,11 +276,15 @@ class View {
 
   /** Reads the versions again and stays on the selected one, if it is still there. */
   private async refresh(): Promise<boolean> {
+    const turn = ++this.reads;
     const outcome = await this.host.read("show_versions", { id: this.data.id });
+    if (turn !== this.reads) return false; // A later read, after a change, knows better.
     const data = outcome.state === "done" ? parseVersions(outcome.result) : null;
+    this.stale = !data;
+    this.gone = outcome.state === "refused" && isMissing(outcome.message);
     if (!data) return false;
     this.data = data;
-    if (!this.version) this.selected = data.versions[0]?.name;
+    if (!this.version || !this.chosen) this.selected = data.versions[0]?.name;
     return true;
   }
 
@@ -237,7 +300,7 @@ class View {
     } else if (status === "409") this.say(`The page changed in the meantime, so nothing was restored.${now}`, true);
     else if (status === "403") this.say("You may not restore this page.", true);
     else if (status === "404") this.say(`That version is gone.${now}`, true);
-    else this.say(`That didn't work: ${outcome.message || "no reason given"}`, true);
+    else this.say(`That didn't work.${now}`, true);
     this.draw();
   }
 
@@ -284,6 +347,8 @@ startApp({
   show(result: CallToolResult, _args, host) {
     const data = parseVersions(result);
     if (!data) throw new Error("not a versions result");
-    new View(host, data).draw();
+    const view = new View(host, data);
+    view.draw();
+    void view.freshen();
   },
 });

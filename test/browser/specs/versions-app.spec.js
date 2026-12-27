@@ -8,8 +8,8 @@ import { expect, test, trackErrors, VIEWPORTS } from "../lib/fixtures.js";
 const plan = { "index.html": "<!doctype html>\n<title>Plan</title>\n<h1>Kitchen</h1>\n<p>Two stools</p>\n", "logo.bin": "\u0000" };
 
 test.use({
-  canvases: { restore: plan, raced: plan, viewed: plan, words: plan, crowded: plan, none: plan },
-  hubRoles: { viewed: "viewer" },
+  canvases: { restore: plan, raced: plan, viewed: plan, words: plan, crowded: plan, none: plan, minute: plan, reopened: plan, unseen: plan },
+  hubRoles: { viewed: "viewer", unseen: "viewer" },
 });
 
 const button = (app, name) => app.getByRole("button", { name, exact: true });
@@ -114,6 +114,37 @@ test("a viewer looks but can't restore, and isn't shown who changed what", async
   await expect(app.getByRole("button", { name: /^Restore / })).toHaveCount(0);
 });
 
+test("versions kept in the same minute can be told apart, also in the question", async ({ page, mcpHub: hub }) => {
+  for (const text of ["one", "two", "three", "four", "five"]) await change(hub, "minute", text);
+  const { app } = await openApp(page, hub.mcpURL, "show_versions", { id: "minute" });
+  const times = app.getByRole("group", { name: "Versions" }).locator("b");
+  await expect(times).toHaveCount(5);
+  const said = await times.allTextContents();
+  expect(new Set(said).size, said.join()).toBe(5);
+  await app.getByRole("group", { name: "Versions" }).getByRole("button").nth(2).click();
+  await button(app, `Restore ${said[2]}`).click();
+  await expect(app.getByText(`with what was there at ${said[2]}?`)).toBeVisible();
+  await button(app, "Replace the page").click();
+  await expect(app.getByText(`Restored the page from ${said[2]}.`).first()).toBeVisible();
+  expect(await read(hub, "minute")).toBe("two");
+});
+
+test("a reopened chat shows the versions there are now", async ({ browser, mcpHub: hub }) => {
+  const open = async (options) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_versions", { id: "reopened" }, options)).app;
+  const old = await mcpRequest(hub.mcpURL, "tools/call", { name: "show_versions", arguments: { id: "reopened" } });
+  old.structuredContent.as_of = new Date(Date.now() - 600_000).toISOString();
+  await change(hub, "reopened", "second");
+  await expect((await open({ result: old })).getByRole("button", { name: /Before Chat changed index\.html/ })).toHaveAttribute("aria-pressed", "true");
+
+  let down = true;
+  const late = await open({ result: old, onCall: () => { if (down) throw new Error("connection lost"); } });
+  await expect(late.getByText(/^As of .*\d:\d\d\.$/)).toBeVisible();
+  down = false;
+  await button(late, "Check again").click();
+  await expect(late.getByRole("button", { name: /Before Chat changed index\.html/ })).toBeVisible();
+  await expect(late.getByText(/^As of/)).toHaveCount(0);
+});
+
 test("many versions and long lines stay inside the frame", async ({ page, mcpHub: hub }) => {
   await page.setViewportSize(VIEWPORTS.phone);
   const long = (text) => `<p>${"unbroken".repeat(900)}${text}</p>\n`.repeat(40);
@@ -132,9 +163,11 @@ test("many versions and long lines stay inside the frame", async ({ page, mcpHub
 });
 
 test("nothing to show is said, not left blank", async ({ browser, mcpHub: hub }) => {
-  const open = async (options) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_versions", { id: "none" }, options)).app;
-  await expect((await open()).getByText("No earlier versions of none.")).toBeVisible();
-  await expect((await open({ result: null })).getByText("Loading the versions was cancelled.")).toBeVisible();
-  await expect((await open({ result: { isError: true, content: [{ type: "text", text: "hub responded 404: gone" }] } })).getByText("Couldn't load the versions.")).toBeVisible();
+  const open = async (options, id = "none") => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_versions", { id }, options)).app;
+  await call(hub, "add", { id: "none", title: "Kitchen plan" });
+  await expect((await open()).locator("#root")).toHaveText(/^No earlier versions of Kitchen plan\.One is kept when someone saves it, or when .* That hasn't happened here yet\.$/);
+  await expect((await open({}, "unseen")).getByText("Nobody has saved one. Copies kept before a change show only to people who can edit the page.")).toBeVisible();
+  await expect((await open({ result: null })).getByText("This was stopped before it finished.")).toBeVisible();
+  await expect((await open({ result: { isError: true, content: [{ type: "text", text: "hub responded 404: gone" }] } })).locator("#root")).toHaveText("This page doesn't exist, or you can't open it.");
   await expect((await open({ result: { content: [], structuredContent: { threads: [] } } })).getByText("Couldn't show the versions.")).toBeVisible();
 });

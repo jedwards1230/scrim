@@ -11,6 +11,7 @@ import {
 } from "@modelcontextprotocol/ext-apps";
 import type { CallToolResult } from "@modelcontextprotocol/client";
 import { el, paint } from "./dom.ts";
+import { whyNot } from "./words.ts";
 import "./base.css";
 
 export type { CallToolResult };
@@ -35,6 +36,10 @@ export interface Host {
    * host takes neither, so offer nothing.
    */
   readonly chat: "context" | "message" | null;
+  /** Whether the host opens web pages. If not, show the address instead. */
+  readonly canOpen: boolean;
+  /** Has the host open a web page, which it may ask the person about. False when it didn't. */
+  open(url: string): Promise<boolean>;
   /** Hands text to the chat. With "context" it replaces what was handed over before. */
   toChat(text: string): Promise<boolean>;
   readonly locale: string | undefined;
@@ -98,6 +103,16 @@ export function startApp({ name, root, subject, show }: AppOptions): void {
       const can = app.getHostCapabilities();
       return can?.updateModelContext ? "context" : can?.message ? "message" : null;
     },
+    get canOpen() {
+      return Boolean(app.getHostCapabilities()?.openLinks);
+    },
+    async open(url) {
+      try {
+        return !(await app.openLink({ url })).isError;
+      } catch {
+        return false;
+      }
+    },
     async toChat(text) {
       const content = [{ type: "text" as const, text }];
       try {
@@ -123,7 +138,7 @@ export function startApp({ name, root, subject, show }: AppOptions): void {
     args = params.arguments ?? {};
   };
   app.ontoolresult = (result) => {
-    if (result.isError) return problem(`Couldn't load ${subject}.`, textOf(result));
+    if (result.isError) return problem(whyNot(textOf(result), subject));
     try {
       show(result, args, host);
     } catch (error) {
@@ -131,7 +146,7 @@ export function startApp({ name, root, subject, show }: AppOptions): void {
       problem(`Couldn't show ${subject}.`, "The answer wasn't in the expected form.");
     }
   };
-  app.ontoolcancelled = () => problem(`Loading ${subject} was cancelled.`);
+  app.ontoolcancelled = () => problem("This was stopped before it finished.");
   app.onhostcontextchanged = applyContext;
   app.onerror = (error) => console.error(error);
   app.onteardown = async () => ({});
