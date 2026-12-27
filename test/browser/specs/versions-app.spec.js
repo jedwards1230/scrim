@@ -8,8 +8,8 @@ import { expect, test, trackErrors, VIEWPORTS } from "../lib/fixtures.js";
 const plan = { "index.html": "<!doctype html>\n<title>Plan</title>\n<h1>Kitchen</h1>\n<p>Two stools</p>\n", "logo.bin": "\u0000" };
 
 test.use({
-  canvases: { restore: plan, raced: plan, viewed: plan, words: plan, crowded: plan, none: plan, minute: plan, reopened: plan, unseen: plan },
-  hubRoles: { viewed: "viewer", unseen: "viewer" },
+  canvases: { restore: plan, raced: plan, viewed: plan, words: plan, crowded: plan, none: plan, minute: plan, reopened: plan },
+  hubRoles: { viewed: "viewer" },
 });
 
 const button = (app, name) => app.getByRole("button", { name, exact: true });
@@ -101,17 +101,33 @@ test("a lost answer is not called a failure or a success", async ({ page, mcpHub
   await expect(app.getByText("No confirmation came back. The page has changed: look at it before you try again.").first()).toBeVisible();
 });
 
-test("a viewer looks but can't restore, and isn't shown who changed what", async ({ page, mcpHub: hub }) => {
+test("only people who can edit see older versions", async ({ browser, mcpHub: hub }) => {
   const admin = (path, init = {}) => fetch(`${hub.url}/api/canvases/viewed${path}`, { ...init, headers: { ...hub.auth(), ...init.headers } });
   expect((await admin("/snapshots", { method: "POST", body: '{"label":"kept"}' })).status).toBe(201);
-  const etag = (await admin("/files")).headers.get("etag");
-  expect((await admin("/files/index.html", { method: "PUT", body: "new", headers: { "If-Match": etag } })).status).toBe(204);
+  const role = (as) => hub.grantPerson("viewed", as);
+  const calls = [];
+  const open = async (options) => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_versions", { id: "viewed" }, { onCall: ({ name }) => void calls.push(name), ...options })).app;
+  const refusal = "Only people who can edit this page can see its older versions.";
+  const locked = await open();
+  await expect(locked.locator("#root")).toHaveText(refusal);
+  await expect(locked.getByRole("button")).toHaveCount(0);
+  await expect.poll(() => calls).toEqual(["show_versions"]);
 
-  const { app } = await openApp(page, hub.mcpURL, "show_versions", { id: "viewed" });
+  // Losing the role hides them in a chat opened again, and refuses the files in one still open.
+  await role("editor");
+  const old = await call(hub, "show_versions", { id: "viewed" });
+  let hold;
+  const held = new Promise((resolve) => { hold = resolve; });
+  const app = await open({ onCall: async ({ name }) => { if (name === "read_file") await held; } });
   await expect(app.getByRole("group", { name: "Versions" }).getByRole("button")).toHaveText([/Saved as "kept"$/]);
-  await expect(pane(app).locator("del").last()).toBeVisible();
-  await expect(app.getByText("You can look at earlier versions of this page, but not restore them.")).toBeVisible();
-  await expect(app.getByRole("button", { name: /^Restore / })).toHaveCount(0);
+  await role("viewer");
+  hold();
+  await expect(pane(app)).toHaveText("This version is gone, or you can't edit this page any more.");
+  await expect((await open({ result: old })).locator("#root")).toHaveText(refusal);
+  await app.getByRole("button", { name: /^Restore / }).click();
+  await button(app, "Replace the page").click();
+  await expect(app.getByText(refusal)).toBeVisible();
+  await expect(app.getByRole("button")).toHaveCount(0);
 });
 
 test("versions kept in the same minute can be told apart, also in the question", async ({ page, mcpHub: hub }) => {
@@ -165,8 +181,7 @@ test("many versions and long lines stay inside the frame", async ({ page, mcpHub
 test("nothing to show is said, not left blank", async ({ browser, mcpHub: hub }) => {
   const open = async (options, id = "none") => (await openApp(await (await browser.newContext()).newPage(), hub.mcpURL, "show_versions", { id }, options)).app;
   await call(hub, "add", { id: "none", title: "Kitchen plan" });
-  await expect((await open()).locator("#root")).toHaveText(/^No earlier versions of Kitchen plan\.One is kept when someone saves it, or when .* That hasn't happened here yet\.$/);
-  await expect((await open({}, "unseen")).getByText("Nobody has saved one. Copies kept before a change show only to people who can edit the page.")).toBeVisible();
+  await expect((await open()).locator("#root")).toHaveText(/^No earlier versions of Kitchen plan\.One is kept when someone saves it, and before some kinds of change\. That hasn't happened here yet\.$/);
   await expect((await open({ result: null })).getByText("This was stopped before it finished.")).toBeVisible();
   await expect((await open({ result: { isError: true, content: [{ type: "text", text: "hub responded 404: gone" }] } })).locator("#root")).toHaveText("This page doesn't exist, or you can't open it.");
   await expect((await open({ result: { content: [], structuredContent: { threads: [] } } })).getByText("Couldn't show the versions.")).toBeVisible();

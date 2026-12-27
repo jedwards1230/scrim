@@ -39,8 +39,8 @@ an [app in the chat](#mcp-apps).
   present would otherwise never show it the file. With `gzip+base64` the
   result is two text blocks, a size summary and then the encoded file.
 - On a hub, `read_file` with `snapshot` (a name from `snaps`) reads the file as
-  it was in that snapshot. It needs no more than reading the canvas does, finds
-  only snapshots that `snaps` lists for you, and returns no version.
+  it was in that snapshot, and returns no version. It takes edit access to the
+  canvas. Without it the answer is the same as for a snapshot that isn't there.
 - `post_file` puts one markdown, code or log file (`name`, `content`, optional
   `title`, `id` and `expected_version`) in a canvas of its own and returns the URL of its
   [rendered page](cli.md#posting-a-file). Without `id` every call makes a
@@ -151,7 +151,7 @@ text as ever.
 |---|---|---|
 | `show_canvas` (`scrim:read`, hub only) | `ui://scrim/card` | A canvas's title, description and who can open it, with Open page and, for its owner, sharing |
 | `show_comments` (`scrim:read`, hub only) | `ui://scrim/comments` | A canvas's open threads one at a time, with Reply, Resolve and Undo |
-| `show_versions` (`scrim:read`, hub only) | `ui://scrim/versions` | A canvas's snapshots, what is different now, and Restore with Undo |
+| `show_versions` (`scrim:read`, hub only) | `ui://scrim/versions` | A canvas's snapshots, what is different now, and Restore with Undo, for people who can edit it |
 
 A chat app opens the page on every call of a linked tool, so each app has a tool
 of its own next to the ones agents call for their own work. No app has access of
@@ -205,7 +205,10 @@ a light and a dark fallback for one that sends none.
 
 - `show_versions` takes `id` and returns the newest 50 snapshots that `snaps`
   would (`total` counts all), the live `version`, the canvas's main `file`, and
-  `can_restore`, whether this account and connection may restore one.
+  `can_restore`, whether this connection may restore one.
+- Only people who can edit the canvas see its older versions. For anyone else
+  `can_edit` is `false`, nothing is listed, and the app says so in one sentence.
+  `snaps` still lists the manual snapshots to them, without their files.
 - The app compares one file as it was with the same file now, line by line, and
   shows no picture: scrim doesn't render pages. For an undo point that is the
   file that was changed, otherwise the main one. It reads both with `read_file`.
@@ -217,8 +220,8 @@ a light and a dark fallback for one that sends none.
 - Versions kept in the same minute are shown with seconds. A chat opened again
   later shows the old answer, so the app reads the versions again when it opens,
   and says "As of 14:02", from `as_of`, if that fails.
-- A canvas has no versions until someone takes a snapshot or writes with
-  `expected_version`. The app says so instead of showing an empty list.
+- A canvas has no versions until someone takes a snapshot or the hub keeps an
+  undo point. The app says so instead of showing an empty list.
 
 To work on an app, see [views/README](../views/README.md). `SCRIM_VIEWS_DIR`
 names a folder whose `<app>.html` replaces the built-in page; use it only for

@@ -2223,9 +2223,9 @@ paths:
       operationId: readSnapshotFile
       summary: Read one file as it was in a snapshot.
       description: >-
-        Returns the raw bytes of one file, at most 2 MiB. Whoever may read the canvas may read the
-        snapshots that listing shows them. An undo point named by a caller who may not edit answers
-        `404`, like a snapshot that doesn't exist. The headers and
+        Returns the raw bytes of one file, at most 2 MiB. Takes edit access, because a snapshot can
+        hold what was removed before the canvas was shared: a caller who may only view the canvas
+        gets the same `404` as for a snapshot that doesn't exist. The headers and
         compression are those of `readCanvasFile`, except that there is no `ETag`: a snapshot isn't
         a version to write against.
       security:
@@ -2240,7 +2240,6 @@ paths:
             type: string
           description: The snapshot name, exactly as returned by the list/create snapshot routes.
         - $ref: '#/components/parameters/FilePath'
-        - $ref: '#/components/parameters/LinkSecret'
       responses:
         '200':
           description: The file's raw bytes.

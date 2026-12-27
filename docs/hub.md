@@ -347,11 +347,10 @@ reviewed **live** version. This restores the whole canvas, not just one edit,
 and creates a new revision rather than making old writer tokens valid again.
 
 `GET /api/canvases/{id}/snapshots/{name}/files/{path}` returns one file as it
-was in a snapshot, up to 2 MiB. Whoever may read the canvas may read the
-snapshots listed to them, share-link visitors included: undo points only as an
-Editor, owner or admin, every other snapshot as anyone who can view. That
-includes the copy a plain revert keeps, so what you removed by reverting stays
-readable in it.
+was in a snapshot, up to 2 MiB. It takes an Editor, the owner or an admin,
+because an old version can hold what was removed before the canvas was shared.
+Anyone else who can view the canvas, share-link visitors included, gets the same
+`404` as for a snapshot that isn't there.
 
 The hub keeps the latest 20 guarded undo points per canvas. It shares
 unchanged files with hard links when possible and copies otherwise. Keep
