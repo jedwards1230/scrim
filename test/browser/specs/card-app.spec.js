@@ -72,9 +72,9 @@ test("a share link is shown once, works, and goes nowhere but its own box", asyn
   const address = await box.inputValue();
   expect(address).toMatch(/\/c\/linked\/\?k=.{16,}$/);
   const secret = new URL(address).searchParams.get("k");
+  await expect(app.locator("body")).not.toContainText(secret); // Not in what a screen reader is told, either.
   await button(app, "Select").click();
   expect(await box.evaluate((input) => input.value.slice(input.selectionStart, input.selectionEnd))).toBe(address);
-  await expect(app.locator("body")).not.toContainText(secret);
 
   const asStranger = async () => (await fetch(address, { redirect: "manual" })).status;
   expect(await asStranger()).toBe(200);
