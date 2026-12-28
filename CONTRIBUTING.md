@@ -155,8 +155,15 @@ The skill in `internal/mcpserver/skill/canvas/` is built into the binary and ser
 `scrim mcp`, so it's released with the tool and has no version of its own. Update it in
 the same PR as the behavior it describes.
 
-After changing its description, or the server instructions or `guide` tool, check that
-Claude still reads it before making a canvas. This calls a model, so CI doesn't run it:
+### Skill evals
+
+Every skill the server serves needs prompts in `test/skill-prompts/<skill>/`: at least
+one that should make Claude use scrim (`tags: [positive]`) and one near-miss that
+shouldn't (`tags: [negative]`). Aim for four and one. The Skill Evals CI job fails
+without them, but doesn't run them.
+
+Run them yourself (each run calls a model) when you add a skill, or change its
+description, its prompts, the server instructions or the `guide` tool:
 
 ```bash
 go build -o /tmp/scrim-check/scrim . && scripts/skill-trigger-check.py /tmp/scrim-check/scrim
