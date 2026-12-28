@@ -55,21 +55,21 @@ Keep the `?t=…` link private. If you see **401**, run `scrim link bakery`
 
 ## Connect your agent
 
-**Claude Code.** The plugin teaches Claude when and how to use scrim:
-
-```
-/plugin marketplace add jedwards1230/scrim
-/plugin install scrim@jedwards1230-scrim
-```
-
-**Claude Code, from the server itself.** Recent versions also load the skill from
-the MCP server, with no plugin. Use one or the other:
+**Claude Code.** Add scrim's MCP server. Recent versions also load a skill from it that
+teaches Claude when and how to use scrim:
 
 ```bash
 claude mcp add -s user scrim -- scrim mcp
 ```
 
 [When this works, and what happens when it doesn't](docs/mcp.md#the-agent-skill).
+
+If you installed the old scrim plugin, remove it:
+
+```bash
+claude plugin uninstall scrim@jedwards1230-scrim
+claude plugin marketplace remove jedwards1230-scrim
+```
 
 **Other MCP clients.** `scrim mcp` is a local MCP server. Most clients take a
 config like this ([more on the tools](docs/mcp.md)):

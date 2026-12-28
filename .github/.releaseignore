@@ -11,7 +11,7 @@
 #
 # Product (deliberately NOT listed): Go source, go.mod/go.sum, Dockerfile + .dockerignore,
 # deploy/ (Helm chart), api/ (embedded OpenAPI), embedded templates/assets, README.md,
-# LICENSE, plugins/ + .claude-plugin/ (the published Claude plugin).
+# LICENSE.
 
 # CI, devcontainer-style tooling and agent instructions
 /.github/
@@ -28,7 +28,7 @@ CLAUDE.md
 # Tests
 *_test.go
 testdata/
-/test/browser/
+/test/
 
 # Source of the MCP Apps. A change that matters also changes the built files in
 # internal/mcpserver/views/, which are product.
@@ -37,7 +37,7 @@ testdata/
 # CI-only scripts and dev build wrapper (the Dockerfile/release call go build directly;
 # release.yml runs push-chart.sh, which ships in no artifact)
 /scripts/e2e.sh
-/scripts/check-plugin-versions.sh
+/scripts/skill-trigger-check.py
 /scripts/push-chart.sh
 /Makefile
 
