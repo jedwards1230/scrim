@@ -6,6 +6,9 @@ import { FlakyProxy } from "../lib/servers.js";
 
 const PLAN = "# Plan\n\nFirst part.\n\n* one\n* two\n\nLast part.\n";
 const FRONT = "---\ntitle: Plan\r\n---\r\n\r\n# Plan  \r\n\r\nFirst part.\r\n\r\n| a | b |\r\n|---|:-:|\r\n| 1 | 2 |\r\n\r\nLast part.\r\n";
+// Forms the editor would write another way, each in a paragraph that gets edited.
+const FORMS = ["See [[Some Page]] now", "> [!WARNING]\n> Careful", "Math $a_1 * b_2$ here", "Set $\\{a\\}$ and $x \\\\ y$ end", "A&nbsp;b &copy; c", "At https://example.com/a_b?x=1&y=2 today", "H~2~O"];
+const SPELLING = `# Plan\n\nFirst part.\n\n${FORMS.join("\n\n")}\n\n| Step | Who |\n|---|:-:|\n| Order the parts | Sam |\n`;
 // A canvas's own scripts, trying to get a save out of the page around it.
 const HOSTILE = `# Plan
 
@@ -38,6 +41,10 @@ test.use({
     offline: { "plan.md": PLAN },
     leaving: { "plan.md": PLAN },
     midsave: { "plan.md": PLAN },
+    spelling: { "plan.md": SPELLING },
+    midword: { "plan.md": PLAN },
+    front: { "plan.md": "---\ntitle: Plan\ntags: a\n---\n\n# Plan\n\nFirst part.\n" },
+    gone: { "plan.md": PLAN },
     finishing: { "plan.md": PLAN },
     signedout: { "plan.md": PLAN },
     phone: { "plan.md": PLAN },
@@ -135,6 +142,84 @@ test("a change by an agent appears while typing goes on", async ({ hubPage: page
   await expect(text(page)).toContainText("Last part, by an agent.");
 });
 
+test("editing a paragraph or a table cell leaves the rest of it as it was", async ({ hubPage: page, hub }) => {
+  await openEditor(page, hub.canvasURL("spelling"));
+  for (const last of ["now", "Careful", "here", "end", " c", "today", "O"]) {
+    const paragraph = text(page).locator("p").filter({ hasText: new RegExp(`${last}$`) }).last();
+    await paragraph.evaluate((el) => {
+      getSelection().selectAllChildren(el);
+      getSelection().collapseToEnd();
+    });
+    await page.keyboard.type("!");
+  }
+  // One click puts the cursor in a cell; it doesn't select what is there.
+  await text(page).getByText("Order the parts").click();
+  await page.keyboard.press("End");
+  await page.keyboard.type("!");
+  await done(page).click();
+  await expect(edit(page)).toBeEnabled();
+  let want = SPELLING.replace("Order the parts", "Order the parts!");
+  for (const form of FORMS) want = want.replace(form, `${form}!`);
+  expect(onDisk(hub, "spelling")).toBe(want);
+});
+
+test("a change by an agent leaves alone what is being typed", async ({ hubPage: page, hub }) => {
+  await openEditor(page, hub.canvasURL("midword"));
+  let n = 0;
+  const change = async () => {
+    await write(hub, "midword", (now) => now.replace(/^# .*/, `# Plan ${++n}`));
+    await expect(text(page)).toContainText(`Plan ${n}`);
+  };
+  // Markdown has no way to write a space at the end, or a new empty paragraph.
+  await append(page, "First part.", " One ");
+  await change();
+  await page.keyboard.type("two");
+  await append(page, "Last part.", "");
+  await page.keyboard.press("Enter");
+  await change();
+  await page.keyboard.type("New");
+  await page.keyboard.press("Shift+Enter");
+  await change();
+  await page.keyboard.type("line");
+  await done(page).click();
+  await expect(edit(page)).toBeEnabled();
+  expect(onDisk(hub, "midword")).toMatch(/^# Plan 3\n\nFirst part\. One two\n\n\* one\n\* two\n\nLast part\.\n\nNew(\\|  )\nline\n$/);
+});
+
+test("front matter can be typed while an agent changes it", async ({ hubPage: page, hub }) => {
+  await openEditor(page, hub.canvasURL("front"));
+  await editor(page).getByText("Front matter").click();
+  const settings = editor(page).getByRole("textbox", { name: "Front matter" });
+  await settings.evaluate((el) => {
+    el.focus();
+    el.setSelectionRange("title: Plan".length, "title: Plan".length);
+  });
+  await page.keyboard.type(" B");
+  await write(hub, "front", (now) => now.replace("tags: a", "tags: a, b"));
+  await expect(settings).toHaveValue(/tags: a, b/);
+  await page.keyboard.type("2");
+  await expect(settings).toHaveValue("title: Plan B2\ntags: a, b");
+  await expect(status(page)).toHaveText("Saved");
+  // Emptied, it is still the front matter.
+  await settings.fill("");
+  await expect(status(page)).toHaveText("Saved");
+  await write(hub, "front", (now) => now.replace("First part.", "First part, by an agent."));
+  await expect(text(page)).toContainText("by an agent.");
+  await settings.pressSequentially("title: C");
+  await done(page).click();
+  await expect(edit(page)).toBeEnabled();
+  expect(onDisk(hub, "front")).toBe("---\ntitle: C\n---\n\n# Plan\n\nFirst part, by an agent.\n");
+});
+
+test("Done closes the editor when the file is gone and nothing was typed", async ({ hubPage: page, hub }) => {
+  await openEditor(page, hub.canvasURL("gone"));
+  await page.route("**/files/plan.md", (route) => route.fulfill({ status: 404 }));
+  await write(hub, "gone", (now) => `${now}\nMore.\n`);
+  await expect(editor(page).getByRole("alert")).toContainText("isn't on the canvas any more");
+  await done(page).click();
+  await expect(page.locator("#edit-frame")).toHaveCount(0);
+});
+
 for (const [id, button, kept] of [
   ["mine", "Keep mine", "First part. Mine."],
   ["theirs", "Use theirs", "First part. Theirs."],
@@ -161,6 +246,10 @@ for (const [id, button, kept] of [
     await expect(status(page)).toHaveText("Saved");
     expect(onDisk(hub, id)).toBe(PLAN.replace("First part.", kept));
     await expect(text(page)).toContainText(kept);
+    // And typing goes on where it was.
+    await page.keyboard.type(" More");
+    await expect(status(page)).toHaveText("Saved");
+    await expect.poll(() => onDisk(hub, id)).toContain("More");
   });
 }
 

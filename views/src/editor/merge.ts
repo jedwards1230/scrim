@@ -20,23 +20,31 @@ interface Group {
 /**
  * Puts two people's changes to one text together, line by line. Changes to
  * different lines are both kept, also when both added some in one place. Where
- * both changed the same lines, or added lines that look like two versions of one
- * text, the preferred side is used and the pair comes back as a clash.
+ * both changed the same lines, or wrote lines side by side that look like two
+ * versions of one text, the preferred side is used and the pair comes back as a
+ * clash.
  */
 export function merge(base: string, mine: string, theirs: string, prefer: "mine" | "theirs" = "mine"): { text: string; clashes: Clash[] } {
   if (mine === theirs || theirs === base) return { text: mine, clashes: [] };
   if (mine === base) return { text: theirs, clashes: [] };
 
-  const lines = base.split("\n");
-  const sides = [mine.split("\n"), theirs.split("\n")] as const;
+  // The line breaks at the end are no line of the text. Taken for one, a file
+  // that lost its last break would pull two paragraphs together.
+  const [[baseText, baseEnd], [myText, myEnd], [theirText, theirEnd]] = [cut(base), cut(mine), cut(theirs)] as const;
+  const end = myEnd === baseEnd ? theirEnd : myEnd;
+
+  const lines = baseText.split("\n");
+  const sides = [myText.split("\n"), theirText.split("\n")] as const;
+  const written = (hunk: Hunk) => sides[hunk.side].slice(hunk.newFrom, hunk.newTo);
   const hunks = ([0, 1] as const)
-    .flatMap((side) => changes(lines, sides[side]).map((change): Hunk => ({ ...change, side })))
+    .flatMap((side) => settled(lines, sides[side]).map((change): Hunk => ({ ...change, side })))
     .sort((a, b) => a.oldFrom - b.oldFrom || a.oldTo - b.oldTo || a.side - b.side);
 
   const groups: Group[] = [];
   for (const hunk of hunks) {
     const last = groups.at(-1);
-    if (last && (hunk.oldFrom < last.to || sameAddition(last, hunk, sides))) {
+    const twice = last?.hunks.some((other) => other.side !== hunk.side && other.oldTo === hunk.oldFrom && alike(written(other), written(hunk)));
+    if (last && (hunk.oldFrom < last.to || twice)) {
       last.to = Math.max(last.to, hunk.oldTo);
       last.hunks.push(hunk);
     } else groups.push({ from: hunk.oldFrom, to: hunk.oldTo, hunks: [hunk] });
@@ -48,7 +56,7 @@ export function merge(base: string, mine: string, theirs: string, prefer: "mine"
     let at = group.from;
     for (const hunk of group.hunks) {
       if (hunk.side !== side) continue;
-      out.push(...lines.slice(at, hunk.oldFrom), ...sides[side].slice(hunk.newFrom, hunk.newTo));
+      out.push(...lines.slice(at, hunk.oldFrom), ...written(hunk));
       at = hunk.oldTo;
     }
     return [...out, ...lines.slice(at, group.to)];
@@ -69,15 +77,45 @@ export function merge(base: string, mine: string, theirs: string, prefer: "mine"
     out.push(...(prefer === "mine" ? ours : others));
   }
   out.push(...lines.slice(at));
-  return { text: out.join("\n"), clashes };
+  return { text: out.join("\n") + end, clashes };
 }
 
-/** Both sides added lines in one place, and a line of one begins a line of the other. */
-function sameAddition(last: Group, hunk: Hunk, sides: readonly [string[], string[]]): boolean {
-  const before = last.hunks[0]!;
-  if (last.from !== last.to || hunk.oldFrom !== last.to || hunk.oldTo !== last.to || hunk.side === before.side) return false;
-  const [a, b] = [before, hunk].map((h) => sides[h.side].slice(h.newFrom, h.newTo)) as [string[], string[]];
-  if (a.join("\n") === b.join("\n")) return true;
+/**
+ * Whether `now` still has every line that `added` put into `base`, where it put
+ * them: then it was written by somebody who had `added` in front of them.
+ */
+export function builtOn(base: string, added: string, now: string): boolean {
+  const [old, mine] = [base.split("\n"), added.split("\n")];
+  const news = changes(old, mine).filter((change) => mine.slice(change.newFrom, change.newTo).some((line) => line.trim()));
+  const since = changes(mine, now.split("\n"));
+  return news.length > 0 && news.every(({ newFrom, newTo }) => !since.some((change) => change.oldFrom < newTo && change.oldTo > newFrom));
+}
+
+function cut(text: string): [string, string] {
+  const end = /\n*$/.exec(text)![0];
+  return [text.slice(0, text.length - end.length), end];
+}
+
+/**
+ * The changes, each as far up as it can stand. A new paragraph can be read as
+ * "a blank line and the text" or as "the text and a blank line": both sides have
+ * to be read the same way to be compared.
+ */
+function settled(a: string[], b: string[]): Change[] {
+  let before = 0;
+  return changes(a, b).map((change) => {
+    const { oldFrom, oldTo, newFrom, newTo } = change;
+    let up = 0;
+    const [text, last] = oldFrom === oldTo ? [b, newTo - 1] : [a, oldTo - 1];
+    if (oldFrom === oldTo || newFrom === newTo) while (oldFrom - up > before && a[oldFrom - up - 1] === text[last - up]) up++;
+    before = oldTo - up;
+    return { oldFrom: oldFrom - up, oldTo: oldTo - up, newFrom: newFrom - up, newTo: newTo - up };
+  });
+}
+
+/** The same lines, or a line of one begins a line of the other. */
+function alike(a: string[], b: string[]): boolean {
+  if (a.length && a.join("\n") === b.join("\n")) return true;
   const said = b.filter((line) => line.trim());
   return a.some((line) => line.trim() && said.some((other) => line.startsWith(other) || other.startsWith(line)));
 }

@@ -1,4 +1,4 @@
-import { merge, type Clash } from "./merge.ts";
+import { builtOn, merge, type Clash } from "./merge.ts";
 
 /** The open document, as the text of its file. */
 export interface Doc {
@@ -189,6 +189,11 @@ export class Sync {
     const mine = this.#doc.read();
     if (theirs.version !== this.#known.version) {
       if (this.#unanswered.has(theirs.text)) this.#known = theirs; // it was made
+      else {
+        // It was made, and somebody has gone on from there since.
+        const made = [...this.#unanswered].reverse().find((text) => builtOn(this.#known.text, text, theirs.text));
+        if (made !== undefined) this.#known = { ...this.#known, text: made };
+      }
       this.#unanswered.clear();
     }
     const { text, clashes } = merge(this.#known.text, mine, theirs.text);
@@ -206,7 +211,7 @@ export class Sync {
     if (unanswered(status)) {
       this.#retryMs = Math.min(RETRY_MAX_MS, this.#retryMs * 2 || RETRY_MIN_MS);
       this.#in(this.#retryMs);
-      if (this.#doc.read() !== this.#known.text) this.#set({ kind: "retrying" });
+      if (!this.#theirs) this.#set({ kind: this.#doc.read() === this.#known.text ? "saved" : "retrying" });
       return;
     }
     this.#firstChange = 0;

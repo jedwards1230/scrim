@@ -372,7 +372,7 @@ grants through an overwrite, even between canvases of the same owner.
 
 ### Editing markdown in the browser
 
-On an Accounts hub, open a canvas that is one markdown file, up to 512 KiB, and
+On an Accounts hub, open a canvas that is one markdown file, up to 200 KiB, and
 press **Edit**. You need to be signed in and able to edit the canvas. Changes
 save as you type; **Done** goes back to the normal page. Other people with the
 page open see the new text when it saves.

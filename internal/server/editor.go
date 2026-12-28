@@ -42,9 +42,9 @@ var editorPageGz []byte
 const maxEditorPageBytes = 8 << 20
 
 // maxEditableBytes is the largest markdown file the shell offers to edit. The
-// whole document is on screen and is compared on every save, so a much larger
-// one would be slow to type in.
-const maxEditableBytes = 512 << 10
+// whole document is on screen and is written out for every save, so a much
+// larger one takes many seconds to open and stutters while typing.
+const maxEditableBytes = 200 << 10
 
 // editorPathPrefix is followed by a hash of the page, so a browser can keep it
 // and still gets the new one after an upgrade.

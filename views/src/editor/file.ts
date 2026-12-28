@@ -52,10 +52,13 @@ export function decode(bytes: ArrayBuffer): Decoded | null {
 /**
  * Front matter: the settings between --- lines at the top of a file. The editor
  * would take those lines for a rule and a heading, so they are kept apart. A
- * rule that opens a document isn't one: settings start with a name and a colon.
+ * rule that opens a document isn't one: settings start with a name and a colon,
+ * unless they are `known` to be settings, which somebody may be writing just now.
  */
-export function splitFront(text: string): { open: string; settings: string; close: string; body: string } {
-  const found = /^(---[ \t]*\n)(\s*(?:#|["']?[\w-][^\n:]*:(?:\s|$))[^]*?)(\n---[ \t]*(?:\n+|$))/.exec(text);
+export function splitFront(text: string, known = false): { open: string; settings: string; close: string; body: string } {
+  const found =
+    /^(---[ \t]*\n)(\s*(?:#|["']?[\w-][^\n:]*:(?:\s|$))[^]*?)(\n---[ \t]*(?:\n+|$))/.exec(text) ??
+    (known ? /^(---[ \t]*\n)([^]*?)(\n---[ \t]*(?:\n+|$))/.exec(text) : null);
   const [all = "", open = "", settings = "", close = ""] = found ?? [];
   return { open, settings, close, body: text.slice(all.length) };
 }

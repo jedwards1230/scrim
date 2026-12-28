@@ -13,11 +13,13 @@ import { placeholder } from "@milkdown/crepe/feature/placeholder";
 import { table } from "@milkdown/crepe/feature/table";
 import { toolbar } from "@milkdown/crepe/feature/toolbar";
 import { topBar, type TopBarFeatureConfig } from "@milkdown/crepe/feature/top-bar";
-import { editorViewCtx } from "@milkdown/kit/core";
+import { editorViewCtx, markdownSourceKey, parserCtx, sourceParserCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
+import { computeDocDiff } from "@milkdown/kit/prose";
 import { redo, redoDepth, undo, undoDepth } from "@milkdown/kit/prose/history";
+import type { Node } from "@milkdown/kit/prose/model";
 import { Plugin, type Command, type EditorState } from "@milkdown/kit/prose/state";
-import { $prose, getMarkdown, setMarkdown } from "@milkdown/kit/utils";
+import { $prose, getMarkdown } from "@milkdown/kit/utils";
 import "@milkdown/crepe/theme/common/reset.css";
 import "@milkdown/crepe/theme/common/prosemirror.css";
 import "@milkdown/crepe/theme/common/block-edit.css";
@@ -35,6 +37,7 @@ import "./style.css";
 import { el } from "../shared/dom.ts";
 import { decode, splitFront, type Decoded } from "./file.ts";
 import { merge } from "./merge.ts";
+import { restore } from "./restore.ts";
 import { Sync, type Doc, type Reply, type State } from "./sync.ts";
 
 const root = document.getElementById("root")!;
@@ -60,7 +63,7 @@ addEventListener("message", (event) => {
       waiting.get(data.id)?.(data);
       waiting.delete(data.id);
     } else if (data.op === "changed") sync?.changed();
-    else if (data.op === "finish") void sync?.flush().then((state) => port.postMessage({ op: "finished", saved: state.kind === "saved" }));
+    else if (data.op === "finish") void sync?.flush().then((state) => port.postMessage({ op: "finished", saved: state.kind !== "clash" && !sync!.unsaved() }));
   };
   start(String(event.data.base)).catch((error: unknown) => {
     console.error(error);
@@ -84,6 +87,7 @@ async function start(base: string): Promise<void> {
     sync?.edited();
     draft();
   });
+  focus = doc.focus;
   const hub = {
     async read(): Promise<Reply> {
       const { status, version, bytes } = await ask("read").finally(draft);
@@ -102,13 +106,23 @@ async function start(base: string): Promise<void> {
   // What is still to be saved goes to the shell soon after it is typed, so
   // that it can be sent off when the page is closed before the next save. It
   // names the version to save over, so an answer from the hub renews it.
+  // Writing out a large document takes long enough to feel while typing: then
+  // it waits for a pause.
   let due: ReturnType<typeof setTimeout> | undefined;
+  let slow = file.text.length > LONG_TEXT;
   draft = () => {
-    due ??= setTimeout(() => {
-      due = undefined;
-      const left = sync!.unsaved();
-      port.postMessage({ op: "draft", draft: left && { bytes: file!.encode(left.text).buffer, version: left.version } });
-    }, 150);
+    if (slow) clearTimeout(due);
+    else if (due) return;
+    due = setTimeout(
+      () => {
+        due = undefined;
+        const from = performance.now();
+        const left = sync!.unsaved();
+        slow = performance.now() - from > SLOW_MS;
+        port.postMessage({ op: "draft", draft: left && { bytes: file!.encode(left.text).buffer, version: left.version } });
+      },
+      slow ? DRAFT_SLOW_MS : DRAFT_MS,
+    );
   };
   port.postMessage({ op: "ready" });
   addEventListener("online", () => void sync!.flush());
@@ -123,6 +137,11 @@ async function start(base: string): Promise<void> {
 }
 
 let draft = () => {};
+let focus = () => {};
+const DRAFT_MS = 150;
+const DRAFT_SLOW_MS = 500;
+const SLOW_MS = 30;
+const LONG_TEXT = 20000;
 
 // ---- The document
 
@@ -157,13 +176,18 @@ function buttons(bar: TopBarBuilder): void {
   all.unshift(all.pop()!);
 }
 
-async function show(text: string, base: string, edited: () => void): Promise<Doc> {
+async function show(text: string, base: string, edited: () => void): Promise<Doc & { focus(): void }> {
   let front = splitFront(text);
   const settings = el("textarea", { spellcheck: false, "aria-label": "Front matter" });
   const box = el("details", { class: "front" }, el("summary", {}, "Front matter"), settings);
   const showFront = () => {
     box.hidden = !front.open;
-    if (settings.value !== front.settings) settings.value = front.settings;
+    if (settings.value !== front.settings) {
+      const place = follow(settings.value, front.settings);
+      const [from, to] = [place(settings.selectionStart), place(settings.selectionEnd)];
+      settings.value = front.settings;
+      settings.setSelectionRange(from, to);
+    }
     settings.rows = front.settings.split("\n").length;
   };
   settings.addEventListener("input", () => {
@@ -171,6 +195,9 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
     settings.rows = settings.value.split("\n").length;
     edited();
   });
+  let composing = false;
+  settings.addEventListener("compositionstart", () => (composing = true));
+  settings.addEventListener("compositionend", () => (composing = false));
   showFront();
   root.append(box);
 
@@ -184,7 +211,7 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
     .addFeature(blockEdit, { advancedGroup: { image: null } })
     .addFeature(toolbar)
     .addFeature(placeholder, { text: "Write something" })
-    .addFeature(table)
+    .addFeature(table, { selectCellOnClick: false }) // or the next key would replace the cell
     .addFeature(topBar, { buildTopBar: buttons });
   crepe.editor.use(
     $prose(
@@ -211,31 +238,96 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
   root.addEventListener("paste", noFiles, true);
   root.addEventListener("drop", noFiles, true);
 
-  const written = () => front.open + front.settings + front.close + crepe.editor.action(getMarkdown());
+  const { ctx } = crepe.editor;
+  const view = () => ctx.get(editorViewCtx);
+  const head = () => front.open + front.settings + front.close;
+  const written = () => head() + crepe.editor.action(getMarkdown());
+  const same = (a: string, b: string) => {
+    try {
+      const parse = ctx.get(parserCtx);
+      return parse(a).eq(parse(b));
+    } catch {
+      return false;
+    }
+  };
   // The editor may write a few things its own way (a trailing space, a
   // different bullet). Comparing with how it wrote the file untouched leaves
   // only what the person changed.
   let opened = text;
   let untouched = written();
+  let last: { doc: Node; head: string; text: string } | null = null;
+
+  const read = () => {
+    const { doc } = view().state;
+    if (last?.doc === doc && last.head === head()) return last.text;
+    const now = written();
+    let text = opened;
+    if (now !== untouched) {
+      text = merge(untouched, now, opened).text;
+      const top = head();
+      if (text.startsWith(top)) text = top + restore(splitFront(opened, !!front.open).body, text.slice(top.length), same);
+    }
+    last = { doc, head: head(), text };
+    return text;
+  };
+
   return {
-    read() {
-      const now = written();
-      return now === untouched ? opened : merge(untouched, now, opened).text;
-    },
+    read,
     show(next) {
+      const now = read().slice(head().length);
       showing = true;
       try {
-        front = splitFront(next);
+        front = splitFront(next, !!front.open);
         showFront();
-        crepe.editor.action(setMarkdown(front.body, { addToHistory: false }));
+        replace(ctx, now, front.body);
       } finally {
         showing = false;
       }
       opened = next;
       untouched = written();
+      last = null;
     },
-    busy: () => crepe.editor.ctx.get(editorViewCtx).composing,
+    busy: () => composing || view().composing,
+    focus: () => view().focus(),
   };
+}
+
+/**
+ * Changes the document from one text to another, and only where the texts differ.
+ * Markdown can't hold everything that is on screen while somebody types, such as
+ * a space at the end of a line or a new empty paragraph. That stays.
+ */
+function replace(ctx: Ctx, from: string, to: string): void {
+  const view = ctx.get(editorViewCtx);
+  const { doc: next, source } = ctx.get(sourceParserCtx)(to);
+  const now = ctx.get(parserCtx)(from);
+  const unwritten = computeDocDiff(view.state.doc, now);
+  const all = computeDocDiff(view.state.doc, next);
+  const wanted = all.filter(
+    (change) => !unwritten.some((other) => other.fromA === change.fromA && other.toA === change.toA && now.slice(other.fromB, other.toB).eq(next.slice(change.fromB, change.toB))),
+  );
+  const apply = (some: typeof all) => {
+    const { tr } = view.state;
+    for (const change of [...some].reverse()) tr.replace(change.fromA, change.toA, next.slice(change.fromB, change.toB));
+    return tr;
+  };
+  let tr;
+  try {
+    tr = apply(wanted);
+    tr.doc.check();
+  } catch {
+    tr = apply(all);
+  }
+  view.dispatch(tr.setMeta(markdownSourceKey, { source }).setMeta("addToHistory", false));
+}
+
+/** Where a place in one text is in another, when one stretch of it changed. */
+function follow(from: string, to: string): (at: number) => number {
+  let start = 0;
+  while (start < from.length && from[start] === to[start]) start++;
+  let end = 0;
+  while (end < Math.min(from.length, to.length) - start && from.at(-1 - end) === to.at(-1 - end)) end++;
+  return (at) => (at <= start ? at : at >= from.length - end ? at + to.length - from.length : Math.min(at, to.length - end));
 }
 
 /** Where an image in the document is: its address is relative to the file. */
@@ -263,10 +355,15 @@ function tell(state: State): void {
     el(
       "div",
       { class: "choice" },
-      el("button", { type: "button", onclick: () => sync!.settle("mine") }, "Keep mine"),
-      el("button", { type: "button", onclick: () => sync!.settle("theirs") }, "Use theirs"),
+      el("button", { type: "button", onclick: () => settle("mine") }, "Keep mine"),
+      el("button", { type: "button", onclick: () => settle("theirs") }, "Use theirs"),
     ),
   );
+}
+
+function settle(prefer: "mine" | "theirs"): void {
+  sync!.settle(prefer);
+  if (notice.hidden) focus();
 }
 
 const side = (name: string, text: string) => el("div", {}, el("span", {}, name), el("pre", {}, text || "(removed)"));

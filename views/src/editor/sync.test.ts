@@ -14,12 +14,18 @@ function setup(t: TestContext, opened = "one\ntwo\nthree\n") {
     answers: [] as number[],
     readAnswers: [] as number[],
     lost: false,
+    /** How long an answer takes. */
+    slow: 0,
+    open: 0,
     async read(): Promise<Reply> {
       hub.reads++;
       const status = hub.readAnswers.shift() ?? 200;
       return status === 200 ? { status, version: `v${hub.version}`, text: hub.text } : { status };
     },
     async save(text: string, version: string): Promise<Reply> {
+      assert.equal(++hub.open, 1, "one save at a time");
+      if (hub.slow) await new Promise((resolve) => setTimeout(resolve, hub.slow));
+      hub.open--;
       const status = hub.answers.shift() ?? 204;
       const write = () => {
         hub.text = text;
@@ -267,4 +273,65 @@ test("a save that is made long after it was given up doesn't come back twice", a
   await pass(5000);
   assert.equal(hub.text, "one\ntwo\nthree\nfoo bar\n");
   assert.equal(sync.state.kind, "saved");
+});
+
+test("a save somebody has gone on from, though its answer got lost, is not added twice", async (t) => {
+  const { hub, type, pass, sync } = setup(t);
+  hub.answers = [0];
+  hub.lost = true;
+  type("one\ntwo\nthree\nhelo world\n");
+  await pass(900);
+  type("one\ntwo\nthree\nhello world\n");
+  hub.write("ONE\ntwo\nthree\nhelo world\n");
+  await pass(5000);
+  assert.equal(hub.text, "ONE\ntwo\nthree\nhello world\n");
+  assert.equal(sync.state.kind, "saved");
+});
+
+test("what is typed during a save is saved next, and not called saved before", async (t) => {
+  const { hub, type, pass, sync } = setup(t);
+  hub.slow = 2000;
+  type("first\n");
+  await pass(1000);
+  type("second\n");
+  await pass(1900);
+  assert.deepEqual(hub.saves, ["first\n"]);
+  assert.deepEqual(sync.unsaved(), { text: "second\n", version: "v2" });
+  assert.equal(sync.state.kind, "saving");
+  await pass(4000);
+  assert.deepEqual(hub.saves, ["first\n", "second\n"]);
+  assert.equal(sync.state.kind, "saved");
+});
+
+test("finishing doesn't wait for a hub that is away", async (t) => {
+  const { hub, type, pass, sync } = setup(t);
+  type("typed\n");
+  hub.readAnswers = Array(100).fill(0);
+  sync.changed();
+  type("one\ntwo\nthree\n"); // and undone
+  let finished: State | undefined;
+  void sync.flush().then((state) => (finished = state));
+  await pass(1000);
+  assert.equal(finished?.kind, "saved", "nothing is left to save");
+  assert.ok(hub.reads < 5, `${hub.reads} reads in a second`);
+});
+
+test("asks a hub that is away less and less often", async (t) => {
+  const { hub, type, pass } = setup(t);
+  hub.answers = [0];
+  hub.readAnswers = Array(1000).fill(0);
+  type("mine\n");
+  await pass(60000);
+  assert.ok(hub.reads >= 4 && hub.reads <= 7, `${hub.reads} reads in a minute`);
+});
+
+test("a clash stays on screen while the hub is away", async (t) => {
+  const { hub, type, pass, sync } = setup(t);
+  type("one\nMINE\nthree\n");
+  hub.write("one\nTHEIRS\nthree\n");
+  await pass(50);
+  hub.readAnswers = [0, 0];
+  sync.changed();
+  await pass(500);
+  assert.equal(sync.state.kind, "clash");
 });
