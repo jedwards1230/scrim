@@ -225,7 +225,7 @@ func (s *Server) buildFileView(r *http.Request, id string, sv servable, mode can
 	page := s.fileViewPage(r.Context(), file, kind, content)
 	if mode != servePreview && mode != serveHistory {
 		if sv.view {
-			page = viewScripts(id, mode, page)
+			page = s.injectActiveScript(viewScripts(id, mode, page), mode)
 		} else {
 			page = s.injectScripts(r, id, page, mode)
 		}
@@ -304,10 +304,11 @@ func (s *Server) markdownPage(ctx context.Context, source string, preview bool) 
 
 // frameScriptLean and reloadScriptLean are the injected scripts without their
 // comments, for file views. HTML canvases keep the scripts exactly as they
-// were.
+// were. frameActiveScriptLean is for both.
 var (
-	frameScriptLean  = withoutComments(frameScript)
-	reloadScriptLean = withoutComments(reloadScriptTemplate)
+	frameScriptLean       = withoutComments(frameScript)
+	frameActiveScriptLean = withoutComments(frameActiveScript)
+	reloadScriptLean      = withoutComments(reloadScriptTemplate)
 )
 
 // withoutComments drops a script's whole-line // comments and indentation. It

@@ -958,15 +958,15 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
   ship its secrets-manager resource with the release. What deliberately does *not* live here is
   anything true of one cluster and not of the product: GitOps wiring, per-cluster values, and any
   auxiliary services a deployment runs alongside these two workloads.
-- **What an operator should be able to see** — the end state, **(not built)**, tracked by
-  `jedwards1230/scrim#44`. An opt-in Prometheus endpoint on a *separate* bind (never the serving
-  port, so metrics are not gated by — or exposed through — the read gate), publishing counts and
-  gauges only: canvases, SSE clients global and per canvas, pushes and push failures, gate
-  rejections by reason, snapshot count and bytes on disk. Deliberately **no per-canvas label and
-  no path or ID in any metric name or value** — the §8 logging rule ("never a path, canvas ID, or
-  token") binds metrics identically, and a cardinality explosion keyed on user data would break
-  both privacy and Prometheus at once. Until it exists, `GET /api/status` and `/healthz` are the
-  whole story.
+- **What an operator can see:** opt-in metrics and traces, sent as OTLP over HTTP to a collector the
+  operator names ([hub.md](hub.md#telemetry)). Pushing needs no second port, and nothing about it is
+  served. It covers requests by route, canvases, open pages, and what canvas pages measure in the
+  browser: how long people are active, and how long opening and saving take. There is **no per-canvas
+  label and no path or ID in any name or value**. The §8 logging rule ("never a path, canvas ID, or
+  token") binds telemetry too, and series keyed on user data would break both privacy and the store
+  they go to. The exporter is about 800 lines on the standard library: OpenTelemetry's Go SDK
+  adds about 10 MB to a 31 MB binary. With telemetry off, no page or answer changes by a byte.
+  Not measured yet: gate rejections by reason, snapshot count, and bytes on disk.
 
 ## 10. Quality bar
 
@@ -1058,7 +1058,7 @@ was true of the product as scoped on 2026-08-22 and is not true of the product a
 | Archive tier / opt-in TTL | **Deferred by decision** (§13.4) — not part of the end state until the collection is large | deferred | `jedwards1230/scrim#104`, `#103` |
 | File rendering and posting | Markdown, code and log files get a rendered URL, and `scrim post` / `post_file` publish one (§7.10) | shipped | `jedwards1230/scrim#101` |
 | Diagrams | Native mermaid in the goldmark pipeline | not started | `jedwards1230/scrim#100` |
-| Observability | Opt-in Prometheus `/metrics`, counts/gauges only, separate bind | not started | `jedwards1230/scrim#44` |
+| Observability | Opt-in OpenTelemetry metrics and traces from the hub and its pages, pushed to a collector (§9) | shipped | `jedwards1230/scrim#44` |
 | Test coverage of load-bearing seams | Cover the five functions still at 0%: `server.hub.broadcast` (SSE fan-out), `daemon.spawnAndWait` + `daemon.detach` (self-start), and the `handleShareCanvas`/`handleListGrants` MCP handlers. Their surrounding code is well covered — `handleSSE` 84%, `withSpawnLock` 86%, the grant backends 86-89%, 79% overall — so this is five specific holes, not an untested subsystem (§12) | not started | `jedwards1230/scrim#78`, `#80` |
 | Merge protection | `ci` aggregate required as the sole status check on `main` (§13.3). The ruleset is **active** and requires exactly the `CI` context, and the aggregate fails on any need that did not succeed (§10) | shipped | `jedwards1230/scrim#92`, `#113` |
 | Spawn-lock race | `spawnLockTimeout` (15s) below worst-case hold (~15.4s) | **bug** | `jedwards1230/scrim#8` |

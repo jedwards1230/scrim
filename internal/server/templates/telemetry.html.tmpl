@@ -1,0 +1,147 @@
+{{define "telemetry-js"}}
+(function () {
+  // What this page measures for whoever runs this hub, who turned it on
+  // (telemetry.go): how long things take, and how long somebody is active. It
+  // never says which canvas, what is in it, or who is looking at it, and a
+  // browser that asks not to be tracked sends nothing.
+  if (navigator.globalPrivacyControl || navigator.doNotTrack === "1") return;
+  var SEND_MS = 60000, TICK_MS = 1000, MOST = 100;
+  // A browser lets 64 KiB outlive the page. The editor's last save may need 60000
+  // bytes of it (edit.html.tmpl), so all of this together stays below the rest.
+  var LEAVE_BYTES = 5000;
+  // Somebody reading may touch nothing for a while. Somebody writing may not.
+  var IDLE_MS = { read: 300000, edit: 60000, comment: 60000 };
+  var page = {{.Traceparent}};
+  var device = !matchMedia("(pointer: coarse)").matches ? "desktop" : Math.min(screen.width, screen.height) < 600 ? "phone" : "tablet";
+  var active = {}, timed = [], errors = 0;
+
+  // ---- Sending
+
+  var outliving = 0; // bytes on their way that outlive the page
+
+  // A closing page sends only what may outlive it: the times first measured go.
+  function send(closing) {
+    if (!timed.length && !errors && !Object.keys(active).length) return;
+    var now = performance.now(), body;
+    timed.forEach(function (t) { t.ago = now - t.at; delete t.at; });
+    do {
+      body = JSON.stringify({ device: device, active: active, errors: errors, timed: timed });
+    } while (closing && outliving + body.length > LEAVE_BYTES && timed.shift());
+    active = {}; timed = []; errors = 0;
+    var outlives = outliving + body.length <= LEAVE_BYTES, size = outlives ? body.length : 0;
+    outliving += size;
+    // Lost if it fails: it is not worth asking twice for.
+    fetch({{.TelemetryURL}}, {
+      method: "POST", credentials: "same-origin", keepalive: outlives, body: body,
+      headers: { "Content-Type": "application/json" }
+    }).catch(function () {}).then(function () { outliving -= size; });
+  }
+
+  function add(entry) {
+    entry.at = performance.now();
+    if (timed.length === MOST) timed.shift();
+    timed.push(entry);
+  }
+
+  function hex(bytes) {
+    return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
+  }
+
+  // One piece of work. It is a trace of its own, unless it is part of another. A
+  // parent of "" is one the hub doesn't keep the trace of, so neither is this.
+  function start(name, from, parent) {
+    var trace = parent === "" ? "" : "00-" + (parent ? parent.split("-")[1] : hex(16)) + "-" + hex(8) + "-01";
+    return {
+      trace: trace,
+      end: function (outcome, bytes) {
+        add({ name: name, ms: performance.now() - from, outcome: outcome, bytes: bytes, trace: trace, parent: parent });
+      }
+    };
+  }
+
+  // ---- The page
+
+  var last = performance.now(), touched = last, hidden = document.hidden;
+  function touch() { touched = performance.now(); }
+  ["pointerdown", "pointermove", "keydown", "wheel", "focus"].forEach(function (type) {
+    window.addEventListener(type, touch, { capture: true, passive: true });
+  });
+
+  setInterval(function () {
+    var now = performance.now(), passed = Math.min(now - last, 2 * TICK_MS) / 1000;
+    last = now;
+    // A click, tap or key in the canvas or the editor doesn't reach this page,
+    // but the browser says here that there was one. Scrolling and pointing they
+    // tell about themselves (frame-active.js, and "active" below).
+    if (navigator.userActivation && navigator.userActivation.isActive) touched = now;
+    if (document.hidden || !document.hasFocus()) return;
+    var comments = document.getElementById("comments-panel");
+    var doing = comments && comments.contains(document.activeElement) ? "comment" : editing ? "edit" : "read";
+    if (now - touched > IDLE_MS[doing]) return;
+    active[doing] = (active[doing] || 0) + passed;
+    if (doing === "edit") editing.active += passed;
+  }, TICK_MS);
+  setInterval(function () { send(); }, SEND_MS);
+
+  window.addEventListener("message", function (e) {
+    if (e.source === document.getElementById("canvas-frame").contentWindow && e.data && e.data.scrim === "active") touch();
+  });
+  window.addEventListener("error", function () { errors++; });
+  window.addEventListener("message", function shown(e) {
+    if (e.source !== document.getElementById("canvas-frame").contentWindow || !e.data || e.data.scrim !== "ready") return;
+    window.removeEventListener("message", shown);
+    // One opened in the background waits for its reader, not for the hub.
+    if (!hidden) start("page.open", 0, page).end("ok");
+  });
+  document.addEventListener("visibilitychange", function () {
+    last = performance.now();
+    if (document.hidden) { hidden = true; send(); } else touch();
+  });
+  window.addEventListener("pagehide", function () { left(); send(true); });
+
+  // ---- The editor, which edit.html.tmpl tells about
+
+  var editing = null; // from Edit to Done: {opening, active, bytes}
+
+  function left() {
+    if (editing && editing.active) add({ name: "editor.session", ms: editing.active * 1000 });
+    if (editing) editing.active = 0;
+  }
+
+  // Nothing that goes wrong in here may get in the way of a save.
+  function safe(measure) {
+    return function (a, b) {
+      try {
+        var then = measure(a, b);
+        return then && safe(then);
+      } catch (e) { errors++; }
+    };
+  }
+
+  window.scrimMeasure = safe(function (what, detail) {
+    if (what === "open") {
+      editing = { opening: start("editor.open", performance.now()), active: 0, bytes: 0 };
+    } else if (what === "opened") {
+      editing.opening.end("ok", editing.bytes);
+      editing.opening = null;
+    } else if (what === "active") {
+      touch();
+    } else if (what === "key") {
+      add({ name: "editor.key", ms: detail, bytes: editing.bytes });
+    } else if (what === "close") {
+      if (editing.opening) editing.opening.end("failed", editing.bytes);
+      else left();
+      editing = null;
+    } else if (what === "read" || what === "save") {
+      // A call to the hub. Its span is the parent of the hub's own.
+      var now = editing, call = what === "save" ? start("editor.save", performance.now()) : now.opening;
+      if (call) detail.headers = Object.assign({ traceparent: call.trace }, detail.headers);
+      if (detail.body) now.bytes = detail.body.byteLength;
+      return function (reply) {
+        if (reply.bytes) now.bytes = reply.bytes.byteLength;
+        if (what === "save") call.end(!reply.status ? "offline" : reply.status < 300 ? "ok" : reply.status === 409 ? "clash" : "refused", now.bytes);
+      };
+    }
+  });
+})();
+{{end -}}

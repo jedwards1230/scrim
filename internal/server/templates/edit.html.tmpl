@@ -34,6 +34,7 @@
   var reader = document.getElementById("canvas-frame");
   var frame = null, port = null, openTimer = null;
   var leaving = false, unsaved = false, draft = null;
+  var measure = window.scrimMeasure || function () {}; // see telemetry.html.tmpl
 
   function say(text, kind) {
     status.textContent = text;
@@ -47,13 +48,17 @@
       init.headers = { "Content-Type": "text/markdown; charset=utf-8", "If-Match": '"' + d.version + '"' };
       init.body = d.bytes;
     }
+    var answered = measure(d.op, init);
     return fetch(file, init).then(function (resp) {
       var tag = /^"([A-Za-z0-9_-]{1,128})"$/.exec(resp.headers.get("ETag") || "");
       var reply = { status: resp.status, version: tag ? tag[1] : undefined };
       if (d.op === "save" && resp.ok) window.scrimEditing.stale = true;
       if (d.op === "save" || !resp.ok) return reply;
       return resp.arrayBuffer().then(function (bytes) { reply.bytes = bytes; return reply; });
-    }).catch(function () { return { status: 0 }; });
+    }).catch(function () { return { status: 0 }; }).then(function (reply) {
+      if (answered) answered(reply);
+      return reply;
+    });
   }
 
   function onMessage(e) {
@@ -67,6 +72,7 @@
       });
     } else if (d.op === "ready") {
       clearTimeout(openTimer);
+      measure("opened");
       button.disabled = false;
       say("");
       frame.focus();
@@ -75,6 +81,10 @@
       say(MESSAGES[d.state] || "", unsaved && d.state !== "saving" ? "warn" : "");
     } else if (d.op === "draft") {
       draft = d.draft;
+    } else if (d.op === "active") {
+      measure("active");
+    } else if (d.op === "key") {
+      measure("key", d.ms);
     } else if (d.op === "failed") {
       close();
       say(String(d.why), "warn error");
@@ -86,6 +96,7 @@
   }
 
   function open() {
+    measure("open");
     frame = document.createElement("iframe");
     frame.id = "edit-frame";
     frame.className = "frame";
@@ -107,6 +118,7 @@
 
   function close() {
     clearTimeout(openTimer);
+    measure("close");
     if (port) port.close();
     if (frame) frame.remove();
     frame = port = draft = null;
@@ -143,7 +155,7 @@
     port = channel.port1;
     port.onmessage = onMessage;
     // "*": the frame's origin is opaque and cannot be named.
-    frame.contentWindow.postMessage({ scrim: "edit", base: new URL({{.EditBase}}, location.href).href }, "*", [channel.port2]);
+    frame.contentWindow.postMessage({ scrim: "edit", base: new URL({{.EditBase}}, location.href).href, time: !!window.scrimMeasure }, "*", [channel.port2]);
   });
 
   // The canvas changed (see reloadFrame). While somebody edits, the editor

@@ -16,6 +16,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/server"
+	"github.com/jedwards1230/scrim/internal/telemetry"
 )
 
 // Hub-specific defaults, deliberately distinct from the default daemon's
@@ -66,6 +67,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
 	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
 	operatorEmail := fs.String("operator-email", os.Getenv("SCRIM_OPERATOR_EMAIL"), "Accounts hubs: the operator's account email; POST /api/operator-migration moves every admin-owned canvas to that account, which must have signed in once with the address verified (env SCRIM_OPERATOR_EMAIL)")
+	signals := fs.String("telemetry", os.Getenv("SCRIM_HUB_TELEMETRY"), "off unless set: what to send to an OpenTelemetry collector, a comma-separated list of metrics, traces and browser; the collector's address is OTEL_EXPORTER_OTLP_ENDPOINT, as OTLP over HTTP (env SCRIM_HUB_TELEMETRY)")
 	noMDNS := fs.Bool("no-mdns", true, "don't advertise the hub over mDNS (default: no mDNS -- a hub isn't meant to be casually discovered)")
 
 	// OIDC (all optional): setting --oidc-issuer turns on native OIDC login
@@ -125,7 +127,14 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		return 1
 	}
 
+	measure, err := telemetry.FromEnv(*signals, os.Getenv)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+
 	opts := server.HubOptions{
+		Telemetry:           measure,
 		DisableCapabilities: splitCSV(*disabled),
 		Mode:                hubMode,
 		PushToken:           *pushToken,
@@ -186,6 +195,9 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	// Name the mode on startup, so an operator reading the logs knows which
 	// trust model is in force without reverse-engineering it from the flags.
 	_, _ = fmt.Fprintln(stderr, "scrim hub:", srv.HubMode().Summary())
+	if measure != nil {
+		_, _ = fmt.Fprintln(stderr, "scrim hub:", measure.Summary())
+	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()

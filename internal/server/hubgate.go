@@ -302,8 +302,11 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
-		// Writes (any method other than GET/HEAD).
-		if r.Method != http.MethodGet && r.Method != http.MethodHead {
+		// Writes (any method other than GET/HEAD). A page sending what it
+		// measured changes no canvas: whoever may read the hub's pages may send
+		// it, from one of those pages (see handleBrowserTelemetry).
+		measured := s.telemetry.Browser() && r.Method == http.MethodPost && r.URL.Path == telemetryPath && s.sameOrigin(r)
+		if r.Method != http.MethodGet && r.Method != http.MethodHead && !measured {
 			s.serveWrite(w, r, next, c, tok)
 			return
 		}
