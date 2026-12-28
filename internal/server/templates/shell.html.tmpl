@@ -303,8 +303,15 @@
     showAge(updatedEl, iso, "Updated ");
     if (updatedExactEl && absolute(iso)) updatedExactEl.textContent = "Updated " + absolute(iso);
   }
+  function updateAge() {
+    var age = relative(updatedEl.dateTime);
+    if (age && updatedEl.textContent !== "Updated " + age) updatedEl.textContent = "Updated " + age;
+  }
   setUpdated(updatedEl.dateTime);
-  setInterval(function () { setUpdated(updatedEl.dateTime); }, 30000);
+  setInterval(updateAge, 30000);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) updateAge();
+  });
 
   function reloadFrame() {
     {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
@@ -365,7 +372,9 @@
       // The server emits a named "reload" event (see handlers_sse.go).
       es.addEventListener("reload", reloadFrame);
       es.addEventListener("updated", function (e) { setUpdated(e.data); });
-      es.addEventListener("state", function (e) {
+      {{if .Comments}}es.addEventListener("comments", commentsChanged);
+      function commentsChanged() { window.dispatchEvent(new Event("scrim-comments-change")); }
+      {{end}}es.addEventListener("state", function (e) {
         var changed = e.data !== state, opening = fresh, check = lost;
         state = e.data;
         fresh = lost = false;
@@ -373,7 +382,10 @@
         // One that follows a reload is only remembered.
         if (!opening) return;
         if (changed) reloadFrame();
-        else if (check) checkFrame(RETRY_MIN_MS);
+        else {
+          {{if .Comments}}commentsChanged();{{end}}
+          if (check) checkFrame(RETRY_MIN_MS);
+        }
       });
       es.addEventListener("error", function () {
         fresh = lost = true;

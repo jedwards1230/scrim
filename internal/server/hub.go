@@ -9,12 +9,17 @@ import (
 // hub.changes), so creating and deleting canvases can't grow it forever.
 const maxChanges = 4096
 
-// hub tracks connected SSE clients per canvas ID and broadcasts reload
+type canvasEvents struct {
+	reload   chan struct{}
+	comments chan struct{} // nil unless this is an Accounts browser stream
+}
+
+// hub tracks connected SSE clients per canvas ID and broadcasts change
 // signals to them. It also backs the idle reaper's "any SSE client
 // connected" liveness signal.
 type hub struct {
 	mu      sync.Mutex
-	clients map[string]map[chan struct{}]struct{}
+	clients map[string]map[canvasEvents]struct{}
 	// total is the running count of connected clients across every canvas
 	// (the sum of the inner map lengths), maintained incrementally so the
 	// global-cap check in register stays O(1) under a connection flood
@@ -46,7 +51,7 @@ type hub struct {
 
 func newHub() *hub {
 	return &hub{
-		clients:  make(map[string]map[chan struct{}]struct{}),
+		clients:  make(map[string]map[canvasEvents]struct{}),
 		instance: rand.Text(),
 		changes:  make(map[string]string),
 		closed:   make(chan struct{}),
@@ -54,36 +59,37 @@ func newHub() *hub {
 }
 
 // register adds a new client for canvas id and returns its notification
-// channel, the canvas's state, and an unregister func the caller must call
+// channels, the canvas's state, and an unregister func the caller must call
 // (typically deferred) when the connection closes. The state is read under the
-// same lock as the insert, so a change is either already in it or still to be
-// signaled on ch, never both and never neither. ok is false (with nil
-// ch/unregister) when a configured cap is already at its ceiling -- the caller
-// must reject the connection (503) and MUST NOT call unregister in that case.
-// Both caps are checked under the same lock as the insert, so the count can't
-// race past the ceiling between the check and the add.
-func (h *hub) register(id string) (ch chan struct{}, state string, unregister func(), ok bool) {
+// same lock as the insert, so a canvas edit is either already in it or still
+// to be signaled on reload, never both and never neither. ok is false (and
+// unregister nil) when a configured cap is already at its ceiling. Both caps
+// are checked under the same lock as the insert.
+func (h *hub) register(id string, watchComments bool) (events canvasEvents, state string, unregister func(), ok bool) {
 	h.mu.Lock()
 	if h.maxGlobal > 0 && h.total >= h.maxGlobal {
 		h.mu.Unlock()
-		return nil, "", nil, false
+		return canvasEvents{}, "", nil, false
 	}
 	if h.maxPerCanvas > 0 && len(h.clients[id]) >= h.maxPerCanvas {
 		h.mu.Unlock()
-		return nil, "", nil, false
+		return canvasEvents{}, "", nil, false
 	}
-	ch = make(chan struct{}, 1)
+	events.reload = make(chan struct{}, 1)
+	if watchComments {
+		events.comments = make(chan struct{}, 1)
+	}
 	if h.clients[id] == nil {
-		h.clients[id] = make(map[chan struct{}]struct{})
+		h.clients[id] = make(map[canvasEvents]struct{})
 	}
-	h.clients[id][ch] = struct{}{}
+	h.clients[id][events] = struct{}{}
 	h.total++
 	state = h.stateLocked(id)
 	h.mu.Unlock()
 
-	return ch, state, func() {
+	return events, state, func() {
 		h.mu.Lock()
-		delete(h.clients[id], ch)
+		delete(h.clients[id], events)
 		if len(h.clients[id]) == 0 {
 			delete(h.clients, id)
 		}
@@ -120,9 +126,22 @@ func (h *hub) broadcast(id string) {
 		clear(h.changes)
 	}
 	h.changes[id] = rand.Text()
-	for ch := range h.clients[id] {
+	for events := range h.clients[id] {
 		select {
-		case ch <- struct{}{}:
+		case events.reload <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// notifyComments is independent of canvas edits. A client fetches the latest
+// discussion on a signal, so a single pending signal covers multiple writes.
+func (h *hub) notifyComments(id string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for events := range h.clients[id] {
+		select {
+		case events.comments <- struct{}{}:
 		default:
 		}
 	}

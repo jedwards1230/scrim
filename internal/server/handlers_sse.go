@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
 )
 
 const sseHeartbeatInterval = 15 * time.Second
@@ -34,6 +35,8 @@ func writeUpdated(w io.Writer, root string) error {
 // reload. A shell that reconnects compares it with the last one it saw, and so
 // knows whether it missed a change or a restart without reloading to find out.
 // An "updated" event with the time of the last change comes after each state.
+// Authorized Accounts browsers can also receive a "comments" invalidation;
+// it never changes canvas state or contains any discussion data.
 func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
@@ -59,7 +62,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// window where the client sees "connected" before the server has
 	// actually recorded it -- a real, if narrow, TOCTOU race between the
 	// two goroutines.
-	ch, state, unregister, ok := s.hub.register(id)
+	watchComments := s.HubMode() == HubModeAccounts && sessionIDFrom(r.Context()) != ""
+	events, state, unregister, ok := s.hub.register(id, watchComments)
 	if !ok {
 		// A configured SSE cap (hub-only; the local daemon leaves both caps
 		// at 0/unlimited) is at its ceiling. Reject before writing any 200
@@ -103,13 +107,24 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// graceful http.Server.Shutdown isn't blocked on a browser tab
 			// left open indefinitely (see initiateShutdown).
 			return
-		case <-ch:
+		case <-events.reload:
 			// Reload first: a client that gets only half of this must reload
 			// once too often rather than believe it is up to date.
 			if _, err := fmt.Fprintf(w, "event: reload\ndata: reload\n\n"+sseStateEvent, s.hub.state(id)); err != nil {
 				return
 			}
 			if err := writeUpdated(w, root); err != nil {
+				return
+			}
+			flusher.Flush()
+		case <-events.comments:
+			// Admission to the canvas stream is not permission to read
+			// comments: a share link can watch the canvas, and a grant or
+			// session may have been revoked since the stream opened.
+			if !s.canStreamComments(r, id) {
+				continue
+			}
+			if _, err := io.WriteString(w, "event: comments\ndata: changed\n\n"); err != nil {
 				return
 			}
 			flusher.Flush()
@@ -120,4 +135,14 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+func (s *Server) canStreamComments(r *http.Request, id string) bool {
+	defer s.lockCanvas(id)()
+	a, ok := s.reviewer(r)
+	if !ok || !a.browser || !s.enabled(id, canvas.Comments) {
+		return false
+	}
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	return err == nil && a.claims.Can(identity.ReadComments, ownerOrAdmin(owner), grants)
 }

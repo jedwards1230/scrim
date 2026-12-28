@@ -240,6 +240,9 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 	} else if err != nil {
 		return http.StatusInternalServerError, nil
 	}
+	if s.HubMode() == HubModeAccounts {
+		s.hub.notifyComments(id)
+	}
 	return status, result
 }
 

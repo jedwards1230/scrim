@@ -1,11 +1,13 @@
 import { devices } from "@playwright/test";
-import { canvasHeading, expect, openComments, postComment, test, waitForLiveStream } from "../lib/fixtures.js";
+import { canvasFrame, canvasHeading, expect, openComments, postComment, test, waitForLiveStream } from "../lib/fixtures.js";
+import { FlakyProxy } from "../lib/servers.js";
 
 const files = { "index.html": "<!doctype html><title>Review</title><h1>Original</h1>" };
 
 test.use({
   canvases: {
     thread: files, roles: files, inbox: files, draft: files, conflict: files, phone: files,
+    live: files, reconnect: files,
     touch: files,
     tablet: { "index.html": files["index.html"] + '<a href="details.html">Details</a>', "details.html": "<h1>Details page</h1>" },
     anchors: {
@@ -35,6 +37,14 @@ async function device(page, hub, name) {
     expect(response.ok, `${method} ${path}: HTTP ${response.status}`).toBe(true);
     return response;
   };
+}
+
+function publishReview(agent, path, data) {
+  return agent(path, {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(data),
+  });
 }
 
 test("thread replies survive resolution, reopening and removal of the original", async ({ hubPage: page, hub }) => {
@@ -90,9 +100,9 @@ test("a grantee can moderate a device's thread only as Editor, never as Commente
   await expect(thread.getByRole("button", { name: "Resolve" })).toBeEnabled();
   await expect(thread.getByLabel("Send thread to agent")).toBeVisible();
 
-  // A refresh must also remove stale capabilities in an already open drawer.
+  // Returning to the tab also rechecks permissions in the open drawer.
   await hub.grantPerson("roles", "viewer");
-  await panel.getByRole("button", { name: "Refresh" }).click();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   await expect(panel.getByText("Read only", { exact: true })).toBeVisible();
   await expect(thread.getByRole("button")).toHaveCount(0);
   await expect(panel.getByRole("textbox")).toHaveCount(0);
@@ -107,6 +117,7 @@ test("an Editor sends to one agent and sees its acknowledgement and reply", asyn
   const other = await device(page, hub, "another-device");
   await device(page, hub, "another-device");
   const panel = await openComments(page, hub, "inbox");
+  await waitForLiveStream(page);
   await postComment(panel, "Check the title");
   const send = panel.getByRole("button", { name: "Send to agent" });
   await expect(send).toBeDisabled();
@@ -122,14 +133,8 @@ test("an Editor sends to one agent and sees its acknowledgement and reply", asyn
   expect(items).toMatchObject([{ canvas_id: "inbox", acknowledged: false, preview: "Check the title" }]);
   const { thread_id, delivery_id, version } = items[0];
   const path = "/api/canvases/inbox/comments";
-  const publish = (url, data) => agent(url, {
-    method: "POST",
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify(data),
-  });
-  await publish(`${path}/${thread_id}/ack`, { delivery_id });
-  await publish(path, { thread_id, version, body: "Title checked" });
-  await panel.getByRole("button", { name: "Refresh" }).click();
+  await publishReview(agent, `${path}/${thread_id}/ack`, { delivery_id });
+  await publishReview(agent, path, { thread_id, version, body: "Title checked" });
   await expect(panel.getByText(/Sent to .*proofreader.*Acknowledged/)).toBeVisible();
   const thread = panel.getByRole("article");
   await expect(thread.locator("p")).toHaveText(["Check the title", "Title checked"]);
@@ -140,6 +145,77 @@ test("an Editor sends to one agent and sees its acknowledgement and reply", asyn
   const [redelivered] = await inbox(agent);
   expect(redelivered).toMatchObject({ acknowledged: false, preview: "One more question" });
   expect(redelivered.delivery_id).not.toBe(delivery_id);
+  await publishReview(agent, `${path}/${thread_id}/resolve`, {});
+  await expect(thread.getByRole("heading")).toHaveText("Resolved");
+});
+
+test("a comment that arrives during a stale read still appears and keeps the draft", async ({ hubPage: page, hub }) => {
+  const agent = await device(page, hub, "live-reviewer");
+  const panel = await openComments(page, hub, "live");
+  await waitForLiveStream(page);
+  await expect(panel.getByText(/No comments yet/)).toBeVisible();
+  const draft = panel.getByRole("textbox");
+  await draft.fill("Keep this draft");
+  const path = "/api/canvases/live/comments";
+  const { version } = await (await agent(path)).json();
+  const snapshotted = Promise.withResolvers();
+  const release = Promise.withResolvers();
+  let delayed = false;
+  await page.route(`**${path}`, async (route) => {
+    if (delayed) return route.continue();
+    delayed = true;
+    const response = await route.fetch();
+    snapshotted.resolve();
+    await release.promise;
+    await route.fulfill({ response });
+  });
+  try {
+    await publishReview(agent, path, { version, body: "First update" });
+    await snapshotted.promise;
+    // Wait until the browser has heard about the second write before
+    // releasing the first response, which can't contain it.
+    await page.evaluate(() => {
+      window.sawCommentChange = false;
+      window.addEventListener("scrim-comments-change", () => { window.sawCommentChange = true; }, { once: true });
+    });
+    await publishReview(agent, path, { version, body: "Second update" });
+    await expect.poll(() => page.evaluate(() => window.sawCommentChange)).toBe(true);
+    release.resolve();
+    await expect(panel.getByRole("article").locator("p")).toHaveText(["First update", "Second update"]);
+    await expect(draft).toHaveValue("Keep this draft");
+  } finally {
+    release.resolve();
+  }
+});
+
+test("the open discussion catches up after a reconnect without reloading the canvas", async ({ hubPage: page, hub }) => {
+  const agent = await device(page, hub, "reconnect-reviewer");
+  const proxy = new FlakyProxy(hub.url);
+  await proxy.start();
+  try {
+    await page.goto(`${proxy.url}/c/reconnect/`);
+    await page.getByRole("button", { name: "Comments", exact: true }).click();
+    const panel = page.getByRole("complementary", { name: "Comments" });
+    await expect(panel.getByText(/No comments yet/)).toBeVisible();
+    const draft = panel.getByRole("textbox");
+    await draft.fill("Keep this draft through reconnect");
+    await waitForLiveStream(page);
+    const frame = await canvasFrame(page);
+    await frame.evaluate(() => { window.viewerState = "keep me"; });
+
+    proxy.fail();
+    await expect.poll(() => proxy.refusedStreams).toBeGreaterThan(0);
+    const path = "/api/canvases/reconnect/comments";
+    const { version } = await (await agent(path)).json();
+    await publishReview(agent, path, { version, body: "Arrived while offline" });
+    proxy.recover();
+
+    await expect(panel.getByRole("article").getByText("Arrived while offline")).toBeVisible();
+    await expect(draft).toHaveValue("Keep this draft through reconnect");
+    expect(await frame.evaluate(() => window.viewerState)).toBe("keep me");
+  } finally {
+    await proxy.stop();
+  }
 });
 
 async function replaceHeading(agent, id) {

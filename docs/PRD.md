@@ -446,7 +446,12 @@ and on the gallery's own render context.
   canvases, then starts over with new values for all of them, which costs a reconnecting viewer one
   extra reload. A client that does not know the event can ignore it.
 - **Updated:** `event: updated\ndata: <RFC 3339 time>\n\n`, when the canvas's files last changed, sent
-  after every `state`. The shell shows it; a client that does not know the event can ignore it.
+  after every `state`. The shell ages the label while the tab is open and updates it when the tab
+  becomes visible again.
+- **Comments (Accounts browsers with discussion access):** `event: comments\ndata: changed\n\n`
+  signals a saved discussion change without changing the canvas's state. The open drawer fetches
+  the latest discussion under its own authorization and catches up on reconnect. The event carries
+  no discussion data; other clients can ignore it.
 - **Heartbeat:** comment-only `: heartbeat` every 15s.
 - **Reconnect:** client-driven. The browser's `EventSource` retries a dropped connection; the canvas
   shell also reopens one that an error answer closed (a proxy's `502` during a hub restart, a cap
