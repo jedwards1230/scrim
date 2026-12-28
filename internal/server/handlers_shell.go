@@ -15,6 +15,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/fileview"
 	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/telemetry"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -27,7 +28,10 @@ var commentsTemplateSrc string
 //go:embed templates/edit.html.tmpl
 var editTemplateSrc string
 
-var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc)
+//go:embed templates/telemetry.html.tmpl
+var telemetryTemplateSrc string
+
+var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc+telemetryTemplateSrc)
 
 // shellData is the canvas shell's render context. Everything identity-flavored
 // (the ownership line, the account menu, Share, Duplicate, Delete) is populated only
@@ -97,6 +101,12 @@ type shellData struct {
 	EditBase      string
 	EditorURL     string
 	EditorSandbox string
+	// TelemetryURL is where the page sends what it measures (telemetry.go).
+	// Empty unless the operator asked for that, and the shell then carries none
+	// of the script. Traceparent is this request's span, for the page to carry
+	// on from; "" when its trace is not kept.
+	TelemetryURL string
+	Traceparent  string
 	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
@@ -278,6 +288,14 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		OIDC:          s.oidcAuth != nil,
 		UpdatedAt:     info.ModTime.UTC().Format(time.RFC3339),
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
+	}
+	// Without a session of its own, as with a share link, a page has nobody's
+	// leave to send anything.
+	if s.telemetry.Browser() && (!data.OIDC || sessionIDFrom(r.Context()) != "") {
+		data.TelemetryURL = telemetryPath
+		if span, ok := telemetry.Current(r.Context()); ok {
+			data.Traceparent = span.Traceparent()
+		}
 	}
 	if data.OIDC {
 		data.Account = accountFrom(claims)

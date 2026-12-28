@@ -18,6 +18,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/snapshot"
+	"github.com/jedwards1230/scrim/internal/telemetry"
 )
 
 const undoLimit = 20
@@ -78,7 +79,9 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 			}
 			create = snapshot.CreateUndo
 		}
+		saved := telemetry.Step(r.Context(), "save the previous canvas")
 		entry, err := create(canvas.Dir(s.canvasesDir, id), s.cfg.VersionsDir(), id, label)
+		saved()
 		if err == nil && automatic {
 			var data []byte
 			if data, err = json.Marshal(record); err == nil {

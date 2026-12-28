@@ -21,6 +21,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/principal"
 	"github.com/jedwards1230/scrim/internal/session"
+	"github.com/jedwards1230/scrim/internal/telemetry"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -98,6 +99,9 @@ type HubOptions struct {
 	// accounts, and the migration refuses there. Empty leaves the migration
 	// unconfigured.
 	OperatorEmail string
+	// Telemetry, when non-nil, has the hub measure itself and send the result
+	// to the operator's OpenTelemetry collector (see telemetry.go).
+	Telemetry *telemetry.Config
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
@@ -238,6 +242,9 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		readyz:        readyzCache{ttl: readyzCacheTTL},
 	}
 	s.releaseSpec = api.OpenAPISpecForRelease(version.Short())
+	if opts.Telemetry != nil {
+		s.startTelemetry(*opts.Telemetry)
+	}
 	// Cap concurrent SSE (live-reload) connections in hub mode only: a hub
 	// binds beyond loopback, so an allowed client could otherwise open
 	// thousands of /c/<id>/__events streams (each a goroutine+channel+ticker)

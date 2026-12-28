@@ -66,12 +66,28 @@ addEventListener("message", (event) => {
     } else if (data.op === "changed") sync?.changed();
     else if (data.op === "finish") void sync?.flush().then(() => port.postMessage({ op: "finished", saved: !sync!.dirty }));
   };
+  if (event.data.time) timeKeys();
   start(String(event.data.base)).catch((error: unknown) => {
     console.error(error);
     port.postMessage({ op: "failed", why: "The editor didn't open. Refresh the page and try again." });
   });
 });
 parent.postMessage({ scrim: "editor" }, "*");
+
+/**
+ * Tells the shell how long a key takes to show, on a hub that measures it. One
+ * key a second at most, and never which key.
+ */
+function timeKeys(): void {
+  let next = 0;
+  const time = ({ timeStamp }: KeyboardEvent) => {
+    if (timeStamp < next) return;
+    next = timeStamp + 1000;
+    // The frame is drawn between the two.
+    requestAnimationFrame(() => setTimeout(() => port.postMessage({ op: "key", ms: performance.now() - timeStamp })));
+  };
+  addEventListener("keydown", time, true);
+}
 
 // ---- Opening
 

@@ -30,6 +30,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/principal"
 	"github.com/jedwards1230/scrim/internal/session"
 	"github.com/jedwards1230/scrim/internal/state"
+	"github.com/jedwards1230/scrim/internal/telemetry"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -140,6 +141,12 @@ type Server struct {
 	// on a hub with OIDC; its zero value is ready, and the default daemon never
 	// touches it.
 	cliCodes cliCodeStore
+
+	// telemetry sends metrics and traces to the operator's collector
+	// (telemetry.go). Nil, which does nothing, unless HubOptions asks for it;
+	// always nil for the default daemon.
+	telemetry        *telemetry.Telemetry
+	telemetryLimiter *rateLimiter
 }
 
 // New returns a Server configured from cfg. Call Run to start it.
@@ -257,6 +264,19 @@ func (s *Server) Run(ctx context.Context) error {
 		defer func() {
 			cancel()
 			<-logDone
+		}()
+	}
+	if s.telemetry != nil {
+		// Stopped after the HTTP server, so the last requests are in it.
+		sent := make(chan struct{})
+		telemetryCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		go func() {
+			defer close(sent)
+			s.telemetry.Run(telemetryCtx)
+		}()
+		defer func() {
+			stop()
+			<-sent
 		}()
 	}
 

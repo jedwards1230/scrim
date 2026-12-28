@@ -234,7 +234,7 @@
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
-{{template "menu-js" .}}{{if .EditPath}}{{template "edit-js" .}}{{end}}
+{{template "menu-js" .}}{{if .TelemetryURL}}{{template "telemetry-js" .}}{{end}}{{if .EditPath}}{{template "edit-js" .}}{{end}}
 (function () {
   // The canvas menu (#126). Its open/close/Escape/outside-click behavior is
   // the shared "menu-js" popover above, which the account menu uses too; this

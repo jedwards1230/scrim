@@ -202,6 +202,12 @@ func (s *Server) routes() http.Handler {
 		// /healthz.
 		mux.HandleFunc("GET "+readyzPath, s.handleReadyz)
 
+		// What the hub's pages measured (telemetry.go), only where the operator
+		// asked for it.
+		if s.telemetry.Browser() {
+			mux.HandleFunc("POST "+telemetryPath, s.handleBrowserTelemetry)
+		}
+
 		gate = s.withHubGate
 
 		// The OIDC login routes exist only when a hub was started with OIDC
@@ -251,7 +257,7 @@ func (s *Server) routes() http.Handler {
 		}
 	}
 
-	return withSecurityHeaders(gate(s.withActivity(mux)))
+	return withSecurityHeaders(s.withTelemetry(mux, gate(s.withActivity(mux))))
 }
 
 // withSecurityHeaders sets response headers that apply to every request

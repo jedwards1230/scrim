@@ -252,6 +252,18 @@ Everything that depends on another controller is off or empty by default:
   workload, and `mcp` admits nothing until a peer is listed.
 - **Browser CIDR gate** — `hub.allowCidrs` is empty, so the hub's own default
   (loopback only) applies until you widen it. It is ignored once OIDC is on.
+- **Telemetry** — off. To send [metrics and traces](../../../docs/hub.md#telemetry)
+  to an OpenTelemetry collector, set `hub.extraEnv`:
+
+  ```yaml
+  hub:
+    extraEnv:
+      SCRIM_HUB_TELEMETRY: metrics,traces,browser
+      OTEL_EXPORTER_OTLP_ENDPOINT: http://collector.monitoring:4318
+  ```
+
+  A collector that wants a credential takes it from `OTEL_EXPORTER_OTLP_HEADERS`,
+  through a Secret in `hub.envFrom`.
 - **Pod annotations** — `podAnnotations` is empty. Add e.g.
   `reloader.stakater.com/auto: "true"` if you run Stakater Reloader and want
   secret rotations to restart the pods.
