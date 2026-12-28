@@ -105,8 +105,9 @@ func (s *Server) reviewer(r *http.Request) (reviewer, bool) {
 }
 
 type commentAgent struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID    string `json:"id"`
+	Name  string `json:"name"`
+	Label string `json:"label"`
 }
 
 // Never expose another person's device directory. A connection can opt in
@@ -144,13 +145,19 @@ func (s *Server) commentAgents(a reviewer, owner canvas.Ref, grants []canvas.Gra
 		if !c.Can(identity.ManageComments, owner, grants) {
 			continue
 		}
-		add := func(kind, id, label string) {
+		ownerLabel := reviewLabel(c)
+		add := func(kind, id, name, label string) {
 			key := reviewKey(kind, "sub:"+sub, id)
 			if allowed != nil && !allowed[key] {
 				return
 			}
-			// The suffix distinguishes duplicate device names and client ids.
-			out = append(out, commentAgent{ID: key, Name: reviewLabel(c) + " · " + label + " · " + key[:8]})
+			if sub != a.claims.Account {
+				label += " · " + ownerLabel
+			}
+			// The saved assignment keeps its full identity for every reader.
+			out = append(out, commentAgent{
+				ID: key, Name: ownerLabel + " · " + name + " · " + key[:8], Label: label,
+			})
 		}
 		devices, err := s.devices.ListFunc(func(dev device.Device) bool { return s.ownsDevice(c, dev) })
 		if err != nil {
@@ -158,7 +165,7 @@ func (s *Server) commentAgents(a reviewer, owner canvas.Ref, grants []canvas.Gra
 		}
 		for _, dev := range devices {
 			if !dev.Revoked && !s.devices.Expired(dev) && !isAdminOwner(dev.OwnerEmail) {
-				add("device", dev.ID, "Device: "+dev.Name)
+				add("device", dev.ID, "Device: "+dev.Name, dev.Name)
 			}
 		}
 		agents, err := s.agents.List(sub)
@@ -167,10 +174,20 @@ func (s *Server) commentAgents(a reviewer, owner canvas.Ref, grants []canvas.Gra
 		}
 		for _, agent := range agents {
 			if !agent.Revoked() && agent.ClientID != "" {
-				add("oauth", agent.ID, "OAuth: "+agent.ClientID)
+				label := "OAuth: " + agent.ClientID
+				add("oauth", agent.ID, label, label)
 			}
 		}
 	}
-	slices.SortFunc(out, func(x, y commentAgent) int { return strings.Compare(x.Name, y.Name) })
+	counts := make(map[string]int, len(out))
+	for _, agent := range out {
+		counts[agent.Label]++
+	}
+	for i, agent := range out {
+		if counts[agent.Label] > 1 {
+			out[i].Label += " · " + agent.ID[:8]
+		}
+	}
+	slices.SortFunc(out, func(x, y commentAgent) int { return strings.Compare(x.Label, y.Label) })
 	return out, nil
 }

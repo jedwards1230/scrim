@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"os"
 	"reflect"
+	"slices"
 	"strings"
 	"testing"
 
@@ -129,6 +130,56 @@ func TestCommentAudienceAndModeration(t *testing.T) {
 	mustStatus(t, "revoked while waiting", f.grantee.do(t, s, "POST", notesComments, post), 404)
 	if p := reviewGet[commentPage](t, s, f.owner, notesComments); len(p.Threads) != 1 || len(p.Threads[0].Messages) != 1 {
 		t.Fatal("deleted topic or revoked reply survived")
+	}
+}
+
+func TestCommentAgentPickerLabels(t *testing.T) {
+	f := newStorageFixture(t)
+	s := f.s
+	const duplicate = "proofreader"
+	for range 2 {
+		mintDevice(t, s, duplicate, "alice@example.com")
+	}
+	mustStatus(t, "grant Editor", f.owner.do(t, s, "POST", "/api/canvases/notes/grants",
+		`{"kind":"user","target":"bob@example.com","role":"editor"}`), 200)
+	collaborator := storageCaller{bearer: mintDevice(t, s, duplicate, "bob@example.com")}
+	page := reviewGet[commentPage](t, s, collaborator, notesComments)
+	body, err := json.Marshal(commentInput{Version: page.Version, Body: "I can review this.", OfferAssignment: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "offer collaborator's device", collaborator.do(t, s, "POST", notesComments, string(body)), 201)
+
+	agents := reviewGet[commentPage](t, s, f.owner, notesComments).Agents
+	if !slices.IsSortedFunc(agents, func(a, b commentAgent) int { return strings.Compare(a.Label, b.Label) }) {
+		t.Fatalf("picker not sorted by label: %+v", agents)
+	}
+	tests := []struct {
+		owner, device string
+		count         int
+		label         func(commentAgent) string
+	}{
+		{"alice@example.com", duplicate, 2, func(a commentAgent) string { return duplicate + " · " + a.ID[:8] }},
+		{"alice@example.com", "alice-cli", 1, func(commentAgent) string { return "alice-cli" }},
+		{"bob@example.com", duplicate, 1, func(commentAgent) string { return duplicate + " · bob@example.com" }},
+	}
+	for _, tt := range tests {
+		t.Run(tt.owner+"/"+tt.device, func(t *testing.T) {
+			prefix := tt.owner + " · Device: " + tt.device + " · "
+			seen := map[string]bool{}
+			for _, a := range agents {
+				if !strings.HasPrefix(a.Name, prefix) {
+					continue
+				}
+				if a.Name != prefix+a.ID[:8] || a.Label != tt.label(a) || seen[a.Label] {
+					t.Fatalf("ambiguous picker label or changed full assignment name: %+v", a)
+				}
+				seen[a.Label] = true
+			}
+			if len(seen) != tt.count {
+				t.Fatalf("found %d options for %s, want %d", len(seen), prefix, tt.count)
+			}
+		})
 	}
 }
 

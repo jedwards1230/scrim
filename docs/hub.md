@@ -726,10 +726,11 @@ then, not that the thread is resolved. A stale draft stays in the browser:
 review the new canvas before confirming that the draft still applies. These
 versions identify content, not archived copies of it.
 
-On an HTML canvas, choose **Pick element** in **Comments**, then click the
-element you want to discuss. Remove the anchor from your draft to post a
-general comment instead. An anchor belongs to a new thread's reviewed
-version, not to its replies. **Show element** highlights it only on that
+On an HTML canvas, choose **Pick element** in **Comments**, then click or tap the
+element you want to discuss. Once its label appears in the draft, post the
+comment. To post a general comment instead, cancel picking or remove the attached
+element. An anchor belongs to the version a new thread reviews, not to its
+replies. **Show element** highlights it only on that
 version and is best effort if the page changes dynamically. The anchor is
 just a canvas-relative HTML route and a structural selector; it doesn't
 collect element text, query strings, fragments or tokens.
@@ -741,7 +742,9 @@ collect element text, query strings, fragments or tokens.
 - An **Editor** or owner can moderate any thread. Select a device or OAuth
   connection and choose **Send to agent** on an open thread. The picker lists
   your active agents and those other Editors have explicitly offered on this
-  canvas. If empty, sign in a device or connect an OAuth client first. To let
+  canvas. It shows short connection names, identifies collaborators' connections
+  by account, and adds a short ID if names are otherwise identical. If empty,
+  sign in a device or connect an OAuth client first. To let
   a collaborator send to your agent, have it post with `offer_assignment: true`.
   Deleting that post withdraws the offer unless another post also offers it.
   Selection uses the account’s last sign-in groups. The agent still needs

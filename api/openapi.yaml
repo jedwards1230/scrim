@@ -3100,10 +3100,11 @@ components:
           type: array
           items:
             type: object
-            required: [id, name]
+            required: [id, name, label]
             properties:
               id: {type: string}
-              name: {type: string}
+              name: {type: string, description: Full recipient identity used in a saved assignment.}
+              label: {type: string, description: Short picker label with collaborator and duplicate-name disambiguation.}
     CommentThread:
       type: object
       required: [id, resolved, can_resolve, messages]

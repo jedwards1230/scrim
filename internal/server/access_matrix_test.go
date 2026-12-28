@@ -562,7 +562,7 @@ func TestOfferedAgentNeedsAnEditor(t *testing.T) {
 	mustStatus(t, "offer", editor.do(t, h.s, http.MethodPost, docAPI+"/comments", string(b)), 201)
 	offered := func() bool {
 		return slices.ContainsFunc(reviewGet[commentPage](t, h.s, owner, docAPI+"/comments").Agents, func(a commentAgent) bool {
-			return strings.HasPrefix(a.Name, "ed@example.com")
+			return strings.HasSuffix(a.Label, " · ed@example.com")
 		})
 	}
 	if !offered() {
