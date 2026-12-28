@@ -836,7 +836,7 @@ Not planned here: search, or paging through very large files. Editing is §7.11.
 ### 7.11 Editing markdown in the browser
 
 A person fixes a posted document where they read it, instead of asking an agent to. On an
-Accounts hub, a canvas that is exactly one markdown file of up to 200 KiB has an **Edit** button
+Accounts hub, a canvas that is exactly one markdown file of up to 1 MiB has an **Edit** button
 for a signed-in viewer who can edit the canvas. Changes save by themselves.
 
 - **The file stays markdown.** The editor shows formatting and writes the same `.md` file, so

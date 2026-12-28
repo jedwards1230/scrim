@@ -12,7 +12,7 @@ export interface Change {
 // smallest difference takes time and memory with the square of it.
 const MAX_EDITS = 1000;
 
-export function changes(a: string[], b: string[]): Change[] {
+export function changes<T>(a: readonly T[], b: readonly T[]): Change[] {
   let start = 0;
   while (start < a.length && start < b.length && a[start] === b[start]) start++;
   let endA = a.length;
@@ -35,7 +35,7 @@ export function changes(a: string[], b: string[]): Change[] {
 }
 
 /** The pairs of lines both texts keep (Myers' greedy algorithm), or null when they are too far apart. */
-function common(a: string[], b: string[]): [number, number][] | null {
+function common<T>(a: readonly T[], b: readonly T[]): [number, number][] | null {
   const furthest = new Map<number, number>([[1, 0]]);
   const steps: Map<number, number>[] = [];
   for (let edits = 0; edits <= Math.min(a.length + b.length, MAX_EDITS); edits++) {
