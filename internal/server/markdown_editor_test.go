@@ -345,3 +345,25 @@ func TestUnguardedWriteKeepsWhatWasTyped(t *testing.T) {
 		})
 	}
 }
+
+// A push of the same files moves the version on and takes no snapshot, so what
+// was typed is still only in the canvas itself.
+func TestIdenticalPushKeepsTypedTextProtected(t *testing.T) {
+	const file = "/api/canvases/notes/files/a.md"
+	f := newStorageFixture(t)
+	setFiles(t, f.s, "notes", map[string]string{"a.md": "0"})
+	mustStatus(t, "typing", withMatch(f.owner, fileETag(t, f.s, "notes")).do(t, f.s, http.MethodPut, file, "typed"), http.StatusNoContent)
+	before := fileETag(t, f.s, "notes")
+	mustStatus(t, "push", f.ownerToken.do(t, f.s, http.MethodPost, "/api/push/notes", site(t, "a.md", "typed")), http.StatusOK)
+	if fileETag(t, f.s, "notes") == before {
+		t.Fatal("the push left the version alone, so this tests nothing")
+	}
+	mustStatus(t, "the agent's write", f.ownerToken.do(t, f.s, http.MethodPut, file, "agent"), http.StatusNoContent)
+	kept, ok, err := snapshot.Latest(f.s.cfg.VersionsDir(), "notes")
+	if err != nil || !ok {
+		t.Fatalf("no version: %v", err)
+	}
+	if data, err := os.ReadFile(filepath.Join(kept.Dir, "a.md")); err != nil || string(data) != "typed" {
+		t.Errorf("the newest version holds %q, %v; want what was typed", data, err)
+	}
+}

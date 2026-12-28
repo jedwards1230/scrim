@@ -325,6 +325,37 @@ test("asks a hub that is away less and less often", async (t) => {
   assert.ok(hub.reads >= 4 && hub.reads <= 7, `${hub.reads} reads in a minute`);
 });
 
+test("a clash is not done with when saving stops", async (t) => {
+  const { hub, sync, type, pass } = setup(t);
+  type("ONE\ntwo\nthree\n");
+  hub.write("uno\ntwo\nthree\n");
+  await pass(100);
+  assert.equal(sync.state.kind, "clash");
+  hub.readAnswers = [401];
+  sync.changed();
+  await pass(100);
+  assert.deepEqual(sync.state, { kind: "stopped", status: 401 });
+  assert.equal(sync.dirty, true);
+});
+
+test("an undone edit is not called saved while the hub may hold it", async (t) => {
+  const { hub, sync, type, pass, kinds } = setup(t);
+  hub.lost = true;
+  hub.answers = [0];
+  hub.readAnswers = [0, 0];
+  type("one!\ntwo\nthree\n");
+  await pass(900);
+  type("one\ntwo\nthree\n");
+  await pass(1500);
+  assert.equal(sync.state.kind, "retrying");
+  assert.equal(sync.dirty, true);
+  assert.ok(!kinds().includes("saved"));
+  await pass(8000);
+  assert.equal(sync.state.kind, "saved");
+  assert.equal(sync.dirty, false);
+  assert.equal(hub.text, "one\ntwo\nthree\n");
+});
+
 test("a clash stays on screen while the hub is away", async (t) => {
   const { hub, type, pass, sync } = setup(t);
   type("one\nMINE\nthree\n");

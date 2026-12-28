@@ -77,6 +77,11 @@ export class Sync {
     return { text, version: this.#known.version };
   }
 
+  /** Whether closing now could lose something, a clash or an undone save among them. */
+  get dirty(): boolean {
+    return this.#theirs !== null || this.#doc.read() !== this.#known.text || (this.#stale && this.#unanswered.size > 0);
+  }
+
   /** The person changed the document. */
   edited(): void {
     if (this.#state.kind === "clash") return this.#in(QUIET_MS); // it may be another clash now
@@ -211,7 +216,7 @@ export class Sync {
     if (unanswered(status)) {
       this.#retryMs = Math.min(RETRY_MAX_MS, this.#retryMs * 2 || RETRY_MIN_MS);
       this.#in(this.#retryMs);
-      if (!this.#theirs) this.#set({ kind: this.#doc.read() === this.#known.text ? "saved" : "retrying" });
+      if (!this.#theirs) this.#set({ kind: this.dirty ? "retrying" : "saved" });
       return;
     }
     this.#firstChange = 0;

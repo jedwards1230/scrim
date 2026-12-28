@@ -63,7 +63,7 @@ addEventListener("message", (event) => {
       waiting.get(data.id)?.(data);
       waiting.delete(data.id);
     } else if (data.op === "changed") sync?.changed();
-    else if (data.op === "finish") void sync?.flush().then((state) => port.postMessage({ op: "finished", saved: state.kind !== "clash" && !sync!.unsaved() }));
+    else if (data.op === "finish") void sync?.flush().then(() => port.postMessage({ op: "finished", saved: !sync!.dirty }));
   };
   start(String(event.data.base)).catch((error: unknown) => {
     console.error(error);
@@ -240,7 +240,9 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
 
   const { ctx } = crepe.editor;
   const view = () => ctx.get(editorViewCtx);
-  const head = () => front.open + front.settings + front.close;
+  // Front matter that ends the file needs a line of its own before any text.
+  const gap = () => (front.close && !front.close.endsWith("\n") && view().state.doc.content.size > 2 ? "\n\n" : "");
+  const head = () => front.open + front.settings + front.close + gap();
   const written = () => head() + crepe.editor.action(getMarkdown());
   const same = (a: string, b: string) => {
     try {

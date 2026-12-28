@@ -55,6 +55,13 @@ test("the cursor goes along when its paragraph is moved", () => {
   check(["a", "* b|c|d ^", "e"], ["a", "* b|c|d", "e"], ["a", "* d|b|c", "e"], ["a", "* d ^|b|c", "e"]);
 });
 
+test("the cursor doesn't go to another copy of its line", () => {
+  check(["S w", "O", "S w^"], ["S w", "O", "S w"], ["S w", "O", "S done"], ["S w", "O", "S done^"]);
+  check(["a b c", "O", "a b c ^"], ["a b c", "O", "a b c"], ["a b c", "O", "a b d"], ["a b c", "O", "a b d ^"]);
+  check(["S w ^", "O", "S w"], ["S w", "O", "S w"], ["S done", "O", "S w"], ["S done ^", "O", "S w"]);
+  check(["* x y|O|x y ^"], ["* x y|O|x y"], ["* x y|O|x z"], ["* x y|O|x z ^"]);
+});
+
 test("a new empty paragraph stays", () => {
   check(["First.", "Last.", "^"], ["First.", "Last."], ["Agent.", "First.", "Last."], ["Agent.", "First.", "Last.", "^"]);
   check(["First.", "Last.", "^"], ["First.", "Last."], ["First.", "Last.", "Agent."], ["First.", "Last.", "Agent.", "^"]);

@@ -83,11 +83,14 @@ function aligned(old: readonly Node[], now: readonly Node[], here: number): Chan
   const [a, b] = [old.map(signature), now.map(signature)];
   const found = changes(a, b);
   if (!found.some(({ oldFrom, oldTo }) => oldFrom <= here && here < oldTo)) return found;
-  let to = b.indexOf(a[here]!);
-  if (to < 0) {
-    const scores = now.map((node) => alike(old[here]!, node));
-    to = scores.indexOf(Math.max(...scores));
-    if (!(scores[to]! >= Math.max(words(old[here]!).size, 1) / 4)) return found; // less than half of it
+  // It went to a place that is new, never to an old copy of the same line.
+  const places = found.flatMap(({ newFrom, newTo }) => now.slice(newFrom, newTo).map((_, i) => newFrom + i));
+  let to = places.find((j) => b[j] === a[here]);
+  if (to === undefined) {
+    const scores = places.map((j) => alike(old[here]!, now[j]!));
+    const best = Math.max(0, ...scores);
+    if (best < Math.max(words(old[here]!).size, 1) / 4) return found; // less than half of it
+    to = places[scores.indexOf(best)]!;
   }
   const part = (from: number, end: number, start: number, stop: number) =>
     changes(a.slice(from, end), b.slice(start, stop)).map(({ oldFrom, oldTo, newFrom, newTo }) => ({

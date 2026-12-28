@@ -47,7 +47,10 @@ test.use({
     aboveitem: { "plan.md": PLAN },
     moved: { "plan.md": PLAN },
     front: { "plan.md": "---\ntitle: Plan\ntags: a\n---\n\n# Plan\n\nFirst part.\n" },
+    onlyfront: { "plan.md": "---\ntitle: Plan\n---" },
     gone: { "plan.md": PLAN },
+    noanswer: { "plan.md": PLAN },
+    expired: { "plan.md": PLAN },
     finishing: { "plan.md": PLAN },
     signedout: { "plan.md": PLAN },
     phone: { "plan.md": PLAN },
@@ -241,6 +244,56 @@ test("Done closes the editor when the file is gone and nothing was typed", async
   await expect(editor(page).getByRole("alert")).toContainText("isn't on the canvas any more");
   await done(page).click();
   await expect(page.locator("#edit-frame")).toHaveCount(0);
+});
+
+test("text goes on a line of its own after front matter", async ({ hubPage: page, hub }) => {
+  await page.goto(hub.canvasURL("onlyfront"));
+  await waitForLiveStream(page);
+  await edit(page).click();
+  await text(page).click();
+  await page.keyboard.type("Hello");
+  await expect(status(page)).toHaveText("Saved");
+  await page.keyboard.type(" there");
+  await write(hub, "onlyfront", (now) => now.replace("Plan", "Plan B"));
+  await expect(editor(page).getByRole("textbox", { name: "Front matter", includeHidden: true })).toHaveValue("title: Plan B");
+  await page.keyboard.type("!");
+  await done(page).click();
+  await expect(edit(page)).toBeEnabled();
+  expect(onDisk(hub, "onlyfront")).toBe("---\ntitle: Plan B\n---\n\nHello there!\n");
+});
+
+test("the page is up to date when the editor didn't open", async ({ hubPage: page, hub }) => {
+  await page.goto(hub.canvasURL("noanswer"));
+  await waitForLiveStream(page);
+  let answer;
+  const held = new Promise((resolve) => (answer = resolve));
+  await page.route("**/files/plan.md", async (route) => {
+    await held;
+    await route.fulfill({ status: 404 });
+  });
+  const asked = page.waitForRequest("**/files/plan.md");
+  await edit(page).click();
+  await asked;
+  await write(hub, "noanswer", (now) => now.replace("First part.", "First part, by an agent."));
+  await expect.poll(() => page.evaluate(() => window.scrimEditing.stale)).toBe(true);
+  answer();
+  await expect(page.locator("#edit-frame")).toHaveCount(0);
+  await expect(page.frameLocator("#canvas-frame").getByText("First part, by an agent.")).toBeVisible();
+  await expect(status(page)).toContainText("isn't on the canvas any more");
+});
+
+test("Done keeps a clash when the sign-in has run out", async ({ hubPage: page, hub }) => {
+  await openEditor(page, hub.canvasURL("expired"));
+  await page.route("**/files/plan.md", (route) => (route.request().method() === "PUT" ? route.abort() : route.continue()));
+  await append(page, "First part.", " Mine.");
+  await write(hub, "expired", (now) => now.replace("First part.", "First part. Theirs."));
+  await expect(editor(page).getByRole("alert")).toContainText("Someone else changed the same lines.");
+  await page.route("**/files/plan.md", (route) => route.fulfill({ status: 401 }));
+  await write(hub, "expired", (now) => `${now}\nMore.\n`);
+  await expect(editor(page).getByRole("alert")).not.toContainText("Someone else changed the same lines.");
+  await done(page).click();
+  await expect(done(page)).toBeEnabled();
+  await expect(text(page)).toContainText("First part. Mine.");
 });
 
 for (const [id, button, kept] of [

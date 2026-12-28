@@ -176,15 +176,16 @@ func (s *Server) continueEdit(now time.Time, id, base, result string, actor snap
 	return canvasChange{id: id, base: base, result: result, undo: entry, continues: record}, true
 }
 
-// editedInBrowser reports whether the canvas's current version is what somebody
-// saved in the browser.
-func (s *Server) editedInBrowser(id, version string) bool {
+// editedInBrowser reports whether the canvas may still hold what somebody saved
+// in the browser: no write since then has taken a snapshot. One that changed
+// nothing takes none and still moves the version on, so that isn't compared.
+func (s *Server) editedInBrowser(id string) bool {
 	entry, ok, err := snapshot.Latest(s.cfg.VersionsDir(), id)
 	if err != nil || !ok || !entry.Automatic() {
 		return false
 	}
 	record, err := readRevision(entry)
-	return err == nil && record != nil && record.Operation == editorSave && record.Result == version
+	return err == nil && record != nil && record.Operation == editorSave
 }
 
 // recordContinued notes the version a continued edit has reached. If that fails

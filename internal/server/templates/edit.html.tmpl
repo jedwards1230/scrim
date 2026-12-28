@@ -116,6 +116,11 @@
     button.setAttribute("aria-pressed", "false");
     button.disabled = false;
     say("");
+    // A change the editor was to take in, but it never opened.
+    if (window.scrimEditing.stale) {
+      window.scrimEditing.stale = false;
+      window.scrimEditing.reload();
+    }
   }
 
   // The page being read is brought up to date before it is shown again.

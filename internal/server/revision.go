@@ -42,7 +42,7 @@ type canvasChange struct {
 // person typed in the browser is saved from any other write too: nobody but the
 // hub has a copy of it.
 func (s *Server) startChange(w http.ResponseWriter, r *http.Request, id, base, operation string) (canvasChange, bool) {
-	return s.startChangeWithUndo(w, r, id, base, operation, r.Header.Get("If-Match") != "" || s.editedInBrowser(id, base))
+	return s.startChangeWithUndo(w, r, id, base, operation, r.Header.Get("If-Match") != "" || s.editedInBrowser(id))
 }
 
 // startChangeWithUndo is startChange for a caller that decides itself whether
