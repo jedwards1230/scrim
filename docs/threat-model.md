@@ -320,8 +320,10 @@ often has more readers than the hub, so it must not learn what is on the hub.
   browser session on an Accounts hub and passes the read gate on an Open one, is
   same-origin only, and is limited in size and rate. A viewer can still make up
   plausible numbers: these are for tuning, not for billing or audit.
-- **Canvas script has no way in.** The shell measures. The canvas and the editor
-  run on opaque origins and can't call the hub's endpoint.
+- **Canvas script can't send anything itself.** The shell measures, and the
+  canvas and the editor run on opaque origins, so neither can call the hub's
+  endpoint. A canvas can tell the shell that it is ready or in use, so it can
+  skew its own page-open and active time.
 - **A caller doesn't choose what is recorded.** A `traceparent` header links a
   request to the caller's trace, but sampling is the hub's own decision.
 - **The collector's credential stays with it.** `OTEL_EXPORTER_OTLP_HEADERS` goes
