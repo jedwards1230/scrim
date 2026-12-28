@@ -126,8 +126,7 @@ when every one matches [`.github/.releaseignore`](.github/.releaseignore). That
 file is the single dev-only list, in gitignore syntax, matched by git's own
 engine (`git check-ignore`) in `release.yml` and `semver-label.yml`. Anything it
 doesn't match is product, including Go source, `go.mod` / `go.sum`, the
-`Dockerfile`, `deploy/` (the Helm chart), `api/`, `README.md`, and `plugins/`
-(the published Claude plugin). Mind git's rule that a file can't be re-included
+`Dockerfile`, `deploy/` (the Helm chart), `api/`, and `README.md`. Mind git's rule that a file can't be re-included
 once a parent *directory* is excluded (`docs/` + `!docs/x.md` does not work).
 A missing or empty file means nothing is dev-only. If the diff can't be
 classified (no associated merged PR, e.g. a direct push; the changed-files list
@@ -150,38 +149,22 @@ second merge:
 gh workflow run release.yml -f bump_type=minor
 ```
 
-## Plugin version convention
+## The agent skill
 
-This repo hosts its own Claude Code plugin marketplace (`.claude-plugin/marketplace.json`,
-`plugins/scrim/`) so `scrim` can be installed via
-`/plugin marketplace add jedwards1230/scrim`. `plugins/scrim`'s
-`.claude-plugin/plugin.json` version is the **plugin's own** semver and
-deliberately does not track the scrim tool's release version — the two drift
-apart on purpose (the plugin is at `0.4.1` while the tool is at `v0.9.0`). It
-doesn't bump on every commit, only when the tool's functionality changes in a
-way that changes the plugin-relevant surface (new verbs, changed behavior the
-skill documents).
-
-When that happens:
-
-1. Bump `plugins/scrim/.claude-plugin/plugin.json`'s `version`.
-2. Bump the matching `scrim` entry's `version` in `.claude-plugin/marketplace.json`
-   to the same value.
-3. Bump `.claude-plugin/marketplace.json`'s own `metadata.version`, sized by
-   what changed: major for a plugin added/removed, minor for core marketplace
-   metadata changes, patch for a plugin version change.
-
-`.github/workflows/plugin-version-check.yml` (via `scripts/check-plugin-versions.sh`)
-enforces steps 1 and 2 in CI on any PR touching `plugins/**` or
-`.claude-plugin/marketplace.json`, and enforces that step 3's `metadata.version`
-was bumped *at all* — an unchanged one fails the job. What it does **not**
-enforce is step 3's major/minor/patch *sizing*: that convention is printed as
-advisory prose in the job summary and is never checked.
+The skill in `internal/mcpserver/skill/canvas/` is built into the binary and served by
+`scrim mcp`, so it's released with the tool and has no version of its own. Update it in
+the same PR as the behavior it describes.
 
 ### Skill evals
 
-Every skill needs evals in `plugins/scrim/evals/`: at least one case that should load the skill and one near-miss that shouldn't. Aim for four and one. The Skill Evals CI job fails without them, but doesn't run them; [`check-skill-evals`](https://github.com/jedwards1230/claude-plugin-actions#check-skill-evals) documents the grader format and how to run the check locally. Run the evals yourself (each run calls a model) when you add a skill, change its `description`, or edit its cases:
+Every skill the server serves needs prompts in `test/skill-prompts/<skill>/`: at least
+one that should make Claude use scrim (`tags: [positive]`) and one near-miss that
+shouldn't (`tags: [negative]`). Aim for four and one. The Skill Evals CI job fails
+without them, but doesn't run them.
+
+Run them yourself (each run calls a model) when you add a skill, or change its
+description, its prompts, the server instructions or the `guide` tool:
 
 ```bash
-claude plugin eval plugins/scrim --ablation none --runs 2 --no-publish --case '<glob>'
+go build -o /tmp/scrim-check/scrim . && scripts/skill-trigger-check.py /tmp/scrim-check/scrim
 ```

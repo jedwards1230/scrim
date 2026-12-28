@@ -260,8 +260,8 @@ fully usable as a standalone binary, chart or no chart.
 | Admin-owned canvases | An operator migration moves them all to one configured account; any other move is the operator's transfer | Ownership moves only by a deliberate operator act. Rejected, and removed: **Claim**, a stopgap that let a signed-in viewer take over an admin-owned canvas. |
 | Browser launch | `link` (print-only, cannot launch) split from `open` (opt-in `--browser`) | The agent-safe path must be structurally incapable of the unsafe thing. |
 | Discovery | mDNS `scrim.local` advertised only when bound beyond loopback | Zero broadcast footprint in the default case. |
-| Distribution | `go install`, signed release binaries (4 platforms: linux and darwin, amd64 and arm64), GHCR multi-arch image | The binary is the source of truth; the plugin is a thin skill wrapper. |
-| Plugin home | The scrim repo hosts its own marketplace (`jedwards1230-scrim`) | Version the skill with the tool it documents, not with an unrelated plugin fleet. |
+| Distribution | `go install`, signed release binaries (4 platforms: linux and darwin, amd64 and arm64), GHCR multi-arch image | The binary is the source of truth, and it carries the agent skill. |
+| Skill home | Built into the binary and served by `scrim mcp` | The skill always matches the tool it documents, with nothing else to install or version. |
 | Versioning | Pre-1.0; on-disk layout may change between minors; migrations forward-only | Honest about the surface still settling. |
 | Permission hardening failure | Hard-fail, unless `--allow-weak-permissions` **(not built)** is passed explicitly | Fail closed by default; never silently downgrade to a world-readable directory, but never strand a user with no recourse either. |
 | Write-level sharing | Per-canvas Viewer, Commenter and Editor grants; an Editor grant requires `If-Match` for everyone | Independent of IdP tiers. Links are always read-only; callers can guard against stale writes. |
@@ -924,10 +924,8 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
   which correctly 401s a cookie-less prober. Metadata migrations run forward on startup, so an
   upgrade is a restart, not a manual step. Downgrade after a migration is unsupported; snapshot
   `/data` before a major upgrade.
-- **Plugin:** the repo hosts marketplace `jedwards1230-scrim`; the skill is a thin wrapper
-  (`/plugin marketplace add jedwards1230/scrim`, then `/plugin install scrim@jedwards1230-scrim`)
-  that never bundles or self-installs the binary. Its version tracks the plugin-relevant surface,
-  not the tool's release version — enforced in CI.
+- **Agent skill:** `scrim mcp` serves it, as an MCP skill and through the `guide` tool
+  ([mcp.md](mcp.md#the-agent-skill)). It's released with the binary.
 - **The deployment surface is a chart here; the cluster wiring is elsewhere.**
   [`deploy/charts/scrim`](../deploy/charts/scrim/README.md) is one chart with two workloads — `hub`
   (stateful, browser-facing) and `mcp` (stateless, agent-facing) — plus their ingresses, a
@@ -1214,8 +1212,8 @@ Recorded deliberately: the built product wins, but the reversals should be visib
 | "Relay / cross-network: out of scope **forever**" | The hub shipped and is deployed | **Partial reversal.** A *relay* — a reverse tunnel proxying live local daemons — remains firmly out of scope and was rejected on its merits. The hub is a central store clients push to, which is a different design that avoids the problems the relay had. The "forever" applied to the mechanism; the goal was met another way. |
 | "Snapshot/verify: out of scope" | `snap`/`snaps`/`revert` shipped | **Split.** Snapshotting shipped as filesystem versioning. *Verification* stayed out of scope exactly as planned — agents still use their own headless tooling. |
 | "Raw HTML/CSS/JS only. No markdown" | `index.md` renders via goldmark | **Narrow reversal.** Only as a directory-index fallback; a direct `.md` request still returns raw source. Broader rendering came later, as an explicit `?view` (§7.10, `#101`). |
-| "Plugin is a thin skill wrapper. No MCP" | An MCP server ships in the binary (§7.5); the skill tells agents to prefer it | **Reversal, and the most consequential one.** MCP turned out to be the better agent transport than shelling out. The plugin stayed thin — the MCP server lives in the tool, not the plugin. |
-| Plugin home: `repos/claude-plugins/plugins/scrim/` | The scrim repo hosts its own marketplace `jedwards1230-scrim` | **Changed.** Versioning the skill with the tool it documents beat versioning it with an unrelated plugin fleet. |
+| "Plugin is a thin skill wrapper. No MCP" | An MCP server ships in the binary (§7.5); the skill tells agents to prefer it | **Reversal, and the most consequential one.** MCP turned out to be the better agent transport than shelling out. The plugin was later removed: the server now serves the skill itself. |
+| Plugin home: `repos/claude-plugins/plugins/scrim/` | No plugin; the skill ships in the binary | **Changed twice.** First the scrim repo hosted its own marketplace, to version the skill with the tool. Then the MCP server began serving the skill, which left the plugin with nothing to do. |
 | "deps ≈ fsnotify + mDNS lib only" | 7 direct dependencies | **Grew as scope grew** — the planned two (fsnotify, mdns) plus five that are each load-bearing for a feature the plan did not have: go-oidc and oauth2 (identity), the MCP go-sdk (§7.5), goldmark (markdown), and chroma (syntax highlighting, §7.10). The minimalism *policy* held. |
 | `scrim open` as the URL verb | `link` (print-only) split from `open` (opt-in `--browser`) | **Refined.** The agent-safe path became structurally incapable of launching a browser rather than merely discouraged from it. |
 | No identity model | OIDC login, ownership, grants, devices, agent connections, OAuth resource mode | **Additive.** Entirely absent from the plan; the largest single body of work in the repo. |

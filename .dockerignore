@@ -6,8 +6,6 @@ dist/
 coverage.out
 .github
 .claude
-.claude-plugin
 docs
-plugins
-test/browser
+test
 views
