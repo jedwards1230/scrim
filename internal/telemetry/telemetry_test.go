@@ -10,6 +10,7 @@ import (
 	"os"
 	"reflect"
 	"slices"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -393,6 +394,51 @@ func TestStoppingLosesNothing(t *testing.T) {
 	<-done
 	if spans.Load() != 1 || metrics.Load() != 1 {
 		t.Errorf("%d batches of spans and %d of metrics arrived, want 1 and 1", spans.Load(), metrics.Load())
+	}
+}
+
+// A collector that hangs uses up the time there is for what is on its way when
+// the hub stops. What waits behind it still gets the last send's own time.
+func TestStoppingBehindAHangingCollectorLosesNothingElse(t *testing.T) {
+	logging.SetOutput(io.Discard)
+	t.Cleanup(func() { logging.SetOutput(os.Stderr) })
+	for i := range 8 { // which of two ready channels Run takes is random
+		t.Run(strconv.Itoa(i), func(t *testing.T) {
+			t.Parallel()
+			hanging := make(chan struct{})
+			var first sync.Once
+			var arrived atomic.Int32
+			c := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				body, _ := io.ReadAll(r.Body)
+				hang := false
+				first.Do(func() { hang = true })
+				if hang {
+					close(hanging)
+					<-r.Context().Done()
+					return
+				}
+				arrived.Add(int32(strings.Count(string(body), `"spanId"`)))
+			}))
+			defer c.Close()
+			tel := New(Config{TracesURL: c.URL, SampleRatio: 1})
+			ctx, cancel := context.WithCancel(context.Background())
+			done := make(chan struct{})
+			go func() { tel.Run(ctx); close(done) }()
+			batch := func() {
+				for range spanBatch {
+					_, span := tel.Start(context.Background(), "a", Server, SpanID{})
+					span.End(false)
+				}
+			}
+			batch()
+			<-hanging
+			batch()
+			cancel()
+			<-done
+			if got := arrived.Load(); got != spanBatch {
+				t.Errorf("%d spans arrived, want the %d that waited", got, spanBatch)
+			}
+		})
 	}
 }
 

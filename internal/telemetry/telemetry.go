@@ -87,11 +87,17 @@ func (t *Telemetry) Run(ctx context.Context) {
 			}
 			return
 		case <-metrics.C:
-			t.sendMetrics(sending)
+			if ctx.Err() == nil { // or it is the last send's to do
+				t.sendMetrics(sending)
+			}
 		case <-spans.C:
-			t.sendSpans(sending)
+			if ctx.Err() == nil {
+				t.sendSpans(sending)
+			}
 		case <-t.full:
-			t.sendSpans(sending)
+			if ctx.Err() == nil {
+				t.sendSpans(sending)
+			}
 		}
 	}
 }
