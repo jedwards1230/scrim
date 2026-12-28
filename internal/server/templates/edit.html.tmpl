@@ -15,7 +15,7 @@
 {{define "edit-js"}}
 (function () {
   // Editing the canvas's markdown file. The editor (views/src/editor) runs in a
-  // sandboxed frame of its own, never in the canvas's, and holds no credential.
+  // sandboxed frame of its own, never in the canvas's, and gets no session.
   // This page gives it one end of a channel and makes its two calls with the
   // viewer's own session:
   //

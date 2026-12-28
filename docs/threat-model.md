@@ -286,15 +286,17 @@ apart.
   does there. The editor is a second frame, on its own opaque origin
   (`allow-scripts allow-popups`), and no canvas script runs in it.
 - **Not in the shell.** The editor renders the document and is third-party code,
-  so it holds no credential and can't call the hub: its policy is
+  so it gets no session and can't call the hub: its policy is
   `default-src 'none'` with one script, allowed by hash. Images load from
-  anywhere, as they do on the page being read.
+  anywhere, as they do on the page being read. For the canvas's own ones it is
+  told the address of the page being read, with that page's read-only frame token.
 - **The shell makes two calls for it**, read and save, with the viewer's session.
   The hub names the file in the shell; a message cannot. The shell hands one end
   of a `MessageChannel` to the frame it made, once, so other windows have
   nothing to post to. A compromised editor could therefore change that one file
   as that person while they edit it, and send its text elsewhere in an image
-  address or a new window. It could reach no other file, canvas or account.
+  address or a new window. The frame token could go the same way, and reads this
+  canvas for as long as it is valid. No other canvas or account is in reach.
 - **The hub decides again on every save.** A browser session may write only an
   existing markdown file, on a canvas it can edit now, from the hub's own origin,
   and only over the version it read. An owner's session gets no exception from
