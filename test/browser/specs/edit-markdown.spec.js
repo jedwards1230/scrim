@@ -43,6 +43,9 @@ test.use({
     midsave: { "plan.md": PLAN },
     spelling: { "plan.md": SPELLING },
     midword: { "plan.md": PLAN },
+    above: { "plan.md": PLAN },
+    aboveitem: { "plan.md": PLAN },
+    moved: { "plan.md": PLAN },
     front: { "plan.md": "---\ntitle: Plan\ntags: a\n---\n\n# Plan\n\nFirst part.\n" },
     gone: { "plan.md": PLAN },
     finishing: { "plan.md": PLAN },
@@ -185,6 +188,26 @@ test("a change by an agent leaves alone what is being typed", async ({ hubPage: 
   await expect(edit(page)).toBeEnabled();
   expect(onDisk(hub, "midword")).toMatch(/^# Plan 3\n\nFirst part\. One two\n\n\* one\n\* two\n\nLast part\.\n\nNew(\\|  )\nline\n$/);
 });
+
+// Each types a space, waits, and goes on after an agent's change right there.
+for (const [name, id, at, change, want] of [
+  ["a paragraph added above", "above", "Last part.", (now) => now.replace("Last part.", "Agent text.\n\nLast part."), "# Plan\n\nFirst part.\n\n* one\n* two\n\nAgent text.\n\nLast part. I was typing\n"],
+  ["a list item added above", "aboveitem", "two", (now) => now.replace("* two", "* Agent text.\n* two"), "# Plan\n\nFirst part.\n\n* one\n* Agent text.\n* two I was typing\n\nLast part.\n"],
+  ["the paragraph moved", "moved", "Last part.", (now) => now.replace(/\n\n(Last part.*)\n$/, "\n").replace("First part.", "Last part. I was\n\nAgent text."), "# Plan\n\nLast part. I was typing\n\nAgent text.\n\n* one\n* two\n"],
+]) {
+  test(`typing goes on in its own line: ${name}`, async ({ hubPage: page, hub }) => {
+    await openEditor(page, hub.canvasURL(id));
+    await append(page, at, " I was ");
+    await expect(status(page)).toHaveText("Saved");
+    await expect.poll(() => onDisk(hub, id)).toContain("I was");
+    await write(hub, id, change);
+    await expect(text(page)).toContainText("Agent text.");
+    await page.keyboard.type("typing");
+    await done(page).click();
+    await expect(edit(page)).toBeEnabled();
+    expect(onDisk(hub, id)).toBe(want);
+  });
+}
 
 test("front matter can be typed while an agent changes it", async ({ hubPage: page, hub }) => {
   await openEditor(page, hub.canvasURL("front"));

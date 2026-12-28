@@ -41,6 +41,7 @@ over a `MessageChannel` and can't call the hub itself.
 | `main.ts` | The page: [Milkdown](https://milkdown.dev) with only the parts markdown needs, and the clash notice |
 | `sync.ts` | When to save, retry, merge or ask. No DOM; `sync.test.ts` |
 | `merge.ts` | Merging two changes to one text. `merge.test.ts` |
+| `carry.ts` | Making a change from elsewhere on screen without moving the cursor or what is being typed. `carry.test.ts` |
 | `restore.ts` | Putting the file's own spelling back where the editor would write the same thing differently. `restore.test.ts` |
 | `file.ts` | Bytes to text and back, front matter, line endings. `file.test.ts` |
 

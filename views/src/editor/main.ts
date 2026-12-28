@@ -15,7 +15,6 @@ import { toolbar } from "@milkdown/crepe/feature/toolbar";
 import { topBar, type TopBarFeatureConfig } from "@milkdown/crepe/feature/top-bar";
 import { editorViewCtx, markdownSourceKey, parserCtx, sourceParserCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
-import { computeDocDiff } from "@milkdown/kit/prose";
 import { redo, redoDepth, undo, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { Plugin, type Command, type EditorState } from "@milkdown/kit/prose/state";
@@ -35,6 +34,7 @@ import "@milkdown/crepe/theme/common/top-bar.css";
 import "@milkdown/crepe/theme/frame.css";
 import "./style.css";
 import { el } from "../shared/dom.ts";
+import { carry } from "./carry.ts";
 import { decode, splitFront, type Decoded } from "./file.ts";
 import { merge } from "./merge.ts";
 import { restore } from "./restore.ts";
@@ -292,32 +292,11 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
   };
 }
 
-/**
- * Changes the document from one text to another, and only where the texts differ.
- * Markdown can't hold everything that is on screen while somebody types, such as
- * a space at the end of a line or a new empty paragraph. That stays.
- */
+/** Changes the document from one text to another, around what is being typed. */
 function replace(ctx: Ctx, from: string, to: string): void {
   const view = ctx.get(editorViewCtx);
-  const { doc: next, source } = ctx.get(sourceParserCtx)(to);
-  const now = ctx.get(parserCtx)(from);
-  const unwritten = computeDocDiff(view.state.doc, now);
-  const all = computeDocDiff(view.state.doc, next);
-  const wanted = all.filter(
-    (change) => !unwritten.some((other) => other.fromA === change.fromA && other.toA === change.toA && now.slice(other.fromB, other.toB).eq(next.slice(change.fromB, change.toB))),
-  );
-  const apply = (some: typeof all) => {
-    const { tr } = view.state;
-    for (const change of [...some].reverse()) tr.replace(change.fromA, change.toA, next.slice(change.fromB, change.toB));
-    return tr;
-  };
-  let tr;
-  try {
-    tr = apply(wanted);
-    tr.doc.check();
-  } catch {
-    tr = apply(all);
-  }
+  const { doc, source } = ctx.get(sourceParserCtx)(to);
+  const tr = carry(view.state, ctx.get(parserCtx)(from), doc);
   view.dispatch(tr.setMeta(markdownSourceKey, { source }).setMeta("addToHistory", false));
 }
 
