@@ -25,7 +25,7 @@
   //   - a save names the version it was based on, so the hub refuses one that
   //     would undo somebody else's change, and checks the viewer's access on
   //     every call.
-  var OPEN_TIMEOUT_MS = 20000, CALL_TIMEOUT_MS = 30000;
+  var OPEN_TIMEOUT_MS = 60000, CALL_TIMEOUT_MS = 30000;
   var KEEPALIVE_BYTES = 60000; // a browser lets 64 KiB outlive the page
   var MESSAGES = { saved: "Saved", saving: "Saving…", retrying: "Not saved. Trying again…", clash: "Not saved", stopped: "Not saved" };
   var file = "/api/canvases/" + encodeURIComponent({{.ID}}) + "/files/" + {{.EditPath}}.split("/").map(encodeURIComponent).join("/");

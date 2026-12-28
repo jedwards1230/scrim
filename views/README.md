@@ -43,6 +43,7 @@ over a `MessageChannel` and can't call the hub itself.
 | `merge.ts` | Merging two changes to one text. `merge.test.ts` |
 | `carry.ts` | Making a change from elsewhere on screen without moving the cursor or what is being typed. `carry.test.ts` |
 | `restore.ts` | Putting the file's own spelling back where the editor would write the same thing differently. `restore.test.ts` |
+| `write.ts` | Writing out only the blocks that changed, so that a long file saves as fast as a short one. `write.test.ts` |
 | `file.ts` | Bytes to text and back, front matter, line endings. `file.test.ts` |
 
 Its size is a contract too: import single Milkdown features, not the full

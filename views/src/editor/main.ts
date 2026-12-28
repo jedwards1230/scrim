@@ -13,12 +13,12 @@ import { placeholder } from "@milkdown/crepe/feature/placeholder";
 import { table } from "@milkdown/crepe/feature/table";
 import { toolbar } from "@milkdown/crepe/feature/toolbar";
 import { topBar, type TopBarFeatureConfig } from "@milkdown/crepe/feature/top-bar";
-import { editorViewCtx, markdownSourceKey, parserCtx, sourceParserCtx } from "@milkdown/kit/core";
+import { documentSerializerCtx, editorViewCtx, markdownSourceKey, parserCtx, sourceParserCtx } from "@milkdown/kit/core";
 import type { Ctx } from "@milkdown/kit/ctx";
 import { redo, redoDepth, undo, undoDepth } from "@milkdown/kit/prose/history";
 import type { Node } from "@milkdown/kit/prose/model";
 import { Plugin, type Command, type EditorState } from "@milkdown/kit/prose/state";
-import { $prose, getMarkdown } from "@milkdown/kit/utils";
+import { $prose } from "@milkdown/kit/utils";
 import "@milkdown/crepe/theme/common/reset.css";
 import "@milkdown/crepe/theme/common/prosemirror.css";
 import "@milkdown/crepe/theme/common/block-edit.css";
@@ -39,6 +39,7 @@ import { decode, splitFront, type Decoded } from "./file.ts";
 import { merge } from "./merge.ts";
 import { restore } from "./restore.ts";
 import { Sync, type Doc, type Reply, type State } from "./sync.ts";
+import { Writer, type Tools } from "./write.ts";
 
 const root = document.getElementById("root")!;
 const notice = document.getElementById("notice")!;
@@ -106,10 +107,11 @@ async function start(base: string): Promise<void> {
   // What is still to be saved goes to the shell soon after it is typed, so
   // that it can be sent off when the page is closed before the next save. It
   // names the version to save over, so an answer from the hub renews it.
-  // Writing out a large document takes long enough to feel while typing: then
-  // it waits for a pause.
+  // Mostly only the paragraph that is typed in has to be written out. When it
+  // has to be the whole document, that can take long enough to feel: then it
+  // waits for a pause.
   let due: ReturnType<typeof setTimeout> | undefined;
-  let slow = file.text.length > LONG_TEXT;
+  let slow = false;
   draft = () => {
     if (slow) clearTimeout(due);
     else if (due) return;
@@ -141,7 +143,6 @@ let focus = () => {};
 const DRAFT_MS = 150;
 const DRAFT_SLOW_MS = 500;
 const SLOW_MS = 30;
-const LONG_TEXT = 20000;
 
 // ---- The document
 
@@ -247,33 +248,52 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
     return front.close && !front.close.endsWith("\n") && !blank ? "\n\n" : "";
   };
   const head = () => front.open + front.settings + front.close + gap();
-  const written = () => head() + crepe.editor.action(getMarkdown());
-  const same = (a: string, b: string) => {
-    try {
-      const parse = ctx.get(parserCtx);
-      return parse(a).eq(parse(b));
-    } catch {
-      return false;
-    }
+  const tools: Tools = {
+    parse(text) {
+      try {
+        return ctx.get(sourceParserCtx)(text).source;
+      } catch {
+        return null;
+      }
+    },
+    serialize: (doc, source) => ctx.get(documentSerializerCtx)(doc, source && { current: source, previous: null }),
   };
-  // The editor may write a few things its own way (a trailing space, a
-  // different bullet). Comparing with how it wrote the file untouched leaves
-  // only what the person changed.
-  let opened = text;
-  let untouched = written();
+  const same = (a: string, b: string) => {
+    const [one, other] = [tools.parse(a), tools.parse(b)];
+    return !!one && !!other && one.doc.eq(other.doc);
+  };
+  const whole = (top: string, state: EditorState) => top + ctx.get(documentSerializerCtx)(state.doc, markdownSourceKey.getState(state));
+
+  const open = (text: string) => {
+    const [top, { state }] = [head(), view()];
+    const source = markdownSourceKey.getState(state)?.current;
+    let untouched: string | undefined;
+    return {
+      text,
+      // The editor may write a few things its own way (a trailing space, a
+      // different bullet). Comparing with how it wrote the file untouched
+      // leaves only what the person changed.
+      untouched: () => (untouched ??= whole(top, state)),
+      writer: source?.source === front.body ? new Writer(tools, state.doc, source) : null,
+    };
+  };
+  let opened = open(text);
   let last: { doc: Node; head: string; text: string } | null = null;
 
   const read = () => {
-    const { doc } = view().state;
-    if (last?.doc === doc && last.head === head()) return last.text;
-    const now = written();
-    let text = opened;
-    if (now !== untouched) {
-      text = merge(untouched, now, opened).text;
-      const top = head();
-      if (text.startsWith(top)) text = top + restore(splitFront(opened, !!front.open).body, text.slice(top.length), same);
+    const { state } = view();
+    const top = head();
+    if (last?.doc === state.doc && last.head === top) return last.text;
+    const body = opened.writer?.write(state.doc) ?? null;
+    let text = body === null ? opened.text : top + body;
+    if (body === null) {
+      const now = whole(top, state);
+      if (now !== opened.untouched()) {
+        text = merge(opened.untouched(), now, opened.text).text;
+        if (text.startsWith(top)) text = top + restore(splitFront(opened.text, !!front.open).body, text.slice(top.length), same);
+      }
     }
-    last = { doc, head: head(), text };
+    last = { doc: state.doc, head: top, text };
     return text;
   };
 
@@ -289,8 +309,7 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
       } finally {
         showing = false;
       }
-      opened = next;
-      untouched = written();
+      opened = open(next);
       last = null;
     },
     busy: () => composing || view().composing,

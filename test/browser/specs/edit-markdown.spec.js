@@ -9,6 +9,8 @@ const FRONT = "---\ntitle: Plan\r\n---\r\n\r\n# Plan  \r\n\r\nFirst part.\r\n\r\
 // Forms the editor would write another way, each in a paragraph that gets edited.
 const FORMS = ["See [[Some Page]] now", "> [!WARNING]\n> Careful", "Math $a_1 * b_2$ here", "Set $\\{a\\}$ and $x \\\\ y$ end", "A&nbsp;b &copy; c", "At https://example.com/a_b?x=1&y=2 today", "H~2~O"];
 const SPELLING = `# Plan\n\nFirst part.\n\n${FORMS.join("\n\n")}\n\n| Step | Who |\n|---|:-:|\n| Order the parts | Sam |\n`;
+// Longer than a page of any book, and written in ways the editor wouldn't.
+const LONG = PLAN + Array.from({ length: 2500 }, (_, i) => `\nPart ${i}\n---\n\nSee [[Page ${i}]] and *order* the parts for number ${i}.\n\n+ one\n+ two\n`).join("");
 // A canvas's own scripts, trying to get a save out of the page around it.
 const HOSTILE = `# Plan
 
@@ -55,6 +57,7 @@ test.use({
     signedout: { "plan.md": PLAN },
     phone: { "plan.md": PLAN },
     look: { "plan.md": PLAN },
+    long: { "plan.md": LONG },
     hostile: { "plan.md": HOSTILE },
     readonly: { "plan.md": PLAN },
     html: { "index.html": "<h1>Plan</h1>" },
@@ -130,6 +133,21 @@ test("only what was edited changes in the file", async ({ hubPage: page, hub }) 
   await done(page).click();
   await expect(edit(page)).toBeEnabled();
   expect(onDisk(hub, "keeps")).toBe(FRONT.replace("Last part.", "Last part.!").replace("title: Plan", "title: Better plan"));
+});
+
+test("a long file is edited like a short one", async ({ hubPage: page, hub }) => {
+  test.slow();
+  await openEditor(page, hub.canvasURL("long"));
+  await append(page, "First part.", " Yes.");
+  await page.keyboard.press("Control+End");
+  await page.keyboard.type("The end.");
+  const want = LONG.replace("First part.", "First part. Yes.") + "\nThe end.\n";
+  await expect.poll(() => onDisk(hub, "long") === want, { timeout: 15000 }).toBe(true);
+  await write(hub, "long", (now) => now.replace("number 7.", "number seven."));
+  await expect(text(page)).toContainText("number seven.");
+  await done(page).click();
+  await expect(edit(page)).toBeVisible();
+  expect(onDisk(hub, "long") === want.replace("number 7.", "number seven.")).toBe(true);
 });
 
 test("a change by an agent appears while typing goes on", async ({ hubPage: page, hub }) => {

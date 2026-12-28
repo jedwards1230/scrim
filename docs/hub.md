@@ -372,7 +372,7 @@ grants through an overwrite, even between canvases of the same owner.
 
 ### Editing markdown in the browser
 
-On an Accounts hub, open a canvas that is one markdown file, up to 200 KiB, and
+On an Accounts hub, open a canvas that is one markdown file, up to 1 MiB, and
 press **Edit**. You need to be signed in and able to edit the canvas. Changes
 save as you type; **Done** goes back to the normal page. Other people with the
 page open see the new text when it saves.
@@ -382,6 +382,10 @@ and yours are merged when they touch different lines. When both changed the same
 lines, the editor shows the two texts and asks which to keep. Nothing is saved
 until you choose. If the connection drops, the status next to the button says
 the text is not saved and the editor keeps trying.
+
+A very long file takes a few seconds to open, longer on a phone. In a file over
+about 60 KB, wait for **Saved** before closing the page on a phone: the last
+second of typing can otherwise be lost.
 
 A write that names no version replaces the file, including edits made in the
 browser. That is what the owner's `scrim post plan.md` does when run again. The
