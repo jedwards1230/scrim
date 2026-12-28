@@ -1173,8 +1173,8 @@ func (s *server) handleUnshareCanvas(ctx context.Context, _ *mcp.CallToolRequest
 type pushInput struct {
 	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string `json:"id" jsonschema:"local canvas id to push (required)"`
-	To              string `json:"to,omitempty" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788; omit it to use the only hub this machine is logged in to"`
-	Token           string `json:"token,omitempty" jsonschema:"hub bearer token. Omit it on the person's own machine: their stored scrim login is used. A server over HTTP has no login, so it needs one. It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
+	To              string `json:"to,omitempty" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788; omit it on the person's own machine to use the hub this server works on, or else the only hub they are logged in to"`
+	Token           string `json:"token,omitempty" jsonschema:"hub bearer token. Omit it on the person's own machine: this server's own credential or their stored scrim login is used. A server over HTTP has no login, so it needs one. It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
 }
 
 type pushOutput struct {
@@ -1185,6 +1185,15 @@ type pushOutput struct {
 func (s *server) handlePush(ctx context.Context, _ *mcp.CallToolRequest, in pushInput) (*mcp.CallToolResult, pushOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
+	}
+	if s.login != nil && s.hubAPIBase != "" {
+		// This server's own hub is the default, with the credential it holds.
+		if in.To == "" {
+			in.To = s.hubAPIBase
+		}
+		if hb, ok := s.backend.(*hubBackend); ok && in.Token == "" && strings.TrimRight(in.To, "/") == s.hubAPIBase {
+			in.Token = hb.token
+		}
 	}
 	if in.Token == "" && s.login != nil {
 		hub, token, err := s.login(in.To)

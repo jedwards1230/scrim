@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -150,9 +151,9 @@ func TestAddHubRetriesAfterALocalFailure(t *testing.T) {
 // a refusal does.
 func TestAddHubLostReply(t *testing.T) {
 	isolateSettings(t)
-	refuse := false
+	var refuse atomic.Bool
 	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
-		if refuse {
+		if refuse.Load() {
 			http.Error(w, "no", http.StatusForbidden)
 			return
 		}
@@ -165,7 +166,7 @@ func TestAddHubLostReply(t *testing.T) {
 	if code, _, stderr := runCLI("add", "report"); code != 1 || !strings.Contains(stderr, hint) {
 		t.Errorf("lost reply = %d, %q; want 1 and %q", code, stderr, hint)
 	}
-	refuse = true
+	refuse.Store(true)
 	if code, _, stderr := runCLI("add", "report"); code != 1 || strings.Contains(stderr, hint) {
 		t.Errorf("refusal = %d, %q; want 1 without %q", code, stderr, hint)
 	}
@@ -242,6 +243,23 @@ func TestPublishTarget(t *testing.T) {
 		if code, _, stderr := runCLI(args...); code != 2 || !strings.Contains(stderr, "exclude each other") {
 			t.Errorf("%v = %d, %q; want a usage error", args, code, stderr)
 		}
+	}
+}
+
+// TestMcpPublishHubIgnoresAmbientAttestor: stdin is empty under go test, so the
+// stdio server starts, sees the end of input and exits 0. One that refuses its
+// credential exits 2.
+func TestMcpPublishHubIgnoresAmbientAttestor(t *testing.T) {
+	isolateSettings(t)
+	const hub = "https://hub.example"
+	putCred(t, hub, "tok", "alice@example.com")
+	mustRun(t, "config", "set", "publish", "hub")
+	t.Setenv(attestorTokenEnv, "ambient-attestor")
+	if code, _, stderr := runCLI("mcp"); code != 0 {
+		t.Errorf("mcp = %d, %q; want it to start with the stored login", code, stderr)
+	}
+	if code, _, stderr := runCLI("mcp", "--hub", hub); code != 2 || !strings.Contains(stderr, "attestor") {
+		t.Errorf("mcp --hub = %d, %q; want the attestor refused as before", code, stderr)
 	}
 }
 

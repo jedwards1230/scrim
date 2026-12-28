@@ -91,6 +91,28 @@ func TestPushUsesStoredLogin(t *testing.T) {
 	if text, isErr := callText(t, session, "push", map[string]any{"id": "page", "to": "https://other.example"}); !isErr || !strings.Contains(text, "not logged in") {
 		t.Errorf("unknown hub: %q, error %v", text, isErr)
 	}
+
+	// In hub mode the server's own hub and credential come first, whatever the
+	// stored logins are.
+	own := &HubTarget{BaseURL: hub.URL, Token: "server"}
+	otherLogin := func(string) (string, string, error) { return "https://other.example", "other", nil }
+	hubMode := connectInMemory(t, newStdioServer(cfg, "test", own, StdioOptions{Login: otherLogin}))
+	for _, to := range []string{"", hub.URL, hub.URL + "/"} {
+		gotAuth = ""
+		if text, isErr := callText(t, hubMode, "push", map[string]any{"id": "page", "to": to}); isErr || gotAuth != "Bearer server" {
+			t.Errorf("hub mode to %q: sent %q, want the server's own token (%s)", to, gotAuth, text)
+		}
+	}
+	// Another hub gets its own login, never this server's token.
+	asked := ""
+	elsewhere := connectInMemory(t, newStdioServer(cfg, "test", &HubTarget{BaseURL: "https://own.example", Token: "server"},
+		StdioOptions{Login: func(to string) (string, string, error) { asked = to; return login(to) }}))
+	gotAuth = ""
+	if text, isErr := callText(t, elsewhere, "push", map[string]any{"id": "page", "to": hub.URL}); isErr || gotAuth != "Bearer stored" || asked != hub.URL {
+		t.Errorf("another hub: sent %q after asking for %q (%s)", gotAuth, asked, text)
+	}
+
+	gotAuth = ""
 	noLogin := connectInMemory(t, NewServer(cfg, "test", nil))
 	if text, isErr := callText(t, noLogin, "push", map[string]any{"id": "page", "to": hub.URL}); !isErr || !strings.Contains(text, "token is required") || gotAuth != "" {
 		t.Errorf("without logins: %q, error %v, sent %q", text, isErr, gotAuth)

@@ -336,7 +336,7 @@ token the same way: an explicit flag (`scrim push --token`, `scrim mcp
 beats ambient beats remembered, so a CI job or a Kubernetes Secret that sets the
 env keeps working on a machine that also has a login. When a flag or the env
 shadows a different stored login for the same hub, the CLI says so on stderr.
-`scrim push`, the sharing verbs and `scrim mcp --hub` on stdio read the stored login. So does the MCP `push` tool on stdio when a call has no `token`; it ignores `SCRIM_PUSH_TOKEN`, since there the agent picks the URL. `scrim mcp
+`scrim push`, the sharing verbs and `scrim mcp --hub` on stdio read the stored login. So does the MCP `push` tool on stdio when a call has no `token` and names a hub other than the server's own `--hub`, or the server has none; it ignores `SCRIM_PUSH_TOKEN`, since there the agent picks the URL. `scrim mcp
 --http` never does (it is a shared server and takes only an explicit credential).
 
 An older client that pushes with no token gets a `401` whose message says to

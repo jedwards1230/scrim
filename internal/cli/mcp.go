@@ -113,7 +113,11 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	}
 
 	stdio := mcpserver.StdioOptions{Login: storedLogin}
-	if !plan.http {
+	attestorVal := os.Getenv(attestorTokenEnv)
+	if !plan.http && *hubURL == "" {
+		// The attestor needs --http with OAuth. An ambient one is meant for some
+		// other server and must not stop this one from using the stored login.
+		attestorVal = ""
 		target, err := publishTarget(*hubURL, *local)
 		if err != nil {
 			errOut(stderr, err)
@@ -122,7 +126,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		*hubURL = target
 	}
 
-	attestor, attestorWarns, err := resolveMcpAttestor(*hubURL, *hubAttestorFile, os.Getenv(attestorTokenEnv), *hubTokenFile, os.Getenv(hubTokenEnv))
+	attestor, attestorWarns, err := resolveMcpAttestor(*hubURL, *hubAttestorFile, attestorVal, *hubTokenFile, os.Getenv(hubTokenEnv))
 	if err != nil {
 		return usageError(stderr, "scrim mcp: %s", err.Error())
 	}
