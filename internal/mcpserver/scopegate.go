@@ -77,17 +77,20 @@ var unscopedMethods = map[string]bool{
 	"resources/templates/list":         true,
 	"logging/setLevel":                 true,
 	"subscriptions/listen":             true,
+	"skills/list":                      true,
 }
 
 // readScopedMethods read content other than through a tool. scrim's only
-// resources are the pages of its MCP Apps (apps.go), which hold no canvas data.
-// It registers no prompts, so those methods only ever fail.
+// resources are the pages of its MCP Apps (apps.go) and the files of its skill
+// (skills.go), which hold no canvas data. It registers no prompts, so those
+// methods only ever fail.
 var readScopedMethods = map[string]bool{
 	"prompts/get":           true,
 	"resources/read":        true,
 	"resources/subscribe":   true,
 	"resources/unsubscribe": true,
 	"completion/complete":   true,
+	"skills/get":            true,
 }
 
 // scopeForMethod is the single classifier both layers use: the scope a JSON-RPC

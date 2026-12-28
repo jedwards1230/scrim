@@ -62,6 +62,15 @@ Keep the `?t=…` link private. If you see **401**, run `scrim link bakery`
 /plugin install scrim@jedwards1230-scrim
 ```
 
+**Claude Code, from the server itself.** Recent versions also load the skill from
+the MCP server, with no plugin. Use one or the other:
+
+```bash
+claude mcp add -s user scrim -- scrim mcp
+```
+
+[When this works, and what happens when it doesn't](docs/mcp.md#the-agent-skill).
+
 **Other MCP clients.** `scrim mcp` is a local MCP server. Most clients take a
 config like this ([more on the tools](docs/mcp.md)):
 

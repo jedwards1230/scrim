@@ -390,6 +390,9 @@ func TestScopeForMethod(t *testing.T) {
 		{"notifications/initialized", "", ""},
 		{"resources/read", "", scopeRead},
 		{"prompts/get", "", scopeRead},
+		{"skills/list", "", ""},
+		{"skills/get", "", scopeRead},
+		{"tools/call", "guide", scopeRead},
 		{"some/future_method", "", scopeWrite},
 		{"Tools/Call", "list", scopeWrite}, // methods match exactly, as in the SDK
 	} {
