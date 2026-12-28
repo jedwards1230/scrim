@@ -180,11 +180,15 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 		s.hubLinkBase = hb.linkBase()
 		s.hubAPIBase = hb.baseURL
 	}
-	srv := mcp.NewServer(&mcp.Implementation{Name: "scrim", Version: ver}, nil)
+	srv := mcp.NewServer(&mcp.Implementation{Name: "scrim", Version: ver}, serverOptions(local))
+	if err := registerSkill(srv); err != nil {
+		// Only a method name the SDK already defines gets here.
+		panic(err)
+	}
 
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "add",
-		Description: "Register a canvas. Returns its view URL. In local mode self-starts the scrim daemon; in hub mode creates it on the remote hub and reports its owner and who can see it -- the hub token this server holds decides the owner, and a canvas owned by the hub admin token is invisible to every signed-in person (the result then carries a warning to relay to the human).",
+		Description: "Register a canvas. If you haven't read scrim's guide this session, call guide first. Returns its view URL. In local mode self-starts the scrim daemon; in hub mode creates it on the remote hub and reports its owner and who can see it -- the hub token this server holds decides the owner, and a canvas owned by the hub admin token is invisible to every signed-in person (the result then carries a warning to relay to the human).",
 		Annotations: toolAnnotations("add", "Add canvas", false, true),
 	}, s.handleAdd)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -249,7 +253,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 	}, s.handleEditFile)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "post_file",
-		Description: "Post one markdown, source code or log file from inline text content and return its URL, which opens as a rendered page: markdown as a document, code highlighted with line numbers, a log with its ANSI colors. Use it to show someone a file; to build a page of your own, use add and write_file. The file gets a canvas to itself, so sharing, live reload and snapshots work as for any canvas. Without an id every call makes a new canvas; pass the returned id, with the same name, to update that page in place. An id whose canvas holds anything else is refused, and on a hub so is one you can only view, or one shared for editing without expected_version. Content is capped at ~2 MiB.",
+		Description: "Post one markdown, source code or log file from inline text content. If you haven't read scrim's guide this session, call guide first. Returns its URL, which opens as a rendered page: markdown as a document, code highlighted with line numbers, a log with its ANSI colors. Use it to show someone a file; to build a page of your own, use add and write_file. The file gets a canvas to itself, so sharing, live reload and snapshots work as for any canvas. Without an id every call makes a new canvas; pass the returned id, with the same name, to update that page in place. An id whose canvas holds anything else is refused, and on a hub so is one you can only view, or one shared for editing without expected_version. Content is capped at ~2 MiB.",
 		Annotations: toolAnnotations("post_file", "Post file", false, false),
 	}, s.handlePostFile)
 	mcp.AddTool(srv, &mcp.Tool{

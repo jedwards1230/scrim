@@ -3,7 +3,7 @@
 `scrim mcp` exposes scrim's verbs as [MCP](https://modelcontextprotocol.io)
 tools, so an agent drives scrim natively instead of shelling out.
 
-Tools: `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
+Tools: `guide`, `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 `status`, `list_files`, `read_file`, `write_file`, `edit_file`, `post_file`,
 `share_canvas`, `list_grants`, `unshare_canvas`, `push` (plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
@@ -11,6 +11,8 @@ directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
 `show_canvas` and `show_versions`, hub-only too, and `show_comments`, one of the feedback tools, each open
 an [app in the chat](#mcp-apps).
+
+The server also teaches an agent how to use it: see [the agent skill](#the-agent-skill).
 
 - `canvas_capabilities` (hub only) takes `id`. The `available` map lists readable
   features for this connection. `write` means changing shared values or posting
@@ -106,6 +108,32 @@ instead.
 // e.g. an MCP client config — local mode
 { "command": "scrim", "args": ["mcp"] }
 ```
+
+## The agent skill
+
+The server carries its own instructions for agents: a skill named `canvas`, embedded
+in the binary from `internal/mcpserver/skill/canvas/`, so it always matches the
+tools. It is offered three ways, because clients differ:
+
+- **MCP Skills extension** (`io.modelcontextprotocol/skills`, SEP-2640).
+  `skills/list` and `skills/get` describe the skill, and its files are resources
+  such as `skill://canvas/SKILL.md`. A client that supports it loads the skill when
+  a request calls for one. In Claude Code it is `/scrim:canvas`, or
+  `/<server name>:canvas` if you registered the server under another name.
+- **The `guide` tool** returns the same text to any client: `SKILL.md` with no
+  arguments, or one reference file with `file`.
+- **Server instructions** tell a client without the extension to call `guide`
+  first. So do the descriptions of `add` and `post_file`.
+
+Claude Code needs version 2.1.353 or later. It doesn't load skills from MCP servers
+in `claude -p` or Agent SDK sessions, or when `ANTHROPIC_BASE_URL` points somewhere
+else. There it uses `guide`. By default it asks before it first uses the skill, and
+again after a scrim upgrade changes it. To allow it always, add
+`Skill(mcp__scrim__*)` to `permissions.allow`.
+
+A gateway in front of scrim has to forward the extension. agentgateway 1.8 does,
+but an authorization rule that matches only tool names hides the skill and all other
+resources.
 
 ## Reviewing feedback
 
@@ -341,7 +369,7 @@ revision) alongside the legacy `initialize` handshake, and accept calls that
 carry the `io.modelcontextprotocol/protocolVersion` `_meta` key (a stateful
 go-sdk handler rejects those with `-32022`). Nothing is lost: scrim
 sends no server-to-client requests, its only resources are the fixed pages of
-its [apps](#mcp-apps), and identity is resolved per request. A `subscriptions/listen` stream is accepted, but nothing
+its [apps](#mcp-apps) and the files of its [skill](#the-agent-skill), and identity is resolved per request. A `subscriptions/listen` stream is accepted, but nothing
 is ever sent on it after the acknowledgment except keep-alives: the tool list
 doesn't change while the server runs.
 
@@ -475,8 +503,8 @@ Which methods need a scope:
 | Method | Scope |
 |---|---|
 | `tools/call` | the tool's own: `scrim:read` for lookups, `scrim:write` for everything else, and `scrim:write` for any tool not yet classified |
-| `initialize`, `ping`, `tools/list`, the other `*/list` methods, `server/discover`, `logging/setLevel`, `subscriptions/listen`, client notifications | none: a valid token is enough, so a client can connect and see the tool list before it holds a scrim scope |
-| `prompts/get`, `resources/read`, `resources/(un)subscribe`, `completion/complete` | `scrim:read` (the only resources are the pages of the [apps](#mcp-apps); there are no prompts) |
+| `initialize`, `ping`, `tools/list`, the other `*/list` methods, `server/discover`, `logging/setLevel`, `skills/list`, `subscriptions/listen`, client notifications | none: a valid token is enough, so a client can connect and see the tool list before it holds a scrim scope |
+| `prompts/get`, `resources/read`, `resources/(un)subscribe`, `skills/get`, `completion/complete` | `scrim:read` (the only resources are the pages of the [apps](#mcp-apps) and the [skill](#the-agent-skill); there are no prompts) |
 | anything else | `scrim:write` |
 
 A JSON-RPC batch (accepted by the SDK only below protocol 2025-06-18) needs the

@@ -226,6 +226,26 @@ func TestHTTPLegacyCallWithProtocolMetaIsAccepted(t *testing.T) {
 	assertPathResult(t, cfg, call.resultOf(t, "tools/call@"+legacyProtocol+" with _meta protocolVersion"))
 }
 
+// modernCall builds a 2026-07-28 call: the version header, the per-request
+// `_meta` triple, and the Mcp-Method / Mcp-Name headers.
+func modernCall(method string, params map[string]any) mcpCall {
+	params["_meta"] = map[string]any{
+		mcp.MetaKeyProtocolVersion:    modernProtocol,
+		mcp.MetaKeyClientCapabilities: map[string]any{},
+		mcp.MetaKeyClientInfo:         map[string]any{"name": "scrim-protocol-test", "version": "0.0.0"},
+	}
+	h := http.Header{
+		"Mcp-Protocol-Version": {modernProtocol},
+		"Mcp-Method":           {method},
+	}
+	for _, key := range []string{"name", "uri"} {
+		if name, ok := params[key].(string); ok {
+			h.Set("Mcp-Name", name)
+		}
+	}
+	return mcpCall{method: method, params: params, header: h}
+}
+
 // TestHTTPModernProtocolIsServed drives the sessionless 2026-07-28 revision:
 // no initialize, the MCP-Protocol-Version header matched by the per-request
 // `_meta` triple, plus the Mcp-Method / Mcp-Name headers that revision
@@ -234,24 +254,8 @@ func TestHTTPLegacyCallWithProtocolMetaIsAccepted(t *testing.T) {
 func TestHTTPModernProtocolIsServed(t *testing.T) {
 	ts, cfg := newProtocolTestServer(t)
 
-	modern := func(method string, params map[string]any) mcpCall {
-		params["_meta"] = map[string]any{
-			mcp.MetaKeyProtocolVersion:    modernProtocol,
-			mcp.MetaKeyClientCapabilities: map[string]any{},
-			mcp.MetaKeyClientInfo:         map[string]any{"name": "scrim-protocol-test", "version": "0.0.0"},
-		}
-		h := http.Header{
-			"Mcp-Protocol-Version": {modernProtocol},
-			"Mcp-Method":           {method},
-		}
-		if name, ok := params["name"].(string); ok {
-			h.Set("Mcp-Name", name)
-		}
-		return mcpCall{method: method, params: params, header: h}
-	}
-
 	t.Run("server/discover advertises "+modernProtocol, func(t *testing.T) {
-		result := postMCP(t, ts, modern("server/discover", map[string]any{})).resultOf(t, "server/discover")
+		result := postMCP(t, ts, modernCall("server/discover", map[string]any{})).resultOf(t, "server/discover")
 		raw, _ := result["supportedVersions"].([]any)
 		var versions []string
 		for _, v := range raw {
@@ -265,7 +269,7 @@ func TestHTTPModernProtocolIsServed(t *testing.T) {
 	})
 
 	t.Run("tools/call", func(t *testing.T) {
-		call := postMCP(t, ts, modern("tools/call", map[string]any{"name": "path", "arguments": map[string]any{"id": pathTestCanvasID}}))
+		call := postMCP(t, ts, modernCall("tools/call", map[string]any{"name": "path", "arguments": map[string]any{"id": pathTestCanvasID}}))
 		assertPathResult(t, cfg, call.resultOf(t, "tools/call@"+modernProtocol))
 	})
 }

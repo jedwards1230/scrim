@@ -509,6 +509,7 @@ func tokenGroupsClaim(idt *coreoidc.IDToken) []string {
 // closed: a newly-added tool requires the stronger scope until classified here).
 var toolScopes = map[string]string{
 	// read
+	"guide":         scopeRead,
 	"list":          scopeRead,
 	"link":          scopeRead,
 	"status":        scopeRead,

@@ -93,8 +93,8 @@ Verbs:
   mcp [--http ADDR] [--allow-lan] [--hub URL] [--hub-public-url URL]
       [--hub-token-file PATH] [--oauth-issuer URL] [--oauth-audience AUD]
       [--oauth-resource URL]
-                          Run an MCP server exposing scrim as tools (add, list,
-                          link, rm, snap, snaps, revert, copy_canvas, status,
+                          Run an MCP server exposing scrim as tools (guide, add,
+                          list, link, rm, snap, snaps, revert, copy_canvas, status,
                           list_files, read_file, write_file, edit_file, post_file,
                           share_canvas, list_grants, unshare_canvas, push, plus
                           path in local mode, canvas storage and comment tools
