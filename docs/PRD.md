@@ -965,7 +965,7 @@ shipped: the goal was met, the mechanism was not the one originally sketched.
   label and no path or ID in any name or value**. The §8 logging rule ("never a path, canvas ID, or
   token") binds telemetry too, and series keyed on user data would break both privacy and the store
   they go to. The exporter is about 800 lines on the standard library: OpenTelemetry's Go SDK
-  adds about 10 MB to a 22 MB binary. With telemetry off, no page or answer changes by a byte.
+  adds about 10 MB to a 31 MB binary. With telemetry off, no page or answer changes by a byte.
   Not measured yet: gate rejections by reason, snapshot count, and bytes on disk.
 
 ## 10. Quality bar
