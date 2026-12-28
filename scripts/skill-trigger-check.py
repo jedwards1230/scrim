@@ -43,7 +43,9 @@ def tool_calls(scrim, prompt, data):
             shutil.copy(data, work)
         server = {"command": scrim, "args": ["mcp", "--dir", f"{tmp}/dir", "--port", "17977"],
                   # Ignore this machine's own scrim settings and hub login.
-                  "env": {"XDG_CONFIG_HOME": f"{tmp}/config", "SCRIM_CONFIG_FILE": os.devnull}}
+                  "env": {"SCRIM_CONFIG_FILE": os.devnull, "SCRIM_CREDENTIALS_FILE": f"{tmp}/credentials.json"}}
+        # The server inherits claude's environment, so its own SCRIM_* go too.
+        env = {k: v for k, v in os.environ.items() if not k.startswith("SCRIM_")}
         proc = subprocess.run(
             ["claude", "-p", "--output-format", "stream-json", "--verbose", "--no-session-persistence",
              "--setting-sources", "", "--strict-mcp-config",
@@ -51,18 +53,20 @@ def tool_calls(scrim, prompt, data):
              "--allowedTools", PREFIX + "guide", "--disallowedTools", "Bash,Write,Edit,Agent"],
             input=prompt, cwd=work, capture_output=True, text=True, timeout=300,
             # No settings are loaded, so a DISABLE_AUTOUPDATER there doesn't count.
-            env={**os.environ, "DISABLE_AUTOUPDATER": "1"})
-    calls, connected, result = [], False, ""
+            env={**env, "DISABLE_AUTOUPDATER": "1"})
+    calls, connected, result, finished = [], False, "", False
     for line in proc.stdout.splitlines():
         event = json.loads(line)
         if event.get("subtype") == "init":
             connected = PREFIX + "guide" in event.get("tools", [])
         if event.get("type") == "result":
             result = event.get("result", "")
+            finished = not event.get("is_error", True)
         if event.get("type") == "assistant":
             calls += [b["name"] for b in event["message"]["content"] if b["type"] == "tool_use"]
-    if proc.returncode or not connected:
-        raise RuntimeError(f"claude exited {proc.returncode}, scrim connected: {connected}: {result} {proc.stderr[-500:]}")
+    # An error result has no calls either, so a negative prompt would pass.
+    if proc.returncode or not connected or not finished:
+        raise RuntimeError(f"claude exited {proc.returncode}, scrim connected: {connected}, finished: {finished}: {result} {proc.stderr[-500:]}")
     return calls
 
 
