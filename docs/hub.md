@@ -742,9 +742,9 @@ These standard variables set the rest:
 | Variable | Meaning |
 |---|---|
 | `OTEL_EXPORTER_OTLP_ENDPOINT` | The collector's address. scrim adds `/v1/metrics` and `/v1/traces`. |
-| `OTEL_EXPORTER_OTLP_METRICS_ENDPOINT`, `OTEL_EXPORTER_OTLP_TRACES_ENDPOINT` | The full address for one of them. |
 | `OTEL_EXPORTER_OTLP_HEADERS` | Headers to add, such as a credential: `Authorization=Bearer%20abc`. |
 | `OTEL_EXPORTER_OTLP_PROTOCOL` | Leave unset or `http/json`, the only one scrim speaks. |
+| `OTEL_EXPORTER_OTLP_METRICS_…`, `OTEL_EXPORTER_OTLP_TRACES_…` | `ENDPOINT` (the full address), `HEADERS` and `PROTOCOL` for one of the two, in place of the general one. |
 | `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | What to call this hub. The default is `scrim-hub`. Spans from browsers have `-browser` added. |
 | `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `traceidratio` and `0.1` keep a tenth of traces. `always_on` is the default. |
 

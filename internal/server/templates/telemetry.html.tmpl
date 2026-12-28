@@ -6,6 +6,9 @@
   // browser that asks not to be tracked sends nothing.
   if (navigator.globalPrivacyControl || navigator.doNotTrack === "1") return;
   var SEND_MS = 60000, TICK_MS = 1000, MOST = 100;
+  // A browser lets 64 KiB outlive the page. The editor's last save may need 60000
+  // bytes of it (edit.html.tmpl), so all of this together stays below the rest.
+  var LEAVE_BYTES = 5000;
   // Somebody reading may touch nothing for a while. Somebody writing may not.
   var IDLE_MS = { read: 300000, edit: 60000, comment: 60000 };
   var page = {{.Traceparent}};
@@ -14,31 +17,40 @@
 
   // ---- Sending
 
-  function send() {
+  var outliving = 0; // bytes on their way that outlive the page
+
+  // A closing page sends only what may outlive it: the times first measured go.
+  function send(closing) {
     if (!timed.length && !errors && !Object.keys(active).length) return;
-    var now = performance.now();
+    var now = performance.now(), body;
     timed.forEach(function (t) { t.ago = now - t.at; delete t.at; });
-    var body = JSON.stringify({ device: device, active: active, errors: errors, timed: timed });
+    do {
+      body = JSON.stringify({ device: device, active: active, errors: errors, timed: timed });
+    } while (closing && outliving + body.length > LEAVE_BYTES && timed.shift());
     active = {}; timed = []; errors = 0;
+    var outlives = outliving + body.length <= LEAVE_BYTES, size = outlives ? body.length : 0;
+    outliving += size;
     // Lost if it fails: it is not worth asking twice for.
     fetch({{.TelemetryURL}}, {
-      method: "POST", credentials: "same-origin", keepalive: true, body: body,
+      method: "POST", credentials: "same-origin", keepalive: outlives, body: body,
       headers: { "Content-Type": "application/json" }
-    }).catch(function () {});
+    }).catch(function () {}).then(function () { outliving -= size; });
   }
 
   function add(entry) {
     entry.at = performance.now();
-    if (timed.length < MOST) timed.push(entry);
+    if (timed.length === MOST) timed.shift();
+    timed.push(entry);
   }
 
   function hex(bytes) {
     return Array.from(crypto.getRandomValues(new Uint8Array(bytes)), function (b) { return b.toString(16).padStart(2, "0"); }).join("");
   }
 
-  // One piece of work. It is a trace of its own, unless it is part of another.
+  // One piece of work. It is a trace of its own, unless it is part of another. A
+  // parent of "" is one the hub doesn't keep the trace of, so neither is this.
   function start(name, from, parent) {
-    var trace = "00-" + (parent ? parent.split("-")[1] : hex(16)) + "-" + hex(8) + "-01";
+    var trace = parent === "" ? "" : "00-" + (parent ? parent.split("-")[1] : hex(16)) + "-" + hex(8) + "-01";
     return {
       trace: trace,
       end: function (outcome, bytes) {
@@ -68,7 +80,7 @@
     active[doing] = (active[doing] || 0) + passed;
     if (doing === "edit") editing.active += passed;
   }, TICK_MS);
-  setInterval(send, SEND_MS);
+  setInterval(function () { send(); }, SEND_MS);
 
   window.addEventListener("error", function () { errors++; });
   window.addEventListener("message", function shown(e) {
@@ -81,7 +93,7 @@
     last = performance.now();
     if (document.hidden) { hidden = true; send(); } else touch();
   });
-  window.addEventListener("pagehide", function () { left(); send(); });
+  window.addEventListener("pagehide", function () { left(); send(true); });
 
   // ---- The editor, which edit.html.tmpl tells about
 

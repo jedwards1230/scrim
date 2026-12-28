@@ -16,6 +16,7 @@ package telemetry
 
 import (
 	"context"
+	"hash/maphash"
 	"sync"
 	"time"
 
@@ -25,8 +26,9 @@ import (
 const (
 	metricsEvery = time.Minute
 	spansEvery   = 5 * time.Second
-	// lastSend bounds what a stopping hub spends on what is still unsent.
-	lastSend = 3 * time.Second
+	// lastSend bounds each thing a stopping hub waits for: what is on its way,
+	// then the last spans, then the last metrics.
+	lastSend = 2 * time.Second
 )
 
 // Telemetry collects and sends. A nil one is valid and does nothing, so a
@@ -38,6 +40,7 @@ type Telemetry struct {
 	// goroutine uses it.
 	collected time.Time
 	send      sender
+	seed      maphash.Seed // see keeps
 
 	mu     sync.Mutex
 	series map[*Metric]map[string]*series
@@ -53,7 +56,8 @@ func New(cfg Config) *Telemetry {
 		cfg:       cfg,
 		started:   now,
 		collected: now,
-		send:      newSender(cfg.Headers),
+		send:      newSender(),
+		seed:      maphash.MakeSeed(),
 		series:    make(map[*Metric]map[string]*series),
 		full:      make(chan struct{}, 1),
 	}
@@ -69,20 +73,25 @@ func (t *Telemetry) Run(ctx context.Context) {
 	metrics, spans := time.NewTicker(metricsEvery), time.NewTicker(spansEvery)
 	defer metrics.Stop()
 	defer spans.Stop()
+	// What is on its way when the hub stops gets a little longer to arrive.
+	sending, giveUp := context.WithCancel(context.WithoutCancel(ctx))
+	defer giveUp()
+	defer context.AfterFunc(ctx, func() { time.AfterFunc(lastSend, giveUp) })()
 	for {
 		select {
 		case <-ctx.Done():
-			last, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSend)
-			defer cancel()
-			t.sendSpans(last)
-			t.sendMetrics(last)
+			for _, send := range []func(context.Context){t.sendSpans, t.sendMetrics} {
+				last, cancel := context.WithTimeout(context.WithoutCancel(ctx), lastSend)
+				send(last)
+				cancel()
+			}
 			return
 		case <-metrics.C:
-			t.sendMetrics(ctx)
+			t.sendMetrics(sending)
 		case <-spans.C:
-			t.sendSpans(ctx)
+			t.sendSpans(sending)
 		case <-t.full:
-			t.sendSpans(ctx)
+			t.sendSpans(sending)
 		}
 	}
 }

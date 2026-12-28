@@ -12,6 +12,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -39,11 +40,11 @@ func TestFromEnv(t *testing.T) {
 	}{
 		"nothing asked for": {"", env(at, "http://c:4318"), nil},
 		"metrics": {"metrics", env(at, "http://c:4318"),
-			&Config{MetricsURL: "http://c:4318/v1/metrics", Service: "scrim-hub", SampleRatio: 1, Headers: http.Header{}}},
+			&Config{MetricsURL: "http://c:4318/v1/metrics", Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}}},
 		"everything": {" metrics, traces,browser ", env(at, "https://c/otlp/"),
-			&Config{MetricsURL: "https://c/otlp/v1/metrics", TracesURL: "https://c/otlp/v1/traces", Browser: true, Service: "scrim-hub", SampleRatio: 1, Headers: http.Header{}}},
+			&Config{MetricsURL: "https://c/otlp/v1/metrics", TracesURL: "https://c/otlp/v1/traces", Browser: true, Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}, TracesHeaders: http.Header{}}},
 		"an address of its own is used as it is": {"metrics,traces", env(at, "http://c:4318", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://t/in"),
-			&Config{MetricsURL: "http://c:4318/v1/metrics", TracesURL: "http://t/in", Service: "scrim-hub", SampleRatio: 1, Headers: http.Header{}}},
+			&Config{MetricsURL: "http://c:4318/v1/metrics", TracesURL: "http://t/in", Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}, TracesHeaders: http.Header{}}},
 		"the rest of the standard variables": {"traces", env(at, "http://c:4318",
 			"OTEL_EXPORTER_OTLP_PROTOCOL", "http/json",
 			"OTEL_EXPORTER_OTLP_HEADERS", "authorization=Bearer%20abc, x-team=a",
@@ -51,8 +52,14 @@ func TestFromEnv(t *testing.T) {
 			"OTEL_SERVICE_NAME", "canvases",
 			"OTEL_TRACES_SAMPLER", "parentbased_traceidratio", "OTEL_TRACES_SAMPLER_ARG", "0.25"),
 			&Config{TracesURL: "http://c:4318/v1/traces", Service: "canvases", SampleRatio: 0.25,
-				Headers:    http.Header{"Authorization": {"Bearer abc"}, "X-Team": {"a"}},
-				Attributes: []Attr{String("deployment.environment.name", "home")}}},
+				TracesHeaders: http.Header{"Authorization": {"Bearer abc"}, "X-Team": {"a"}},
+				Attributes:    []Attr{String("deployment.environment.name", "home")}}},
+		"a signal's own variables replace the general ones": {"metrics,traces", env(at, "http://c:4318",
+			"OTEL_EXPORTER_OTLP_PROTOCOL", "grpc",
+			"OTEL_EXPORTER_OTLP_METRICS_PROTOCOL", "http/json", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "http/json",
+			"OTEL_EXPORTER_OTLP_HEADERS", "x-key=all,x-team=a", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-key=traces"),
+			&Config{MetricsURL: "http://c:4318/v1/metrics", TracesURL: "http://c:4318/v1/traces", Service: "scrim-hub", SampleRatio: 1,
+				MetricsHeaders: http.Header{"X-Key": {"all"}, "X-Team": {"a"}}, TracesHeaders: http.Header{"X-Key": {"traces"}}}},
 	} {
 		t.Run(name, func(t *testing.T) {
 			got, err := FromEnv(tc.signals, tc.env)
@@ -80,6 +87,9 @@ func TestFromEnvRefuses(t *testing.T) {
 		"a sampler it doesn't know":   {"traces", env(at, "http://c", "OTEL_TRACES_SAMPLER", "jaeger_remote"), "jaeger_remote"},
 		"a ratio above one":           {"traces", env(at, "http://c", "OTEL_TRACES_SAMPLER", "traceidratio", "OTEL_TRACES_SAMPLER_ARG", "7"), "0 to 1"},
 		"a header that isn't a pair":  {"metrics", env(at, "http://c", "OTEL_EXPORTER_OTLP_HEADERS", "s3cret"), "HEADERS"},
+		"gRPC for one signal":         {"metrics,traces", env(at, "http://c", "OTEL_EXPORTER_OTLP_TRACES_PROTOCOL", "grpc"), "TRACES_PROTOCOL"},
+		"a header with a colon":       {"metrics", env(at, "http://c", "OTEL_EXPORTER_OTLP_HEADERS", "Authorization: Basic s3cret="), "HEADERS"},
+		"a header of two lines":       {"traces", env(at, "http://c", "OTEL_EXPORTER_OTLP_TRACES_HEADERS", "x-key=s3cret%0Ax"), "TRACES_HEADERS"},
 		"a password in a bad address": {"metrics", env(at, "ftp://me:s3cret@c"), at},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -127,7 +137,7 @@ func newCollector(t *testing.T) *collector {
 
 func (c *collector) config() Config {
 	return Config{MetricsURL: c.URL + "/v1/metrics", TracesURL: c.URL + "/v1/traces", Service: "scrim-hub", SampleRatio: 1,
-		Headers: http.Header{"Authorization": {"Bearer abc"}}}
+		MetricsHeaders: http.Header{"Authorization": {"Bearer abc"}}, TracesHeaders: http.Header{"Authorization": {"Bearer abc"}}}
 }
 
 // flush has t send what it has, as a stopping hub does.
@@ -246,6 +256,18 @@ func TestSamplingKeepsWholeTraces(t *testing.T) {
 	if kept < 800 || kept > 1200 {
 		t.Errorf("kept %d of 4000, want about 1000", kept)
 	}
+	// Whoever calls can't pick a number that is always kept, or never.
+	for _, tail := range []byte{0x00, 0xff} {
+		kept := 0
+		for range 400 {
+			if New(cfg).keeps([16]byte{0: 1, 8: tail, 9: tail, 10: tail, 11: tail, 12: tail, 13: tail, 14: tail, 15: tail}) {
+				kept++
+			}
+		}
+		if kept < 50 || kept > 150 {
+			t.Errorf("400 hubs, %d keep a trace that ends in %x, want about 100", kept, tail)
+		}
+	}
 	cfg.SampleRatio = 0
 	if _, span := New(cfg).Start(context.Background(), "a", Server, SpanID{}); span != nil {
 		t.Error("a ratio of 0 keeps a trace")
@@ -323,10 +345,54 @@ func TestCredentialIsNotSentOn(t *testing.T) {
 	defer from.Close()
 	logging.SetOutput(io.Discard)
 	defer logging.SetOutput(os.Stderr)
-	tel := New(Config{MetricsURL: from.URL, Headers: http.Header{"X-Key": {"s3cret"}}})
+	tel := New(Config{MetricsURL: from.URL, MetricsHeaders: http.Header{"X-Key": {"s3cret"}}})
 	flush(tel)
 	if len(other.bodies) != 0 {
 		t.Error("followed a redirect with the credential")
+	}
+}
+
+// A batch on its way when the hub stops arrives, and a collector that takes no
+// traces doesn't cost the last metrics.
+func TestStoppingLosesNothing(t *testing.T) {
+	arrived, stopped := make(chan struct{}), make(chan struct{})
+	var spans, metrics atomic.Int32
+	c := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/metrics" {
+			metrics.Add(1)
+			return
+		}
+		body, _ := io.ReadAll(r.Body)
+		if strings.Contains(string(body), "last") {
+			<-r.Context().Done() // never answers
+			return
+		}
+		close(arrived)
+		<-stopped
+		time.Sleep(50 * time.Millisecond)
+		if r.Context().Err() == nil {
+			spans.Add(1)
+		}
+	}))
+	defer c.Close()
+	logging.SetOutput(io.Discard)
+	defer logging.SetOutput(os.Stderr)
+	tel := New(Config{MetricsURL: c.URL + "/metrics", TracesURL: c.URL + "/traces", SampleRatio: 1})
+	ctx, cancel := context.WithCancel(context.Background())
+	done := make(chan struct{})
+	go func() { tel.Run(ctx); close(done) }()
+	for range spanBatch {
+		_, span := tel.Start(context.Background(), "a", Server, SpanID{})
+		span.End(false)
+	}
+	<-arrived
+	_, span := tel.Start(context.Background(), "last", Server, SpanID{})
+	span.End(false)
+	cancel()
+	close(stopped)
+	<-done
+	if spans.Load() != 1 || metrics.Load() != 1 {
+		t.Errorf("%d batches of spans and %d of metrics arrived, want 1 and 1", spans.Load(), metrics.Load())
 	}
 }
 

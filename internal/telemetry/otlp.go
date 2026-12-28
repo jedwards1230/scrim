@@ -148,13 +148,12 @@ const (
 )
 
 type sender struct {
-	client  *http.Client
-	headers http.Header
+	client *http.Client
 	// complained is when a failure was last logged. Only Run's goroutine sends.
 	complained *time.Time
 }
 
-func newSender(headers http.Header) sender {
+func newSender() sender {
 	return sender{
 		client: &http.Client{
 			Timeout: sendTimeout,
@@ -162,14 +161,13 @@ func newSender(headers http.Header) sender {
 			// operator gave and no other.
 			CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 		},
-		headers:    headers,
 		complained: new(time.Time),
 	}
 }
 
 // post reports whether the collector took it.
-func (s sender) post(ctx context.Context, to string, body any) bool {
-	err := s.try(ctx, to, body)
+func (s sender) post(ctx context.Context, to string, headers http.Header, body any) bool {
+	err := s.try(ctx, to, headers, body)
 	if err != nil && time.Since(*s.complained) >= complainEvery {
 		*s.complained = time.Now()
 		logging.Error(logging.CategoryTelemetry, fmt.Errorf("sending to the collector: %w", err))
@@ -177,7 +175,7 @@ func (s sender) post(ctx context.Context, to string, body any) bool {
 	return err == nil
 }
 
-func (s sender) try(ctx context.Context, to string, body any) error {
+func (s sender) try(ctx context.Context, to string, headers http.Header, body any) error {
 	data, err := json.Marshal(body)
 	if err != nil {
 		return err
@@ -186,7 +184,7 @@ func (s sender) try(ctx context.Context, to string, body any) error {
 	if err != nil {
 		return errors.New("the address is not valid")
 	}
-	for name, values := range s.headers {
+	for name, values := range headers {
 		req.Header[name] = values
 	}
 	req.Header.Set("Content-Type", "application/json")

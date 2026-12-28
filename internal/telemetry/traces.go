@@ -3,8 +3,8 @@ package telemetry
 import (
 	"context"
 	"crypto/rand"
-	"encoding/binary"
 	"encoding/hex"
+	"hash/maphash"
 	"regexp"
 	"time"
 )
@@ -102,12 +102,13 @@ func Step(ctx context.Context, name string) func() {
 }
 
 // keeps decides by the trace's own number, so that every span of a trace, the
-// browser's too, gets the same answer.
+// browser's too, gets the same answer. The seed is this hub's secret: a caller
+// can send any number, but can't tell which ones are kept.
 func (t *Telemetry) keeps(trace [16]byte) bool {
 	if t.cfg.SampleRatio >= 1 {
 		return true
 	}
-	return float64(binary.BigEndian.Uint64(trace[8:])>>1) < t.cfg.SampleRatio*(1<<63)
+	return float64(maphash.Bytes(t.seed, trace[:])>>1) < t.cfg.SampleRatio*(1<<63)
 }
 
 // Current is the span in ctx, for a page or a request that carries on from it.
@@ -196,5 +197,5 @@ func (t *Telemetry) sendSpans(ctx context.Context) {
 				ScopeSpans: []scopeSpans{{Scope: scrimScope, Spans: from.spans}}})
 		}
 	}
-	t.send.post(ctx, t.cfg.TracesURL, req)
+	t.send.post(ctx, t.cfg.TracesURL, t.cfg.TracesHeaders, req)
 }

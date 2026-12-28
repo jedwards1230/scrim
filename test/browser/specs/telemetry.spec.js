@@ -7,18 +7,21 @@ import { canvasFrame, expect } from "../lib/fixtures.js";
 import { Collector, Hub } from "../lib/servers.js";
 
 const PLAN = "# Plan\n\nFirst part.\n";
+// Just under what the editor saves as its page closes.
+const LONG = PLAN + "\n" + "Some more words.\n\n".repeat(3320);
 
 // A hub of its own for each test: what it measured is sent when it stops.
 const test = base.extend({
+  signals: ["metrics,traces,browser", { option: true }],
   collector: async ({}, use) => {
     const collector = new Collector();
     await collector.start();
     await use(collector);
     await collector.stop();
   },
-  hub: async ({ browser, collector }, use) => {
-    const hub = new Hub({ plan: { "plan.md": PLAN } });
-    hub.env = { SCRIM_HUB_TELEMETRY: "metrics,traces,browser", OTEL_EXPORTER_OTLP_ENDPOINT: collector.url };
+  hub: async ({ browser, collector, signals }, use) => {
+    const hub = new Hub({ plan: { "plan.md": PLAN }, long: { "plan.md": LONG } });
+    hub.env = { SCRIM_HUB_TELEMETRY: signals, OTEL_EXPORTER_OTLP_ENDPOINT: collector.url };
     try {
       await hub.start(browser);
       await use(hub);
@@ -33,7 +36,7 @@ const test = base.extend({
   },
 });
 
-const onDisk = (hub) => readFileSync(path.join(hub.dataDir, "canvases", "plan", "plan.md"), "utf8");
+const onDisk = (hub, id = "plan") => readFileSync(path.join(hub.dataDir, "canvases", id, "plan.md"), "utf8");
 
 async function edit(page, hub) {
   await page.goto(hub.canvasURL("plan"));
@@ -116,4 +119,39 @@ test("measuring that breaks doesn't get in the way of a save", async ({ page, hu
   await edit(page, hub);
   expect(onDisk(hub)).toBe("# Plan\n\nFirst part. And more.\n");
   await leave(page);
+});
+
+test("a full batch doesn't take the place of the last save of a closing page", async ({ page, hub, collector }) => {
+  await page.goto(hub.canvasURL("long"));
+  await canvasFrame(page);
+  await page.getByRole("button", { name: "Edit" }).click();
+  await page.frameLocator("#edit-frame").getByRole("textbox", { name: "Document" }).getByText("First part.").click();
+  await page.keyboard.press("End");
+  await page.waitForTimeout(1200); // some time to report
+  await page.evaluate(() => {
+    for (let i = 0; i < 100; i++) window.scrimMeasure("key", 5);
+  });
+  await page.keyboard.type(" Quick.");
+  await page.waitForTimeout(500); // the page has the text, and hasn't saved it yet
+  page.on("dialog", (dialog) => dialog.accept()); // "Leave site?"
+  await page.goto(hub.url);
+  await expect.poll(() => onDisk(hub, "long")).toContain("First part. Quick.");
+  // It arrives too, with some of the keys left out.
+  const { series } = await collector.finish(hub);
+  expect(series("scrim.browser.editor.session.active.time")[0].count).toBe(1);
+  expect(series("scrim.browser.active.time").map((s) => s["scrim.activity"])).toContain("edit");
+  expect(series("scrim.browser.editor.key.delay")[0].count).toBeLessThan(100);
+});
+
+test.describe("on a hub that keeps no traces", () => {
+  test.use({ signals: "metrics,browser" });
+  test("opening a page is timed without one", async ({ page, hub, collector }) => {
+    await page.goto(hub.canvasURL("plan"));
+    await canvasFrame(page);
+    const sent = page.waitForRequest((req) => req.url().endsWith("/__telemetry"));
+    await leave(page);
+    expect((await sent).postDataJSON().timed).toMatchObject([{ name: "page.open", trace: "" }]);
+    const { series } = await collector.finish(hub);
+    expect(series("scrim.browser.page.open.duration")[0].count).toBe(1);
+  });
 });

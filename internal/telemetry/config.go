@@ -6,9 +6,11 @@ import (
 	"math"
 	"net/http"
 	"net/url"
+	"regexp"
 	"slices"
 	"strconv"
 	"strings"
+	"unicode"
 )
 
 // Config says what to send and where to.
@@ -17,9 +19,9 @@ type Config struct {
 	MetricsURL, TracesURL string
 	// Browser has the hub's pages measure too (see the server package).
 	Browser bool
-	// Headers go with every request, for a collector that wants a credential.
-	Headers http.Header
-	Service string
+	// The headers go with every request, for a collector that wants a credential.
+	MetricsHeaders, TracesHeaders http.Header
+	Service                       string
 	// Attributes are added to what describes this hub.
 	Attributes []Attr
 	// SampleRatio is the share of traces kept, from 0 to 1.
@@ -58,17 +60,14 @@ func FromEnv(signals string, getenv func(string) string) (*Config, error) {
 		return nil, errors.New("telemetry: browser adds to metrics, traces or both; name at least one of them too")
 	}
 
-	if p := getenv("OTEL_EXPORTER_OTLP_PROTOCOL"); p != "" && p != "http/json" {
-		return nil, fmt.Errorf("OTEL_EXPORTER_OTLP_PROTOCOL is %q, but scrim sends only http/json; set that, with the collector's OTLP/HTTP address (usually port 4318)", p)
-	}
 	var err error
 	if metrics {
-		if cfg.MetricsURL, err = endpoint(getenv, "OTEL_EXPORTER_OTLP_METRICS_ENDPOINT", "v1/metrics"); err != nil {
+		if cfg.MetricsURL, cfg.MetricsHeaders, err = destination(getenv, "METRICS", "v1/metrics"); err != nil {
 			return nil, err
 		}
 	}
 	if traces {
-		if cfg.TracesURL, err = endpoint(getenv, "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "v1/traces"); err != nil {
+		if cfg.TracesURL, cfg.TracesHeaders, err = destination(getenv, "TRACES", "v1/traces"); err != nil {
 			return nil, err
 		}
 		if cfg.SampleRatio, err = sampleRatio(getenv); err != nil {
@@ -76,14 +75,6 @@ func FromEnv(signals string, getenv func(string) string) (*Config, error) {
 		}
 	}
 
-	headers, err := pairs(getenv, "OTEL_EXPORTER_OTLP_HEADERS")
-	if err != nil {
-		return nil, err
-	}
-	cfg.Headers = make(http.Header)
-	for _, h := range headers {
-		cfg.Headers.Set(h[0], h[1])
-	}
 	attrs, err := pairs(getenv, "OTEL_RESOURCE_ATTRIBUTES")
 	if err != nil {
 		return nil, err
@@ -119,24 +110,54 @@ func (c *Config) Summary() string {
 	return "telemetry: sending " + strings.Join(what, ", ") + " to " + strings.Join(hosts, " and ")
 }
 
-func endpoint(getenv func(string) string, own, path string) (string, error) {
-	name, raw := own, getenv(own)
-	if raw == "" {
-		name, raw = "OTEL_EXPORTER_OTLP_ENDPOINT", getenv("OTEL_EXPORTER_OTLP_ENDPOINT")
-		if raw == "" {
-			return "", fmt.Errorf("telemetry is on, but nothing says where to send it: set OTEL_EXPORTER_OTLP_ENDPOINT or %s to the collector's address", own)
+// destination reads where one signal goes and the headers it goes with. Each
+// variable has a form for that signal alone, which replaces the general one.
+func destination(getenv func(string) string, signal, path string) (string, http.Header, error) {
+	read := func(what string) (name, value string) {
+		name = "OTEL_EXPORTER_OTLP_" + signal + "_" + what
+		if value = getenv(name); value == "" {
+			name = "OTEL_EXPORTER_OTLP_" + what
+			value = getenv(name)
 		}
+		return name, value
+	}
+
+	if name, protocol := read("PROTOCOL"); protocol != "" && protocol != "http/json" {
+		return "", nil, fmt.Errorf("%s is %q, but scrim sends only http/json; set that, with the collector's OTLP/HTTP address (usually port 4318)", name, protocol)
+	}
+
+	name, raw := read("ENDPOINT")
+	if raw == "" {
+		return "", nil, fmt.Errorf("telemetry is on, but nothing says where to send it: set OTEL_EXPORTER_OTLP_ENDPOINT or OTEL_EXPORTER_OTLP_%s_ENDPOINT to the collector's address", signal)
 	}
 	u, err := url.Parse(raw)
 	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
 		// Not quoted: an address can hold a password.
-		return "", fmt.Errorf("%s is not an http or https address", name)
+		return "", nil, fmt.Errorf("%s is not an http or https address", name)
 	}
-	if name != own {
+	if name == "OTEL_EXPORTER_OTLP_ENDPOINT" {
 		u.Path = strings.TrimSuffix(u.Path, "/") + "/" + path
 	}
-	return u.String(), nil
+
+	name, _ = read("HEADERS")
+	list, err := pairs(getenv, name)
+	if err != nil {
+		return "", nil, err
+	}
+	headers := make(http.Header)
+	for _, h := range list {
+		// Checked here, because net/http would only refuse it on every send, and
+		// quote the name. "Authorization: Basic abc=" has the credential in it.
+		if !headerName.MatchString(h[0]) || strings.ContainsFunc(h[1], unicode.IsControl) {
+			return "", nil, fmt.Errorf("%s has something that is not a header; write each as name=value", name)
+		}
+		headers.Set(h[0], h[1])
+	}
+	return u.String(), headers, nil
 }
+
+// headerName is a token (RFC 9110, section 5.6.2).
+var headerName = regexp.MustCompile("^[!#$%&'*+.^_`|~0-9A-Za-z-]+$")
 
 // sampleRatio reads the standard sampler variables. The parentbased samplers
 // count as the ones they wrap: whoever calls a hub doesn't get to decide what

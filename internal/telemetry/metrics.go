@@ -85,7 +85,7 @@ func (t *Telemetry) sendMetrics(ctx context.Context) {
 	now := time.Now()
 	metrics, added := t.collect(now)
 	t.collected = now
-	if !t.send.post(ctx, t.cfg.MetricsURL, metricsRequest{ResourceMetrics: []resourceMetrics{{
+	if !t.send.post(ctx, t.cfg.MetricsURL, t.cfg.MetricsHeaders, metricsRequest{ResourceMetrics: []resourceMetrics{{
 		Resource:     t.resource(t.cfg.Service),
 		ScopeMetrics: []scopeMetrics{{Scope: scrimScope, Metrics: metrics}},
 	}}}) {
