@@ -13,6 +13,8 @@
     "watch": "node build.mjs --watch"
   },
   "dependencies": {
+    "@milkdown/crepe": "^7.28.1",
+    "@milkdown/kit": "^7.28.1",
     "@modelcontextprotocol/ext-apps": "^2.2.0"
   },
   "devDependencies": {

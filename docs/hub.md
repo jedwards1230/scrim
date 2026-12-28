@@ -370,13 +370,33 @@ grants through an overwrite, even between canvases of the same owner.
   changes do not. A version identifies content. To restore files, use the
   corresponding snapshot **name**, not the version token.
 
+### Editing markdown in the browser
+
+On an Accounts hub, open a canvas that is one markdown file, up to 512 KiB, and
+press **Edit**. You need to be signed in and able to edit the canvas. Changes
+save as you type; **Done** goes back to the normal page. Other people with the
+page open see the new text when it saves.
+
+If somebody else, or an agent, changes the file while you edit, their changes
+and yours are merged when they touch different lines. When both changed the same
+lines, the editor shows the two texts and asks which to keep. Nothing is saved
+until you choose. If the connection drops, the status next to the button says
+the text is not saved and the editor keeps trying.
+
+A write that names no version replaces the file, including edits made in the
+browser. That is what the owner's `scrim post plan.md` does when run again. The
+replaced text stays in the version history. To build on somebody's edits, have the agent read
+the file first and send the version it read.
+
 ### Version history
 
 A push or post that replaces files saves the old ones first, as an undo point.
-So does any guarded source change (a required or voluntary `If-Match`), an
-overwrite copy and a revert. A first publish, or one identical to what is
+So does any guarded source change (a required or voluntary `If-Match`), any
+write over text saved in the browser, an overwrite copy and a revert. A first publish, or one identical to what is
 there, saves nothing. If the old files cannot be saved, the write is refused
-(`500`) and the canvas is left as it was.
+(`500`) and the canvas is left as it was. Saves from the browser editor are
+frequent, so one person's saves to a file share an undo point for up to ten
+minutes, unless something else changes the canvas in between.
 
 **In the browser**, anyone who can edit the canvas opens **Version history** in
 its title menu. Each version has its own page, which shows the old files with

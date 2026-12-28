@@ -715,6 +715,11 @@ paths:
         fires. The body may be gzip-compressed by sending `Content-Encoding: gzip`; the 2 MiB
         per-file cap is then applied to the DECODED size (the gzip-bomb guard), so a compressed body
         under 2 MiB that inflates past it is `413`. Parent directories are created as needed.
+
+        Besides the bearer credentials every machine-API write takes, this accepts a same-origin
+        browser session that may edit the canvas, which is how the browser's markdown editor saves.
+        Such a request may only replace an existing markdown file (`404` for one that is missing) and
+        always needs `If-Match` (`428` without it).
       parameters:
         - $ref: '#/components/parameters/ExpectedVersion'
         - name: Content-Encoding
@@ -4055,7 +4060,10 @@ components:
           description: Optional label given at creation time.
         revision:
           type: object
-          description: The change this undo point was saved before. Reverting this entry restores its base files under a fresh version.
+          description: >-
+            The change this undo point was saved before. Reverting this entry restores its base files
+            under a fresh version. Several `file.save` changes by one person can share an undo point;
+            `result` is then the last of them.
           required: [base, result, operation, actor]
           properties:
             base:
@@ -4064,7 +4072,7 @@ components:
               type: string
             operation:
               type: string
-              enum: [file.write, file.edit, push, post, copy, revert]
+              enum: [file.write, file.edit, file.save, push, post, copy, revert]
             path:
               type: string
             actor:

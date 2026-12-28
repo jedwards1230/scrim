@@ -112,6 +112,14 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			return
 		}
 
+		// The markdown editor's page (editor.go) is a public asset too, and is
+		// asked for by a sandboxed frame, which carries no cookie. Exact match,
+		// and only where it is registered.
+		if s.oidcAuth != nil && isEditorPath(r.URL.Path) {
+			next.ServeHTTP(w, r)
+			return
+		}
+
 		// The OIDC login routes must be reachable by an unauthenticated
 		// browser -- gating them would make logging in impossible. They are
 		// registered only when oidcAuth is set (see routes.go), so this
@@ -1003,7 +1011,11 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	//
 	// Restoring a saved version puts back files the canvas already had. It
 	// takes Edit, like any other write to its files.
-	if (isCopyPath(r.Method, r.URL.Path) || isCanvasDeletePath(r.Method, r.URL.Path) || isRevertPath(r.Method, r.URL.Path)) &&
+	//
+	// Saving a markdown file is the editor (editor.go). It takes Edit too, and
+	// the handler holds it to a file that exists and a version that was read.
+	if (isCopyPath(r.Method, r.URL.Path) || isCanvasDeletePath(r.Method, r.URL.Path) || isRevertPath(r.Method, r.URL.Path) ||
+		isEditorSavePath(r.Method, r.URL.Path)) &&
 		s.personKey(c) != "" && tok == nil && !machineActor {
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
@@ -1038,7 +1050,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 
 	// Every other write is a machine-API mutation: it needs the admin push token
 	// (served earlier) or a user bearer token. A session/anonymous write is
-	// unauthorized -- the browser plane is read-only.
+	// unauthorized -- all a browser may write is handled above.
 	if tok == nil {
 		writeNeedsLogin(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
 		return

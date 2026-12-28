@@ -22,6 +22,10 @@ import (
 //     still capability-token gated by withAuth (unchanged), never 403'd by
 //     a CIDR check that must not run in this mode at all.
 func TestDefaultServerHasNoHubSurface(t *testing.T) {
+	ed, err := editor()
+	if err != nil {
+		t.Fatal(err)
+	}
 	dir := t.TempDir()
 	cfg := config.Config{
 		Dir:         dir,
@@ -69,6 +73,8 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodGet, "/api/canvases/foo/snapshots"},
 		{http.MethodGet, "/api/canvases/foo/snapshots/bar/files/index.html"},
 		{http.MethodGet, "/api/openapi.yaml"},
+		// Editing markdown in the browser saves with a person's session.
+		{http.MethodGet, ed.path},
 		// The readiness probe is hub-only: the local daemon has no state
 		// stores to report on.
 		{http.MethodGet, readyzPath},

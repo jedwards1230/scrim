@@ -46,7 +46,7 @@ Every credential scrim accepts. The other docs link here rather than restating i
 
 | Credential | Who holds it | Acts as | Can and can't | Lifetime | How to revoke | Modes |
 |---|---|---|---|---|---|---|
-| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push or edit files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
+| **Browser session** (signed cookie) | A person's browser | The account of its `sub`; anonymous if there is no such account | Views what the person may see. Writes only from the hub's own pages: share, duplicate, delete, canvas storage, saving an existing markdown file or restoring a version on a canvas they can edit, and revoking the person's own sessions, devices and agents (or restoring an agent). Can't push, create or delete files, and can't mint a device without a [fresh sign-in](#minting-needs-a-fresh-sign-in) | 7 days idle, 30 days at most (both configurable) | Sign out, or the Devices & access page. For everyone: rotate the session secret and restart | Accounts |
 | **Device token** (`scrim_dev_…`; older ones have no prefix) | A CLI, agent or MCP client | [Its person](#who-a-credential-acts-as) | Creates canvases, manages the person's own, and exercises their canvas roles. On Accounts, groups come from the last sign-in. Can't mint, list or revoke devices, or reach any viewer's private storage | 90 days idle, 1 year at most | `scrim logout` (itself only) or the admin's `DELETE /api/tokens/{id}`; on Accounts, also the Devices & access page | Both; on Open it adds no read access |
 | **[Attestor](#the-attestor-credential)** | A shared `scrim mcp` | The person named in the `X-Scrim-Actor-*` headers it sends | Acts with the groups in the verified token. Never admin; refused without a complete actor | Until rotated | Rotate it and restart. One client, on Accounts only: revoke its agent connection | Both; on Open it adds no read access |
 | **Admin push token** | The operator, CI | No person: `admin` | Open: everything except moving ownership. Accounts: reads, fixes, transfers and migrates, but creates nothing. Refused with any `X-Scrim-Actor-*` header. Never a viewer's private storage | Until rotated | Rotate it and restart | Both |
@@ -241,7 +241,7 @@ viewer has lost access: when the canvas's metadata or the account records
 cannot be read, a grant removal drops nothing and answers `500`, and retrying
 once they are readable finishes the job.
 
-Every write a browser session makes (storage, but also grant changes,
+Every write a browser session makes (storage, but also a markdown save, grant changes,
 copy and delete, token, session and agent-connection revocation, and starting a
 token mint) must prove it comes from the hub's own origin: `Sec-Fetch-Site:
 same-origin`, or, from a browser without Fetch Metadata, an `Origin` matching
@@ -622,6 +622,11 @@ the root write credential.
   viewer that same decision admits — so even an Editor is offered neither
   and would be `403` if they forged the call anyway. Delete always confirms in
   the browser first, naming the canvas.
+- **Edit from the canvas shell** — `PUT /api/canvases/{id}/files/{path}`, for a
+  markdown file only. It accepts a browser session that may *edit* the canvas.
+  The file must exist and the request must carry the version that was read
+  (`If-Match`), for the owner too. See
+  [Editing markdown in the browser](hub.md#editing-markdown-in-the-browser).
 
 Private-by-default *visibility* (owner/admin/grant matching) is enforced on
 reads only when `--oidc-issuer` is set — without OIDC the hub's CIDR/read-token

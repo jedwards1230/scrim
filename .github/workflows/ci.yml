@@ -182,12 +182,12 @@ jobs:
           npm run build
           npm test
 
-      - name: Check that the committed apps are up to date
+      - name: Check that the committed pages are up to date
         run: |
-          changed=$(git status --porcelain -- internal/mcpserver/views)
+          changed=$(git status --porcelain -- internal/mcpserver/views internal/server/assets)
           if [[ -n "$changed" ]]; then
             echo "$changed"
-            echo "::error::The built apps differ from their source. Run 'make views' and commit the result."
+            echo "::error::The built pages differ from their source. Run 'make views' and commit the result."
             exit 1
           fi
 
