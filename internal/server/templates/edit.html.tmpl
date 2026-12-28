@@ -81,6 +81,8 @@
       say(MESSAGES[d.state] || "", unsaved && d.state !== "saving" ? "warn" : "");
     } else if (d.op === "draft") {
       draft = d.draft;
+    } else if (d.op === "active") {
+      measure("active");
     } else if (d.op === "key") {
       measure("key", d.ms);
     } else if (d.op === "failed") {

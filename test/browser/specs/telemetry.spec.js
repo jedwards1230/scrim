@@ -100,6 +100,36 @@ test("a hub that was asked to measures the page, the editor and the time spent",
   expect(JSON.stringify([collector.metrics, spans])).not.toMatch(/plan|more|browser\.example/i);
 });
 
+test("scrolling alone keeps the time going, in the canvas and in the editor", async ({ page, hub, collector }) => {
+  await page.clock.install();
+  // Playwright's own calls count as clicks here, and scrolling doesn't.
+  await page.addInitScript(() => Object.defineProperty(navigator, "userActivation", { value: { isActive: false } }));
+  await page.goto(hub.canvasURL("long"));
+  const frame = await canvasFrame(page);
+  await page.mouse.move(400, 400);
+  const scrollIn = async (inside) => {
+    await page.waitForTimeout(1100); // it is told once a second at most
+    await page.mouse.wheel(0, 300);
+    const scrolled = () => inside.evaluate(() => Math.max(...[...document.querySelectorAll("*")].map((e) => e.scrollTop)));
+    await expect.poll(scrolled).toBeGreaterThan(0);
+    await page.waitForTimeout(200);
+  };
+  await page.clock.runFor(290_000);
+  await scrollIn(frame);
+  await page.clock.runFor(290_000);
+  await page.getByRole("button", { name: "Edit" }).click();
+  await expect(page.locator("#edit-status")).toHaveText("");
+  await page.mouse.move(400, 400);
+  await page.clock.runFor(50_000);
+  await scrollIn(await (await page.locator("#edit-frame").elementHandle()).contentFrame());
+  await page.clock.runFor(50_000);
+  await leave(page);
+  const { series } = await collector.finish(hub);
+  const active = Object.fromEntries(series("scrim.browser.active.time").map((s) => [s["scrim.activity"], s.sum]));
+  expect(active.read).toBeGreaterThan(550); // 300 without the scroll
+  expect(active.edit).toBeGreaterThan(90); // 60
+});
+
 test("a browser that asks not to be tracked sends nothing", async ({ page, hub }) => {
   await page.addInitScript(() => Object.defineProperty(navigator, "globalPrivacyControl", { value: true }));
   const sent = [];

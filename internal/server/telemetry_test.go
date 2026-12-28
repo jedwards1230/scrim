@@ -146,7 +146,9 @@ func TestTelemetryFollowsASave(t *testing.T) {
 	for {
 		var body struct {
 			ResourceSpans []struct {
-				Resource   struct{ Attributes []struct{ Value struct{ StringValue string } } }
+				Resource struct {
+					Attributes []struct{ Value struct{ StringValue string } }
+				}
 				ScopeSpans []struct{ Spans []sp }
 			}
 		}
@@ -265,6 +267,28 @@ func TestTelemetryIsOffByDefault(t *testing.T) {
 	if strings.Contains(page(withLink, nil), script) {
 		t.Error("the page measures for somebody with only a share link")
 	}
+}
+
+// Pages in a canvas's frame tell the shell they are used only where it measures
+// that, whichever way they are made.
+func TestFramesTellOfTheirUseOnlyWhenMeasured(t *testing.T) {
+	s, _ := newHubTestServer(t, []string{"192.0.2.0/24"}, "")
+	writeCanvas(t, s, "page", "<h1>Hi</h1>")
+	writeCanvasFile(t, s, "page", "notes.md", "# Notes\n")
+	writeCanvasFile(t, s, "document", "plan.md", "# Plan\n")
+	html, document := frameURL(t, s, "page"), frameURL(t, s, "document")
+	check := func(want int) {
+		t.Helper()
+		for _, url := range []string{html, html + "notes.md?view", document} {
+			rec := getWithHeaders(t, s, url, nil, nil)
+			if got := strings.Count(rec.Body.String(), frameActiveScriptLean); rec.Code != http.StatusOK || got != want {
+				t.Errorf("GET %s = %d with the script %d times, want 200 and %d", url, rec.Code, got, want)
+			}
+		}
+	}
+	check(0)
+	measured(t, s)
+	check(1)
 }
 
 // The live-reload stream needs the connection itself, and lasts as long as its

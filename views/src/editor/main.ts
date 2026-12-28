@@ -66,7 +66,10 @@ addEventListener("message", (event) => {
     } else if (data.op === "changed") sync?.changed();
     else if (data.op === "finish") void sync?.flush().then(() => port.postMessage({ op: "finished", saved: !sync!.dirty }));
   };
-  if (event.data.time) timeKeys();
+  if (event.data.time) {
+    timeKeys();
+    tellActive();
+  }
   start(String(event.data.base)).catch((error: unknown) => {
     console.error(error);
     port.postMessage({ op: "failed", why: "The editor didn't open. Refresh the page and try again." });
@@ -87,6 +90,17 @@ function timeKeys(): void {
     requestAnimationFrame(() => setTimeout(() => port.postMessage({ op: "key", ms: performance.now() - timeStamp })));
   };
   addEventListener("keydown", time, true);
+}
+
+/** Tells the shell that somebody scrolls or points here, which it can't see. */
+function tellActive(): void {
+  let next = 0;
+  const tell = ({ timeStamp }: Event) => {
+    if (timeStamp < next) return;
+    next = timeStamp + 1000;
+    port.postMessage({ op: "active" });
+  };
+  for (const type of ["pointermove", "wheel", "touchmove"]) addEventListener(type, tell, { capture: true, passive: true });
 }
 
 // ---- Opening

@@ -772,7 +772,8 @@ ten minutes.
 `1024KB` or `larger`.
 
 Active time counts while the page is in front and somebody is using it. It stops
-after 5 minutes without a touch, or 1 minute in the editor or the comments.
+after 5 minutes without a click, key, scroll or pointer movement, or 1 minute in
+the editor or the comments.
 
 Opening a canvas, opening the editor and saving are one trace each, from the
 browser through to the hub.
