@@ -356,6 +356,21 @@ test("an undone edit is not called saved while the hub may hold it", async (t) =
   assert.equal(hub.text, "one\ntwo\nthree\n");
 });
 
+test("a save that was never made is no reason to stay", async (t) => {
+  const { hub, sync, type, pass } = setup(t);
+  hub.answers = [0];
+  type("one!\ntwo\nthree\n");
+  await pass(900);
+  type("one\ntwo\nthree\n");
+  await pass(3000);
+  assert.equal(sync.state.kind, "saved");
+  hub.readAnswers = [404];
+  sync.changed();
+  await pass(100);
+  assert.deepEqual(sync.state, { kind: "stopped", status: 404 });
+  assert.equal(sync.dirty, false);
+});
+
 test("a clash stays on screen while the hub is away", async (t) => {
   const { hub, type, pass, sync } = setup(t);
   type("one\nMINE\nthree\n");

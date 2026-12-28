@@ -251,15 +251,17 @@ test("text goes on a line of its own after front matter", async ({ hubPage: page
   await waitForLiveStream(page);
   await edit(page).click();
   await text(page).click();
+  await page.keyboard.type("# "); // an empty heading
+  await expect.poll(() => onDisk(hub, "onlyfront")).toMatch(/^---\ntitle: Plan\n---\n\n#\n?$/);
   await page.keyboard.type("Hello");
-  await expect(status(page)).toHaveText("Saved");
+  await expect.poll(() => onDisk(hub, "onlyfront")).toContain("# Hello");
   await page.keyboard.type(" there");
   await write(hub, "onlyfront", (now) => now.replace("Plan", "Plan B"));
   await expect(editor(page).getByRole("textbox", { name: "Front matter", includeHidden: true })).toHaveValue("title: Plan B");
   await page.keyboard.type("!");
   await done(page).click();
   await expect(edit(page)).toBeEnabled();
-  expect(onDisk(hub, "onlyfront")).toBe("---\ntitle: Plan B\n---\n\nHello there!\n");
+  expect(onDisk(hub, "onlyfront")).toBe("---\ntitle: Plan B\n---\n\n# Hello there!\n");
 });
 
 test("the page is up to date when the editor didn't open", async ({ hubPage: page, hub }) => {

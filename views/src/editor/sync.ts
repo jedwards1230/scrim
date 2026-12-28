@@ -45,6 +45,8 @@ export class Sync {
   #stale = false;
   /** Saves over the known version that got no answer. One may have been made, or still be. */
   readonly #unanswered = new Set<string>();
+  /** The file hasn't been read since a save got no answer. */
+  #doubt = false;
   /** The version whose changes clash with the document's. */
   #theirs: { text: string; version: string } | null = null;
   #timer: ReturnType<typeof setTimeout> | undefined;
@@ -79,7 +81,7 @@ export class Sync {
 
   /** Whether closing now could lose something, a clash or an undone save among them. */
   get dirty(): boolean {
-    return this.#theirs !== null || this.#doc.read() !== this.#known.text || (this.#stale && this.#unanswered.size > 0);
+    return this.#theirs !== null || this.#doc.read() !== this.#known.text || this.#doubt;
   }
 
   /** The person changed the document. */
@@ -174,6 +176,7 @@ export class Sync {
       if (reply.status >= 200 && reply.status < 300 && reply.version !== undefined) {
         this.#known = { text, version: reply.version };
         this.#unanswered.clear();
+        this.#doubt = false;
         this.#retryMs = 0;
         // What was typed meanwhile waits for its own pause.
         if (this.#doc.read() !== text) {
@@ -184,13 +187,17 @@ export class Sync {
       }
       // Somebody else was first, or no answer came and the save may have landed.
       this.#stale = true;
-      if (unanswered(reply.status)) this.#unanswered.add(text);
+      if (unanswered(reply.status)) {
+        this.#unanswered.add(text);
+        this.#doubt = true;
+      }
       if (reply.status !== 409) return this.#failed(reply.status);
     }
   }
 
   /** Takes in the version the hub holds now. */
   #take(theirs: { text: string; version: string }): void {
+    this.#doubt = false;
     const mine = this.#doc.read();
     if (theirs.version !== this.#known.version) {
       if (this.#unanswered.has(theirs.text)) this.#known = theirs; // it was made

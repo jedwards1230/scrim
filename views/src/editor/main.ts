@@ -241,7 +241,11 @@ async function show(text: string, base: string, edited: () => void): Promise<Doc
   const { ctx } = crepe.editor;
   const view = () => ctx.get(editorViewCtx);
   // Front matter that ends the file needs a line of its own before any text.
-  const gap = () => (front.close && !front.close.endsWith("\n") && view().state.doc.content.size > 2 ? "\n\n" : "");
+  const gap = () => {
+    const { content, firstChild } = view().state.doc;
+    const blank = content.size === 2 && firstChild?.type.name === "paragraph";
+    return front.close && !front.close.endsWith("\n") && !blank ? "\n\n" : "";
+  };
   const head = () => front.open + front.settings + front.close + gap();
   const written = () => head() + crepe.editor.action(getMarkdown());
   const same = (a: string, b: string) => {
