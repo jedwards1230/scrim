@@ -86,7 +86,7 @@ func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthV
 // newHTTPHandlerWith is newHTTPHandler with the admission limits and the
 // writer admission refusals are logged to (nil: not logged).
 func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator, limits admissionLimits, logTo io.Writer) http.Handler {
-	srv, b := newServerWithBackend(cfg, ver, hub)
+	srv, b := newServerWithBackend(cfg, ver, hub, nil)
 	adm := newAdmission(limits, logTo)
 	// File tools take a heavy slot that is held until their response is
 	// written (admission.go).

@@ -144,7 +144,7 @@ func TestPostFile(t *testing.T) {
 // that list's output did not grow a field for it.
 func TestPostFileThroughTheProtocol(t *testing.T) {
 	b := newHubBackendWithPublicBase(t, "")
-	session := connectInMemory(t, newServer(b, config.Config{Dir: t.TempDir()}, "test", false))
+	session := connectInMemory(t, newServer(b, config.Config{Dir: t.TempDir()}, "test", false, nil))
 	res, err := session.CallTool(context.Background(), &mcp.CallToolParams{
 		Name: "post_file", Arguments: map[string]any{"name": "build.log", "content": "\x1b[31mfailed\x1b[0m\n"},
 	})

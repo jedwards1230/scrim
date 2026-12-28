@@ -297,14 +297,47 @@ device is still active there, so you can revoke it from the Devices page.
 `whoami`, `logout` and the [sharing verbs](#sharing-from-the-terminal) pick the
 hub automatically when only one login is stored.
 
-**Which credential wins.** Every client verb that talks to a hub resolves its
+### Publishing to a hub by default
+
+New canvases stay on this machine unless you say otherwise. After `scrim login`,
+you can make the hub the default:
+
+```bash
+scrim config set publish hub [--hub URL]   # --hub only if you are logged in to several
+scrim config                               # show the setting
+scrim config set publish local             # back to this machine
+```
+
+| Command | With the setting on |
+|---|---|
+| `scrim add <id>` | Creates the canvas on the hub and a local directory to write in. Its page appears on the hub when you run `scrim push <id>` |
+| `scrim post <file>` | Posts to the hub |
+| `scrim push <id>` | Needs no `--to` |
+| `scrim link [<id>]` | Prints the hub URL |
+| `scrim mcp` on stdio, without `--hub` | Works on the hub, as `--hub URL` would |
+
+`--local` on `add`, `post`, `link` or `mcp` overrides it once, and so does `--to` or
+`--hub`. `scrim mcp --http` ignores it. The other verbs (`list`, `open`, `path`,
+`rm`, `snap` and so on) keep working on this machine's canvases. A running `scrim
+mcp` keeps the setting it started with, so reconnect it after a change.
+
+Nothing falls back to this machine: if the login is gone, the commands fail and say
+to run `scrim login`. `scrim mcp` still starts, but every tool except `guide`
+returns that message, so the agent can tell you.
+
+The setting is in `<user config dir>/scrim/config.json`. `SCRIM_CONFIG_FILE` points
+elsewhere.
+
+### Which credential wins
+
+Every client verb that talks to a hub resolves its
 token the same way: an explicit flag (`scrim push --token`, `scrim mcp
 --hub-token-file`), then `SCRIM_PUSH_TOKEN`, then the stored login. Explicit
 beats ambient beats remembered, so a CI job or a Kubernetes Secret that sets the
 env keeps working on a machine that also has a login. When a flag or the env
 shadows a different stored login for the same hub, the CLI says so on stderr.
-`scrim push`, the sharing verbs and `scrim mcp --hub` on stdio read the stored login; `scrim mcp
---http` does not (it is a shared server and takes only an explicit credential).
+`scrim push`, the sharing verbs and `scrim mcp --hub` on stdio read the stored login. So does the MCP `push` tool on stdio when a call has no `token` and names a hub other than the server's own `--hub`, or the server has none; it ignores `SCRIM_PUSH_TOKEN`, since there the agent picks the URL. `scrim mcp
+--http` never does (it is a shared server and takes only an explicit credential).
 
 An older client that pushes with no token gets a `401` whose message says to
 run `scrim login`, and one that pushes a new canvas to an Accounts hub with the

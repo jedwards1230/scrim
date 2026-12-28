@@ -33,6 +33,9 @@ canvas's on-disk directory and its URL. Write a plain `index.html` (or
 open browser tab over SSE, so you never re-run anything to see the next version.
 `scrim link` reprints the URL any time.
 
+To have new canvases go to a hub instead, see
+[publishing to a hub by default](hub.md#publishing-to-a-hub-by-default).
+
 ## Verbs
 
 ```bash
@@ -59,6 +62,7 @@ scrim unshare <id> --link-id ID  # Revoke a share link (or --user, --group, --ev
 scrim login --hub URL         # Sign this machine in to a hub as you
 scrim whoami [--hub URL]      # Show who this machine is on a hub
 scrim logout [--hub URL]      # Revoke this machine's device on a hub and forget it
+scrim config set publish hub  # Send new canvases to that hub by default (see hub.md)
 ```
 
 The daemon self-starts on first use of any verb that needs it (`add`, `post`,

@@ -26,7 +26,7 @@ const (
 	stdinName = "stdin.txt"
 )
 
-const postUsage = "usage: scrim post <file|-> [--name N] [--title T] [--id ID] [--to URL [--token TOKEN] [--expected-version VERSION]]"
+const postUsage = "usage: scrim post <file|-> [--name N] [--title T] [--id ID] [--local | --to URL [--token TOKEN] [--expected-version VERSION]]"
 
 // postRequest is one file to post.
 type postRequest struct {
@@ -52,7 +52,8 @@ func cmdPost(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	name := fs.String("name", "", "file name to show and to pick the language by (default: the file's own; "+stdinName+" for -)")
 	title := fs.String("title", "", "canvas title (default: the file name, or the title it already has)")
 	id := fs.String("id", "", "canvas id (default: derived from the file name and path, so the same file updates the same canvas)")
-	to := fs.String("to", "", "post to the hub at this base URL instead of the local daemon")
+	to := fs.String("to", "", "post to the hub at this base URL instead of the local daemon (default: the hub scrim config set publish hub chose, if any)")
+	local := fs.Bool("local", false, "post to the local daemon, whatever scrim config says")
 	token := fs.String("token", "", "hub bearer token for --to; overrides SCRIM_PUSH_TOKEN and the stored login (see `scrim push --help`)")
 	expected := fs.String("expected-version", "", "with --to: unquoted version of the hub canvas you reviewed (required to update one that has Editor grants)")
 	if err := parseArgs(fs, args); err != nil {
@@ -62,6 +63,15 @@ func cmdPost(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if len(pos) != 1 || pos[0] == "" {
 		return usageError(stderr, postUsage)
 	}
+	if *local && *to != "" {
+		return usageError(stderr, postUsage+" (--local and --to exclude each other)")
+	}
+	hub, err := publishTarget(*to, *local)
+	if err != nil {
+		errOut(stderr, err)
+		return 1
+	}
+	*to = hub
 	tokenSet := false
 	fs.Visit(func(f *flag.Flag) { tokenSet = tokenSet || f.Name == "token" })
 	if tokenSet && *to == "" {

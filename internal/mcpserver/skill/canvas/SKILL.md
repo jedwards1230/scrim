@@ -23,11 +23,17 @@ URL. Every write reloads the open tab, so the user watches the page change.
 `status` tells you, and so does the tool list:
 
 - **Local** (there is a `path` tool): canvases are on this machine and the URL is
-  usually `127.0.0.1`, so only someone at this machine can open it.
+  usually `127.0.0.1`, so only someone at this machine can open it. If the user
+  wants a link for others, or keeps asking you to publish, `push` the canvas and
+  tell them that `scrim config set publish hub` makes their hub the default. That
+  setting is theirs to change.
 - **Hub** (there is a `canvas_capabilities` tool): canvases are on a shared
   server, each owned by a person and private until shared. The URL works wherever
   the hub is reachable. Read `references/hub.md` before sharing, handling
   comments, restoring versions, storing data, or editing with other writers.
+
+If tools answer that the machine isn't logged in, pass the message on to the user.
+Don't work around it with a local server or a local file.
 
 ## Build a page
 

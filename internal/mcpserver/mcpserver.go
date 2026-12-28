@@ -31,7 +31,6 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
-	"io"
 	"strings"
 	"time"
 	"unicode/utf8"
@@ -92,6 +91,8 @@ type server struct {
 	// it implements canvasDataBackend (hub mode), else nil -- and then the
 	// storage tools are not registered at all.
 	data canvasDataBackend
+	// login is StdioOptions.Login, nil on HTTP.
+	login func(to string) (hub, token string, err error)
 }
 
 // resolveDaemon returns an apiclient plus the daemon state for cfg. When
@@ -124,7 +125,7 @@ var resolveDaemon = func(cfg config.Config, selfStart bool) (client *apiclient.C
 // = local mode (localBackend), non-nil = hub mode (hubBackend). A blank ver is
 // reported as "dev" in the implementation handshake.
 func NewServer(cfg config.Config, ver string, hub *HubTarget) *mcp.Server {
-	srv, _ := newServerWithBackend(cfg, ver, hub)
+	srv, _ := newServerWithBackend(cfg, ver, hub, nil)
 	return srv
 }
 
@@ -133,17 +134,17 @@ func NewServer(cfg config.Config, ver string, hub *HubTarget) *mcp.Server {
 // newly-authenticated agent connection through the SAME hubBackend the tools
 // use (agentreg.go), so the registration carries identical bearer + actor
 // headers and no second HTTP client is constructed.
-func newServerWithBackend(cfg config.Config, ver string, hub *HubTarget) (*mcp.Server, backend) {
+func newServerWithBackend(cfg config.Config, ver string, hub *HubTarget, login func(string) (string, string, error)) (*mcp.Server, backend) {
 	if ver == "" {
 		ver = "dev"
 	}
 	if hub != nil {
 		b := newHubBackend(hub.BaseURL, hub.PublicBaseURL, hub.Token)
 		b.attestor = hub.Attestor
-		return newServer(b, cfg, ver, false), b
+		return newServer(b, cfg, ver, false, login), b
 	}
 	b := newLocalBackend(cfg)
-	return newServer(b, cfg, ver, true), b
+	return newServer(b, cfg, ver, true, login), b
 }
 
 // boolPtr returns a pointer to v. ToolAnnotations.DestructiveHint and
@@ -174,8 +175,8 @@ func toolAnnotations(name, title string, destructive, idempotent bool) *mcp.Tool
 // local-only `path` tool is registered: in hub mode a server-local path is
 // meaningless to a remote client, so the tool is simply absent and the surface
 // is self-describing.
-func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server {
-	s := &server{backend: b, cfg: cfg, ver: ver, local: local}
+func newServer(b backend, cfg config.Config, ver string, local bool, login func(string) (string, string, error)) *mcp.Server {
+	s := &server{backend: b, cfg: cfg, ver: ver, local: local, login: login}
 	if hb, ok := b.(*hubBackend); ok {
 		s.hubLinkBase = hb.linkBase()
 		s.hubAPIBase = hb.baseURL
@@ -316,14 +317,35 @@ func newServer(b backend, cfg config.Config, ver string, local bool) *mcp.Server
 }
 
 // Serve builds the scrim MCP server and runs it on the stdio transport,
-// blocking until ctx is cancelled or stdin closes. stderr is accepted for
-// symmetry with ServeHTTP and as the sanctioned diagnostics channel, but the
-// stdio path stays deliberately silent: stdout carries the MCP protocol and
-// emitting anything unprompted would only add noise for the MCP host.
-func Serve(ctx context.Context, cfg config.Config, ver string, hub *HubTarget, stderr io.Writer) error {
-	_ = stderr
-	srv := NewServer(cfg, ver, hub)
-	return srv.Run(ctx, &mcp.StdioTransport{})
+// blocking until ctx is cancelled or stdin closes. It prints nothing: stdout
+// carries the MCP protocol.
+func Serve(ctx context.Context, cfg config.Config, ver string, hub *HubTarget, opts StdioOptions) error {
+	return newStdioServer(cfg, ver, hub, opts).Run(ctx, &mcp.StdioTransport{})
+}
+
+// StdioOptions is what a stdio server takes from the person running it.
+type StdioOptions struct {
+	// Login finds the person's stored login for a hub URL, or for the only hub
+	// they are logged in to when it is empty. The push tool uses it when a call
+	// has no token.
+	Login func(to string) (hub, token string, err error)
+	// Unavailable, when set, is the error every tool except guide returns.
+	Unavailable string
+}
+
+func newStdioServer(cfg config.Config, ver string, hub *HubTarget, opts StdioOptions) *mcp.Server {
+	srv, _ := newServerWithBackend(cfg, ver, hub, opts.Login)
+	if opts.Unavailable != "" {
+		srv.AddReceivingMiddleware(func(next mcp.MethodHandler) mcp.MethodHandler {
+			return func(ctx context.Context, method string, req mcp.Request) (mcp.Result, error) {
+				if p, ok := req.GetParams().(*mcp.CallToolParamsRaw); ok && p.Name != "guide" {
+					return errorResult(opts.Unavailable), nil
+				}
+				return next(ctx, method, req)
+			}
+		})
+	}
+	return srv
 }
 
 // ── tool: add ───────────────────────────────────────────────────────────────
@@ -1151,8 +1173,8 @@ func (s *server) handleUnshareCanvas(ctx context.Context, _ *mcp.CallToolRequest
 type pushInput struct {
 	ExpectedVersion string `json:"expected_version,omitempty" jsonschema:"unquoted version you reviewed from list_files or read_file; required for all writers on a hub canvas with Editor grants; reconcile changes on conflict, never automatically retry"`
 	ID              string `json:"id" jsonschema:"local canvas id to push (required)"`
-	To              string `json:"to" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788 (required)"`
-	Token           string `json:"token" jsonschema:"hub bearer token (required). It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
+	To              string `json:"to,omitempty" jsonschema:"hub base URL, e.g. http://127.0.0.1:7788; omit it on the person's own machine to use the hub this server works on, or else the only hub they are logged in to"`
+	Token           string `json:"token,omitempty" jsonschema:"hub bearer token. Omit it on the person's own machine: this server's own credential or their stored scrim login is used. A server over HTTP has no login, so it needs one. It decides who owns the canvas: use a user token the human minted on the hub's Devices & access page (<hub>/tokens), not the hub's admin push token, which makes the canvas invisible to every signed-in person"`
 }
 
 type pushOutput struct {
@@ -1163,6 +1185,22 @@ type pushOutput struct {
 func (s *server) handlePush(ctx context.Context, _ *mcp.CallToolRequest, in pushInput) (*mcp.CallToolResult, pushOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), pushOutput{}, nil
+	}
+	if s.login != nil && s.hubAPIBase != "" {
+		// This server's own hub is the default, with the credential it holds.
+		if in.To == "" {
+			in.To = s.hubAPIBase
+		}
+		if hb, ok := s.backend.(*hubBackend); ok && in.Token == "" && strings.TrimRight(in.To, "/") == s.hubAPIBase {
+			in.Token = hb.token
+		}
+	}
+	if in.Token == "" && s.login != nil {
+		hub, token, err := s.login(in.To)
+		if err != nil {
+			return errorResult(err.Error()), pushOutput{}, nil
+		}
+		in.To, in.Token = hub, token
 	}
 	if in.To == "" {
 		return errorResult("to is required (the hub base URL)"), pushOutput{}, nil

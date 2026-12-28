@@ -78,6 +78,16 @@ config like this ([more on the tools](docs/mcp.md)):
 { "mcpServers": { "scrim": { "command": "scrim", "args": ["mcp"] } } }
 ```
 
+**Want a link other people can open?** Agents use this machine by default, so their
+links work only here. If you have a [hub](docs/hub.md), log in and make it the default:
+
+```bash
+scrim login --hub https://your-hub.example
+scrim config set publish hub
+```
+
+Then reconnect your agent. [How it works](docs/hub.md#publishing-to-a-hub-by-default).
+
 **Anything else** that can run a command and write a file works too. Tell it to
 run `scrim --help`.
 

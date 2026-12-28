@@ -12,7 +12,8 @@ Prefer the MCP tools when you have them. The command does the same from a shell.
 | `scrim post <file>`, `cmd \| scrim post - --name build.log` | Shows one file as a page; the same file updates the same URL |
 | `scrim path <id>` / `scrim list` / `scrim rm <id>` | Directory / all canvases / remove |
 | `scrim snap <id>` / `scrim snaps <id>` / `scrim revert <id> [<snap>]` | Save / list / restore |
-| `scrim push <id> --to URL` | Uploads a canvas to a hub; only when the user asks |
+| `scrim push <id> [--to URL]` | Uploads a canvas to a hub; when the user asks, or when publishing is the default |
+| `scrim config` | Shows where new canvases go: `publish: local`, or `publish: hub URL` |
 | `scrim post <file> --to URL` | The same for one file |
 | `scrim share <id> --link`, `scrim grants <id>`, `scrim unshare <id> --link-id ID` | Hub sharing |
 | `scrim whoami` | Which hub login this machine has |
@@ -22,7 +23,10 @@ Prefer the MCP tools when you have them. The command does the same from a shell.
   others don't.
 - `push` and `post --to` print the URL on stdout, and the owner and who can see it
   on stderr. Read a `warning:` line and pass it on to the user.
-- Left to the human: `scrim open`, `scrim login`, `scrim hub`, `scrim serve`, and
+- With `publish: hub`, `add` prints a local directory and the hub URL. The page
+  isn't on the hub until you `scrim push <id>`, and again after each change. `post`
+  and `link` use the hub too; `--local` overrides, only when the user asks.
+- Left to the human: `scrim open`, `scrim login`, `scrim config set`, `scrim hub`, `scrim serve`, and
   starting a long-running `scrim mcp --http`.
 - Local URLs carry a one-time `?t=` token that becomes a cookie. `--no-auth` turns
   that off and `--host` opens the daemon to the network: suggest either only on a

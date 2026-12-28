@@ -32,7 +32,7 @@ import (
 func cmdPush(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("push", stderr)
 	dirFlag := fs.String("dir", config.FromEnv().Dir, "directory for the LOCAL canvas being pushed (env SCRIM_DIR)")
-	to := fs.String("to", "", "REQUIRED: the hub's base URL, e.g. http://127.0.0.1:7788")
+	to := fs.String("to", "", "the hub's base URL, e.g. http://127.0.0.1:7788; required unless scrim config set publish hub chose one")
 	token := fs.String("token", "", "hub bearer token; overrides SCRIM_PUSH_TOKEN and the stored login. Without it the token is "+
 		"SCRIM_PUSH_TOKEN if set, else the login `scrim login --hub URL` stored for this hub. The token decides who OWNS the pushed canvas: "+
 		"use your own device (scrim login, or one minted on the hub's Devices & access page, <hub>/tokens) so the canvas belongs to you. "+
@@ -53,7 +53,15 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		return 2
 	}
 	if *to == "" {
-		return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch] (--to is required)")
+		hub, err := publishHub()
+		if err != nil {
+			errOut(stderr, err)
+			return 1
+		}
+		if hub == "" {
+			return usageError(stderr, "usage: scrim push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch] (--to is required, or run scrim config set publish hub)")
+		}
+		*to = hub
 	}
 	if *watch && *expected != "" {
 		return usageError(stderr, "--expected-version cannot be combined with --watch; re-read the hub version before each guarded push")

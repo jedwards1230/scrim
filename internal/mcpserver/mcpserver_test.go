@@ -6,7 +6,6 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -396,7 +395,7 @@ func TestServeStdioReturnsOnCancel(t *testing.T) {
 	cancel() // already cancelled: Run should observe it and return promptly.
 
 	done := make(chan error, 1)
-	go func() { done <- Serve(ctx, cfg, "test", nil, io.Discard) }()
+	go func() { done <- Serve(ctx, cfg, "test", nil, StdioOptions{}) }()
 	select {
 	case err := <-done:
 		// Returned (nil or a context error) — either is a clean stop.

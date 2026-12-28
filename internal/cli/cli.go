@@ -1,6 +1,6 @@
 // Package cli implements scrim's verb parsing and dispatch: add, post, path,
 // list, link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, mcp,
-// share, grants, unshare, login, logout, and whoami. Each verb is a thin wrapper that either talks to a running daemon over
+// share, grants, unshare, login, logout, whoami, and config. Each verb is a thin wrapper that either talks to a running daemon over
 // its local HTTP API (self-starting it first if needed) or, for path/rm's
 // fallback/snap/snaps/revert/status/stop, works directly against the
 // filesystem/daemon state. hub and push are the two exceptions: hub runs
@@ -28,10 +28,13 @@ Usage:
   scrim <verb> [args]
 
 Verbs:
-  add <id> [--title T] [--desc D] [--icon I]
-                          Register a canvas (self-starts the daemon)
-  post <file|-> [--name N] [--title T] [--id ID] [--to URL [--token TOKEN]
-       [--expected-version VERSION]]
+  add <id> [--title T] [--desc D] [--icon I] [--local]
+                          Register a canvas (self-starts the daemon). With
+                          "scrim config set publish hub", creates it on that
+                          hub instead, plus a local directory to push from;
+                          --local overrides that here and in post and link
+  post <file|-> [--name N] [--title T] [--id ID] [--local | --to URL
+       [--token TOKEN] [--expected-version VERSION]]
                           Post one markdown, code or log file (or stdin) as a
                           canvas of its own and print its URL. The same file
                           posted again updates the same page, live. Self-starts
@@ -39,7 +42,7 @@ Verbs:
                           instead, with push's token rules
   path <id>               Print the filesystem path for a canvas
   list                    List registered canvases (self-starts the daemon)
-  link [<id>]             Print the URL for a canvas or the dashboard (self-starts
+  link [<id>] [--local]   Print the URL for a canvas or the dashboard (self-starts
                            the daemon). Always print-only -- never launches a
                            browser, no flag or env var can change that. This is
                            the recommended everyday verb for getting a canvas's
@@ -60,15 +63,16 @@ Verbs:
                           dir + port, with a push/read-token + CIDR gate in
                           place of the local daemon's auth (see "scrim hub
                           --help"). Foreground only, like serve.
-  push <id> --to URL [--token TOKEN] [--expected-version VERSION | --watch]
+  push <id> [--to URL] [--token TOKEN] [--expected-version VERSION | --watch]
                           Tar a LOCAL canvas and POST it to a hub's push
                           endpoint (see "scrim push --help"). The token
                           decides who owns the canvas: --token, else
                           SCRIM_PUSH_TOKEN, else this machine's stored
                           "scrim login" for that hub. Prints the URL on
                           stdout, then the owner and who can see it on
-                          stderr. Never self-starts or talks to a local
-                          daemon.
+                          stderr. --to defaults to the hub "scrim config set
+                          publish hub" chose. Never self-starts or talks to a
+                          local daemon.
   share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
                           [--role viewer|commenter|editor] Give access on a hub.
                           --link is always read-only and mints a
@@ -90,7 +94,13 @@ Verbs:
                           is unreachable; the output says so)
   whoami [--hub URL]      Show the hub, account, device and expiry the hub
                           sees for this machine's token
-  mcp [--http ADDR] [--allow-lan] [--hub URL] [--hub-public-url URL]
+  config [set publish hub [--hub URL] | set publish local]
+                          Show or change where new canvases go: this machine
+                          (the default) or a hub you are logged in to. Applies
+                          to add, post, push, link, and to mcp on stdio
+                          without --hub
+  mcp [--http ADDR] [--allow-lan] [--hub URL | --local]
+      [--hub-public-url URL]
       [--hub-token-file PATH] [--oauth-issuer URL] [--oauth-audience AUD]
       [--oauth-resource URL]
                           Run an MCP server exposing scrim as tools (guide, add,
@@ -108,7 +118,7 @@ Verbs:
                           overriding the advertised resource URL (see "scrim
                           mcp --help").
 
-Flags (all verbs except hub/push/share/grants/unshare/mcp/login/logout/whoami, which have their own -- see their --help):
+Flags (all verbs except hub/push/share/grants/unshare/mcp/login/logout/whoami/config, which have their own -- see their --help):
   --dir DIR              Directory for canvases + daemon state (env SCRIM_DIR, default ~/.scrim)
   --host HOST            Host the daemon binds to (env SCRIM_HOST, default 127.0.0.1)
   --port PORT            Port the daemon listens on (env SCRIM_PORT, default 7777)
@@ -179,6 +189,8 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdLogout(rest, stdout, stderr)
 	case "whoami":
 		return cmdWhoami(rest, stdout, stderr)
+	case "config":
+		return cmdConfig(rest, stdout, stderr)
 	case "--version", "-v", "version":
 		outln(stdout, "scrim", version.Info())
 		return 0

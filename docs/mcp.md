@@ -257,7 +257,9 @@ development.
 
 ## Local vs hub mode
 
-- **Local mode** (default): tools operate on the local daemon and the local
+- **Local mode** (default, unless
+  [`scrim config set publish hub`](hub.md#publishing-to-a-hub-by-default) is on; `--local`
+  forces it): tools operate on the local daemon and the local
   canvas directory on disk. `add`/`path` return server-local filesystem paths,
   and `write_file`/`read_file` act on that directory — the right model when the
   agent and scrim share a machine.

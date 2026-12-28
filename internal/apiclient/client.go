@@ -18,7 +18,10 @@ import (
 type Client struct {
 	baseURL string
 	token   string
-	http    *http.Client
+	// bearer sends token in an Authorization header, as a hub wants it, instead
+	// of in the URL.
+	bearer bool
+	http   *http.Client
 }
 
 // defaultTimeout bounds every request this client makes. These are
@@ -46,6 +49,17 @@ func New(baseURL string) *Client {
 func NewWithToken(baseURL, token string) *Client {
 	c := New(baseURL)
 	c.token = token
+	return c
+}
+
+// NewHub returns a Client for a hub, which takes token as a bearer header. It
+// never follows a redirect: net/http replays a redirected POST as a GET, which
+// could make a create that never happened look like it worked.
+func NewHub(baseURL, token string) *Client {
+	c := NewWithToken(baseURL, token)
+	c.bearer = true
+	c.http.Timeout = 30 * time.Second
+	c.http.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
 	return c
 }
 
@@ -115,11 +129,16 @@ type CanvasGrant struct {
 type ErrStatus struct {
 	Code int
 	Body string
+	// Hub is set when a hub answered rather than the local daemon.
+	Hub bool
 }
 
 // Error reports the daemon's status code and the (trimmed) response body, so a
 // CLI error line names both what failed and what the daemon said about it.
 func (e *ErrStatus) Error() string {
+	if e.Hub {
+		return fmt.Sprintf("the hub responded %d: %s", e.Code, e.Body)
+	}
 	return fmt.Sprintf("daemon responded %d: %s", e.Code, e.Body)
 }
 
@@ -185,7 +204,9 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	if body != nil {
 		req.Header.Set("Content-Type", "application/json")
 	}
-	if c.token != "" {
+	if c.bearer {
+		req.Header.Set("Authorization", "Bearer "+c.token)
+	} else if c.token != "" {
 		q := req.URL.Query()
 		q.Set("t", c.token)
 		req.URL.RawQuery = q.Encode()
@@ -203,7 +224,7 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 	}
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return &ErrStatus{Code: resp.StatusCode, Body: string(bytes.TrimSpace(data))}
+		return &ErrStatus{Code: resp.StatusCode, Body: string(bytes.TrimSpace(data)), Hub: c.bearer}
 	}
 	if out == nil || len(data) == 0 {
 		return nil
