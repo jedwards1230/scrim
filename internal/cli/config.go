@@ -81,19 +81,24 @@ func publishHub() (string, error) {
 	if err != nil || s.PublishHub == "" {
 		return "", err
 	}
+	// The file may have been edited by hand.
+	hub, err := credstore.NormalizeHubURL(s.PublishHub)
+	if err != nil {
+		return "", fmt.Errorf("scrim's publish setting: %w; set it again with scrim config set publish hub, or scrim config set publish local", err)
+	}
 	store, err := openCredStore()
 	if err != nil {
 		return "", err
 	}
-	_, ok, err := store.Get(s.PublishHub)
+	_, ok, err := store.Get(hub)
 	if err != nil {
 		return "", err
 	}
 	if !ok {
 		return "", fmt.Errorf("scrim is set to publish to %s, but this machine isn't logged in there; "+
-			"run scrim login --hub %s, or scrim config set publish local to keep canvases on this machine", s.PublishHub, s.PublishHub)
+			"run scrim login --hub %s, or scrim config set publish local to keep canvases on this machine", hub, hub)
 	}
-	return s.PublishHub, nil
+	return hub, nil
 }
 
 const configUsage = "usage: scrim config [set publish hub [--hub URL] | set publish local]"

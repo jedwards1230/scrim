@@ -2,6 +2,7 @@ package cli
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
 	"os"
@@ -85,7 +86,11 @@ func addHub(cfg config.Config, hub, id, title, desc, icon string, stdout, stderr
 	defer cancel()
 	info, err := apiclient.NewHub(hub, tok.token).CreateCanvas(ctx, id, title, desc, icon)
 	if err != nil {
-		return fmt.Errorf("creating canvas %s on %s: %w", id, hub, err)
+		err = fmt.Errorf("creating canvas %s on %s: %w", id, hub, err)
+		if refused := new(apiclient.ErrStatus); !errors.As(err, &refused) {
+			err = fmt.Errorf("%w; the hub may have created it anyway, and running the same scrim add again is safe", err)
+		}
+		return err
 	}
 
 	var dir string

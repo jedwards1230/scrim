@@ -1,6 +1,8 @@
 package cli
 
 import (
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -142,6 +144,46 @@ func TestAddHubRetriesAfterALocalFailure(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustRun(t, "add", "report")
+}
+
+// TestAddHubLostReply: no answer from the hub doesn't mean no canvas there, but
+// a refusal does.
+func TestAddHubLostReply(t *testing.T) {
+	isolateSettings(t)
+	refuse := false
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		if refuse {
+			http.Error(w, "no", http.StatusForbidden)
+			return
+		}
+		panic(http.ErrAbortHandler) // drops the connection
+	}))
+	t.Cleanup(ts.Close)
+	putCred(t, ts.URL, "tok", "alice@example.com")
+	mustRun(t, "config", "set", "publish", "hub")
+	const hint = "may have created it anyway"
+	if code, _, stderr := runCLI("add", "report"); code != 1 || !strings.Contains(stderr, hint) {
+		t.Errorf("lost reply = %d, %q; want 1 and %q", code, stderr, hint)
+	}
+	refuse = true
+	if code, _, stderr := runCLI("add", "report"); code != 1 || strings.Contains(stderr, hint) {
+		t.Errorf("refusal = %d, %q; want 1 without %q", code, stderr, hint)
+	}
+}
+
+// TestPublishHubNormalizesAHandEditedURL: the URL is a prefix for API calls and
+// links, so a trailing slash must not survive.
+func TestPublishHubNormalizesAHandEditedURL(t *testing.T) {
+	isolateSettings(t)
+	putCred(t, "https://hub.example", "tok", "alice@example.com")
+	for raw, want := range map[string]string{"HTTPS://Hub.example/": "https://hub.example", "hub.example": ""} {
+		if err := saveSettings(settings{PublishHub: raw}); err != nil {
+			t.Fatal(err)
+		}
+		if got, err := publishHub(); got != want || (err != nil) != (want == "") {
+			t.Errorf("publishHub with %q = %q, %v; want %q", raw, got, err, want)
+		}
+	}
 }
 
 // TestPublishDefaultFailsClosed proves a missing login or unreadable settings
