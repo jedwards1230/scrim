@@ -2,7 +2,7 @@
   // The shell owns the composer and the write. This helper has no access to
   // either: it only reports a structural location after an explicit pick.
   if (parent === window) return;
-  var request, outline, marked, hovered;
+  var request, outline, marked, hovered, tap;
   var selectorPattern = /^body( > [a-z][a-z0-9-]{0,47}:nth-of-type\([1-9][0-9]{0,4}\)){1,24}$/;
 
   function locate(node) {
@@ -67,6 +67,26 @@
     if (element) finish("picked", { page: page, selector: locate(element) });
     else send("unpickable");
   }
+  // WebKit may deliver touch events without a click on non-interactive HTML.
+  // Pick on touchend, not touchstart: scrolling and pinching are not picks.
+  function touchStart(e) {
+    tap = e.isTrusted && e.touches.length === 1 ? e.touches[0] : null;
+  }
+  function sameTap(touch) {
+    return tap && touch.identifier === tap.identifier &&
+      Math.hypot(touch.clientX - tap.clientX, touch.clientY - tap.clientY) <= 10;
+  }
+  function touchMove(e) {
+    if (e.isTrusted && tap && !sameTap(e.touches[0])) tap = null;
+  }
+  function touchEnd(e) {
+    if (!e.isTrusted) return;
+    var picked = e.touches.length === 0 && sameTap(e.changedTouches[0]);
+    tap = null;
+    // Consume the compatibility click too, even after pick() removes the listeners.
+    if (picked) pick(e);
+    else swallow(e);
+  }
   function key(e) {
     if (!e.isTrusted || e.isComposing) return;
     if (e.key === "Escape") {
@@ -85,7 +105,9 @@
     stop();
   }
   var pickEvents = { pointermove: hover, pointerdown: swallow, pointerup: swallow,
-    click: pick, auxclick: swallow, contextmenu: swallow, focusin: hover };
+    click: pick, auxclick: swallow, contextmenu: swallow, focusin: hover,
+    touchstart: touchStart, touchmove: touchMove, touchend: touchEnd,
+    touchcancel: function () { tap = null; } };
   function stop() {
     if (!request) return;
     if (request.action === "pick") {
@@ -95,7 +117,7 @@
     window.removeEventListener("scroll", draw, true);
     window.removeEventListener("resize", draw);
     if (outline) outline.remove();
-    outline = marked = hovered = request = null;
+    outline = marked = hovered = request = tap = null;
   }
 
   window.addEventListener("message", function (e) {
@@ -119,7 +141,9 @@
       draw();
       send("shown");
     } else {
-      Object.keys(pickEvents).forEach(function (type) { window.addEventListener(type, pickEvents[type], true); });
+      Object.keys(pickEvents).forEach(function (type) {
+        window.addEventListener(type, pickEvents[type], type === "touchend" ? { capture: true, passive: false } : true);
+      });
       send("picking");
     }
     window.addEventListener("keydown", key, true);

@@ -1,10 +1,13 @@
+import { devices } from "@playwright/test";
 import { canvasHeading, expect, openComments, postComment, test, waitForLiveStream } from "../lib/fixtures.js";
 
 const files = { "index.html": "<!doctype html><title>Review</title><h1>Original</h1>" };
 
 test.use({
   canvases: {
-    thread: files, roles: files, inbox: files, draft: files, conflict: files, phone: files, touch: files,
+    thread: files, roles: files, inbox: files, draft: files, conflict: files, phone: files,
+    touch: files,
+    tablet: { "index.html": files["index.html"] + '<a href="details.html">Details</a>', "details.html": "<h1>Details page</h1>" },
     anchors: {
       "index.html": files["index.html"] + '<a href="details%3Fv.html?tab=metrics#demo">Details</a>',
       "details?v.html": '<!doctype html><h1>Details</h1><main><a href="index.html">Export report</a></main>',
@@ -102,13 +105,15 @@ test("a grantee can moderate a device's thread only as Editor, never as Commente
 test("an Editor sends to one agent and sees its acknowledgement and reply", async ({ hubPage: page, hub }) => {
   const agent = await device(page, hub, "proofreader");
   const other = await device(page, hub, "another-device");
+  await device(page, hub, "another-device");
   const panel = await openComments(page, hub, "inbox");
   await postComment(panel, "Check the title");
   const send = panel.getByRole("button", { name: "Send to agent" });
   await expect(send).toBeDisabled();
   const picker = panel.getByLabel("Send thread to agent");
-  const recipient = picker.locator("option").filter({ hasText: "Device: proofreader" });
-  await picker.selectOption({ label: await recipient.textContent() });
+  const duplicates = await picker.locator("option").filter({ hasText: /^another-device · [0-9a-f]{8}$/ }).allTextContents();
+  expect(new Set(duplicates).size).toBe(2);
+  await picker.selectOption({ label: "proofreader" });
   await send.click();
   await expect(panel.getByText(/Sent to .*proofreader.*Unread/)).toBeVisible();
   const inbox = async (client) => (await (await client("/api/comment-inbox")).json()).items;
@@ -306,6 +311,38 @@ test("picking on a touch viewport makes space for the canvas and returns to the 
     await expect(canvasHeading(page)).toBeInViewport();
     await page.getByRole("button", { name: "Back to comments" }).tap();
     await expect(panel.getByText("Keep this draft", { exact: true })).toBeVisible();
+  } finally {
+    await context.close();
+  }
+});
+
+test("an iPad tap attaches a link without activating it, and posting waits for the pick", async ({ browser, hub }) => {
+  const context = await browser.newContext({ viewport: devices["iPad Mini"].viewport, hasTouch: true, storageState: hub.storageState });
+  try {
+    const page = await context.newPage();
+    const panel = await openComments(page, hub, "tablet");
+    const draft = panel.getByRole("textbox");
+    const post = panel.getByRole("button", { name: "Post comment" });
+    const pick = panel.getByRole("button", { name: "Pick element" });
+    await draft.fill("Ask about the details");
+    await pick.tap();
+    await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+    await expect(post).toBeDisabled();
+    await page.getByRole("button", { name: "Cancel", exact: true }).tap();
+    await expect(post).toBeEnabled();
+
+    await pick.tap();
+    await expect(page.getByText(/Click or tap an element/)).toBeVisible();
+    const frame = page.frameLocator("#canvas-frame");
+    await frame.getByRole("link", { name: "Details" }).tap();
+    await expect(panel.getByText("<a> · Canvas home", { exact: true })).toBeVisible();
+    await expect(canvasHeading(page)).toHaveText("Original");
+    await expect(draft).toHaveValue("Ask about the details");
+    await post.tap();
+    await expect(panel.getByRole("article").getByText("Ask about the details")).toBeVisible();
+    await panel.getByRole("button", { name: "Show element" }).tap();
+    await expect(frame.locator("[data-scrim-element-outline]")).toBeVisible();
+    await expect(canvasHeading(page)).toHaveText("Original");
   } finally {
     await context.close();
   }

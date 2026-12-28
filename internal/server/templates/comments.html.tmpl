@@ -186,6 +186,7 @@
     inspection = null;
     inspector.hidden = true;
     document.body.classList.remove("comment-inspecting");
+    updateComposer();
     if (note) error.textContent = note;
     if (focus !== false) (document.getElementById(back) || list).focus();
   }
@@ -222,6 +223,7 @@
     stop.textContent = "Cancel";
     inspector.hidden = false;
     document.body.classList.add("comment-inspecting");
+    updateComposer();
     stop.focus();
     sendInspection();
   }
@@ -303,24 +305,26 @@
     var stale = draft && (draft.conflict || draft.version !== data.version);
     var unavailable = target && (!thread || thread.resolved);
     var anchor = draft && draft.anchor;
+    var picking = inspection && inspection.action === "pick";
     newThread.hidden = !target;
     pickButton.hidden = !!target;
     pickButton.textContent = anchor ? "Change element" : "Pick element";
-    pickButton.disabled = saving || needsRefresh;
+    pickButton.disabled = saving || needsRefresh || picking;
     locationRow.hidden = !anchor;
     if (anchor) anchorLabel.textContent = describeAnchor(anchor);
     clearAnchor.disabled = saving;
     newThread.textContent = drafts.has("") ? "Resume new thread" : "New thread";
     label.textContent = thread ? "Reply to " + thread.messages[0].author : target ? "Reply" : "New thread";
     submit.textContent = target ? "Post reply" : "Post comment";
-    submit.disabled = saving || needsRefresh || unavailable || stale || !draft || !draft.body.trim();
+    submit.disabled = saving || needsRefresh || picking || unavailable || stale || !draft || !draft.body.trim();
     body.readOnly = saving;
     review.hidden = !stale || unavailable || !!anchor;
     review.disabled = saving || needsRefresh;
     version.className = stale || unavailable ? "comment-stale" : "comment-note";
     var note = unavailable ? (thread ? "This thread is resolved." : "This thread was deleted.") :
       stale ? (anchor ? "Canvas changed. Pick the element again, or remove it to post a general comment." :
-        "Canvas changed. Review the latest version before posting your draft.") : "Ctrl/⌘ + Enter to post";
+        "Canvas changed. Review the latest version before posting your draft.") :
+        picking ? "Pick an element or cancel before posting." : "Ctrl/⌘ + Enter to post";
     if (version.textContent !== note) version.textContent = note;
     version.title = draft ? draft.version : data.version;
   }
@@ -396,7 +400,7 @@
     select.id = "comment-agent-" + thread.id;
     select.setAttribute("aria-label", "Send thread to agent");
     select.add(new Option("Choose an agent…", ""));
-    data.agents.forEach(function (agent) { select.add(new Option(agent.name, agent.id)); });
+    data.agents.forEach(function (agent) { select.add(new Option(agent.label, agent.id)); });
     var previous = document.getElementById(select.id);
     if (previous && previous.value) select.value = previous.value;
     if (!select.value) select.selectedIndex = 0;
