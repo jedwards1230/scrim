@@ -12,8 +12,9 @@ The owner is whoever the server's credential belongs to. `add`, `copy_canvas`,
 when the user asks to publish, share or keep a canvas. The hub copy changes only
 when you push again.
 
-Use the user's own device token, which `scrim login --hub URL` stores. Never invent
-a token, never run `scrim login` for the user (it needs them at a browser), and
+Leave out `token` to use the login that `scrim login --hub URL` stored, and `to` if
+there is only one. A server reached over HTTP has no such login. Never invent a
+token, never run `scrim login` for the user (it needs them at a browser), and
 never use the hub's admin push token: it can't create canvases on a hub with
 sign-in. If there is no login, ask the user to run it.
 

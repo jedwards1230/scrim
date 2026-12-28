@@ -23,7 +23,7 @@ func TestHubBackendRefusesActorOnAnotherToken(t *testing.T) {
 		_, _ = w.Write([]byte(`[]`))
 	}))
 	defer ts.Close()
-	_, be := newServerWithBackend(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: ts.URL, Token: "hub-token"})
+	_, be := newServerWithBackend(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: ts.URL, Token: "hub-token"}, nil)
 	b, ok := be.(*hubBackend)
 	if !ok {
 		t.Fatalf("backend = %T, want *hubBackend", be)
@@ -58,7 +58,7 @@ func TestHubBackendAttestor(t *testing.T) {
 	}))
 	defer ts.Close()
 
-	_, be := newServerWithBackend(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: ts.URL, Token: "attestor-secret", Attestor: true})
+	_, be := newServerWithBackend(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: ts.URL, Token: "attestor-secret", Attestor: true}, nil)
 	b, ok := be.(*hubBackend)
 	if !ok {
 		t.Fatalf("backend = %T, want *hubBackend", be)

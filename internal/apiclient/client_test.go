@@ -215,3 +215,31 @@ func TestClientDecodeErrorOnMalformedBody(t *testing.T) {
 		t.Errorf("error = %q, want it to mention decoding the response", got)
 	}
 }
+
+// TestNewHubSendsABearer proves a hub token goes in the header, never in the
+// URL, where proxies and logs would keep it, and that no redirect gets it.
+func TestNewHubSendsABearer(t *testing.T) {
+	var auth, query string
+	hits := 0
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		hits++
+		auth, query = r.Header.Get("Authorization"), r.URL.RawQuery
+		if r.URL.Path == "/api/canvases" && r.Method == http.MethodPost {
+			http.Redirect(w, r, "/elsewhere", http.StatusFound)
+			return
+		}
+		_, _ = w.Write([]byte("[]"))
+	}))
+	t.Cleanup(ts.Close)
+	c := NewHub(ts.URL, "tok")
+	if _, err := c.ListCanvases(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if auth != "Bearer tok" || query != "" {
+		t.Errorf("sent Authorization %q and query %q", auth, query)
+	}
+	hits = 0
+	if _, err := c.CreateCanvas(context.Background(), "x", "", "", ""); err == nil || !strings.Contains(err.Error(), "the hub responded 302") || hits != 1 {
+		t.Errorf("redirected create: err %v after %d requests, want an error after 1", err, hits)
+	}
+}

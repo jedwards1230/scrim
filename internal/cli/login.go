@@ -94,6 +94,9 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		outf(stdout, "The device stops working if unused for 90 days, and by %s at the latest.\n", cred.DeviceExpiry.Local().Format("2006-01-02"))
 	}
 	outf(stdout, "Credential stored in %s.\n", store.Path())
+	if s, err := loadSettings(); err == nil && s.PublishHub == "" {
+		outf(stdout, "To send new canvases to this hub by default: scrim config set publish hub --hub %s\n", hub)
+	}
 	if hadPrev && prev.DeviceID != "" && prev.DeviceID != cred.DeviceID {
 		outf(stderr, "note: this replaced an earlier login (device %q), which is still active on the hub; revoke it at %s/tokens if nothing else uses it\n", prev.DeviceName, hub)
 	}
@@ -298,6 +301,10 @@ func cmdLogout(args []string, stdout, stderr io.Writer) int {
 	default:
 		outf(stdout, "Logged out of %s locally: the credential was removed from this machine.\n", hub)
 		warn(stderr, fmt.Sprintf("could not revoke the device on the hub (%v). It is still active there: revoke %q at %s/tokens", remoteErr, cred.DeviceName, hub))
+	}
+	if forgottenPublishHub(hub) {
+		warn(stderr, fmt.Sprintf("scrim is still set to publish to %s, so add, post, link and scrim mcp fail until you log in again; "+
+			"to keep canvases on this machine instead: scrim config set publish local", hub))
 	}
 	return 0
 }

@@ -137,6 +137,10 @@ alloc_port() {
   exit 1
 }
 
+# The person's own `scrim config set publish hub` would send these canvases to
+# their real hub. /dev/null reads as no settings.
+export SCRIM_CONFIG_FILE=/dev/null
+
 # use_port gives the current scenario its own port and exports it as
 # SCRIM_PORT. Exporting rather than passing --port to a single command is
 # deliberate: every verb that takes commonFlags defaults --port from
@@ -2051,6 +2055,41 @@ if grep -q 'SCRIM_PUSH_TOKEN overrides the stored login' <<<"$PUSH_ERR"; then
 else
   bad "login scenario: SCRIM_PUSH_TOKEN shadowing the stored login is announced"
 fi
+
+# `scrim config set publish hub`: add, and scrim mcp on stdio without --hub, use
+# the logged-in hub. Without the login they refuse; nothing falls back to local.
+PUB_CREDS="$CREDS"
+pub() { "${login_cli[@]:0:3}" SCRIM_CREDENTIALS_FILE="$PUB_CREDS" SCRIM_PUSH_TOKEN="" SCRIM_CONFIG_FILE="$LOGIN_ROOT/config.json" "$BIN" "$@"; }
+# mcp_call TOOL ARGS runs one stdio session and prints the replies.
+mcp_call() {
+  {
+    printf '%s\n' '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"e2e","version":"0"}}}'
+    printf '%s\n' '{"jsonrpc":"2.0","method":"notifications/initialized"}'
+    printf '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"%s","arguments":%s}}\n' "$1" "$2"
+    sleep 2 # stdin closing ends the session
+  } | pub mcp --dir "$LOGIN_SRC" 2>/dev/null
+}
+pub config set publish hub >/dev/null
+OUT=$(pub add by-default --dir "$LOGIN_SRC" 2>/dev/null)
+if grep -qx "$LHUB/c/by-default/" <<<"$OUT" && [ -d "$LOGIN_SRC/canvases/by-default" ]; then
+  ok "publish scenario: add creates the canvas on the hub, with a local directory"
+else
+  bad "publish scenario: add creates the canvas on the hub (got: $OUT)"
+fi
+OUT=$(mcp_call add '{"id":"by-agent"}')
+if grep -q "$LHUB/c/by-agent/" <<<"$OUT" && grep -q 'person@e2e.example' <<<"$OUT"; then
+  ok "publish scenario: scrim mcp without --hub creates the canvas on the hub, as the person"
+else
+  bad "publish scenario: scrim mcp without --hub uses the hub (got: $OUT)"
+fi
+PUB_CREDS="$LOGIN_ROOT/no-login.json"
+OUT=$(mcp_call add '{"id":"nowhere"}')
+if grep -q 'scrim login --hub' <<<"$OUT" && grep -q '"isError":true' <<<"$OUT" && [ ! -d "$LOGIN_SRC/canvases/nowhere" ]; then
+  ok "publish scenario: scrim mcp without the login refuses and says how to log in"
+else
+  bad "publish scenario: scrim mcp without the login refuses (got: $OUT)"
+fi
+
 # ...and the admin token it shadowed with creates nothing on an Accounts hub
 # (#192): the push of a new canvas is refused with the `scrim login` hint.
 if grep -q 'cannot create a canvas' <<<"$PUSH_ERR" && grep -q 'scrim login' <<<"$PUSH_ERR"; then
