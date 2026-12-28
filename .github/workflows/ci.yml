@@ -549,7 +549,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Every plugin skill needs a case that loads it and a near-miss. Runs no model.
-      - uses: jedwards1230/claude-plugin-actions/check-skill-evals@5273d7a691f279e7ee8d4dc639291f844d019d4d # pre-release commit
+      - uses: jedwards1230/claude-plugin-actions/check-skill-evals@bb7406444b20d6f007e6c7dfcba52d403eabe574 # pre-release commit
 
   ci:
     name: CI
