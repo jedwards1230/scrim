@@ -1,0 +1,93 @@
+/* The page looks like the one people read (renderMarkdown's), with a row of
+   buttons on top. The theme is the frame's, which is the shell's. */
+:root {
+  color-scheme: light dark;
+  --bg: light-dark(#fff, #121212);
+  --fg: light-dark(#1a1a1a, #e8e8e8);
+  --muted: light-dark(#5f5f5f, #a3a3a3);
+  --line: light-dark(#d9d9d9, #3a3a3a);
+  --soft: light-dark(#f4f4f4, #1f1f1f);
+  --accent: light-dark(#0b57d0, #8ab4f8);
+}
+* { box-sizing: border-box; }
+html, body { height: 100%; margin: 0; }
+body { display: flex; flex-direction: column; background: var(--bg); color: var(--fg); font: 1rem/1.5 system-ui, sans-serif; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+#root { flex: 1; min-height: 0; overflow: auto; }
+
+#notice {
+  flex: none; max-height: 55%; overflow: auto; padding: 0.75rem 1rem;
+  background: light-dark(#fff4d6, #3a2f12); color: light-dark(#3d2e00, #f7e7bd);
+  border-bottom: 1px solid light-dark(#e6cf8b, #5d4c1f); font-size: 0.9rem;
+}
+#notice p { margin: 0; }
+.clash { display: grid; grid-template-columns: 1fr 1fr; gap: 0.75rem; margin-top: 0.6rem; }
+.clash > div { min-width: 0; }
+.clash span { font-weight: 600; }
+.clash pre {
+  margin: 0.2rem 0 0; padding: 0.4rem 0.55rem; max-height: 9rem; overflow: auto; border-radius: 0.4rem;
+  background: var(--bg); color: var(--fg); font: inherit; white-space: pre-wrap; overflow-wrap: anywhere;
+}
+.choice { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.7rem; }
+.choice button {
+  min-height: 2.5rem; padding: 0 0.9rem; border: 1px solid var(--line); border-radius: 0.4rem;
+  background: var(--bg); color: var(--fg); font: inherit; font-weight: 600; cursor: pointer;
+}
+
+.front { max-width: 48rem; margin: 0 auto; padding: 0.75rem 2rem 0; color: var(--muted); }
+.front summary { width: max-content; cursor: pointer; }
+.front textarea {
+  display: block; width: 100%; margin-top: 0.5rem; padding: 0.75rem; resize: none;
+  border: 1px solid var(--line); border-radius: 0.4rem; background: var(--soft); color: var(--fg);
+  font: 0.85rem/1.6 ui-monospace, Menlo, monospace;
+}
+
+/* The editor's own theme, in the page's colors and measures. */
+.milkdown {
+  min-height: 100%;
+  --crepe-font-title: system-ui, sans-serif !important;
+  --crepe-font-default: system-ui, sans-serif !important;
+  --crepe-font-code: ui-monospace, Menlo, monospace !important;
+  --crepe-color-background: var(--bg) !important;
+  --crepe-color-on-background: var(--fg) !important;
+  --crepe-color-surface: var(--bg) !important;
+  --crepe-color-surface-low: var(--soft) !important;
+  --crepe-color-on-surface: var(--fg) !important;
+  --crepe-color-on-surface-variant: var(--muted) !important;
+  --crepe-color-outline: var(--muted) !important;
+  --crepe-color-primary: var(--accent) !important;
+  --crepe-color-secondary: var(--soft) !important;
+  --crepe-color-on-secondary: var(--fg) !important;
+  --crepe-color-hover: var(--soft) !important;
+  --crepe-color-selected: var(--line) !important;
+  --crepe-color-inline-area: var(--soft) !important;
+  --crepe-color-inline-code: var(--fg) !important;
+}
+.milkdown, .milkdown .milkdown-top-bar { background: var(--bg) !important; }
+.milkdown .ProseMirror { max-width: 48rem; margin: 0 auto; padding: 2rem !important; }
+.milkdown .ProseMirror :is(h1, h2, h3) { padding: 0 !important; font-weight: bold !important; line-height: 1.5 !important; letter-spacing: normal !important; }
+.milkdown .ProseMirror h1 { font-size: 2em !important; margin: 0.67em 0 !important; }
+.milkdown .ProseMirror h2 { font-size: 1.5em !important; margin: 0.83em 0 !important; }
+.milkdown .ProseMirror h3 { font-size: 1.17em !important; margin: 1em 0 !important; }
+.milkdown .ProseMirror > p { margin: 1em 0 !important; padding: 0 !important; }
+.milkdown .ProseMirror > :is(blockquote, pre) { margin: 1em 0 !important; }
+.milkdown .milkdown-image-block { margin: 0.5rem 0; }
+.milkdown .milkdown-image-block .uploader, .milkdown .milkdown-image-inline .uploader { display: none; }
+
+.milkdown .milkdown-top-bar { position: sticky; top: 0; z-index: 5; }
+.milkdown .milkdown-top-bar .top-bar-item[disabled] { opacity: 0.35; }
+.milkdown .top-bar-divider:has(+ .top-bar-divider), .milkdown .top-bar-divider:last-child { display: none !important; }
+@media (pointer: coarse) {
+  .milkdown .milkdown-top-bar .top-bar-item { min-width: 42px; min-height: 42px; }
+}
+@media (max-width: 600px) {
+  .milkdown .ProseMirror { padding: 1.5rem !important; }
+  .front { padding-inline: 1.5rem; }
+  .milkdown .milkdown-top-bar { padding: 0 4px; }
+  .milkdown .milkdown-top-bar .top-bar-divider { display: none; }
+  .milkdown .milkdown-top-bar .top-bar-heading-selector { padding: 4px 0; }
+  .milkdown .milkdown-top-bar .top-bar-heading-button { padding-left: 8px; }
+  .milkdown .milkdown-top-bar .top-bar-heading-label { min-width: 0 !important; }
+  .milkdown .milkdown-top-bar .top-bar-item { min-width: 36px; min-height: 42px; margin: 0 !important; }
+}

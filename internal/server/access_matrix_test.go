@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"slices"
 	"strconv"
 	"strings"
@@ -22,8 +23,8 @@ import (
 //
 // Each row of a table is one caller: a person and the plane they arrive on.
 //
-//   - session: their browser. Restoring a saved version is all it may do to
-//     the files, so the other cells are 401.
+//   - session: their browser. Saving a markdown file and restoring a saved
+//     version are all it may do to the files, so the other cells are 401.
 //   - agents: the machine plane, run twice, as their device and as an OAuth
 //     agent forwarded by the attestor. Both must answer alike.
 //
@@ -72,6 +73,7 @@ func accessOps() []accessOp {
 		}, raw(""), false},
 
 		{"put", http.MethodPut, at(docAPI + "/files/index.html"), raw("changed"), true},
+		{"save", http.MethodPut, at(docAPI + "/files/notes.md"), raw("changed"), true},
 		{"patch", http.MethodPatch, at(docAPI + "/files/index.html"), raw(`{"old_string":"hi","new_string":"changed"}`), true},
 		{"push", http.MethodPost, at("/api/push/doc"), func(t *testing.T, _ *accessHub) string {
 			return string(buildTar(t, []tarEntry{regFile("index.html", "pushed")}))
@@ -102,7 +104,7 @@ func accessOps() []accessOp {
 // refusedAtTheGate are the writes the hub gate decides before their handler
 // runs. The handler's own check under the lock gives the same status, so only
 // whether the lock was reached tells the two apart.
-var refusedAtTheGate = []string{"put", "patch", "push", "snap", "revert", "share", "unshare", "copy", "create", "delete"}
+var refusedAtTheGate = []string{"put", "save", "patch", "push", "snap", "revert", "share", "unshare", "copy", "create", "delete"}
 
 // accessCaller is a row's credentials, and a canvas of the caller's own to
 // copy from (somebody else's, for a caller who can own none).
@@ -134,6 +136,9 @@ func (h *accessHub) restore(t *testing.T) {
 	h.reset(t)
 	// A grant for the unshare column to remove.
 	if err := canvas.AddGrant(h.s.metaDir, "doc", canvas.Grant{Kind: canvas.GrantGroup, Target: "spare"}); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(canvas.Dir(h.s.canvasesDir, "doc"), "notes.md"), []byte("notes"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	h.tag = contentETag(t, h.admin.do(t, h.s, http.MethodGet, docAPI+"/files", ""))
@@ -315,34 +320,34 @@ func newAccountsAccess(t *testing.T, grants func(link canvas.Grant) []canvas.Gra
 
 func TestAccessMatrixAccountsHub(t *testing.T) {
 	newAccountsAccess(t, namedGrants).check(t, `
-caller                  page file  old feed  post resolve  put patch push snap revert  acl share unshare  copy over create delete  shared clear
-anonymous               401  401  401  401   401  401      401 401   401  401  401     401 401   401      401  401  401    401     401    401
-wrong-link              401  401  401  401   401  401      401 401   401  401  401     401 401   401      401  401  401    401     401    401
-link                    200  200  404  403   401  401      401 401   401  401  401     403 401   401      401  401  401    401     401    401
-stranger/session        404  404  404  404   404  404      401 401   401  401  403     404 403   403      403  403  401    403     404    404
-stranger/agents         404  404  404  404   404  404      403 403   403  403  403     404 403   403      403  403  403    403     403    403
-stranger+link/session   200  200  404  404   404  404      401 401   401  401  403     403 403   403      403  403  401    403     403    403
-stranger+link/agents    200  200  404  404   404  404      403 403   403  403  403     403 403   403      403  403  403    403     403    403
-former-owner/session    404  404  404  404   404  404      401 401   401  401  403     404 403   403      403  403  401    403     404    404
-former-owner/agents     404  404  404  404   404  404      403 403   403  403  403     404 403   403      403  403  403    403     403    403
-unverified/session      404  404  404  404   404  404      401 401   401  401  403     404 403   403      403  403  401    403     404    404
-unverified/agent        404  404  404  404   404  404      403 403   403  403  403     404 403   403      403  403  403    403     403    403
-unbound/device          403  403  403  403   403  403      403 403   403  403  403     403 403   403      403  403  403    403     403    403
-viewer/session          200  200  404  200   403  403      401 401   401  401  403     200 403   403      403  403  401    403     403    403
-viewer/agents           200  200  404  200   403  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-viewer-group/session    200  200  404  200   403  403      401 401   401  401  403     200 403   403      403  403  401    403     403    403
-viewer-group/agents     200  200  404  200   403  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-commenter/session       200  200  404  200   201  403      401 401   401  401  403     200 403   403      403  403  401    403     403    403
-commenter/agents        200  200  404  200   201  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-commenter-group/session 200  200  404  200   201  403      401 401   401  401  403     200 403   403      403  403  401    403     403    403
-commenter-group/agents  200  200  404  200   201  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-editor/session          200  200  200  200   201  204      401 401   401  401  200     200 403   403      403  403  401    403     403    403
-editor/agents           200  200  200  200   201  204      204 200   200  201  200     200 403   403      403  403  403    403     403    403
-editor-group/session    200  200  200  200   201  204      401 401   401  401  200     200 403   403      403  403  401    403     403    403
-editor-group/agents     200  200  200  200   201  204      204 200   200  201  200     200 403   403      403  403  403    403     403    403
-owner/session           200  200  200  200   201  204      401 401   401  401  200     200 201   204      200  200  401    204     204    204
-owner/agents            200  200  200  200   201  204      204 200   200  201  200     200 201   204      200  200  201    204     204    403
-admin                   200  200  200  200   403  204      204 200   200  201  200     200 201   204      403  200  201    204     204    204
+caller                  page file  old feed  post resolve  put save patch push snap revert  acl share unshare  copy over create delete  shared clear
+anonymous               401  401  401  401   401  401      401  401 401   401  401  401     401 401   401      401  401  401    401     401    401
+wrong-link              401  401  401  401   401  401      401  401 401   401  401  401     401 401   401      401  401  401    401     401    401
+link                    200  200  404  403   401  401      401  401 401   401  401  401     403 401   401      401  401  401    401     401    401
+stranger/session        404  404  404  404   404  404      401  403 401   401  401  403     404 403   403      403  403  401    403     404    404
+stranger/agents         404  404  404  404   404  404      403  403 403   403  403  403     404 403   403      403  403  403    403     403    403
+stranger+link/session   200  200  404  404   404  404      401  403 401   401  401  403     403 403   403      403  403  401    403     403    403
+stranger+link/agents    200  200  404  404   404  404      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
+former-owner/session    404  404  404  404   404  404      401  403 401   401  401  403     404 403   403      403  403  401    403     404    404
+former-owner/agents     404  404  404  404   404  404      403  403 403   403  403  403     404 403   403      403  403  403    403     403    403
+unverified/session      404  404  404  404   404  404      401  403 401   401  401  403     404 403   403      403  403  401    403     404    404
+unverified/agent        404  404  404  404   404  404      403  403 403   403  403  403     404 403   403      403  403  403    403     403    403
+unbound/device          403  403  403  403   403  403      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
+viewer/session          200  200  404  200   403  403      401  403 401   401  401  403     200 403   403      403  403  401    403     403    403
+viewer/agents           200  200  404  200   403  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+viewer-group/session    200  200  404  200   403  403      401  403 401   401  401  403     200 403   403      403  403  401    403     403    403
+viewer-group/agents     200  200  404  200   403  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+commenter/session       200  200  404  200   201  403      401  403 401   401  401  403     200 403   403      403  403  401    403     403    403
+commenter/agents        200  200  404  200   201  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+commenter-group/session 200  200  404  200   201  403      401  403 401   401  401  403     200 403   403      403  403  401    403     403    403
+commenter-group/agents  200  200  404  200   201  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+editor/session          200  200  200  200   201  204      401  204 401   401  401  200     200 403   403      403  403  401    403     403    403
+editor/agents           200  200  200  200   201  204      204  204 200   200  201  200     200 403   403      403  403  403    403     403    403
+editor-group/session    200  200  200  200   201  204      401  204 401   401  401  200     200 403   403      403  403  401    403     403    403
+editor-group/agents     200  200  200  200   201  204      204  204 200   200  201  200     200 403   403      403  403  403    403     403    403
+owner/session           200  200  200  200   201  204      401  204 401   401  401  200     200 201   204      200  200  401    204     204    204
+owner/agents            200  200  200  200   201  204      204  204 200   200  201  200     200 201   204      200  200  201    204     204    403
+admin                   200  200  200  200   403  204      204  204 200   200  201  200     200 201   204      403  200  201    204     204    204
 `)
 }
 
@@ -352,31 +357,31 @@ admin                   200  200  200  200   403  204      204 200   200  201  2
 func TestAccessMatrixEveryone(t *testing.T) {
 	for _, tc := range []struct{ role, table string }{
 		{canvas.RoleViewer, `
-caller                  page file  old feed  post resolve  put patch push snap revert  acl share unshare  copy over create delete  shared clear
-anonymous               401  401  401  401   401  401      401 401   401  401  401     401 401   401      401  401  401    401     401    401
-link                    200  200  404  403   401  401      401 401   401  401  401     403 401   401      401  401  401    401     401    401
-stranger/session        200  200  404  200   403  403      401 401   401  401  403     403 403   403      403  403  401    403     403    403
-stranger/agents         200  200  404  200   403  403      403 403   403  403  403     403 403   403      403  403  403    403     403    403
-unverified/session      200  200  404  200   403  403      401 401   401  401  403     403 403   403      403  403  401    403     403    403
-unbound/device          403  403  403  403   403  403      403 403   403  403  403     403 403   403      403  403  403    403     403    403
+caller                  page file  old feed  post resolve  put save patch push snap revert  acl share unshare  copy over create delete  shared clear
+anonymous               401  401  401  401   401  401      401  401 401   401  401  401     401 401   401      401  401  401    401     401    401
+link                    200  200  404  403   401  401      401  401 401   401  401  401     403 401   401      401  401  401    401     401    401
+stranger/session        200  200  404  200   403  403      401  403 401   401  401  403     403 403   403      403  403  401    403     403    403
+stranger/agents         200  200  404  200   403  403      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
+unverified/session      200  200  404  200   403  403      401  403 401   401  401  403     403 403   403      403  403  401    403     403    403
+unbound/device          403  403  403  403   403  403      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
 `},
 		{canvas.RoleCommenter, `
-caller                  page file  old feed  post resolve  put patch push snap revert  acl share unshare  copy over create delete  shared clear
-anonymous               401  401  401  401   401  401      401 401   401  401  401     401 401   401      401  401  401    401     401    401
-link                    200  200  404  403   401  401      401 401   401  401  401     403 401   401      401  401  401    401     401    401
-stranger/session        200  200  404  200   201  403      401 401   401  401  403     403 403   403      403  403  401    403     403    403
-stranger/agents         200  200  404  200   201  403      403 403   403  403  403     403 403   403      403  403  403    403     403    403
-unverified/session      200  200  404  200   201  403      401 401   401  401  403     403 403   403      403  403  401    403     403    403
-unbound/device          403  403  403  403   403  403      403 403   403  403  403     403 403   403      403  403  403    403     403    403
+caller                  page file  old feed  post resolve  put save patch push snap revert  acl share unshare  copy over create delete  shared clear
+anonymous               401  401  401  401   401  401      401  401 401   401  401  401     401 401   401      401  401  401    401     401    401
+link                    200  200  404  403   401  401      401  401 401   401  401  401     403 401   401      401  401  401    401     401    401
+stranger/session        200  200  404  200   201  403      401  403 401   401  401  403     403 403   403      403  403  401    403     403    403
+stranger/agents         200  200  404  200   201  403      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
+unverified/session      200  200  404  200   201  403      401  403 401   401  401  403     403 403   403      403  403  401    403     403    403
+unbound/device          403  403  403  403   403  403      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
 `},
 		{canvas.RoleEditor, `
-caller                  page file  old feed  post resolve  put patch push snap revert  acl share unshare  copy over create delete  shared clear
-anonymous               401  401  401  401   401  401      401 401   401  401  401     401 401   401      401  401  401    401     401    401
-link                    200  200  404  403   401  401      401 401   401  401  401     403 401   401      401  401  401    401     401    401
-stranger/session        200  200  200  200   201  204      401 401   401  401  200     403 403   403      403  403  401    403     403    403
-stranger/agents         200  200  200  200   201  204      204 200   200  201  200     403 403   403      403  403  403    403     403    403
-unverified/session      200  200  200  200   201  204      401 401   401  401  200     403 403   403      403  403  401    403     403    403
-unbound/device          403  403  403  403   403  403      403 403   403  403  403     403 403   403      403  403  403    403     403    403
+caller                  page file  old feed  post resolve  put save patch push snap revert  acl share unshare  copy over create delete  shared clear
+anonymous               401  401  401  401   401  401      401  401 401   401  401  401     401 401   401      401  401  401    401     401    401
+link                    200  200  404  403   401  401      401  401 401   401  401  401     403 401   401      401  401  401    401     401    401
+stranger/session        200  200  200  200   201  204      401  204 401   401  401  200     403 403   403      403  403  401    403     403    403
+stranger/agents         200  200  200  200   201  204      204  204 200   200  201  200     403 403   403      403  403  403    403     403    403
+unverified/session      200  200  200  200   201  204      401  204 401   401  401  200     403 403   403      403  403  401    403     403    403
+unbound/device          403  403  403  403   403  403      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
 `},
 	} {
 		t.Run(tc.role, func(t *testing.T) {
@@ -430,17 +435,17 @@ func TestAccessMatrixOpenHub(t *testing.T) {
 		}
 	}
 	h.check(t, `
-caller                  page file  old feed  post resolve  put patch push snap revert  acl share unshare  copy over create delete  shared clear
-anonymous               200  200  404  403   401  401      401 401   401  401  401     403 401   401      401  401  401    401     401    401
-stranger/agents         200  200  404  404   404  404      403 403   403  403  403     403 403   403      403  403  403    403     403    403
-viewer/agents           200  200  404  200   403  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-viewer-group/agents     200  200  404  200   403  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-commenter/agents        200  200  404  200   201  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-commenter-group/agents  200  200  404  200   201  403      403 403   403  403  403     200 403   403      403  403  403    403     403    403
-editor/agents           200  200  200  200   201  204      204 200   200  201  200     200 403   403      403  403  403    403     403    403
-editor-group/agents     200  200  200  200   201  204      204 200   200  201  200     200 403   403      403  403  403    403     403    403
-owner/agents            200  200  200  200   201  204      204 200   200  201  200     200 201   204      200  200  201    204     204    403
-admin                   200  200  200  200   201  204      204 200   200  201  200     200 201   204      200  200  201    204     204    204
+caller                  page file  old feed  post resolve  put save patch push snap revert  acl share unshare  copy over create delete  shared clear
+anonymous               200  200  404  403   401  401      401  401 401   401  401  401     403 401   401      401  401  401    401     401    401
+stranger/agents         200  200  404  404   404  404      403  403 403   403  403  403     403 403   403      403  403  403    403     403    403
+viewer/agents           200  200  404  200   403  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+viewer-group/agents     200  200  404  200   403  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+commenter/agents        200  200  404  200   201  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+commenter-group/agents  200  200  404  200   201  403      403  403 403   403  403  403     200 403   403      403  403  403    403     403    403
+editor/agents           200  200  200  200   201  204      204  204 200   200  201  200     200 403   403      403  403  403    403     403    403
+editor-group/agents     200  200  200  200   201  204      204  204 200   200  201  200     200 403   403      403  403  403    403     403    403
+owner/agents            200  200  200  200   201  204      204  204 200   200  201  200     200 201   204      200  200  201    204     204    403
+admin                   200  200  200  200   201  204      204  204 200   200  201  200     200 201   204      200  200  201    204     204    204
 `)
 }
 

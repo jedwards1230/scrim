@@ -231,7 +231,7 @@ fully usable as a standalone binary, chart or no chart.
 | Browser-driven tests of the reload script | **Firm.** Four statements of JS, already exercised end-to-end (`scripts/e2e.sh` scenarios 3 and 15 assert a real `event: reload` reaches a real client; 17 and the hub scenario assert the injection itself); a real browser would be the flakiest thing in the repo. |
 | Load-generation harness (`k6`/`vegeta`) | **Firm.** It would measure GitHub's runners, not scrim. |
 | Auto-issue-filing from benchmark results | **Firm.** Conditional on the benchmark regime in §10 ever being built — **it is not today**. If it is, it reports to a human and never opens issues: the machinery would outlive the signal. |
-| Markdown and file rendering | **Reversed.** `index.md` renders as a directory index, and any file has a rendered view at `?view` (§7.10). The plain URL still returns the raw file (`jedwards1230/scrim#101`). Editing, search, and paging through very large files stay out. |
+| Markdown and file rendering | **Reversed.** `index.md` renders as a directory index, and any file has a rendered view at `?view` (§7.10). The plain URL still returns the raw file (`jedwards1230/scrim#101`). On a hub, a canvas that is one markdown file can be edited in the browser (§7.11). Editing other kinds of file, search, and paging through very large files stay out. |
 | Snapshot/versioning | **Reversed.** `snap`/`snaps`/`revert` shipped as filesystem versioning. |
 | Cross-network sharing | **Reversed.** The hub shipped and is deployed. |
 | A trusted-proxy layer consuming validated forwarded addresses | **Deferred**, not refused. Today CIDR is checked on `RemoteAddr` only (§12). |
@@ -404,11 +404,12 @@ Hub-only additions — the **machine API**, documented as a hand-authored OpenAP
 | sessions | `GET /api/sessions`, `DELETE /api/sessions/{id}` (session-only) |
 | agent connections | `GET /api/agent-connections`, `DELETE /api/agent-connections/{id}`, `POST /api/agent-connections/{id}/restore` (session-only) |
 | comments | `GET`/`POST /api/canvases/{id}/comments`, `POST .../comments/{commentID}/{resolve,reopen,assign,ack}`, `DELETE .../comments/{commentID}`, `GET /api/comment-inbox` |
+| editor | `GET /__editor/{hash}` (HTML †; gate-exempt, the same page for everyone; OIDC only) (§7.11) |
 | principals | `GET /api/principals?q=` (autocomplete; display-only, never an authorization source) |
 | ops | `GET /healthz` (gate-exempt), `GET /readyz` (gate-exempt; hub only), `GET /api/openapi.yaml` (gate-exempt) |
 | auth | `GET /auth/login`, `GET /auth/callback`, `POST /auth/logout` (RP-initiated: clears local cookies, then redirects to the IdP's discovered `end_session_endpoint`), `GET /logged-out` (HTML †) — present only under OIDC. `/logged-out` is gate-exempt by exact match and renders no identity, and it is currently the **only** page an anonymous visitor can reach at all, which is exactly §13.9's problem statement. |
 
-† **Outside the spec by design.** `/tokens` and `/logged-out` are server-rendered HTML pages, not
+† **Outside the spec by design.** `/tokens`, `/logged-out` and `/__editor/{hash}` are HTML pages, not
 machine API, so `api/openapi.yaml` does not describe them — and §7.7's "`api/openapi.yaml` is
 normative" is bounded to the machine surface accordingly. Every other route in the table is in the
 spec, `/healthz` and the `/auth/*` trio included.
@@ -830,7 +831,31 @@ ownership, sharing, live reload, snapshots and the gallery apply to it with no e
   produce. It costs about 4 MB of binary. A client-side highlighter would put that weight on every
   viewer instead.
 
-Not planned here: editing, search, or paging through very large files.
+Not planned here: search, or paging through very large files. Editing is §7.11.
+
+### 7.11 Editing markdown in the browser
+
+A person fixes a posted document where they read it, instead of asking an agent to. On an
+Accounts hub, a canvas that is exactly one markdown file of up to 200 KiB has an **Edit** button
+for a signed-in viewer who can edit the canvas. Changes save by themselves.
+
+- **The file stays markdown.** The editor shows formatting and writes the same `.md` file, so
+  agents and version history see an ordinary file. Parts nobody touched keep
+  their exact text.
+- **No canvas gets larger.** The editor is one page of its own, about 280 KB compressed, fetched
+  when somebody presses Edit. A canvas without the button gains no bytes, and tests hold that.
+- **Canvas script never meets the editor.** It runs in a second sandboxed frame. The shell reads
+  and saves the one file with the viewer's session ([threat
+  model](threat-model.md#the-markdown-editor-has-a-frame-of-its-own)).
+- **Nobody's change is lost silently.** Every save names the version it started from (§7.3). If
+  the file changed meanwhile, changes to different lines are merged; when both changed the same
+  lines, the person sees both and picks one, and nothing is saved until they do. A write that names
+  no version still replaces the file, but never without an undo point holding the person's text.
+- **History stays readable.** One person's saves to a file share a single undo point for up to ten
+  minutes, as long as nobody else changes the canvas in between.
+
+The local daemon has no Edit button: its files are already open to any editor on that machine. An
+Open hub has none either, because its browsers are anonymous.
 
 ## 8. Architecture
 

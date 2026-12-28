@@ -86,7 +86,7 @@
   .menu-note a { color: inherit; }
   .frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--card-bg); }
 {{if .CanShare}}{{template "share-css" .}}{{end}}
-{{if .Comments}}{{template "comments-css" .}}{{end}}
+{{if .Comments}}{{template "comments-css" .}}{{end}}{{if .EditPath}}{{template "edit-css" .}}{{end}}
 {{if .OIDC}}
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
 {{end}}{{if .Hub}}
@@ -194,7 +194,9 @@
   </div>{{if .Hub}}
   </div>{{end}}
   <div class="bar-actions">
-    {{if not .Hub}}<button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>{{else}}{{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
+    {{if not .Hub}}<button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>{{else}}{{if .EditPath}}<span id="edit-status" role="status"></span>
+    <button id="edit-toggle" class="btn" type="button" aria-pressed="false">Edit</button>
+    {{end}}{{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
     <div class="menu-wrap more-wrap">
     <button id="more-btn" class="btn" type="button" data-menu aria-expanded="false" aria-controls="bar-more" aria-label="More" title="More">{{template "more-icon"}}</button>
     <div id="bar-more" class="menu bar-more" hidden>
@@ -232,7 +234,7 @@
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}
 <script>
 {{template "theme-js" .}}
-{{template "menu-js" .}}
+{{template "menu-js" .}}{{if .EditPath}}{{template "edit-js" .}}{{end}}
 (function () {
   // The canvas menu (#126). Its open/close/Escape/outside-click behavior is
   // the shared "menu-js" popover above, which the account menu uses too; this
@@ -305,7 +307,8 @@
   setInterval(function () { setUpdated(updatedEl.dateTime); }, 30000);
 
   function reloadFrame() {
-    {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}
+    {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
+    if (window.scrimEditing.changed()) return;{{end}}
     if (pendingReload !== null) {
       reloadAgain = true;
       return;
@@ -319,7 +322,9 @@
     frame.contentWindow.postMessage({ scrim: "reload" }, "*");
   }
 
-  (function () {
+{{if .EditPath}}  window.scrimEditing.reload = reloadFrame;
+
+{{end}}  (function () {
     var url = document.body.getAttribute("data-events-url");
     if (!url || typeof EventSource === "undefined") return;
     var RETRY_MIN_MS = 2000, RETRY_MAX_MS = 30000, STATE_TIMEOUT_MS = 5000;

@@ -13,6 +13,7 @@ import (
 	"path/filepath"
 	"strings"
 	"syscall"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -30,13 +31,18 @@ var undoBytes int64 = 250 << 20
 type canvasChange struct {
 	id, base, result string
 	undo             snapshot.Entry
+	// continues is the record of an earlier save whose snapshot this one
+	// shares (continueEdit); nil when undo is this change's own.
+	continues *snapshot.Revision
 }
 
 // startChange runs under the destination lock after checkCanvasVersion. Every
 // accepted If-Match names that exact base, including mandatory Editor writes.
-// Push and post decide separately whether bytes are being overwritten.
+// Push and post decide separately whether bytes are being overwritten. What a
+// person typed in the browser is saved from any other write too: nobody but the
+// hub has a copy of it.
 func (s *Server) startChange(w http.ResponseWriter, r *http.Request, id, base, operation string) (canvasChange, bool) {
-	return s.startChangeWithUndo(w, r, id, base, operation, r.Header.Get("If-Match") != "")
+	return s.startChangeWithUndo(w, r, id, base, operation, r.Header.Get("If-Match") != "" || s.editedInBrowser(id))
 }
 
 // startChangeWithUndo is startChange for a caller that decides itself whether
@@ -60,6 +66,15 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 				Actor: snapshot.RevisionActor{Principal: actor.principal, Author: actor.author, Agent: actor.agent}}
 			if path := r.PathValue("path"); path != "" {
 				record.Path = filepath.ToSlash(filepath.Clean(path))
+			}
+			if operation == editorSave {
+				if continued, ok := s.continueEdit(time.Now(), id, base, change.result, record.Actor, record.Path); ok {
+					if err := s.storeCanvasVersion(id, change.result); err != nil {
+						versionFailed(w, err)
+						return canvasChange{}, false
+					}
+					return continued, true
+				}
 			}
 			create = snapshot.CreateUndo
 		}
@@ -92,7 +107,9 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 // undone, keep the safety copy but never promote its pending attribution.
 func (s *Server) rollbackChange(change canvasChange) {
 	s.restoreCanvasVersion(change.id, change.base)
-	dropUndo(change.undo)
+	if change.continues == nil {
+		dropUndo(change.undo)
+	}
 }
 
 func dropUndo(entry snapshot.Entry) {
@@ -117,7 +134,11 @@ func dropUndo(entry snapshot.Entry) {
 // claiming the change landed. Even a failure publishing the record after the
 // swap must not put the old validator back onto the new bytes.
 func (s *Server) commitChange(w http.ResponseWriter, change canvasChange) bool {
-	if change.undo.Automatic() {
+	if change.continues != nil {
+		if err := recordContinued(change); err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("extending revision: %w", fsCause(err)))
+		}
+	} else if change.undo.Automatic() {
 		dir := change.undo.Dir
 		if err := os.Rename(dir+".pending", dir+".json"); err != nil {
 			logging.Error(logging.CategoryHTTP, fmt.Errorf("publishing revision: %w", fsCause(err)))

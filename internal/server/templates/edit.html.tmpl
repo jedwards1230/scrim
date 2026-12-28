@@ -1,0 +1,180 @@
+{{define "edit-css"}}
+  #edit-status { font-size: 0.78rem; color: var(--muted); white-space: nowrap; }
+  #edit-status.warn { color: light-dark(#8a5300, #ffc46b); font-weight: 600; }
+  #edit-status.error { white-space: normal; text-wrap: balance; }
+  #edit-toggle[aria-pressed="true"] { background: var(--fg); color: var(--card-bg); font-weight: 700; }
+  /* The page being read stays loaded behind the editor. Comments still open
+     beside it, but there is nothing on screen to pick an element from. */
+  body.editing #canvas-frame { display: none; }
+  body.editing #comment-pick, body.editing .comment-location .btn { display: none; }
+  @media (max-width: 52rem) {
+    body.editing #comments-toggle, body.editing .gallery-link { display: none; }
+  }
+{{end -}}
+
+{{define "edit-js"}}
+(function () {
+  // Editing the canvas's markdown file. The editor (views/src/editor) runs in a
+  // sandboxed frame of its own, never in the canvas's, and gets no session.
+  // This page gives it one end of a channel and makes its two calls with the
+  // viewer's own session:
+  //
+  //   - the file is the one named by the hub in this page, never by a message;
+  //   - only the editor gets the channel: it goes once, to a frame this page
+  //     made, and no script of the canvas ever runs in that frame;
+  //   - a save names the version it was based on, so the hub refuses one that
+  //     would undo somebody else's change, and checks the viewer's access on
+  //     every call.
+  var OPEN_TIMEOUT_MS = 20000, CALL_TIMEOUT_MS = 30000;
+  var KEEPALIVE_BYTES = 60000; // a browser lets 64 KiB outlive the page
+  var MESSAGES = { saved: "Saved", saving: "Saving…", retrying: "Not saved. Trying again…", clash: "Not saved", stopped: "Not saved" };
+  var file = "/api/canvases/" + encodeURIComponent({{.ID}}) + "/files/" + {{.EditPath}}.split("/").map(encodeURIComponent).join("/");
+  var button = document.getElementById("edit-toggle");
+  var status = document.getElementById("edit-status");
+  var reader = document.getElementById("canvas-frame");
+  var frame = null, port = null, openTimer = null;
+  var leaving = false, unsaved = false, draft = null;
+
+  function say(text, kind) {
+    status.textContent = text;
+    status.className = kind || "";
+  }
+
+  function call(d) {
+    var init = { credentials: "same-origin", cache: "no-store", signal: AbortSignal.timeout(CALL_TIMEOUT_MS) };
+    if (d.op === "save") {
+      init.method = "PUT";
+      init.headers = { "Content-Type": "text/markdown; charset=utf-8", "If-Match": '"' + d.version + '"' };
+      init.body = d.bytes;
+    }
+    return fetch(file, init).then(function (resp) {
+      var tag = /^"([A-Za-z0-9_-]{1,128})"$/.exec(resp.headers.get("ETag") || "");
+      var reply = { status: resp.status, version: tag ? tag[1] : undefined };
+      if (d.op === "save" && resp.ok) window.scrimEditing.stale = true;
+      if (d.op === "save" || !resp.ok) return reply;
+      return resp.arrayBuffer().then(function (bytes) { reply.bytes = bytes; return reply; });
+    }).catch(function () { return { status: 0 }; });
+  }
+
+  function onMessage(e) {
+    var d = e.data;
+    if (d.op === "read" || (d.op === "save" && d.bytes instanceof ArrayBuffer && /^[A-Za-z0-9_-]{1,128}$/.test(d.version))) {
+      var to = port;
+      call(d).then(function (reply) {
+        reply.op = "reply";
+        reply.id = d.id;
+        to.postMessage(reply);
+      });
+    } else if (d.op === "ready") {
+      clearTimeout(openTimer);
+      button.disabled = false;
+      say("");
+      frame.focus();
+    } else if (d.op === "state") {
+      unsaved = d.state !== "saved";
+      say(MESSAGES[d.state] || "", unsaved && d.state !== "saving" ? "warn" : "");
+    } else if (d.op === "draft") {
+      draft = d.draft;
+    } else if (d.op === "failed") {
+      close();
+      say(String(d.why), "warn error");
+    } else if (d.op === "finished") {
+      button.disabled = false;
+      if (d.saved) leave();
+      else frame.inert = false;
+    }
+  }
+
+  function open() {
+    frame = document.createElement("iframe");
+    frame.id = "edit-frame";
+    frame.className = "frame";
+    frame.title = "Editor";
+    frame.setAttribute("sandbox", {{.EditorSandbox}});
+    frame.setAttribute("allow", "clipboard-write");
+    frame.src = {{.EditorURL}};
+    reader.after(frame);
+    document.body.classList.add("editing");
+    button.textContent = "Done";
+    button.setAttribute("aria-pressed", "true");
+    button.disabled = true;
+    say("Opening…");
+    openTimer = setTimeout(function () {
+      close();
+      say("The editor didn't open. Refresh the page and try again.", "warn error");
+    }, OPEN_TIMEOUT_MS);
+  }
+
+  function close() {
+    clearTimeout(openTimer);
+    if (port) port.close();
+    if (frame) frame.remove();
+    frame = port = draft = null;
+    leaving = unsaved = false;
+    document.body.classList.remove("editing");
+    button.textContent = "Edit";
+    button.setAttribute("aria-pressed", "false");
+    button.disabled = false;
+    say("");
+    // A change the editor was to take in, but it never opened.
+    if (window.scrimEditing.stale) {
+      window.scrimEditing.stale = false;
+      window.scrimEditing.reload();
+    }
+  }
+
+  // The page being read is brought up to date before it is shown again.
+  function leave() {
+    if (!window.scrimEditing.stale) { close(); return; }
+    window.scrimEditing.stale = false;
+    leaving = button.disabled = true;
+    window.addEventListener("message", function shown(e) {
+      if (e.source !== reader.contentWindow || !e.data || e.data.scrim !== "ready") return;
+      window.removeEventListener("message", shown);
+      close();
+      button.focus();
+    });
+    window.scrimEditing.reload();
+  }
+
+  window.addEventListener("message", function (e) {
+    if (!frame || port || e.source !== frame.contentWindow || !e.data || e.data.scrim !== "editor") return;
+    var channel = new MessageChannel();
+    port = channel.port1;
+    port.onmessage = onMessage;
+    // "*": the frame's origin is opaque and cannot be named.
+    frame.contentWindow.postMessage({ scrim: "edit", base: new URL({{.EditBase}}, location.href).href }, "*", [channel.port2]);
+  });
+
+  // The canvas changed (see reloadFrame). While somebody edits, the editor
+  // takes the change in instead of the page behind it.
+  window.scrimEditing = {
+    stale: false,
+    reload: null,
+    changed: function () {
+      if (!frame || leaving) return false;
+      window.scrimEditing.stale = true;
+      if (port) port.postMessage({ op: "changed" });
+      return true;
+    }
+  };
+
+  button.addEventListener("click", function () {
+    if (!frame) { open(); return; }
+    // Nothing more can be typed: it would go away with the editor.
+    button.disabled = frame.inert = true;
+    port.postMessage({ op: "finish" });
+  });
+
+  window.addEventListener("beforeunload", function (e) { if (unsaved) e.preventDefault(); });
+  // Phones often close a page without asking. What was typed last is sent on
+  // the way out, if it is small enough to outlive the page.
+  window.addEventListener("pagehide", function () {
+    if (!unsaved || !draft || draft.bytes.byteLength > KEEPALIVE_BYTES) return;
+    fetch(file, {
+      method: "PUT", credentials: "same-origin", keepalive: true, body: draft.bytes,
+      headers: { "Content-Type": "text/markdown; charset=utf-8", "If-Match": '"' + draft.version + '"' }
+    }).catch(function () {});
+  });
+})();
+{{end -}}

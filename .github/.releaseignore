@@ -30,8 +30,9 @@ CLAUDE.md
 testdata/
 /test/
 
-# Source of the MCP Apps. A change that matters also changes the built files in
-# internal/mcpserver/views/, which are product.
+# Source of the MCP Apps and the markdown editor. A change that matters also changes
+# the built files in internal/mcpserver/views/ and internal/server/assets/, which are
+# product.
 /views/
 
 # CI-only scripts and dev build wrapper (the Dockerfile/release call go build directly;

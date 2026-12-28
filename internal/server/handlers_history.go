@@ -46,6 +46,7 @@ var versionLabels = map[string]string{
 	"copy":       "Before a copy replaced it",
 	"file.write": "Before a file write",
 	"file.edit":  "Before a file edit",
+	editorSave:   "Before edits in the browser",
 }
 
 type historyData struct {

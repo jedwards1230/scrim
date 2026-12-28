@@ -336,6 +336,18 @@ func (s *Server) handleWriteCanvasFile(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid file path")
 		return
 	}
+	// A person editing in the browser changes a file they have open. They have
+	// always read a version of it, and never create one.
+	if sessionIDFrom(r.Context()) != "" {
+		if r.Header.Get("If-Match") == "" {
+			writeJSONError(w, http.StatusPreconditionRequired, "saving from the browser needs the ETag you read in If-Match")
+			return
+		}
+		if fi, err := os.Lstat(target); err != nil || !fi.Mode().IsRegular() {
+			writeJSONError(w, http.StatusNotFound, "file not found")
+			return
+		}
+	}
 	current, ok := s.checkCanvasVersion(w, r, id, true)
 	if !ok {
 		return
@@ -506,6 +518,9 @@ func (s *Server) writeVersionedFile(w http.ResponseWriter, r *http.Request, id, 
 	operation := "file.edit"
 	if r.Method == http.MethodPut {
 		operation = "file.write"
+		if sessionIDFrom(r.Context()) != "" {
+			operation = editorSave
+		}
 	}
 	change, ok := s.startChange(w, r, id, current, operation)
 	if !ok {

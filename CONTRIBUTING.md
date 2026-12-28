@@ -46,7 +46,7 @@ make qa
 make test-stress
 make bench
 
-# MCP Apps: rebuild the embedded pages after a change in views/
+# MCP Apps and the markdown editor: rebuild the embedded pages after a change in views/
 make views
 
 # Vet
@@ -73,8 +73,8 @@ the root. Use `npx playwright show-report` in `test/browser` after a failure.
 [Testing strategy](docs/testing-strategy.md#ci-budget-and-cadence) lists what
 runs on PRs, on main and nightly.
 
-The pages in `internal/mcpserver/views/` are built from [`views/`](views/README.md)
-and committed, so building scrim needs no Node. CI fails if they are out of date.
+The pages in `internal/mcpserver/views/` and `internal/server/assets/editor.html.gz`
+are built from [`views/`](views/README.md) and committed, so building scrim needs no Node. CI fails if they are out of date.
 
 ## Documentation
 

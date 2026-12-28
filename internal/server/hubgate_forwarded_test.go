@@ -237,7 +237,11 @@ func readCanvasFile(t *testing.T, s *Server, id, name string) string {
 func TestExemptRoutesReadNoActor(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	bindAccount(t, s, "sub-alice", "alice@example.com", true)
-	for _, p := range []string{openAPISpecPath, healthzPath, readyzPath, loggedOutPath} {
+	ed, err := editor()
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range []string{openAPISpecPath, healthzPath, readyzPath, loggedOutPath, ed.path} {
 		t.Run(p, func(t *testing.T) {
 			anon := apiRequest(t, s, http.MethodGet, p, apiCreds{}, "")
 			actor := apiRequest(t, s, http.MethodGet, p, apiCreds{bearer: "test-push-token", actorSub: "sub-alice", actorEmail: "alice@example.com"}, "")

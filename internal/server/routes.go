@@ -228,6 +228,10 @@ func (s *Server) routes() http.Handler {
 			// them back into the login flow and defeat the purpose.
 			mux.HandleFunc("GET "+loggedOutPath, s.handleLoggedOut)
 
+			// The markdown editor. Editing takes a signed-in person, so a hub
+			// without accounts doesn't have it.
+			mux.HandleFunc("GET "+editorPathPrefix+"{hash}", s.handleEditorPage)
+
 			// Minting a user token from the browser. Not a JSON endpoint: the
 			// Devices & access page's mint form posts here, and the handler
 			// answers with a redirect to the IdP for a step-up re-login; the

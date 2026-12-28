@@ -13,7 +13,7 @@ browser.
 | Hub serving, push, or a machine API route | [Hub guide](docs/hub.md), [local/hub route boundary](docs/hub.md#local-vs-hub), [OpenAPI](api/openapi.yaml) |
 | Sign-in, ownership, grants, or credentials | [Identity](docs/identity.md) and [threat model](docs/threat-model.md) |
 | MCP tools, local/hub transport, or OAuth | [MCP reference](docs/mcp.md) |
-| MCP Apps (pages a chat shows for a tool) | [views/README](views/README.md); edit `views/`, never the built `internal/mcpserver/views/*.html` |
+| MCP Apps (pages a chat shows for a tool), or the browser's markdown editor | [views/README](views/README.md); edit `views/`, never the built `internal/mcpserver/views/*.html` or `internal/server/assets/editor.html.gz` |
 | Hub or MCP deployment | [Chart guide](deploy/charts/scrim/README.md): stateful browser-facing hub and stateless agent-facing MCP |
 | Verification or PR preparation | [Testing strategy](docs/testing-strategy.md) and [CONTRIBUTING](CONTRIBUTING.md) |
 

@@ -13,11 +13,14 @@
     "watch": "node build.mjs --watch"
   },
   "dependencies": {
+    "@milkdown/crepe": "^7.28.1",
+    "@milkdown/kit": "^7.28.1",
     "@modelcontextprotocol/ext-apps": "^2.2.0"
   },
   "devDependencies": {
     "@modelcontextprotocol/client": "^2.6.0",
     "@types/node": "^26.6.12",
+    "mdast-util-from-markdown": "^2.1.0",
     "typescript": "^7.1.2",
     "vite": "^8.4.6",
     "vite-plugin-singlefile": "^2.3.4"

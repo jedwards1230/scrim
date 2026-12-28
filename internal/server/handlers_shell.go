@@ -24,7 +24,10 @@ var shellTemplateSrc string
 //go:embed templates/comments.html.tmpl
 var commentsTemplateSrc string
 
-var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc)
+//go:embed templates/edit.html.tmpl
+var editTemplateSrc string
+
+var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc)
 
 // shellData is the canvas shell's render context. Everything identity-flavored
 // (the ownership line, the account menu, Share, Duplicate, Delete) is populated only
@@ -86,6 +89,14 @@ type shellData struct {
 	// VersionLabels words the automatic ones, by operation.
 	CanHistory    bool
 	VersionLabels map[string]string
+	// EditPath is the markdown file the viewer may edit here (editor.go). It is
+	// empty when there is nothing to edit, and the shell then carries none of
+	// the editing script. EditBase is what the file's relative links resolve
+	// against.
+	EditPath      string
+	EditBase      string
+	EditorURL     string
+	EditorSandbox string
 	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
@@ -281,6 +292,13 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		data.Comments = can(identity.ReadComments) && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
 		data.CanHistory = can(identity.Edit)
 		data.VersionLabels = versionLabels
+		if page == "" && data.CanHistory && sessionIDFrom(r.Context()) != "" {
+			if ed, err := editor(); err == nil {
+				data.EditPath = s.editablePath(id, sv)
+				data.EditBase = frameRoot + escapePagePath(data.EditPath)
+				data.EditorURL, data.EditorSandbox = ed.path, editorSandbox
+			}
+		}
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanManage
 		data.CanDelete = ic.CanManage
