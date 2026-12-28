@@ -88,12 +88,13 @@ func addHub(cfg config.Config, hub, id, title, desc, icon string, stdout, stderr
 		return fmt.Errorf("creating canvas %s on %s: %w", id, hub, err)
 	}
 
-	if err := cfg.HardenPermissions(); err != nil {
-		return err
+	var dir string
+	if err = cfg.HardenPermissions(); err == nil {
+		dir, err = canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), id, title, desc, icon, canvas.Ref{})
 	}
-	dir, err := canvas.Create(cfg.CanvasesDir(), cfg.MetaDir(), id, title, desc, icon, canvas.Ref{})
 	if err != nil {
-		return err
+		// Not undone on the hub: the canvas may have been there before.
+		return fmt.Errorf("the canvas is on the hub at %s, but its local directory could not be created: %w; fix that and run the same scrim add again", hubCanvasURL(hub, id), err)
 	}
 	outln(stdout, dir)
 	outln(stdout, hubCanvasURL(hub, id))

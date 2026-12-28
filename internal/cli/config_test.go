@@ -124,6 +124,26 @@ func TestPublishToHubByDefault(t *testing.T) {
 	}
 }
 
+// TestAddHubRetriesAfterALocalFailure: when only the local half fails, add says
+// so, and running it again finishes the job.
+func TestAddHubRetriesAfterALocalFailure(t *testing.T) {
+	_, dir := isolateSettings(t)
+	hub, mint := newOpenHub(t)
+	putCred(t, hub, mint("alice@example.com", "laptop"), "alice@example.com")
+	mustRun(t, "config", "set", "publish", "hub")
+	blocker := filepath.Join(dir, "canvases")
+	if err := os.WriteFile(blocker, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code, out, stderr := runCLI("add", "report"); code != 1 || out != "" || !strings.Contains(stderr, "on the hub at "+hub+"/c/report/") {
+		t.Fatalf("add = %d, %q, %q; want 1 and where the canvas is", code, out, stderr)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	mustRun(t, "add", "report")
+}
+
 // TestPublishDefaultFailsClosed proves a missing login or unreadable settings
 // stop every verb instead of leaving the page on this machine.
 func TestPublishDefaultFailsClosed(t *testing.T) {
