@@ -177,3 +177,11 @@ enforces steps 1 and 2 in CI on any PR touching `plugins/**` or
 was bumped *at all* — an unchanged one fails the job. What it does **not**
 enforce is step 3's major/minor/patch *sizing*: that convention is printed as
 advisory prose in the job summary and is never checked.
+
+### Skill evals
+
+Every skill needs evals in `plugins/scrim/evals/`: at least one case that should load the skill and one near-miss that shouldn't. Aim for four and one. The Skill Evals CI job fails without them, but doesn't run them; [`check-skill-evals`](https://github.com/jedwards1230/claude-plugin-actions#check-skill-evals) documents the grader format and how to run the check locally. Run the evals yourself (each run calls a model) when you add a skill, change its `description`, or edit its cases:
+
+```bash
+claude plugin eval plugins/scrim --ablation none --runs 2 --no-publish --case '<glob>'
+```
