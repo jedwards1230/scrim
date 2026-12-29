@@ -4,6 +4,8 @@ import (
 	"bufio"
 	"context"
 	"net/http"
+	"net/http/httptest"
+	"net/url"
 	"os"
 	"path/filepath"
 	"regexp"
@@ -66,6 +68,84 @@ func openSSE(t *testing.T, s *Server, base, id string) (*bufio.Reader, func()) {
 				t.Fatal("the hub still counts a closed connection")
 			}
 			time.Sleep(time.Millisecond)
+		}
+	}
+}
+
+func TestSSECommentChangesRequireCurrentDiscussionAccess(t *testing.T) {
+	f := newStorageFixture(t)
+	srv := httptest.NewServer(f.s.routes())
+	t.Cleanup(srv.Close)
+
+	open := func(c storageCaller) *bufio.Reader {
+		t.Helper()
+		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
+		t.Cleanup(cancel)
+		path := srv.URL + "/c/notes/__events"
+		if c.linkKey != "" {
+			path += "?" + url.Values{"k": {c.linkKey}}.Encode()
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, path, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Accept", "text/event-stream")
+		if c.cookie != nil {
+			req.AddCookie(c.cookie)
+		}
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = resp.Body.Close() })
+		if resp.StatusCode != http.StatusOK {
+			t.Fatalf("%s: open stream = %d", c.name, resp.StatusCode)
+		}
+		stream := bufio.NewReader(resp.Body)
+		openingState(t, stream)
+		return stream
+	}
+
+	owner := open(f.owner)
+	viewer := open(f.grantee)
+	link := open(f.strangerWithLink)
+	state := f.s.hub.state("notes")
+	thread := startReview(t, f.s, f.owner, notesComments, "Private feedback")
+	for _, stream := range []*bufio.Reader{owner, viewer} {
+		if got := readSSEEvent(t, stream); got != (sseEvent{name: "comments", data: "changed"}) {
+			t.Fatalf("comment event = %+v", got)
+		}
+	}
+
+	if _, err := canvas.RemoveGrant(f.s.metaDir, "notes", func(g canvas.Grant) bool {
+		return g.Kind == canvas.GrantUser && g.Target == "bob@example.com"
+	}); err != nil {
+		t.Fatal(err)
+	}
+	mustStatus(t, "resolve thread", f.owner.do(t, f.s, http.MethodPost, notesComments+"/"+thread+"/resolve", ""), http.StatusNoContent)
+	if got := readSSEEvent(t, owner); got != (sseEvent{name: "comments", data: "changed"}) {
+		t.Fatalf("resolution event = %+v", got)
+	}
+	if f.s.hub.state("notes") != state {
+		t.Fatal("comment activity changed the canvas's reload state")
+	}
+
+	// Each stream handles one signal at a time, so once it has taken the
+	// comment signal, a comments event could only come before this reload.
+	waitFor(t, func() bool {
+		f.s.hub.mu.Lock()
+		defer f.s.hub.mu.Unlock()
+		for events := range f.s.hub.clients["notes"] {
+			if len(events.comments) != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	f.s.hub.broadcast("notes")
+	for name, stream := range map[string]*bufio.Reader{"revoked viewer": viewer, "share link": link} {
+		if got := readSSEEvent(t, stream); got.name != "reload" {
+			t.Fatalf("%s: first event = %+v, want the reload", name, got)
 		}
 	}
 }
@@ -225,9 +305,9 @@ func TestHubRegisterStateIsAtomic(t *testing.T) {
 		before := h.state("a")
 		var wg sync.WaitGroup
 		wg.Go(func() { h.broadcast("a") })
-		ch, state, unregister, _ := h.register("a")
+		events, state, unregister, _ := h.register("a", false)
 		wg.Wait()
-		signaled := len(ch) == 1
+		signaled := len(events.reload) == 1
 		if inState := state != before; inState == signaled {
 			t.Fatalf("change in the opening state: %t, signaled: %t, want exactly one", inState, signaled)
 		}

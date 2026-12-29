@@ -793,8 +793,11 @@ this script and are the same as on a hub without the feature.
 ## Canvas feedback
 
 On an Accounts hub, open **Comments** beside the canvas. Start a thread, or
-choose **Reply** under an open thread. Each message keeps its author, time
-and the canvas version reviewed. **Earlier version** means the canvas changed since
+choose **Reply** under an open thread. New comments, replies and moderation
+updates appear automatically while the drawer is open. It catches up if the
+connection drops, without reloading the canvas or clearing your draft.
+Each message keeps its author, time and the canvas version reviewed.
+**Earlier version** means the canvas changed since
 then, not that the thread is resolved. A stale draft stays in the browser:
 review the new canvas before confirming that the draft still applies. These
 versions identify content, not archived copies of it.
@@ -825,8 +828,7 @@ collect element text, query strings, fragments or tokens.
 - Sending creates an unread item in **one** [agent inbox](mcp.md#reviewing-feedback).
   Reassigning replaces the old delivery. Reading never acknowledges it;
   acknowledgement and resolution are separate. Another participant’s reply or
-  reopening makes it unread again. Refresh the panel to see responses now,
-  or leave it open for automatic refresh. Sending does not run the agent.
+  reopening makes it unread again. Sending does not run the agent.
 
 The [machine API](../api/openapi.yaml) uses `GET`/`POST /api/canvases/{id}/comments`.
 Send `body`, the reviewed `version`, and optionally `thread_id` for a reply.

@@ -38,6 +38,27 @@ test("the hub bar says when the canvas last changed", async ({ hubPage, hub }) =
   await expect(hubPage.locator("#updated-exact")).toHaveText(/^Updated .*\d:\d\d/);
 });
 
+test("the open canvas age advances and immediately catches up on return to the tab", async ({ hubPage: page, hub }) => {
+  const now = Date.now();
+  hub.age("bar", new Date(now));
+  await page.clock.install({ time: now });
+  await page.goto(hub.canvasURL("bar"));
+  const updated = page.locator("#updated");
+  await expect(updated).toHaveText("Updated just now");
+  await waitForLiveStream(page);
+  const exact = await updated.getAttribute("title");
+
+  await page.clock.fastForward(65_000);
+  await expect(updated).toHaveText("Updated 1m ago");
+  await page.clock.fastForward(59 * 60_000);
+  await expect(updated).toHaveText("Updated 1h ago");
+  await page.clock.setSystemTime(now + 49 * HOUR_MS);
+  await expect(updated).toHaveText("Updated 1h ago");
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(updated).toHaveText("Updated 2d ago");
+  await expect(updated).toHaveAttribute("title", exact);
+});
+
 test("a gallery card says when its canvas last changed", async ({ hubPage: page, hub }) => {
   hub.age("card", new Date(Date.now() - 50 * HOUR_MS));
   await page.goto(hub.url);

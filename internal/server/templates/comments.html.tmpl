@@ -84,7 +84,6 @@
   <div class="comments-head">
     <div class="comment-row">
       <h2 id="comments-heading">Comments</h2>
-      <button class="btn" type="button" id="comments-refresh">Refresh</button>
       <button class="btn" type="button" id="comments-close">Close</button>
     </div>
     <div id="comments-status" role="status"></div>
@@ -117,7 +116,6 @@
   var base = "/api/canvases/" + encodeURIComponent({{.ID}}) + "/comments";
   var panel = document.getElementById("comments-panel");
   var close = document.getElementById("comments-close");
-  var refreshButton = document.getElementById("comments-refresh");
   var status = document.getElementById("comments-status");
   var error = document.getElementById("comments-error");
   var list = document.getElementById("comment-threads");
@@ -139,6 +137,9 @@
   var data, lastResponse, timer, pending;
   var saving = false;
   var needsRefresh = false;
+  var refreshQueued = false;
+  // A request that is never answered must not hold up later reads and writes.
+  var REQUEST_TIMEOUT_MS = 15000;
 
   function element(tag, cls, text) {
     var el = document.createElement(tag);
@@ -236,7 +237,7 @@
         !d || d.scrim !== "element-review" || d.id !== i.id || i.navigating) return;
     if (d.result === "stale") {
       endInspection("The canvas changed. Wait for the latest version and try again.");
-      refresh(true);
+      refresh();
       return;
     }
     if (d.version !== i.version) return;
@@ -470,14 +471,22 @@
     return "Sending a thread adds it to an agent’s inbox. It doesn’t run the agent.";
   }
 
-  // A response started before a write must never undo its readback. Polls
-  // skip overlapping requests and leave an unchanged discussion DOM alone.
-  async function refresh(explicit) {
-    if (panel.hidden || saving || (pending && !explicit)) return;
-    if (pending) pending.abort();
+  // Coalesce changes during an in-flight read into one more read. A change
+  // may have missed that response's snapshot even if it hasn't arrived yet.
+  async function refresh() {
+    if (panel.hidden) return;
+    if (saving || pending) {
+      refreshQueued = true;
+      return;
+    }
+    refreshQueued = false;
     var request = new AbortController();
     pending = request;
-    if (explicit) status.textContent = "Refreshing comments…";
+    var timeout = setTimeout(function () {
+      status.textContent = "Comments took too long to load. Retrying automatically.";
+      request.abort();
+    }, REQUEST_TIMEOUT_MS);
+    if (!data) status.textContent = "Loading comments…";
     try {
       var response = await fetch(base, { cache: "no-store", redirect: "error", signal: request.signal });
       if (request.signal.aborted) return;
@@ -507,21 +516,34 @@
       var note = summary();
       if (note !== status.textContent) status.textContent = note;
     } catch (e) {
-      if (!request.signal.aborted) status.textContent = "Couldn’t refresh comments. Try Refresh again.";
+      if (!request.signal.aborted) status.textContent = "Couldn’t load comments. Retrying automatically.";
     } finally {
-      if (pending === request) pending = null;
+      clearTimeout(timeout);
+      if (pending === request) {
+        pending = null;
+        if (refreshQueued) refresh();
+      }
     }
+  }
+
+  // A response started before a write or before the drawer closed must not
+  // publish a stale snapshot when it finally arrives.
+  function cancelRefresh() {
+    if (pending) pending.abort();
+    pending = null;
   }
 
   async function change(path, method, payload) {
     if (saving) return;
     endInspection("", false);
-    if (pending) pending.abort();
+    cancelRefresh();
     saving = true;
     error.textContent = "";
     status.textContent = "Saving…";
     updateComposer();
-    var options = { method: method, redirect: "error" };
+    var request = new AbortController();
+    var timeout = setTimeout(function () { request.abort(); }, REQUEST_TIMEOUT_MS);
+    var options = { method: method, redirect: "error", signal: request.signal };
     if (payload) {
       options.headers = { "Content-Type": "application/json" };
       options.body = JSON.stringify(payload);
@@ -544,9 +566,10 @@
     } catch (e) {
       error.textContent = "Couldn’t confirm the change. Check the thread before trying again.";
     } finally {
+      clearTimeout(timeout);
       saving = false;
       updateComposer();
-      refresh(true);
+      refresh();
     }
   }
 
@@ -556,12 +579,14 @@
     toggle.setAttribute("aria-expanded", String(open));
     if (open) {
       close.focus();
-      refresh(true);
-      timer = setInterval(function () { if (!document.hidden) refresh(false); }, 20000);
+      refresh();
+      // Grants and eligible agent connections can change without a comment
+      // write. Recheck them, and recover from transient read errors.
+      timer = setInterval(function () { if (!document.hidden) refresh(); }, 30000);
     } else {
       endInspection("", false);
       clearInterval(timer);
-      if (pending) pending.abort();
+      cancelRefresh();
       toggle.focus();
     }
   }
@@ -572,13 +597,13 @@
   panel.addEventListener("keydown", function (e) {
     if (e.key === "Escape" && !e.isComposing && !inspection) setOpen(false);
   });
-  refreshButton.addEventListener("click", function () {
-    error.textContent = "";
-    refresh(true);
+  window.addEventListener("scrim-comments-change", refresh);
+  document.addEventListener("visibilitychange", function () {
+    if (!document.hidden) refresh();
   });
   window.addEventListener("scrim-content-change", function () {
     endInspection("The canvas reloaded. Try again on the current page.");
-    refresh(true);
+    refresh();
   });
 })();
 {{end}}
