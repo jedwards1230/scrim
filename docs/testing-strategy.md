@@ -157,8 +157,9 @@ sandboxed frame, and only a browser enforces the sandbox. And #253 was a reload
 bug the other suites missed, because it depended on how the browser's
 `EventSource` treats an error answer.
 
-`test/browser` drives the built binary with Playwright. Chromium gates PRs;
-nightly runs add Firefox and WebKit. It covers the canvas sandbox, live reload,
+`test/browser` drives the built binary with Playwright. PRs run all of it in
+Chromium, and the page tools and tool connections suites in Firefox and WebKit too;
+the nightly run has all of it in all three. It covers the canvas sandbox, live reload,
 `scrim.storage` persistence, and the main pages at desktop and phone width.
 The restart, 502 and dropped-connection recovery cases run concurrently on
 separate workers so none can interrupt another's server. The last two also check
@@ -191,6 +192,15 @@ chat's theme. The versions app suite does it for `show_versions`: comparing,
 restoring and undoing, a page that changed meanwhile, a reopened chat, a lost
 answer, and that a Viewer sees no versions. What needs no browser is tested in
 `views/src/**/*.test.ts` and in `internal/mcpserver`.
+
+The page tools suites run a hub with two stand-in tool servers. One covers what
+people meet: connecting, allowing, *Not now*, stopping, two people on one page, being
+asked again after another person's edit, and a server that is down. The other opens a
+hostile page that tries the known ways to send out what it read, and the same code
+in an ordinary canvas as a control. `UNSHOWN` lists, by engine, the attacks that don't
+get out of the control either, and so prove nothing there. The spec fails if one
+joins or leaves that list. PRs run it in all three engines, because in Firefox and
+WebKit only a script takes WebRTC away.
 
 The flakiness worry still stands, so it sets the rules for that suite:
 
@@ -406,9 +416,9 @@ skips and fails when `CI` is set and anything was skipped.
 
 | Cadence | Checks |
 |---|---|
-| Every PR, main push, manual and scheduled run | Separate race and cross-package coverage jobs, vet/lint, CLI E2E, Chromium, the MCP Apps build and tests, native and static builds, OpenAPI lint, Helm and vulnerability checks |
+| Every PR, main push, manual and scheduled run | Separate race and cross-package coverage jobs, vet/lint, CLI E2E, the browser suite in Chromium and its tools suites in Firefox and WebKit, the MCP Apps build and tests, native and static builds, OpenAPI lint, Helm and vulnerability checks |
 | Main push, manual and scheduled run | `make test-stress` repeats the frame-store tests at production limits with the race detector |
-| Nightly (06:23 UTC) | Also Firefox, WebKit, repeated watcher races, 30 seconds of JSON normalization fuzzing, and `make bench` |
+| Nightly (06:23 UTC) | Also the whole browser suite in Firefox and WebKit, repeated watcher races, 30 seconds of JSON normalization fuzzing, and `make bench` |
 
 The CI gate requires success from every job except the deliberately omitted
 extended checks on PRs. Build starts alongside tests. Race and coverage have

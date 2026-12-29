@@ -112,11 +112,12 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        browser: ${{ fromJSON(github.event_name == 'schedule' && '["chromium","firefox","webkit"]' || '["chromium"]') }}
+        browser: [chromium, firefox, webkit]
     env:
       SCRIM_BROWSER: ${{ matrix.browser }}
-    # Real Chromium against the real binary (test/browser). The suite takes
-    # well under a minute; the timeout bounds a hung server or browser.
+    # Real browsers against the real binary (test/browser). Only the nightly run
+    # has Firefox and WebKit go through the whole suite. The timeout bounds a hung
+    # server or browser.
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -146,7 +147,14 @@ jobs:
 
       - name: Run browser suite
         working-directory: test/browser
-        run: npx playwright test
+        run: |
+          specs=()
+          if [[ "$SCRIM_BROWSER" != chromium && "$GITHUB_EVENT_NAME" != schedule ]]; then
+            # What keeps a page with tools from passing on what it read differs
+            # by browser: in these two, a script does part of it.
+            specs=(specs/page-tools specs/tool-connections)
+          fi
+          npx playwright test "${specs[@]}"
 
       - name: Upload report and traces
         if: failure()
