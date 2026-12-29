@@ -15,7 +15,7 @@ func TestAllows(t *testing.T) {
 		"[fe80::1%25eth0]:80": true,
 		"localhost:7777":      true,
 		"LOCALHOST":           true,
-		"scrim.local:7777":    true,
+		"scrim.local:7777":    false,
 		"scrim.example":       true,
 		"scrim.example.:443":  true,
 		"evil.example:7777":   false,

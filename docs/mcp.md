@@ -367,7 +367,7 @@ is refused unless you pass `--allow-lan` or configure OAuth resource mode
 `scrim mcp --http 127.0.0.1:9797` is the safe default.
 
 Without OAuth, the endpoint answers only to hostnames it knows: IP addresses,
-`localhost`, `scrim.local`, this machine's own name (also as `NAME.local`) and
+`localhost`, this machine's own name (also as `NAME.local`) and
 the name given to `--http`. Any other `Host` gets a `403`, and so does a request
 a browser sent from another site. Otherwise a web page could reach the server
 through a browser on the same network. If clients use another name, pass it with `--allow-host NAME`

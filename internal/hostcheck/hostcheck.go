@@ -13,16 +13,14 @@ import (
 	"strings"
 )
 
-// MDNSHost is the name the local daemon advertises on the network.
-const MDNSHost = "scrim.local"
-
 // Hosts is the set of names a server answers to, besides IP addresses and
 // localhost, which no other site can hold.
 type Hosts map[string]bool
 
-// New returns the machine's own hostname, MDNSHost and extra.
+// New returns the machine's own hostname and extra. Pass scrim.local only if the
+// server advertises it: any host on the network can claim an unused .local name.
 func New(extra []string) Hosts {
-	h := Hosts{MDNSHost: true}
+	h := Hosts{}
 	if name, err := os.Hostname(); err == nil {
 		if name = clean(name); name != "" {
 			h[name] = true

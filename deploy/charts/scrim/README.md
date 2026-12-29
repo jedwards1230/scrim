@@ -61,6 +61,10 @@ pod from starting: the hub then just doesn't accept the attestor, and the `mcp`
 pod (whose reference is required) waits for the key rather than falling back to
 another credential.
 
+**Upgrading an install without OAuth.** `mcp` now answers a hostname it doesn't
+know with a `403`. If clients use a name other than the Service's, add it to
+`mcp.allowHosts` (the name only, no port) before syncing.
+
 **Upgrading an OAuth install.** With `mcp.oauth.issuer` set and
 `mcp.hubCredential` unset, the render fails with a message naming the Secret
 and key to add — on purpose, so an upgrade doesn't silently need a key that isn't
