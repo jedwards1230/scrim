@@ -77,7 +77,8 @@ func (k *keySet) generation() *fetchedKeys {
 		base = http.DefaultTransport
 	}
 	client := &http.Client{Timeout: k.client.Timeout, Transport: roundTripFunc(func(r *http.Request) (*http.Response, error) {
-		if !k.mayFetch() {
+		// r.Response is set on the further hops of a redirected fetch.
+		if r.Response == nil && !k.mayFetch() {
 			return nil, errKeyFetchLimited
 		}
 		resp, err := base.RoundTrip(r)

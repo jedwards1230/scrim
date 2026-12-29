@@ -343,3 +343,16 @@ func toolNames(t *testing.T, session *mcp.ClientSession) []string {
 	}
 	return names
 }
+
+// TestRedirectedKeysCountAsOneFetch: with one fetch left, a key set that moved
+// must still arrive.
+func TestRedirectedKeysCountAsOneFetch(t *testing.T) {
+	as := newFakeAS(t)
+	moved := httptest.NewServer(http.RedirectHandler(as.server.URL+"/jwks", http.StatusFound))
+	t.Cleanup(moved.Close)
+	k := newKeySet(moved.URL, &http.Client{Timeout: 5 * time.Second})
+	k.tokens = 1
+	if _, err := k.VerifySignature(t.Context(), as.mint(t, mintOpts{aud: testAudience})); err != nil {
+		t.Errorf("keys behind a redirect: %v", err)
+	}
+}
