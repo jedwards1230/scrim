@@ -443,6 +443,10 @@ it.
 - **Other programs on a loopback port.** The hub sends the code only to
   `/callback`, the one path the CLI serves, on `127.0.0.1` or `[::1]`. It can't be
   pointed at a page of some other local server.
+- **The sign-in URL is visible locally.** The CLI passes it to the browser
+  launcher as an argument, so other users of the machine can see it in the
+  process list. It holds the challenge, the `state`, the port and the device's
+  name, not the verifier, so it can't be used to redeem the code.
 - **Canvas script.** A canvas cannot redeem a code: `POST /cli/token` refuses
   any request that carries `Origin` or a `Sec-Fetch-*` header, which a browser
   always adds to a script's request. It also cannot start a login silently: the
@@ -460,6 +464,14 @@ it.
   running as that user can read it, as with any CLI credential file; there is
   no OS keyring integration. The token's own lifetime (90 days idle, a year at
   most) and `scrim logout` or the Devices page bound the exposure.
+- **Where the token is sent.** Only to the hub's own URL: the CLI follows no
+  redirect on a request that carries it, warns before sending it over plain http
+  to another machine, and keeps it out of error messages. When the publish
+  setting picks the hub, `SCRIM_PUSH_TOKEN` is not sent there, so a token meant
+  for another hub stays home. Text that comes from a hub is printed with control
+  characters escaped, so it can't drive the terminal.
+- **Replaced logins.** Signing in again revokes the device the earlier browser
+  login made, so logins don't pile up on the hub with nobody holding them.
 - **Unreachable hub on logout.** `scrim logout` removes the local copy even
   when it cannot reach the hub, and says the device is still active there; it
   stays valid until revoked from the Devices page or it expires.

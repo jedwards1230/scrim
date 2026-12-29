@@ -255,10 +255,17 @@ reports that the hub is too old and changes nothing. It never falls back to a
 push, which would replace the whole canvas. See
 [Posting a file](cli.md#posting-a-file).
 
+**Redirects are refused.** If the hub's URL answers with a redirect, `push`,
+`post` and every other command that uses a hub token stop with an error.
+Following one could hand the token to another server, or turn an upload into a
+plain `GET`. Give the hub's final URL (usually `https://`).
+A plain `http://` URL to another machine works but prints a warning, since the
+token then travels unencrypted.
+
 ### Signing in: scrim login
 
 ```bash
-scrim login --hub https://scrim.example [--name NAME] [--no-browser]
+scrim login --hub https://scrim.example [--name NAME] [--no-browser] [--keep-old]
 scrim login --hub https://scrim.example --token-stdin < device-token.txt
 scrim whoami [--hub URL]
 scrim logout [--hub URL]
@@ -272,9 +279,17 @@ hub shows a confirmation page naming the device and the port. Continue sends you
 to the identity provider for a fresh sign-in; the hub then redirects to the
 loopback port with a one-time code, which the CLI exchanges (with its PKCE
 verifier) for the device token. The device is named after the machine's hostname
-plus `scrim cli` unless `--name` says otherwise, and it appears on your Devices
-& access page like any other. Details and the reasoning are in
+plus `scrim cli` unless `--name` says otherwise (at most 100 bytes, without
+control or text-direction characters), and it appears on your Devices & access
+page like any other. Details and the reasoning are in
 [identity.md](identity.md#scrim-login).
+
+**Signing in again replaces the old device.** Once the new login is saved, the
+device an earlier browser login made for that hub is revoked, since nothing holds
+its token any more. Restart a `scrim mcp` that was already running: it still has
+the old token. `--keep-old` leaves the old device active. So does an earlier login
+made with `--token-stdin`, whose token may be in use elsewhere, or by a scrim too
+old to record how it signed in; scrim then tells you which device is left.
 
 `--token-stdin` stores a device token you minted on the Devices & access page
 instead, for SSH sessions and other places without a browser on the same
@@ -291,7 +306,9 @@ to several hubs at once. The file is written atomically and owner-only
 (`0600`), and scrim refuses to read it if its permissions have been loosened.
 `SCRIM_CREDENTIALS_FILE` points elsewhere; a directory you name that way is
 created `0700` if missing but never re-permissioned. `scrim login` checks it
-can write the file before you sign in. There is no OS keyring integration.
+can write the file before you sign in. A lock file beside it
+(`credentials.json.lock`) keeps two scrim commands from overwriting each other's
+change. There is no OS keyring integration.
 
 `scrim whoami` asks the hub who the token is: account (email and IdP `sub`),
 device name and id, and expiry. With the hub down it prints the stored login,
@@ -341,6 +358,12 @@ token the same way: an explicit flag (`scrim push --token`, `scrim mcp
 beats ambient beats remembered, so a CI job or a Kubernetes Secret that sets the
 env keeps working on a machine that also has a login. When a flag or the env
 shadows a different stored login for the same hub, the CLI says so on stderr.
+
+When the [publish setting](#publishing-to-a-hub-by-default) picks the hub, `push`,
+`post`, `add`, `link` and `scrim mcp` skip `SCRIM_PUSH_TOKEN` and use the stored
+login, with a note on stderr: the variable may be meant for another hub. Name the
+hub (`--to` or `--hub`) to use it.
+
 `scrim push`, the sharing verbs and `scrim mcp --hub` on stdio read the stored login. So does the MCP `push` tool on stdio when a call has no `token` and names a hub other than the server's own `--hub`, or the server has none; it ignores `SCRIM_PUSH_TOKEN`, since there the agent picks the URL. `scrim mcp
 --http` never does (it is a shared server and takes only an explicit credential).
 

@@ -320,9 +320,9 @@ The complete intended contract. This is the lookup section.
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
 | `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove role grants (`share --role viewer|commenter|editor`). `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
-| `login --hub URL [--name N] [--no-browser] [--token-stdin]` | Sign this machine in to a hub as a device of yours (§7.6) | no |
+| `login --hub URL [--name N] [--no-browser] [--token-stdin] [--keep-old]` | Sign this machine in to a hub as a device of yours, revoking the one its earlier browser login made (§7.6) | no |
 | `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
-| `push <id> --to URL [--token T] [--expected-version VERSION \| --watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN`, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
+| `push <id> --to URL [--token T] [--expected-version VERSION \| --watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN` unless the publish setting picked the hub, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
 | `mcp [--http ADDR]` | Run the MCP server (§7.5) | lazily, in local mode |
 
 ### 7.2 Flags & environment

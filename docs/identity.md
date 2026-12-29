@@ -856,6 +856,8 @@ as them. (Older docs, and some API and tool text, call a device token a
   admin push token mints one for a named owner through `POST /api/tokens`
   (`owner_email` is trimmed; omit it for a device owned by `admin`, since a blank
   one is a `400`, and any spelling of `admin` is recorded as `admin`).
+- **A plain name.** At most 100 bytes, without control or text-direction
+  characters, because it is shown on the sign-in page and printed in terminals.
 - **One opaque token.** It is stored only as its SHA-256 hash and shown once,
   at mint. New tokens start `scrim_dev_`, so GitHub and other secret scanners
   can match a leaked one. There is no access/refresh pair: rotating refresh
@@ -1008,6 +1010,10 @@ PKCE with S256).
    attempt, right or wrong. Only when the verifier hashes to the challenge and
    the redirect matches is the device minted, owned by the person's email and
    pinned to their `sub`, and its token returned in the response body.
+
+6. The CLI saves the token and only then revokes the device its earlier browser
+   login made for that hub, unless `--keep-old` was given. See
+   [Signing in](hub.md#signing-in-scrim-login).
 
 The device token never appears in a URL, and the IdP's tokens never reach the
 CLI. A code that is never redeemed leaves nothing behind: no device exists

@@ -273,7 +273,8 @@ development.
   (a server-local path is meaningless remotely). A bearer token authenticates
   every call — read from `--hub-token-file PATH`, else `SCRIM_PUSH_TOKEN`, else
   (on stdio only) the login [`scrim login`](hub.md#signing-in-scrim-login)
-  stored for that hub — and can be a [device token](identity.md#devices-device-tokens)
+  stored for that hub (`SCRIM_PUSH_TOKEN` is skipped when the publish setting
+  picked the hub) — and can be a [device token](identity.md#devices-device-tokens)
   or the hub's admin push token; `scrim mcp --hub` fails closed with no token.
   `--http` never reads the stored login: it is a shared server and takes only
   an explicit credential. **The token
