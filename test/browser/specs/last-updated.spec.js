@@ -42,10 +42,12 @@ test("the open canvas age advances and immediately catches up on return to the t
   const now = Date.now();
   hub.age("bar", new Date(now));
   await page.clock.install({ time: now });
+  // The stream redraws the age too, as soon as its first message arrives.
+  // Without it, only the timer and the return to the tab can.
+  await page.route("**/__events*", (route) => route.abort());
   await page.goto(hub.canvasURL("bar"));
   const updated = page.locator("#updated");
   await expect(updated).toHaveText("Updated just now");
-  await waitForLiveStream(page);
   const exact = await updated.getAttribute("title");
 
   await page.clock.fastForward(65_000);
