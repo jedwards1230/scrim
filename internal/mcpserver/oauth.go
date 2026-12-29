@@ -391,8 +391,9 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 		}
 
 		// A token that cannot be attributed -- no subject or no email -- is
-		// refused here, at authentication. The hub keys ownership and grants on email and agent
-		// connections on the subject, and a token missing either used to end up
+		// refused here, at authentication. An Open hub keys ownership and grants
+		// on email, and every hub keys agent connections on the subject. A token
+		// missing either used to end up
 		// as the admin superuser: an emailless actor fell through the hub's gate
 		// to Admin, and a subjectless one was never stashed, so the call went out
 		// on the bare admin bearer. Being validly signed does not make such a
@@ -537,7 +538,7 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 	}
 	if idt.Claims(&ec) == nil {
 		// Refused, not rewritten: an address the IdP issued with surrounding
-		// whitespace is not the string the hub (and the browser OIDC plane,
+		// whitespace is not the string an Open hub (and the browser OIDC plane,
 		// which keeps the raw claim) matches owners and grants by. Leaving it
 		// empty makes the middleware reject the token.
 		if ec.Email != strings.TrimSpace(ec.Email) {

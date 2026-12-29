@@ -104,3 +104,19 @@ func mustRead(t *testing.T, path string) string {
 	}
 	return string(data)
 }
+
+func TestCopyFollowsASymlinkedRoot(t *testing.T) {
+	src := t.TempDir()
+	mustWrite(t, filepath.Join(src, "f.txt"), "data")
+	link := filepath.Join(t.TempDir(), "canvas")
+	if err := os.Symlink(src, link); err != nil {
+		t.Fatal(err)
+	}
+	dst := filepath.Join(t.TempDir(), "copy")
+	if err := Copy(link, dst, testMaxBytes, testMaxEntries); err != nil {
+		t.Fatal(err)
+	}
+	if got := mustRead(t, filepath.Join(dst, "f.txt")); got != "data" {
+		t.Errorf("f.txt = %q", got)
+	}
+}

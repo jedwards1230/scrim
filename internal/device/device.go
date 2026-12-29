@@ -117,7 +117,7 @@ type Device struct {
 	OwnerSubject string `json:"owner_subject,omitempty"`
 	// PinnedSubject is the account the identity migration resolved OwnerEmail
 	// to (Pin, #208), for a device with no OwnerSubject. It is kept apart from
-	// OwnerSubject on purpose (Subject returns either): a binary that predates
+	// OwnerSubject on purpose (AccountSubject returns either): a binary that predates
 	// it drops it (with PinnedAt) on its next write, returning
 	// the device to exactly its pre-migration state rather than leaving a pin
 	// that looks minted.

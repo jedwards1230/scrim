@@ -837,8 +837,13 @@ func Files(canvasesDir, id string) ([]FileMeta, error) {
 		return nil, fmt.Errorf("canvas %s: no such directory", id)
 	}
 
+	// The canvas directory itself may be a symlink, which WalkDir won't enter.
+	root, err := filepath.EvalSymlinks(root)
+	if err != nil {
+		return nil, fmt.Errorf("listing files for canvas %s: %w", id, err)
+	}
 	var out []FileMeta
-	err := filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
 		if err != nil {
 			return err
 		}

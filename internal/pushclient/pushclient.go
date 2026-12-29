@@ -32,8 +32,14 @@ const pushTimeout = 30 * time.Second
 // Only regular files and directories are included; a symlink, device, or
 // fifo encountered while walking dir is silently skipped rather than
 // erroring, mirroring the hub's own extraction policy of never trusting
-// anything but plain files/directories.
+// anything but plain files/directories. dir itself may be a symlink.
 func Pack(dir string) ([]byte, error) {
+	// Walk doesn't enter a symlinked root, and pushing the empty archive that
+	// leaves would empty the canvas on the hub.
+	dir, err := filepath.EvalSymlinks(dir)
+	if err != nil {
+		return nil, fmt.Errorf("packing: %w", err)
+	}
 	var buf bytes.Buffer
 	tw := tar.NewWriter(&buf)
 
