@@ -363,8 +363,10 @@ func TestNoAuthFramesNeedTheirToken(t *testing.T) {
 		s.routes().ServeHTTP(rec, req)
 		return rec
 	}
-	if got := get("/c/report/__raw/x/").Code; got != http.StatusNotFound {
-		t.Errorf("a made-up frame token = %d, want 404", got)
+	for _, path := range []string{"/c/report/__raw/x/", "/c/report/__raw/%2Fx/", "/c/report/__raw/%2F/", "/c/report/__raw/x%2Fy/"} {
+		if got := get(path).Code; got != http.StatusNotFound {
+			t.Errorf("%s, a made-up frame token = %d, want 404", path, got)
+		}
 	}
 	src := iframeSrc(t, get("/c/report/").Body.String())
 	if got := get(src).Code; got != http.StatusOK {
