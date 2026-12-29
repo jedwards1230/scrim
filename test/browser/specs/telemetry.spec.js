@@ -140,6 +140,18 @@ test("a browser that asks not to be tracked sends nothing", async ({ page, hub }
   expect(sent).toEqual([]);
 });
 
+test.describe("on a hub that measures every browser", () => {
+  test.use({ signals: "metrics,every-browser" });
+  test("one that asks not to be tracked is measured too", async ({ page, hub, collector }) => {
+    await page.addInitScript(() => Object.defineProperty(navigator, "globalPrivacyControl", { value: true }));
+    await page.goto(hub.canvasURL("plan"));
+    await canvasFrame(page);
+    await leave(page);
+    const { series } = await collector.finish(hub);
+    expect(series("scrim.browser.page.open.duration")[0].count).toBe(1);
+  });
+});
+
 test("measuring that breaks doesn't get in the way of a save", async ({ page, hub }) => {
   await page.addInitScript(() => {
     crypto.getRandomValues = () => {

@@ -104,9 +104,11 @@ type shellData struct {
 	// TelemetryURL is where the page sends what it measures (telemetry.go).
 	// Empty unless the operator asked for that, and the shell then carries none
 	// of the script. Traceparent is this request's span, for the page to carry
-	// on from; "" when its trace is not kept.
+	// on from; "" when its trace is not kept. EveryBrowser is set when the
+	// operator also wants it from a browser that asks not to be tracked.
 	TelemetryURL string
 	Traceparent  string
+	EveryBrowser bool
 	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
@@ -292,7 +294,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// Without a session of its own, as with a share link, a page has nobody's
 	// leave to send anything.
 	if s.telemetry.Browser() && (!data.OIDC || sessionIDFrom(r.Context()) != "") {
-		data.TelemetryURL = telemetryPath
+		data.TelemetryURL, data.EveryBrowser = telemetryPath, s.telemetry.EveryBrowser()
 		if span, ok := telemetry.Current(r.Context()); ok {
 			data.Traceparent = span.Traceparent()
 		}

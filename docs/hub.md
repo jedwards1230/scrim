@@ -736,6 +736,7 @@ OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 \
 | `metrics` | How many requests the hub answers and how long they take, canvases, and open pages. |
 | `traces` | A trace for each request. |
 | `browser` | What canvas pages measure in people's browsers, as metrics, traces or both. Needs at least one of the other two. |
+| `every-browser` | The same, and from browsers that [ask not to be tracked](#what-it-never-sends) too. |
 
 These standard variables set the rest:
 
@@ -787,8 +788,13 @@ page. It uses the viewer's session to admit what a page sends, and doesn't
 record it.
 
 Browsers send to the hub, never to the collector. One that has Global Privacy
-Control or Do Not Track on sends nothing. With telemetry off, pages hold none of
-this script and are the same as on a hub without the feature.
+Control or Do Not Track on sends nothing, unless you ask for `every-browser`.
+Brave, DuckDuckGo and Zen, among others, have it on from the start, so a hub with
+few people may measure nobody without it. If you use it, tell the people on your
+hub.
+
+With telemetry off, pages hold none of this script and are the same as on a hub
+without the feature.
 
 ## Canvas feedback
 

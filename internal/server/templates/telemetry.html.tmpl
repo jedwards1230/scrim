@@ -2,9 +2,10 @@
 (function () {
   // What this page measures for whoever runs this hub, who turned it on
   // (telemetry.go): how long things take, and how long somebody is active. It
-  // never says which canvas, what is in it, or who is looking at it, and a
-  // browser that asks not to be tracked sends nothing.
-  if (navigator.globalPrivacyControl || navigator.doNotTrack === "1") return;
+  // never says which canvas, what is in it, or who is looking at it. A
+  // browser that asks not to be tracked sends nothing, unless the operator chose
+  // to measure every browser.
+  if (!{{.EveryBrowser}} && (navigator.globalPrivacyControl || navigator.doNotTrack === "1")) return;
   var SEND_MS = 60000, TICK_MS = 1000, MOST = 100;
   // A browser lets 64 KiB outlive the page. The editor's last save may need 60000
   // bytes of it (edit.html.tmpl), so all of this together stays below the rest.

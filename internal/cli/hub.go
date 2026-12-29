@@ -67,7 +67,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	idleTimeout := fs.Duration("idle-timeout", 0, "idle time before the hub exits; 0 or negative (the default) disables idle exit -- a hub is long-lived by design")
 	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
 	operatorEmail := fs.String("operator-email", os.Getenv("SCRIM_OPERATOR_EMAIL"), "Accounts hubs: the operator's account email; POST /api/operator-migration moves every admin-owned canvas to that account, which must have signed in once with the address verified (env SCRIM_OPERATOR_EMAIL)")
-	signals := fs.String("telemetry", os.Getenv("SCRIM_HUB_TELEMETRY"), "off unless set: what to send to an OpenTelemetry collector, a comma-separated list of metrics, traces and browser; the collector's address is OTEL_EXPORTER_OTLP_ENDPOINT, as OTLP over HTTP (env SCRIM_HUB_TELEMETRY)")
+	signals := fs.String("telemetry", os.Getenv("SCRIM_HUB_TELEMETRY"), "off unless set: what to send to an OpenTelemetry collector, a comma-separated list of metrics, traces, and browser or every-browser, which also measures browsers that ask not to be tracked; the collector's address is OTEL_EXPORTER_OTLP_ENDPOINT, as OTLP over HTTP (env SCRIM_HUB_TELEMETRY)")
 	noMDNS := fs.Bool("no-mdns", true, "don't advertise the hub over mDNS (default: no mDNS -- a hub isn't meant to be casually discovered)")
 
 	// OIDC (all optional): setting --oidc-issuer turns on native OIDC login
