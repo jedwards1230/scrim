@@ -775,6 +775,38 @@ func TestFailedSaveIsRetried(t *testing.T) {
 	}
 }
 
+// TestEachOutageIsLogged: a request's save can end an outage before a retry
+// does, and the next outage must still be logged.
+func TestEachOutageIsLogged(t *testing.T) {
+	now := time.Now()
+	s, _ := newStore(t, &now)
+	s.retryEvery = time.Hour // the test calls saveAgain itself
+	t.Cleanup(func() { _ = s.Close() })
+	var log syncBuffer
+	logging.SetOutput(&log)
+	t.Cleanup(func() { logging.SetOutput(os.Stderr) })
+	if err := s.Create(rec("a", "alice", now)); err != nil {
+		t.Fatal(err)
+	}
+	file := s.path
+	for range 2 {
+		s.path = filepath.Join(file, "not-a-dir", fileName)
+		if err := s.End("a"); err == nil {
+			t.Fatal("End saved, so this test proves nothing")
+		}
+		s.saveAgain()
+		s.saveAgain()
+		s.path = file
+		if err := s.Create(rec("a", "alice", now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := log.String()
+	if strings.Count(got, "still retrying") != 2 || strings.Count(got, "saved again") != 2 {
+		t.Errorf("log = %q, want a failure and a recovery for each of two outages", got)
+	}
+}
+
 // TestShorterPolicyEndsOldSessions: records keep the deadline they were made
 // with, so the policy the hub runs with today must be checked as well.
 func TestShorterPolicyEndsOldSessions(t *testing.T) {

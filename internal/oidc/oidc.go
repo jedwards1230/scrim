@@ -622,15 +622,7 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// email that failed to decode is empty, and an empty email binds nothing
 	// however email_verified decoded.)
 	_ = idToken.Claims(&claims)
-	// Both go in the account record and the cookie, and neither may be so long
-	// that the cookie doesn't fit, which would lock the person out. Half an
-	// address is somebody else's, so an overlong one is dropped.
-	if len(claims.Name) > maxNameBytes {
-		claims.Name = strings.ToValidUTF8(claims.Name[:maxNameBytes], "")
-	}
-	if len(claims.Email) > maxEmailBytes {
-		claims.Email = ""
-	}
+	claims.Name, claims.Email = boundProfile(claims.Name, claims.Email)
 
 	// Create or refresh the person's account record BEFORE anything is
 	// registered or set, and fail the login if that fails: the record is what
@@ -685,6 +677,12 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	value := a.sessionSigner.encodeSession(sess, expiry)
 	if len(value) > maxCookieBytes {
 		sess.Groups, sess.GroupsOmitted = nil, true
+		value = a.sessionSigner.encodeSession(sess, expiry)
+	}
+	// JSON escapes some characters to six bytes, so a name within its limit can
+	// still be too long here. It is only for display.
+	if len(value) > maxCookieBytes {
+		sess.Name = ""
 		value = a.sessionSigner.encodeSession(sess, expiry)
 	}
 	if len(value) > maxCookieBytes {
@@ -816,6 +814,20 @@ func (a *Authenticator) endSessionURL(hint string) string {
 	}
 	u.RawQuery = q.Encode()
 	return u.String()
+}
+
+// boundProfile limits the name and address a sign-in keeps. Both go in the
+// account record, and a browser login's go in its cookie too, where a value that
+// doesn't fit would lock the person out. Half an address is somebody else's, so
+// an overlong one is dropped.
+func boundProfile(name, email string) (string, string) {
+	if len(name) > maxNameBytes {
+		name = strings.ToValidUTF8(name[:maxNameBytes], "")
+	}
+	if len(email) > maxEmailBytes {
+		email = ""
+	}
+	return name, email
 }
 
 // setIDTokenCookie stores raw for later use as an id_token_hint, signed under

@@ -462,25 +462,25 @@ func (s *Store) save() error {
 	if s.unsaved && !s.closed {
 		s.retry = time.AfterFunc(s.retryEvery, s.saveAgain)
 	}
+	if err == nil && s.retryLogged {
+		s.retryLogged = false
+		logging.Error(logging.CategoryAuth, errors.New("session store: saved again after failed tries"))
+	}
 	return err
 }
 
 // saveAgain is the retry of a failed save, unless another save has succeeded
-// in the meantime. It logs the first failure and the recovery, not every try.
+// in the meantime. It logs the first failure, not every try; save logs the
+// recovery, whichever save it was.
 func (s *Store) saveAgain() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if !s.unsaved || s.closed {
 		return
 	}
-	err := s.save()
-	switch {
-	case err != nil && !s.retryLogged:
+	if err := s.save(); err != nil && !s.retryLogged {
 		s.retryLogged = true
 		logging.Error(logging.CategoryAuth, fmt.Errorf("%w; ended sessions could come back after a restart, still retrying", err))
-	case err == nil && s.retryLogged:
-		s.retryLogged = false
-		logging.Error(logging.CategoryAuth, errors.New("session store: saved again after failed tries"))
 	}
 }
 

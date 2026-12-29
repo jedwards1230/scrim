@@ -238,6 +238,7 @@ func (a *Authenticator) completeFreshLogin(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	claims.Name, claims.Email = boundProfile(claims.Name, claims.Email)
 	profile := Profile{
 		Subject:       idToken.Subject,
 		Email:         claims.Email,

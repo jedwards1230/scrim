@@ -215,3 +215,16 @@ func TestLongProfileCanSignIn(t *testing.T) {
 		t.Errorf("kept an address that is too long: session %d bytes, account %d bytes", len(sess.Email), len(saved.Email))
 	}
 }
+
+// TestEscapedProfileCanSignIn: "&" takes six bytes in the cookie's JSON, so a
+// name and address within their limits can still be too long together.
+func TestEscapedProfileCanSignIn(t *testing.T) {
+	auth, idp := newAuthWith(t, func(*oidc.Config) {})
+	idp.Name = strings.Repeat("&", 256)
+	idp.Email = strings.Repeat("&", 242) + "@example.com"
+	get := httptest.NewRequest(http.MethodGet, "/", nil)
+	get.AddCookie(idp.Login(t, auth, ""))
+	if sess, ok := auth.SessionFromRequest(get); !ok || sess.Email != idp.Email || sess.Name != "" {
+		t.Errorf("session = %+v (%v), want one with the address and no name", sess, ok)
+	}
+}
