@@ -147,6 +147,9 @@ func (k *keySet) mayFetch() bool {
 // VerifySignature implements coreoidc.KeySet.
 func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error) {
 	k.mu.Lock()
+	if k.next != nil && !k.next.at.IsZero() {
+		k.current, k.next = k.next, nil // arrived after everybody stopped waiting
+	}
 	current := k.current
 	var next *fetchedKeys
 	if now := k.now(); !current.at.IsZero() && now.Sub(current.at) >= keyMaxAge && !now.Before(k.retryAt) {

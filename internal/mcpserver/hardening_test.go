@@ -356,3 +356,25 @@ func TestRedirectedKeysCountAsOneFetch(t *testing.T) {
 		t.Errorf("keys behind a redirect: %v", err)
 	}
 }
+
+// TestLateKeysAgeToo: keys that arrive after the wait for them was given up are
+// as old as any others when they are next used.
+func TestLateKeysAgeToo(t *testing.T) {
+	as := newFakeAS(t)
+	now := time.Now()
+	k := newKeySet(as.server.URL+"/jwks", &http.Client{Timeout: 5 * time.Second})
+	k.now = func() time.Time { return now }
+	old := as.mint(t, mintOpts{aud: testAudience})
+	if _, err := k.VerifySignature(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	k.next = k.generation()
+	if _, err := k.next.set.VerifySignature(t.Context(), old); err != nil {
+		t.Fatal(err)
+	}
+	as.key, as.kid = newKey(t), "test-key-2"
+	now = now.Add(keyMaxAge)
+	if _, err := k.VerifySignature(t.Context(), old); err == nil {
+		t.Error("a withdrawn key was accepted from an hour-old set")
+	}
+}
