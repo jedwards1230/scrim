@@ -74,7 +74,7 @@ func (s *Server) Host() string {
 type Config struct {
 	Servers []Server
 	// Secret is the hub's half of the key every grant is encrypted under.
-	Secret []byte
+	Secret []byte `json:"-"`
 }
 
 // Summary is a line for the hub's startup output.

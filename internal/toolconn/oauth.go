@@ -240,9 +240,9 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 		}
 	}
 	var got struct {
-		Access    string      `json:"access_token"`
+		Access    string      `json:"access_token"` //nolint:gosec // G117: only read here, never encoded
 		Type      string      `json:"token_type"`
-		Refresh   string      `json:"refresh_token"`
+		Refresh   string      `json:"refresh_token"` //nolint:gosec // G117: as above
 		ExpiresIn json.Number `json:"expires_in"`
 	}
 	if json.Unmarshal(body, &got) != nil || got.Access == "" || !strings.EqualFold(got.Type, "Bearer") {
