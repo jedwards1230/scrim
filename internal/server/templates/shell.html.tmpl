@@ -313,6 +313,19 @@
     if (!document.hidden) updateAge();
   });
 
+  // The frame never answered, so load the whole page again. That would close an
+  // open dialog and lose an unsent comment (its script cancels this event), so
+  // wait for both. A frame that answers in the meantime ends the wait.
+  function reloadPage() {
+    if (document.querySelector("dialog[open]") ||
+        !window.dispatchEvent(new Event("scrim-page-reload", { cancelable: true }))) {
+      pendingReload = setTimeout(reloadPage, 1000);
+      return;
+    }
+    pendingReload = null;
+    window.location.reload();
+  }
+
   function reloadFrame() {
     {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
     if (window.scrimEditing.changed()) return;{{end}}
@@ -320,10 +333,7 @@
       reloadAgain = true;
       return;
     }
-    pendingReload = setTimeout(function () {
-      pendingReload = null;
-      window.location.reload();
-    }, READY_TIMEOUT_MS);
+    pendingReload = setTimeout(reloadPage, READY_TIMEOUT_MS);
     // "*" because the frame's origin is opaque and cannot be named; the
     // message carries nothing but the request itself.
     frame.contentWindow.postMessage({ scrim: "reload" }, "*");

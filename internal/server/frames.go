@@ -509,11 +509,16 @@ func (s *Server) retireFrames(id string) {
 }
 
 // retireFramesEditableBy is retireFrames for every canvas c may edit, for an
-// account that is switched off. A canvas whose metadata can't be read counts.
+// account that is switched off. A canvas whose metadata can't be read counts,
+// and so does one with a group for an Editor: c holds the groups of the last
+// sign-in the hub recorded, and the account may have edited with others.
 func (s *Server) retireFramesEditableBy(c identity.Claims) {
 	for _, id := range s.frames.canvases() {
 		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-		if err != nil || c.Can(identity.Edit, ownerOrAdmin(owner), grants) {
+		groupEditor := slices.ContainsFunc(grants, func(g canvas.Grant) bool {
+			return g.Kind == canvas.GrantGroup && g.EffectiveRole() == canvas.RoleEditor
+		})
+		if err != nil || groupEditor || c.Can(identity.Edit, ownerOrAdmin(owner), grants) {
 			s.retireFrames(id)
 		}
 	}

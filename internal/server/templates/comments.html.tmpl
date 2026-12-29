@@ -601,6 +601,9 @@
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) refresh();
   });
+  window.addEventListener("scrim-page-reload", function (e) {
+    if (drafts.size || saving) e.preventDefault();
+  });
   window.addEventListener("scrim-content-change", function () {
     endInspection("The canvas reloaded. Try again on the current page.");
     refresh();

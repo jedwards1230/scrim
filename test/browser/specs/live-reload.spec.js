@@ -16,6 +16,7 @@ test.use({
     "live-502": { "index.html": html("before") },
     "live-drop": { "index.html": html("before") },
     "live-idle-502": { "index.html": html("before") },
+    "live-hold": { "index.html": html("before") },
   },
 });
 
@@ -188,4 +189,36 @@ test("editing a local canvas reloads the frame and not the shell", async ({ page
 
 test("editing a hub canvas reloads the frame and not the shell", async ({ hubPage, hub }) => {
   await expectEditReloadsOnlyTheFrame(hubPage, hub, hub.canvasURL("live"));
+});
+
+// A frame whose token the hub has ended never says it is ready, so the shell
+// loads the whole page again: but not over an open dialog or an unsent comment.
+test("reloading the page waits for an open dialog and an unsent comment", async ({ hubPage: page, hub }) => {
+  test.slow();
+  await page.goto(hub.canvasURL("live-hold"));
+  await expect(canvasHeading(page)).toHaveText("before");
+  await waitForLiveStream(page);
+  await mark(page);
+  await page.locator("#comments-toggle").click();
+  const draft = page.locator("#comments-panel").getByRole("textbox");
+  await draft.fill("unsent");
+  await page.locator("#bar-share").click();
+  const dialog = page.locator("#share-dialog");
+  await expect(dialog).toBeVisible();
+
+  const frame = (route) => route.fulfill({ status: 404, body: "not found" });
+  await page.route("**/c/live-hold/__raw/**", frame);
+  hub.writeFile("live-hold", "index.html", html("after"));
+  await page.waitForTimeout(8_000);
+  await expect(dialog).toBeVisible();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await page.waitForTimeout(2_500);
+  expect(await marked(page), "the page waited for the comment").toBe(true);
+  await expect(draft).toHaveValue("unsent");
+
+  await page.unroute("**/c/live-hold/__raw/**", frame);
+  await draft.fill("");
+  await expect(canvasHeading(page)).toHaveText("after");
+  expect(await marked(page), "the page reloaded").toBe(false);
 });

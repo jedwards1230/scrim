@@ -34,6 +34,13 @@ func TestFrameTokensEndWhenAWriterLosesTheCanvas(t *testing.T) {
 		{"editor's account disabled", true, func(t *testing.T, s *Server) {
 			admin(t, s, http.MethodPatch, "/api/accounts/sub-bob", `{"disabled":true}`)
 		}},
+		{"account disabled where a group edits", true, func(t *testing.T, s *Server) {
+			// The groups on record may be older than the ones eve edited with.
+			if err := canvas.AddGrant(s.metaDir, "c", canvas.Grant{Kind: canvas.GrantGroup, Target: "/design", Role: canvas.RoleEditor}); err != nil {
+				t.Fatal(err)
+			}
+			admin(t, s, http.MethodPatch, "/api/accounts/sub-eve", `{"disabled":true}`)
+		}},
 		{"transferred", true, func(t *testing.T, s *Server) {
 			admin(t, s, http.MethodPost, "/api/canvases/c/transfer", `{"to":"dave@example.com"}`)
 		}},

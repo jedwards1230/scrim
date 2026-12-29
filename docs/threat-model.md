@@ -147,12 +147,16 @@ come to hold its viewers' tokens. That adds nothing while they can write the
 canvas. So that it adds nothing afterwards either, the hub ends every token of
 a canvas when somebody loses the right to write it (an Editor's grant is removed
 or lowered, the canvas is transferred, or an Editor's or the owner's account is
-disabled) and when the id is freed for another canvas (a delete). Open pages reload and get a new token if their viewer
-still has access. What is left: a person dropped from an Editor group at the
-IdP, or a stolen device that wrote to the canvas before it was revoked, ends no
-tokens on the hub, so one sent out before then works until it lapses. And a
-script stays in the canvas after its author has lost access, until somebody
-replaces it.
+disabled) and when the id is freed for another canvas (a delete). Open pages
+reload, once no dialog is open and no comment is unsent, and get a new token if
+their viewer still has access. Two things are left. A person dropped from an
+Editor group at the IdP, or a stolen device that wrote to the canvas before it
+was revoked, ends no tokens on the hub, so one sent out before then works until
+it lapses (12 hours unused, 7 days at most). And ending the tokens does not
+remove the script: until somebody replaces the content, it runs for each viewer
+and can send out their new token, which also works until it lapses. So replace
+content you no longer trust **before** removing its author; done the other way
+round, the tokens sent out in between stay good.
 
 - **Gallery previews run nothing.** A card frames its canvas with an empty
   `sandbox` and a response policy of `default-src 'none'` that allows only the
