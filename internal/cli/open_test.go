@@ -1,15 +1,17 @@
 package cli
 
-import "testing"
+import (
+	"testing"
+
+	"github.com/jedwards1230/scrim/internal/state"
+)
 
 // TestPrimaryURL exercises the seam cmdOpen uses to decide what to hand
 // openBrowser. openBrowser itself launches a real browser and can't be
 // asserted on in a test, so this pins the pure decision instead: for a
 // loopback bind there's only ever one line and it's used unchanged; for a
 // bind beyond loopback, the first (scrim.local) line is used -- not the raw
-// host:port URL a bind-all host like 0.0.0.0 would otherwise produce. The
-// bind host is the whole condition; urlLines cannot see whether mDNS is
-// actually advertising (see its doc).
+// host:port URL a bind-all host like 0.0.0.0 would otherwise produce.
 func TestPrimaryURL(t *testing.T) {
 	tests := []struct {
 		name     string
@@ -38,7 +40,7 @@ func TestPrimaryURL(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			lines := urlLines(tt.host, tt.rawURL)
+			lines := urlLines(&state.State{Host: tt.host}, tt.rawURL)
 			got := primaryURL(lines, tt.rawURL)
 			if got != tt.wantOpen {
 				t.Errorf("primaryURL() = %q, want %q", got, tt.wantOpen)

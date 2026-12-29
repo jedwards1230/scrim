@@ -467,3 +467,30 @@ func TestHubOtherCanvasByteRoutesAreSandboxed(t *testing.T) {
 		t.Errorf("favicon Content-Type = %q, want image/x-icon (declared, never sniffed)", got)
 	}
 }
+
+// TestLocalDeepNavigationWithoutFetchMetadata: browsers send no Sec-Fetch-* to
+// a plain-HTTP address beyond loopback, and must still land on the shell.
+func TestLocalDeepNavigationWithoutFetchMetadata(t *testing.T) {
+	s, _ := newAuthTestServer(t)
+	s.cfg.NoAuth = true
+	writeCanvas(t, s, "deep", "root")
+	writeCanvasFile(t, s, "deep", "page2.html", "page two")
+	for _, tc := range []struct {
+		name, host, accept string
+		want               int
+	}{
+		{"browser on the LAN", "192.168.1.5:7777", navigate["Accept"], http.StatusFound},
+		{"curl on the LAN", "192.168.1.5:7777", "*/*", http.StatusOK},
+		{"loopback, where a browser sends them", "127.0.0.1:7777", "text/html", http.StatusOK},
+		{"IPv6 loopback", "[::1]:7777", "text/html", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/c/deep/page2.html", nil)
+		req.Host = tc.host
+		req.Header.Set("Accept", tc.accept)
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, rec.Code, tc.want)
+		}
+	}
+}

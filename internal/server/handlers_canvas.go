@@ -4,6 +4,7 @@ import (
 	"bytes"
 	_ "embed"
 	"errors"
+	"net"
 	"net/http"
 	"net/url"
 	"os"
@@ -11,6 +12,7 @@ import (
 	"strings"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/mdns"
 )
 
 //go:embed assets/frame.js
@@ -187,7 +189,7 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root str
 	// did not declare.
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	if mode == serveDeep && sv.isPage() && isDocumentNavigation(r) {
+	if mode == serveDeep && sv.isPage() && s.isDocumentNavigation(r) {
 		//nolint:gosec // G710 false positive: shellPageURL builds a same-origin path from a validated canvas id; the page and query ride only in its query string.
 		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
 		return
@@ -411,12 +413,30 @@ func openTagEnd(lower, tag []byte) int {
 
 // isDocumentNavigation reports whether r is a browser loading a page into a
 // top-level window: the request the shell should answer instead. Fetch
-// Metadata is the signal, and only it -- a client that sends no
-// Sec-Fetch-Dest (curl, an agent fetching its own output) is never
-// redirected, so the raw bytes stay addressable; it still gets them only
-// under the CSP sandbox (see handleCanvas).
-func isDocumentNavigation(r *http.Request) bool {
-	return r.Header.Get("Sec-Fetch-Dest") == "document"
+// Metadata is the signal -- a client that sends no Sec-Fetch-Dest (curl, an
+// agent fetching its own output) is not redirected, so the raw bytes stay
+// addressable; it still gets them only under the CSP sandbox (see
+// handleCanvas).
+//
+// Browsers leave the header out on plain HTTP beyond loopback, which is how a
+// local daemon is reached from the LAN. There, an Accept that starts with
+// text/html stands in for it.
+func (s *Server) isDocumentNavigation(r *http.Request) bool {
+	if dest := r.Header.Get("Sec-Fetch-Dest"); dest != "" {
+		return dest == "document"
+	}
+	if s.isHub() || isLoopbackRequestHost(r.Host) {
+		return false
+	}
+	return strings.HasPrefix(r.Header.Get("Accept"), "text/html")
+}
+
+// isLoopbackRequestHost reports whether a Host header names this machine.
+func isLoopbackRequestHost(host string) bool {
+	if name, _, err := net.SplitHostPort(host); err == nil {
+		host = name
+	}
+	return mdns.IsLoopbackHost(strings.Trim(host, "[]"))
 }
 
 // shellPageURL is where a top-level navigation to a deep canvas

@@ -157,19 +157,17 @@ type shellData struct {
 // the sandbox), allow-modals (alert/confirm/prompt/print), and allow-downloads
 // (a canvas offering an export). NOT granted, on purpose: allow-same-origin
 // (the whole point), allow-top-navigation (canvas script could otherwise send
-// the tab to a deeper /c/{id}/page.html, which the local daemon still serves
-// unsandboxed), and allow-popups-to-escape-sandbox (the same escape through a
+// the tab to a page of its choosing), and allow-popups-to-escape-sandbox (the same escape through a
 // new window).
 //
 // The shell itself carries no live-reload SCRIPT injection: it is rendered with
 // html/template exactly like the gallery index is, and never touches writeHTML.
 //
-// Deep pages. On a hub, a browser navigating straight to a deeper HTML path
+// Deep pages. A browser navigating straight to a deeper HTML path
 // (/c/{id}/page2.html, a link someone was sent) is redirected here with
 // ?page=page2.html (see handleCanvas), and the shell frames that page instead
 // of the canvas root. Inside the frame, a multi-page canvas needs nothing:
 // its relative links resolve under the same /c/{id}/__raw/{token}/ prefix.
-// The local daemon ignores the parameter and keeps serving deep paths raw.
 //
 // On a hub the shell also sends Content-Security-Policy: frame-src 'self', so
 // the frame -- whatever the canvas navigates it to -- can only ever hold a

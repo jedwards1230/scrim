@@ -67,6 +67,7 @@ func TestURLLines(t *testing.T) {
 	tests := []struct {
 		name   string
 		host   string
+		noMDNS bool
 		rawURL string
 		want   []string
 	}{
@@ -100,10 +101,17 @@ func TestURLLines(t *testing.T) {
 				"http://0.0.0.0:7777/",
 			},
 		},
+		{
+			name:   "--no-mdns: another machine may hold scrim.local, so it is left out",
+			host:   "192.0.2.50",
+			noMDNS: true,
+			rawURL: "http://192.0.2.50:7777/?t=abc123",
+			want:   []string{"http://192.0.2.50:7777/?t=abc123"},
+		},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			got := urlLines(tt.host, tt.rawURL)
+			got := urlLines(&state.State{Host: tt.host, NoMDNS: tt.noMDNS}, tt.rawURL)
 			if len(got) != len(tt.want) {
 				t.Fatalf("urlLines() = %v, want %v", got, tt.want)
 			}
@@ -145,7 +153,7 @@ func TestPrintURLLines(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			var buf bytes.Buffer
-			printURLLines(&buf, urlLines(tt.host, tt.rawURL))
+			printURLLines(&buf, urlLines(&state.State{Host: tt.host}, tt.rawURL))
 			out := buf.String()
 			for _, want := range tt.wantContains {
 				if !strings.Contains(out, want) {

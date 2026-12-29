@@ -238,7 +238,7 @@ func postLocal(ctx context.Context, cf *commonFlags, req postRequest, stdout io.
 	if err := writeFileAtomic(filepath.Join(info.Dir, req.name), req.content); err != nil {
 		return fmt.Errorf("writing the file into canvas %s: %w", req.id, err)
 	}
-	printURLLines(stdout, urlLines(st.Host, info.URL))
+	printURLLines(stdout, urlLines(st, info.URL))
 	return nil
 }
 

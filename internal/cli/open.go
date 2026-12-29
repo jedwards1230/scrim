@@ -80,7 +80,7 @@ func resolveAndPrintURLs(cfg config.Config, id string, stdout, stderr io.Writer)
 
 	if id == "" {
 		url := baseURLFor(st, "/")
-		lines := urlLines(st.Host, url)
+		lines := urlLines(st, url)
 		printURLLines(stdout, lines)
 		return primaryURL(lines, url), 0, true
 	}
@@ -99,7 +99,7 @@ func resolveAndPrintURLs(cfg config.Config, id string, stdout, stderr io.Writer)
 	}
 	for _, c := range canvases {
 		if c.ID == id {
-			lines := urlLines(st.Host, c.URL)
+			lines := urlLines(st, c.URL)
 			printURLLines(stdout, lines)
 			return primaryURL(lines, c.URL), 0, true
 		}

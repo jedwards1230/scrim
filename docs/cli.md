@@ -258,8 +258,8 @@ port on the same machine. The CLI is not affected.
 ### Beyond this machine
 
 When `--host` binds beyond loopback, the daemon also advertises itself as
-`scrim.local` over mDNS unless `--no-mdns` (or `SCRIM_NO_MDNS=1`) is set; printed
-URLs then show both the `scrim.local` form and the plain `ip:port` fallback,
+`scrim.local` over mDNS unless `--no-mdns` (or `SCRIM_NO_MDNS=1`) is set. While it
+does, printed URLs show both the `scrim.local` form and the plain `ip:port` fallback,
 since mDNS can be blocked on some networks. There's no cross-network relay —
 Tailscale or similar handles viewing from off-network.
 

@@ -41,7 +41,7 @@ func cmdList(args []string, stdout, stderr io.Writer) int {
 		if title == "" {
 			title = "-"
 		}
-		lines := urlLines(st.Host, c.URL)
+		lines := urlLines(st, c.URL)
 		outf(stdout, "%s\t%s\t%s\n", c.ID, title, lines[0])
 		// When the daemon is bound beyond loopback there's a second (fallback,
 		// plain host:port) line — print it indented under the same row rather

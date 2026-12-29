@@ -52,15 +52,12 @@ func printURLLines(w io.Writer, lines []string) {
 	}
 }
 
-// urlLines returns the line(s) to print for rawURL given the daemon's bind
-// host: a single line unchanged when host is loopback-only, or the
-// scrim.local variant followed by the original as a fallback when the daemon
-// is bound beyond loopback. The bind host is the whole condition -- nothing
-// here can observe whether the mDNS advertisement actually went out, so a
-// LAN-bound daemon started with --no-mdns still gets the scrim.local line
-// offered first.
-func urlLines(host, rawURL string) []string {
-	if mdns.IsLoopbackHost(host) {
+// urlLines returns the line(s) to print for rawURL given the daemon it is on:
+// the scrim.local variant followed by the original as a fallback when the
+// daemon advertises that name, else the original alone. A name it doesn't
+// advertise may be another machine's, which would then be sent the token.
+func urlLines(st *state.State, rawURL string) []string {
+	if !mdns.Advertises(st.Host, st.NoMDNS) {
 		return []string{rawURL}
 	}
 	withMDNSHost, err := rewriteURLHost(rawURL, mdns.ServiceHost)

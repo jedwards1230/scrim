@@ -227,6 +227,7 @@ func (s *Server) Run(ctx context.Context) error {
 		Port:      s.port,
 		Token:     token,
 		NoAuth:    s.cfg.NoAuth,
+		NoMDNS:    s.cfg.NoMDNS,
 		Version:   version.Short(),
 		StartedAt: s.startedAt,
 	}
