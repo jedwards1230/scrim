@@ -353,9 +353,10 @@ backwards would lock every user out permanently, so the distinction carries its
 own test.
 
 - **Ending a session** takes effect at once even if the file can't be written.
-  The request then reports the failure, and the hub retries the write while
-  sessions are in use; only a restart before that succeeds brings the session
-  back. Signing in again in the same browser ends the session it replaces.
+  The request then reports the failure, and the hub retries the write every 30
+  seconds and once more when it stops; only a hub that dies before one of those
+  succeeds brings the session back. Signing in again in the same browser ends
+  the session it replaces.
 - **Mitigation:** writes are atomic (temp file + rename), so a reader only ever
   sees a whole file and a torn write can't wedge the store. The **admin push
   token never consults the registry at all** — it resolves before the session

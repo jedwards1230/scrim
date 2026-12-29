@@ -491,8 +491,9 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 }
 
 // sessionGroups returns a browser session's groups: the ones in its cookie, or
-// the account record's when they were too long for one. No record, or a store
-// that cannot be read, means none.
+// the account record's when they were too long for one. No record means none.
+// A store that cannot be read also gives none, but admitAccount then answers the
+// request 503, and logBrokenStores logs why.
 func (s *Server) sessionGroups(sess oidc.Session) []string {
 	if !sess.GroupsOmitted || s.accounts == nil {
 		return sess.Groups

@@ -79,6 +79,10 @@ const (
 	// maxCookieBytes caps the value of the session and flow cookies, for the
 	// reason below.
 	maxCookieBytes = 3500
+	// maxNameBytes and maxEmailBytes bound the profile claims a login keeps. An
+	// address can't be longer than 254 bytes (RFC 5321).
+	maxNameBytes  = 256
+	maxEmailBytes = 254
 
 	// maxIDTokenCookieBytes caps the retained-ID-token cookie's value. RFC 6265
 	// only obliges a user agent to keep 4096 bytes per cookie counting name,
@@ -618,6 +622,15 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// email that failed to decode is empty, and an empty email binds nothing
 	// however email_verified decoded.)
 	_ = idToken.Claims(&claims)
+	// Both go in the account record and the cookie, and neither may be so long
+	// that the cookie doesn't fit, which would lock the person out. Half an
+	// address is somebody else's, so an overlong one is dropped.
+	if len(claims.Name) > maxNameBytes {
+		claims.Name = strings.ToValidUTF8(claims.Name[:maxNameBytes], "")
+	}
+	if len(claims.Email) > maxEmailBytes {
+		claims.Email = ""
+	}
 
 	// Create or refresh the person's account record BEFORE anything is
 	// registered or set, and fail the login if that fails: the record is what

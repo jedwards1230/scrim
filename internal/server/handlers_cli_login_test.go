@@ -459,7 +459,7 @@ func TestCLILoginFormAction(t *testing.T) {
 		code int
 		want string
 	}{
-		"page": {get("http://127.0.0.1:53682/callback"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
+		"page":     {get("http://127.0.0.1:53682/callback"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
 		"odd path": {get("http://127.0.0.1:53682/a; script-src *"), http.StatusBadRequest, base},
 		// CSP cannot name an IPv6 address.
 		"IPv6 listener": {get("http://[::1]:53682/callback"), http.StatusOK, base + " " + idp.Issuer()},

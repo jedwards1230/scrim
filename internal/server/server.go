@@ -307,6 +307,11 @@ func (s *Server) Run(ctx context.Context) error {
 	shutdownCtx, shutdownCancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer shutdownCancel()
 	_ = httpServer.Shutdown(shutdownCtx)
+	if s.sessions != nil {
+		if err := s.sessions.Close(); err != nil {
+			logging.Error(logging.CategoryAuth, err)
+		}
+	}
 
 	return state.Remove(s.cfg.StateFilePath())
 }

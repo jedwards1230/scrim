@@ -61,7 +61,7 @@ const TouchInterval = 5 * time.Minute
 // maxUserAgent bounds the stored User-Agent, which the browser chooses.
 const maxUserAgent = 512
 
-// saveRetry is how often Renew retries a save that failed.
+// saveRetry is how long after a failed save the store tries again.
 const saveRetry = 30 * time.Second
 
 // errUnreadable / errCorrupt are the two fail-closed states. They are
@@ -109,11 +109,14 @@ type Store struct {
 	// records is the authoritative in-memory view, keyed by session id, valid
 	// only while loadErr is nil.
 	records map[string]Record
-	// unsaved is set while the file is behind records because a save failed,
-	// and lastSave is when that was last tried: Renew tries again, so an ended
-	// session does not come back when the hub restarts.
-	unsaved  bool
-	lastSave time.Time
+	// unsaved is set while the file is behind records because a save failed.
+	// retry then tries again every retryEvery, whether or not requests arrive,
+	// and Close once more, so an ended session does not come back when the hub
+	// restarts.
+	unsaved    bool
+	retry      *time.Timer
+	retryEvery time.Duration
+	closed     bool
 	// loadErr is non-nil when the on-disk file exists but could not be read or
 	// parsed. Every operation then fails, and the gate treats that as "not
 	// authenticated" -- fail closed.
@@ -135,6 +138,7 @@ func New(metaDir string, idleTTL, maxLifetime time.Duration) *Store {
 		now:         time.Now,
 		idleTTL:     idleTTL,
 		maxLifetime: maxLifetime,
+		retryEvery:  saveRetry,
 	}
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -263,9 +267,6 @@ func (s *Store) Renew(id string) (Record, bool, error) {
 	}
 
 	now := s.now()
-	if s.unsaved && now.Sub(s.lastSave) >= saveRetry {
-		_ = s.save()
-	}
 	rec, ok := s.records[id]
 	if !ok {
 		return Record{}, false, nil
@@ -352,8 +353,8 @@ func (s *Store) List(subject string) ([]Record, error) {
 // answer 404 without revealing whether the id exists under another principal.
 //
 // The session ends at once even when saving fails. The error then says the file
-// still lists it, so a restart before the next successful save (Renew retries)
-// would bring it back.
+// still lists it, so a hub that dies before a retry succeeds (see save) would
+// bring it back.
 func (s *Store) Revoke(id, subject string) (bool, error) {
 	if id == "" || subject == "" {
 		return false, nil
@@ -445,12 +446,41 @@ func (s *Store) prune() int {
 // expired ones on the way out so the file never accumulates dead sessions.
 // The atomic rename is what makes the fail-closed read safe: a reader sees
 // either the whole previous file or the whole new one, never a torn write that
-// would wedge the store. Callers hold s.mu.
+// would wedge the store. A save that fails is tried again later. Callers hold
+// s.mu.
 func (s *Store) save() error {
-	s.lastSave = s.now()
 	err := s.write()
 	s.unsaved = err != nil
+	if s.retry != nil {
+		s.retry.Stop()
+		s.retry = nil
+	}
+	if s.unsaved && !s.closed {
+		s.retry = time.AfterFunc(s.retryEvery, s.saveAgain)
+	}
 	return err
+}
+
+// saveAgain is the retry of a failed save, unless another save has succeeded
+// in the meantime.
+func (s *Store) saveAgain() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unsaved && !s.closed {
+		_ = s.save()
+	}
+}
+
+// Close stops retrying, after one last try to save what is not on disk yet. It
+// returns that try's error.
+func (s *Store) Close() error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.closed = true
+	if !s.unsaved {
+		return nil
+	}
+	return s.save()
 }
 
 func (s *Store) write() error {

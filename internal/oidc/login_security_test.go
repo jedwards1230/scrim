@@ -192,3 +192,26 @@ func TestLoginFitsItsCookies(t *testing.T) {
 		t.Errorf("session = %+v, %v; want one that says its groups were left out", sess, ok)
 	}
 }
+
+// TestLongProfileCanSignIn: a name or address too long for the cookie must not
+// lock the person out, and must not reach the account record either.
+func TestLongProfileCanSignIn(t *testing.T) {
+	var saved oidc.Profile
+	auth, idp := newAuthWith(t, func(c *oidc.Config) {
+		c.UpsertAccount = func(p oidc.Profile) error { saved = p; return nil }
+	})
+	idp.Name = strings.Repeat("é", 3000)
+	idp.Email = strings.Repeat("a", 5000) + "@example.com"
+	for i := range 400 {
+		idp.Groups = append(idp.Groups, "/team/"+strings.Repeat("x", i%10))
+	}
+	get := httptest.NewRequest(http.MethodGet, "/", nil)
+	get.AddCookie(idp.Login(t, auth, ""))
+	sess, ok := auth.SessionFromRequest(get)
+	if want := strings.Repeat("é", 128); !ok || sess.Name != want || saved.Name != want {
+		t.Errorf("session name = %q (%v), account name = %q, want 128 letters", sess.Name, ok, saved.Name)
+	}
+	if sess.Email != "" || saved.Email != "" {
+		t.Errorf("kept an address that is too long: session %d bytes, account %d bytes", len(sess.Email), len(saved.Email))
+	}
+}

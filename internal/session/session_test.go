@@ -713,15 +713,53 @@ func TestEndedSessionsStayEnded(t *testing.T) {
 	}
 
 	s.path = file
-	now = now.Add(saveRetry)
-	if got, _, err := s.Renew("c"); got.ID != "c" || err != nil {
-		t.Fatalf("Renew = %+v, %v", got, err)
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
 	}
 	again := reopen(t, dir, now)
 	for id, want := range map[string]bool{"a": false, "b": false, "c": true} {
 		if _, ok, _ := again.Lookup(id); ok != want {
 			t.Errorf("after a restart, session %s live = %v, want %v", id, ok, want)
 		}
+	}
+}
+
+// TestFailedSaveIsRetried: on a quiet hub no later request saves the file, so
+// the store has to do it by itself.
+func TestFailedSaveIsRetried(t *testing.T) {
+	now := time.Now()
+	s, dir := newStore(t, &now)
+	if err := s.Create(rec("a", "alice", now)); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.retryEvery = time.Millisecond
+	file := s.path
+	s.path = filepath.Join(file, "not-a-dir", fileName)
+	s.mu.Unlock()
+	if err := s.End("a"); err == nil {
+		t.Fatal("End reported success without saving")
+	}
+	time.Sleep(20 * time.Millisecond) // several failed tries
+	if _, ok, _ := reopen(t, dir, now).Lookup("a"); !ok {
+		t.Fatal("the file changed, so this test proves nothing")
+	}
+
+	s.mu.Lock()
+	s.path = file
+	s.mu.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, ok, _ := reopen(t, dir, now).Lookup("a"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the ended session is still on disk")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unsaved || s.retry != nil {
+		t.Errorf("still retrying after a save: unsaved = %v, retry = %v", s.unsaved, s.retry)
 	}
 }
 
