@@ -518,6 +518,10 @@ func (s *Store) save() error {
 		_ = tmp.Close()
 		return errors.New("account store: writing temp registry file failed")
 	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("account store: syncing temp registry file failed")
+	}
 	if err := tmp.Close(); err != nil {
 		return errors.New("account store: closing temp registry file failed")
 	}

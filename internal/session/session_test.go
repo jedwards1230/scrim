@@ -1,12 +1,18 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // testIdleTTL / testMaxLifetime are the renewal policy the shared helpers use.
@@ -680,4 +686,166 @@ func ids(recs []Record) []string {
 		out = append(out, r.ID)
 	}
 	return out
+}
+
+// TestEndedSessionsStayEnded: ending a session holds at once even when the file
+// cannot be written, says so, and reaches the disk as soon as it can.
+func TestEndedSessionsStayEnded(t *testing.T) {
+	now := time.Now()
+	s, dir := newStore(t, &now)
+	for _, id := range []string{"a", "b", "c"} {
+		if err := s.Create(rec(id, "alice", now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := s.path
+	s.path = filepath.Join(file, "not-a-dir", fileName) // under a file: cannot be written
+	if _, err := s.Revoke("a", "alice"); err == nil {
+		t.Error("Revoke reported success without saving")
+	}
+	if err := s.End("b"); err == nil {
+		t.Error("End reported success without saving")
+	}
+	for _, id := range []string{"a", "b"} {
+		if _, ok, _ := s.Lookup(id); ok {
+			t.Errorf("session %s still works", id)
+		}
+	}
+	if err := s.Create(rec("d", "alice", now)); err == nil {
+		t.Error("Create reported success without saving")
+	}
+	if _, ok, _ := s.Lookup("d"); ok {
+		t.Error("a login that failed left a session")
+	}
+
+	s.path = file
+	if err := s.Close(); err != nil {
+		t.Fatal(err)
+	}
+	again := reopen(t, dir, now)
+	for id, want := range map[string]bool{"a": false, "b": false, "c": true} {
+		if _, ok, _ := again.Lookup(id); ok != want {
+			t.Errorf("after a restart, session %s live = %v, want %v", id, ok, want)
+		}
+	}
+}
+
+// TestFailedSaveIsRetried: on a quiet hub no later request saves the file, so
+// the store has to do it by itself.
+func TestFailedSaveIsRetried(t *testing.T) {
+	now := time.Now()
+	s, dir := newStore(t, &now)
+	if err := s.Create(rec("a", "alice", now)); err != nil {
+		t.Fatal(err)
+	}
+	s.mu.Lock()
+	s.retryEvery = time.Millisecond
+	file := s.path
+	s.path = filepath.Join(file, "not-a-dir", fileName)
+	s.mu.Unlock()
+	var log syncBuffer
+	logging.SetOutput(&log)
+	t.Cleanup(func() { logging.SetOutput(os.Stderr) })
+	if err := s.End("a"); !errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("End = %v, want the cause without the path", err)
+	}
+	time.Sleep(20 * time.Millisecond) // several failed tries
+	if _, ok, _ := reopen(t, dir, now).Lookup("a"); !ok {
+		t.Fatal("the file changed, so this test proves nothing")
+	}
+
+	s.mu.Lock()
+	s.path = file
+	s.mu.Unlock()
+	for deadline := time.Now().Add(5 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		if _, ok, _ := reopen(t, dir, now).Lookup("a"); !ok {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("the ended session is still on disk")
+		}
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	if s.unsaved || s.retry != nil {
+		t.Errorf("still retrying after a save: unsaved = %v, retry = %v", s.unsaved, s.retry)
+	}
+	if got := log.String(); strings.Count(got, "still retrying") != 1 || strings.Count(got, "saved again") != 1 || strings.Contains(got, dir) {
+		t.Errorf("log = %q, want one line for the failure and one for the recovery", got)
+	}
+}
+
+// TestEachOutageIsLogged: a request's save can end an outage before a retry
+// does, and the next outage must still be logged.
+func TestEachOutageIsLogged(t *testing.T) {
+	now := time.Now()
+	s, _ := newStore(t, &now)
+	s.retryEvery = time.Hour // the test calls saveAgain itself
+	t.Cleanup(func() { _ = s.Close() })
+	var log syncBuffer
+	logging.SetOutput(&log)
+	t.Cleanup(func() { logging.SetOutput(os.Stderr) })
+	if err := s.Create(rec("a", "alice", now)); err != nil {
+		t.Fatal(err)
+	}
+	file := s.path
+	for range 2 {
+		s.path = filepath.Join(file, "not-a-dir", fileName)
+		if err := s.End("a"); err == nil {
+			t.Fatal("End saved, so this test proves nothing")
+		}
+		s.saveAgain()
+		s.saveAgain()
+		s.path = file
+		if err := s.Create(rec("a", "alice", now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	got := log.String()
+	if strings.Count(got, "still retrying") != 2 || strings.Count(got, "saved again") != 2 {
+		t.Errorf("log = %q, want a failure and a recovery for each of two outages", got)
+	}
+}
+
+// TestShorterPolicyEndsOldSessions: records keep the deadline they were made
+// with, so the policy the hub runs with today must be checked as well.
+func TestShorterPolicyEndsOldSessions(t *testing.T) {
+	for name, policy := range map[string][2]time.Duration{
+		"idle window": {time.Hour, testMaxLifetime},
+		"cap":         {testIdleTTL, time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			s, _ := newStore(t, &now)
+			if err := s.Create(rec("a", "alice", now)); err != nil {
+				t.Fatal(err)
+			}
+			s.idleTTL, s.maxLifetime = policy[0], policy[1]
+			now = now.Add(2 * time.Hour)
+			if _, ok, _ := s.Lookup("a"); ok {
+				t.Error("Lookup accepted it")
+			}
+			if got, _, _ := s.Renew("a"); got.ID != "" {
+				t.Error("Renew extended it")
+			}
+		})
+	}
+}
+
+// syncBuffer is a bytes.Buffer the retry timer can write to while a test reads.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
 }

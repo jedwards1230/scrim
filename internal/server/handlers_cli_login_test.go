@@ -200,7 +200,7 @@ func TestCLILoginFlow(t *testing.T) {
 
 // TestCLILoginRefusesNonLoopbackRedirect: the hub sends a code only to the
 // CLI's own loopback listener -- 127.0.0.1 or [::1], plain http, an explicit
-// port -- on both the page and the form.
+// port, the one path it serves -- on both the page and the form.
 func TestCLILoginRefusesNonLoopbackRedirect(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	good := newCLIPKCE("http://127.0.0.1:53682/callback")
@@ -217,6 +217,12 @@ func TestCLILoginRefusesNonLoopbackRedirect(t *testing.T) {
 		"http://127.0.0.1:53682/callback?x=1",
 		"http://127.0.0.1:53682/callback#frag",
 		"http://127.0.0.1:53682",
+		"http://127.0.0.1:53682/",
+		"http://127.0.0.1:53682/c/x/",
+		"http://127.0.0.1:53682/callback/",
+		"http://127.0.0.1:53682/callback?",
+		"http://127.0.0.1:53682/%63allback",
+		"http://127.0.0.1:53682//callback",
 		"//127.0.0.1:53682/callback",
 		"javascript:alert(1)",
 		"",
@@ -453,9 +459,8 @@ func TestCLILoginFormAction(t *testing.T) {
 		code int
 		want string
 	}{
-		"page": {get("http://127.0.0.1:53682/callback"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
-		// The path is the CLI's to choose and never reaches the header.
-		"odd path": {get("http://127.0.0.1:53682/a; script-src *"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
+		"page":     {get("http://127.0.0.1:53682/callback"), http.StatusOK, base + " " + idp.Issuer() + " http://127.0.0.1:53682"},
+		"odd path": {get("http://127.0.0.1:53682/a; script-src *"), http.StatusBadRequest, base},
 		// CSP cannot name an IPv6 address.
 		"IPv6 listener": {get("http://[::1]:53682/callback"), http.StatusOK, base + " " + idp.Issuer()},
 		"other host":    {get("http://evil.example:53682/callback"), http.StatusBadRequest, base},

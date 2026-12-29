@@ -182,6 +182,14 @@ func (s *Server) Handler() http.Handler { return s.routes() }
 // signal), the /api/stop handler, or the idle reaper. It always cleans up
 // the state file before returning.
 func (s *Server) Run(ctx context.Context) error {
+	if s.sessions != nil {
+		// Runs after the HTTP server has stopped, however Run ends.
+		defer func() {
+			if err := s.sessions.Close(); err != nil {
+				logging.Error(logging.CategoryAuth, err)
+			}
+		}()
+	}
 	// HardenPermissions tightens s.cfg.Dir (and any preexisting state/log
 	// file under it) to owner-only before anything else touches the
 	// filesystem, so a directory created by an older scrim version -- or by

@@ -195,6 +195,21 @@ func TestFreshLoginCallback(t *testing.T) {
 	}
 }
 
+// TestFreshLoginBoundsTheProfile: scrim login and a browser login write the same
+// account record, so both apply the same limits.
+func TestFreshLoginBoundsTheProfile(t *testing.T) {
+	rig := newFreshRig(t)
+	rig.idp.Name = strings.Repeat("n", 300)
+	rig.idp.Email = strings.Repeat("a", 300) + "@example.com"
+	loc, cookie := rig.begin(t, "{}")
+	if rec := rig.callback(rig.idp.Authorize(t, loc), cookie, nil); rec.Code != http.StatusTeapot {
+		t.Fatalf("callback = %d, want the hook's answer", rec.Code)
+	}
+	if got := rig.upserted[0]; len(got.Name) != 256 || got.Email != "" {
+		t.Errorf("account gets a name of %d bytes and address %q, want 256 and none", len(got.Name), got.Email)
+	}
+}
+
 // TestFreshLoginIsSingleUse: replaying the same callback with the same cookie
 // does not reach the hook a second time.
 func TestFreshLoginIsSingleUse(t *testing.T) {

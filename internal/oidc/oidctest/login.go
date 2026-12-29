@@ -121,9 +121,11 @@ func (i *IdP) userAgent() string {
 	return DefaultUserAgent
 }
 
+// findCookie returns the cookie called name, with or without the prefix a hub
+// with secure cookies adds.
 func findCookie(cookies []*http.Cookie, name string) *http.Cookie {
 	for _, c := range cookies {
-		if c.Name == name {
+		if c.Name == name || c.Name == "__Host-"+name {
 			return c
 		}
 	}

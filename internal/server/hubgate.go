@@ -488,13 +488,28 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 				Subject: sess.Subject,
 				Email:   sess.Email,
 				Name:    sess.Name,
-				Groups:  sess.Groups,
+				Groups:  s.sessionGroups(sess),
 			}, sess.Subject), nil, &sess
 		}
 	}
 
 	// 4. Anonymous.
 	return identity.Claims{}, nil, nil
+}
+
+// sessionGroups returns a browser session's groups: the ones in its cookie, or
+// the account record's when they were too long for one. No record means none.
+// A store that cannot be read also gives none, but admitAccount then answers the
+// request 503, and logBrokenStores logs why.
+func (s *Server) sessionGroups(sess oidc.Session) []string {
+	if !sess.GroupsOmitted || s.accounts == nil {
+		return sess.Groups
+	}
+	rec, ok, err := s.accounts.Lookup(sess.Subject)
+	if err != nil || !ok {
+		return nil
+	}
+	return rec.Groups
 }
 
 // sessionHasNoAccount reports whether, on an Accounts hub, a browser session's

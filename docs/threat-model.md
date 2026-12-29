@@ -376,6 +376,11 @@ it is an empty registry, which is exactly a hub's first boot. Getting those two
 backwards would lock every user out permanently, so the distinction carries its
 own test.
 
+- **Ending a session** takes effect at once even if the file can't be written.
+  The request then reports the failure, and the hub retries the write every 30
+  seconds and once more when it stops; only a hub that dies before one of those
+  succeeds brings the session back. Signing in again in the same browser ends
+  the session it replaces.
 - **Mitigation:** writes are atomic (temp file + rename), so a reader only ever
   sees a whole file and a torn write can't wedge the store. The **admin push
   token never consults the registry at all** — it resolves before the session
@@ -410,6 +415,9 @@ it.
   just run `scrim login`. The remaining risk is a person who approves anyway: a
   phishing link to `/cli/login` is the same social engineering as asking them
   to mint a device and paste it.
+- **Other programs on a loopback port.** The hub sends the code only to
+  `/callback`, the one path the CLI serves, on `127.0.0.1` or `[::1]`. It can't be
+  pointed at a page of some other local server.
 - **Canvas script.** A canvas cannot redeem a code: `POST /cli/token` refuses
   any request that carries `Origin` or a `Sec-Fetch-*` header, which a browser
   always adds to a script's request. It also cannot start a login silently: the
