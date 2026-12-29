@@ -47,6 +47,10 @@ func watch(ctx context.Context, fsw *fsnotify.Watcher, dir string, onChange func
 		}
 	}()
 
+	dir, err := filepath.EvalSymlinks(dir) // the canvas may be a symlink
+	if err != nil {
+		return fmt.Errorf("watching: %w", err)
+	}
 	if err := addWatchTree(fsw, dir); err != nil {
 		return err
 	}

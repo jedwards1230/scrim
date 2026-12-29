@@ -316,6 +316,11 @@ func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) 
 		return Entry{}, fmt.Errorf("%w: canvas %s: no such directory", ErrNotFound, id)
 	}
 
+	canvasDir, err := filepath.EvalSymlinks(canvasDir) // the canvas may be a symlink
+	if err != nil {
+		return Entry{}, fmt.Errorf("snapshotting canvas %s: %w", id, err)
+	}
+
 	now := time.Now().UTC()
 	name := now.Format(timestampLayout)
 	if label != "" {
@@ -339,7 +344,7 @@ func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) 
 		}
 		dest = tmp
 	}
-	err := copyTree(canvasDir, dest, undo)
+	err = copyTree(canvasDir, dest, undo)
 	if err == nil && undo {
 		err = os.Rename(dest, dstDir)
 	}

@@ -133,3 +133,29 @@ func TestWatchTakesErrorsWhileBusy(t *testing.T) {
 		t.Fatal("an error waits for the loop")
 	}
 }
+
+func TestWatchFollowsASymlinkedRoot(t *testing.T) {
+	dir := t.TempDir()
+	link := filepath.Join(t.TempDir(), "canvas")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	fired := make(chan struct{}, 1)
+	go func() {
+		_ = Watch(t.Context(), link, func() {
+			select {
+			case fired <- struct{}{}:
+			default:
+			}
+		})
+	}()
+	time.Sleep(100 * time.Millisecond) // as above
+	if err := os.WriteFile(filepath.Join(dir, "index.html"), []byte("v1"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	select {
+	case <-fired:
+	case <-time.After(5 * time.Second):
+		t.Fatal("no change seen through the symlink")
+	}
+}
