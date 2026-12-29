@@ -2,6 +2,7 @@ import { canvasFrame, canvasHeading, expect, test } from "../lib/fixtures.js";
 
 const FILES = {
   "index.html": '<!doctype html><title>Sandboxed</title><h1>Sandboxed</h1><img src="pic.svg" alt="">',
+  "page2.html": "<!doctype html><title>Two</title><h1>Page two</h1>",
   "pic.svg": '<svg xmlns="http://www.w3.org/2000/svg" width="7" height="7"></svg>',
   "data.json": '{"answer":42}',
 };
@@ -35,7 +36,6 @@ test("a local canvas is isolated from its shell but can load its own files", asy
 
 test("a deeper page of a local canvas opens in the shell, isolated too", async ({ page, daemon }) => {
   await page.goto(daemon.canvasURL("sandbox")); // signs the browser in
-  daemon.writeFile("sandbox", "page2.html", "<!doctype html><title>Two</title><h1>Page two</h1>");
   await page.goto(`${new URL(page.url()).origin}/c/sandbox/page2.html`);
   expect(new URL(page.url()).search).toBe("?page=page2.html");
   await expect(canvasHeading(page)).toHaveText("Page two");
