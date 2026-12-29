@@ -1,8 +1,10 @@
 package openurl
 
 import (
+	"os/exec"
 	"reflect"
 	"testing"
+	"time"
 )
 
 func TestCommandFor(t *testing.T) {
@@ -52,5 +54,18 @@ func TestCommandFor(t *testing.T) {
 				t.Errorf("commandFor() args = %v, want %v", args, tt.wantArgs)
 			}
 		})
+	}
+}
+
+// TestStartDoesNotWaitForTheBrowser: a launcher that becomes the browser must
+// not hold up scrim, and one that fails at once must still say so.
+func TestStartDoesNotWaitForTheBrowser(t *testing.T) {
+	cmd := exec.Command("sleep", "30")
+	if err := start(cmd, 50*time.Millisecond); err != nil {
+		t.Errorf("a launcher that keeps running: %v", err)
+	}
+	_ = cmd.Process.Kill()
+	if err := start(exec.Command("false"), 10*time.Second); err == nil {
+		t.Error("a launcher that failed reported no error")
 	}
 }

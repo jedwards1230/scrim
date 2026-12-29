@@ -263,6 +263,7 @@ func TestCLILoginRequestValidation(t *testing.T) {
 		"state with spaces":      func(v url.Values) { v.Set("state", "a b") },
 		"state too long":         func(v url.Values) { v.Set("state", strings.Repeat("a", 257)) },
 		"name too long":          func(v url.Values) { v.Set("name", strings.Repeat("n", 101)) },
+		"name with an escape":    func(v url.Values) { v.Set("name", "laptop\x1b[2J") },
 	}
 	for name, mutate := range tests {
 		t.Run(name, func(t *testing.T) {

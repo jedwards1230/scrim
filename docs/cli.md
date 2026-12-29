@@ -59,7 +59,7 @@ scrim share <id> --link       # Mint a share link for a canvas on a hub (or --us
 scrim share <id> --user EMAIL --role editor  # viewer (default), commenter or editor; links stay read-only
 scrim grants <id>             # List grants and their roles
 scrim unshare <id> --link-id ID  # Revoke a share link (or --user, --group, --everyone)
-scrim login --hub URL         # Sign this machine in to a hub as you
+scrim login --hub URL         # Sign this machine in to a hub as you, replacing its earlier login
 scrim whoami [--hub URL]      # Show who this machine is on a hub
 scrim logout [--hub URL]      # Revoke this machine's device on a hub and forget it
 scrim config set publish hub  # Send new canvases to that hub by default (see hub.md)

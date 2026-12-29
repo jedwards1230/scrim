@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/credstore"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/loginclient"
 )
 
@@ -23,7 +24,7 @@ const loginTimeout = 5 * time.Minute
 var stdin io.Reader = os.Stdin
 
 // cmdLogin implements `scrim login --hub URL [--name NAME] [--no-browser]
-// [--token-stdin]`: it makes this machine a device of the person signing in,
+// [--token-stdin] [--keep-old]`: it makes this machine a device of the person signing in,
 // and stores that device's token for the hub (see internal/credstore).
 //
 // Two ways in. By default it runs the browser flow: a loopback listener plus
@@ -38,11 +39,12 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	name := fs.String("name", "", "name for this device on the hub's Devices page (default: \"<hostname> scrim cli\")")
 	noBrowser := fs.Bool("no-browser", false, "print the sign-in URL instead of opening a browser")
 	tokenStdin := fs.Bool("token-stdin", false, "read a device token minted on the hub's Devices & access page from stdin instead of signing in through a browser (for SSH and headless sessions)")
+	keepOld := fs.Bool("keep-old", false, "keep the device of this machine's earlier login to the hub active instead of revoking it")
 	if err := parseArgs(fs, args); err != nil {
 		return exitForParseErr(err)
 	}
 	if fs.NArg() != 0 || *hubURL == "" {
-		return usageError(stderr, "usage: scrim login --hub URL [--name NAME] [--no-browser] [--token-stdin]")
+		return usageError(stderr, "usage: scrim login --hub URL [--name NAME] [--no-browser] [--token-stdin] [--keep-old]")
 	}
 	hub, err := credstore.NormalizeHubURL(*hubURL)
 	if err != nil {
@@ -64,11 +66,6 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		errOut(stderr, err)
 		return 1
 	}
-	prev, hadPrev, err := store.Get(hub)
-	if err != nil {
-		errOut(stderr, err)
-		return 1
-	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer cancel()
@@ -83,13 +80,14 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 		errOut(stderr, err)
 		return 1
 	}
-	if err := store.Put(hub, cred); err != nil {
+	old, replaced, err := store.Put(hub, cred)
+	if err != nil {
 		errOut(stderr, fmt.Errorf("signed in, but storing the credential failed: %w", err))
 		discardDevice(ctx, hub, cred, *tokenStdin, stderr)
 		return 1
 	}
 
-	outf(stdout, "Logged in to %s as %s (device %q).\n", hub, cred.Account, cred.DeviceName)
+	outf(stdout, "Logged in to %s as %s (device %q).\n", hub, printable(cred.Account), cred.DeviceName)
 	if !cred.DeviceExpiry.IsZero() {
 		outf(stdout, "The device stops working if unused for 90 days, and by %s at the latest.\n", cred.DeviceExpiry.Local().Format("2006-01-02"))
 	}
@@ -97,13 +95,48 @@ func cmdLogin(args []string, stdout, stderr io.Writer) int {
 	if s, err := loadSettings(); err == nil && s.PublishHub == "" {
 		outf(stdout, "To send new canvases to this hub by default: scrim config set publish hub --hub %s\n", hub)
 	}
-	if hadPrev && prev.DeviceID != "" && prev.DeviceID != cred.DeviceID {
-		outf(stderr, "note: this replaced an earlier login (device %q), which is still active on the hub; revoke it at %s/tokens if nothing else uses it\n", prev.DeviceName, hub)
+	if replaced {
+		retireOldDevice(ctx, hub, old, cred, *keepOld, stderr)
 	}
 	if os.Getenv(hubTokenEnv) != "" {
 		warn(stderr, hubTokenEnv+" is set in this shell and takes precedence over the stored login; unset it to push as yourself")
 	}
 	return 0
+}
+
+// revokeTimeout bounds revoking a device a login leaves behind. It runs after
+// the login itself is settled, so an unreachable hub must not hold that up.
+const revokeTimeout = 10 * time.Second
+
+// revoke ends the device token belongs to, even if ctx was cancelled (Ctrl-C).
+func revoke(ctx context.Context, hub, token string) error {
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), revokeTimeout)
+	defer cancel()
+	err := loginclient.Logout(ctx, hub, token)
+	if errors.Is(err, loginclient.ErrUnauthorized) {
+		return nil // already revoked or expired
+	}
+	return err
+}
+
+// retireOldDevice deals with the device whose credential a login just replaced.
+// Nothing has its token any more, so one that an earlier browser login made is
+// revoked. A token the person supplied may be in use elsewhere, and an entry
+// from an older scrim doesn't say which it was, so those only get a note. The
+// login has succeeded either way.
+func retireOldDevice(ctx context.Context, hub string, old, cred credstore.Credential, keep bool, stderr io.Writer) {
+	if old.Token == cred.Token || (old.DeviceID != "" && old.DeviceID == cred.DeviceID) {
+		return
+	}
+	if keep || old.Source != credstore.SourceBrowser {
+		outf(stderr, "note: this replaced an earlier login (device %q), which is still active on the hub; revoke it at %s/tokens if nothing else uses it\n", old.DeviceName, hub)
+		return
+	}
+	if err := revoke(ctx, hub, old.Token); err != nil {
+		warn(stderr, fmt.Sprintf("could not revoke this machine's earlier login (%v). It is still active on the hub: revoke device %q at %s/tokens", err, old.DeviceName, hub))
+		return
+	}
+	outf(stderr, "Revoked this machine's earlier login (device %q). Restart any scrim mcp that was already running, so it uses the new one.\n", old.DeviceName)
 }
 
 // discardDevice deals with a device that was signed in but could not be
@@ -116,7 +149,7 @@ func discardDevice(ctx context.Context, hub string, cred credstore.Credential, f
 	if fromStdin {
 		return
 	}
-	if err := loginclient.Logout(ctx, hub, cred.Token); err == nil {
+	if err := revoke(ctx, hub, cred.Token); err == nil {
 		outf(stderr, "The device %q this login created has been revoked on the hub; nothing was left behind.\n", cred.DeviceName)
 		return
 	}
@@ -129,11 +162,15 @@ func deviceName(flagVal string) string {
 	if n := strings.TrimSpace(flagVal); n != "" {
 		return n
 	}
+	const kind = "scrim cli"
 	host, err := os.Hostname()
 	if err != nil || host == "" {
-		return "scrim cli"
+		return kind
 	}
-	return host + " scrim cli"
+	if name, err := device.CleanName(host + " " + kind); err == nil {
+		return name
+	}
+	return kind
 }
 
 // loginWithBrowser runs the loopback + PKCE flow.
@@ -164,6 +201,7 @@ func loginWithBrowser(ctx context.Context, hub, name string, noBrowser bool, std
 		DeviceName: login.Device.Name,
 		Account:    login.Account.Email,
 		Subject:    login.Account.Subject,
+		Source:     credstore.SourceBrowser,
 		LoggedInAt: time.Now().UTC(),
 	}
 	if login.Device.ExpiresAt != nil {
@@ -289,7 +327,7 @@ func cmdLogout(args []string, stdout, stderr io.Writer) int {
 	defer cancel()
 	remoteErr := loginclient.Logout(ctx, hub, cred.Token)
 
-	if _, err := store.Delete(hub); err != nil {
+	if _, err := store.Delete(hub, cred.Token); err != nil {
 		errOut(stderr, fmt.Errorf("removing the stored credential: %w", err))
 		return 1
 	}
@@ -356,8 +394,8 @@ func cmdWhoami(args []string, stdout, stderr io.Writer) int {
 	if id.Account.Subject != "" {
 		account += " (sub " + id.Account.Subject + ")"
 	}
-	outf(stdout, "account: %s\n", account)
-	outf(stdout, "device:  %s (id %s)\n", id.Device.Name, id.Device.ID)
+	outf(stdout, "account: %s\n", printable(account))
+	outf(stdout, "device:  %s (id %s)\n", printable(id.Device.Name), printable(id.Device.ID))
 	if id.Device.ExpiresAt != nil {
 		outf(stdout, "expires: %s\n", id.Device.ExpiresAt.Local().Format(time.RFC3339))
 	}
@@ -373,8 +411,8 @@ func printStoredLogin(stdout io.Writer, store *credstore.Store, hub string) {
 		return
 	}
 	outf(stdout, "hub:     %s (unreachable; showing the stored login, not the hub's current view)\n", hub)
-	outf(stdout, "account: %s\n", cred.Account)
-	outf(stdout, "device:  %s (id %s)\n", cred.DeviceName, cred.DeviceID)
+	outf(stdout, "account: %s\n", printable(cred.Account))
+	outf(stdout, "device:  %s (id %s)\n", printable(cred.DeviceName), printable(cred.DeviceID))
 	if !cred.DeviceExpiry.IsZero() {
 		outf(stdout, "expires: by %s at the latest\n", cred.DeviceExpiry.Local().Format(time.RFC3339))
 	}

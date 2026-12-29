@@ -31,6 +31,10 @@ type Client struct {
 // timeout. A stuck or unresponsive daemon must not hang the CLI forever.
 const defaultTimeout = 10 * time.Second
 
+// maxResponseBytes bounds what is read of an answer. A list of thousands of
+// canvases fits many times over.
+const maxResponseBytes = 64 << 20
+
 // New returns a Client for the daemon at baseURL (e.g. "http://127.0.0.1:7777"),
 // with no capability token attached. Use NewWithToken for a daemon that has
 // auth enabled — an unauthenticated Client talking to such a daemon gets
@@ -214,11 +218,15 @@ func (c *Client) do(ctx context.Context, method, path string, body, out any) err
 
 	resp, err := c.http.Do(req)
 	if err != nil {
+		// A *url.Error quotes the whole URL, which carries the daemon's token.
+		if ue := new(url.Error); errors.As(err, &ue) {
+			err = ue.Err
+		}
 		return fmt.Errorf("calling %s %s: %w", method, path, err)
 	}
 	defer resp.Body.Close() //nolint:errcheck // response body close error is not actionable
 
-	data, err := io.ReadAll(resp.Body)
+	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return fmt.Errorf("reading response from %s %s: %w", method, path, err)
 	}

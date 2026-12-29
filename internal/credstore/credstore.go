@@ -11,12 +11,12 @@
 // directory, fsynced, then renamed over the old one, so a reader sees the old
 // file or the new one, never a torn one.
 //
-// Concurrent writers (two `scrim login`s racing) can lose one update; the last
-// rename wins and the file is never corrupt. That is accepted: logins are rare
-// and interactive.
+// Writers take turns through a lock file next to the store, so two `scrim
+// login`s at once each see the other's credential and none is lost.
 package credstore
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -28,6 +28,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/filelock"
 )
 
 // fileName is the store's file under the scrim config dir.
@@ -40,14 +41,21 @@ const fileVersion = 1
 // secret; the rest is what `scrim login` learned about it, for `scrim whoami`
 // to show without a round trip when the hub is unreachable.
 type Credential struct {
-	Token        string    `json:"token"`
-	DeviceID     string    `json:"device_id,omitempty"`
-	DeviceName   string    `json:"device_name,omitempty"`
-	Account      string    `json:"account,omitempty"`
-	Subject      string    `json:"subject,omitempty"`
+	Token      string `json:"token"`
+	DeviceID   string `json:"device_id,omitempty"`
+	DeviceName string `json:"device_name,omitempty"`
+	Account    string `json:"account,omitempty"`
+	Subject    string `json:"subject,omitempty"`
+	// Source is SourceBrowser for a device the login itself made. Empty for a
+	// token the person supplied, or an entry from before this was recorded.
+	Source       string    `json:"source,omitempty"`
 	LoggedInAt   time.Time `json:"logged_in_at"`
 	DeviceExpiry time.Time `json:"device_expires_at,omitzero"`
 }
+
+// SourceBrowser marks a device made by a browser login on this machine, which
+// nothing else has the token of.
+const SourceBrowser = "browser"
 
 // file is the on-disk shape.
 type file struct {
@@ -220,34 +228,61 @@ func (s *Store) Hubs() ([]string, error) {
 	return out, nil
 }
 
-// Put stores c for hubURL, replacing any credential already there.
-func (s *Store) Put(hubURL string, c Credential) error {
-	if c.Token == "" {
-		return errors.New("credential store: refusing to store an empty token")
+// lock makes writers take turns. It covers the read as well as the write.
+func (s *Store) lock() (release func(), err error) {
+	if _, err := s.prepareDir(); err != nil {
+		return nil, err
 	}
-	key, err := NormalizeHubURL(hubURL)
+	release, err = filelock.Lock(context.Background(), s.path+".lock")
 	if err != nil {
-		return err
+		return nil, fmt.Errorf("credential store: %w", err)
 	}
-	f, err := s.load()
-	if err != nil {
-		return err
-	}
-	f.Hubs[key] = c
-	return s.save(f)
+	return release, nil
 }
 
-// Delete removes hubURL's credential, reporting whether there was one.
-func (s *Store) Delete(hubURL string) (bool, error) {
+// Put stores c for hubURL and returns the credential it replaced, if any.
+func (s *Store) Put(hubURL string, c Credential) (old Credential, replaced bool, err error) {
+	if c.Token == "" {
+		return Credential{}, false, errors.New("credential store: refusing to store an empty token")
+	}
+	key, err := NormalizeHubURL(hubURL)
+	if err != nil {
+		return Credential{}, false, err
+	}
+	release, err := s.lock()
+	if err != nil {
+		return Credential{}, false, err
+	}
+	defer release()
+	f, err := s.load()
+	if err != nil {
+		return Credential{}, false, err
+	}
+	old, replaced = f.Hubs[key]
+	f.Hubs[key] = c
+	if err := s.save(f); err != nil {
+		return Credential{}, false, err
+	}
+	return old, replaced, nil
+}
+
+// Delete removes hubURL's credential if it is still the one with token,
+// reporting whether it was. A login that finished meanwhile is kept.
+func (s *Store) Delete(hubURL, token string) (bool, error) {
 	key, err := NormalizeHubURL(hubURL)
 	if err != nil {
 		return false, err
 	}
+	release, err := s.lock()
+	if err != nil {
+		return false, err
+	}
+	defer release()
 	f, err := s.load()
 	if err != nil {
 		return false, err
 	}
-	if _, ok := f.Hubs[key]; !ok {
+	if c, ok := f.Hubs[key]; !ok || c.Token != token {
 		return false, nil
 	}
 	delete(f.Hubs, key)

@@ -24,6 +24,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/hubhttp"
 )
 
 // Hub routes this package calls. They mirror internal/server's constants.
@@ -271,12 +273,16 @@ func do(ctx context.Context, method, target, token string, body io.Reader, conte
 	if token != "" {
 		req.Header.Set("Authorization", "Bearer "+token)
 	}
-	resp, err := http.DefaultClient.Do(req) //nolint:gosec // G704: the target is the hub URL the person passed
+	resp, err := hubhttp.Client.Do(req) //nolint:gosec // G704: the target is the hub URL the person passed
 	if err != nil {
 		cancel()
 		return nil, fmt.Errorf("reaching the hub: %w", err)
 	}
 	resp.Body = cancelOnClose{ReadCloser: resp.Body, cancel: cancel}
+	if err := hubhttp.Redirected(resp); err != nil {
+		_ = resp.Body.Close()
+		return nil, err
+	}
 	return resp, nil
 }
 

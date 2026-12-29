@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os/exec"
 	"runtime"
+	"time"
 )
 
 // commandFor returns the external command and arguments used to open rawURL
@@ -33,8 +34,27 @@ func Open(rawURL string) error {
 		return err
 	}
 	cmd := exec.Command(name, args...) //nolint:gosec // name/args come from commandFor's fixed per-platform table; rawURL is passed as a single argv element (never through a shell), so it can't inject additional arguments or commands
-	if err := cmd.Run(); err != nil {
-		return fmt.Errorf("running %s: %w", name, err)
+	return start(cmd, launchWait)
+}
+
+// launchWait is how long Open waits for the launcher to report a failure.
+const launchWait = 2 * time.Second
+
+// start runs cmd and returns its error if it fails within wait. After that it is
+// left running: where no browser was open yet, xdg-open can last as long as the
+// browser it became.
+func start(cmd *exec.Cmd, wait time.Duration) error {
+	if err := cmd.Start(); err != nil {
+		return fmt.Errorf("running %s: %w", cmd.Path, err)
+	}
+	done := make(chan error, 1)
+	go func() { done <- cmd.Wait() }()
+	select {
+	case err := <-done:
+		if err != nil {
+			return fmt.Errorf("running %s: %w", cmd.Path, err)
+		}
+	case <-time.After(wait):
 	}
 	return nil
 }

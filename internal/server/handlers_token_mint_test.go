@@ -331,6 +331,18 @@ func TestTokenMintBeginGate(t *testing.T) {
 	}
 }
 
+// TestTokenMintRefusesUnprintableName: a device's name reaches terminals, so it
+// is checked before the person is sent off to sign in.
+func TestTokenMintRefusesUnprintableName(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	alice := sessionFor(t, auth, idp, "sub-alice", "alice@example.com", nil)
+	for _, name := range []string{"laptop\x1b[2J", "a\u202eb", strings.Repeat("n", 101)} {
+		if rec := beginMint(t, s, alice, url.Values{"name": {name}}, nil); rec.Code != http.StatusBadRequest {
+			t.Errorf("mint of %q = %d, want 400", name, rec.Code)
+		}
+	}
+}
+
 // TestTokenMintRouteNeedsOIDC proves the step-up route exists only on a hub
 // that has an IdP to step up with -- and never on the default daemon.
 func TestTokenMintRouteNeedsOIDC(t *testing.T) {

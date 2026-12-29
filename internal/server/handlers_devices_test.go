@@ -185,6 +185,7 @@ func TestAdminMintRejectsRemovedFields(t *testing.T) {
 		{"allowed_grant_targets", `{"name":"agent","owner_email":"alice@example.com","allowed_grant_targets":{"everyone":true}}`, http.StatusBadRequest},
 		{"empty allowance still refused", `{"name":"agent","owner_email":"alice@example.com","allowed_grant_targets":{}}`, http.StatusBadRequest},
 		{"not JSON", `{`, http.StatusBadRequest},
+		{"name with an escape", `{"name":"a\u001b[2J"}`, http.StatusBadRequest},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {

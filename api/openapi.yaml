@@ -2705,7 +2705,9 @@ paths:
         schema:
           type: string
           maxLength: 100
-        description: The device's name on the Devices page (default `scrim cli`).
+        description: >-
+          The device's name on the Devices page (default `scrim cli`). At most 100 bytes; control
+          and text-direction characters are `400`.
     get:
       tags: [device-login]
       operationId: cliLoginPage
@@ -3731,7 +3733,10 @@ components:
       properties:
         name:
           type: string
-          description: A human-readable label for the device.
+          maxLength: 100
+          description: >-
+            A human-readable label for the device. At most 100 bytes; control and text-direction
+            characters are `400`.
         owner_email:
           type: string
           description: >-
