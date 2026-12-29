@@ -252,7 +252,10 @@ jobs:
           set -euo pipefail
           COMMIT=$(git rev-parse --short HEAD)
           DATE=$(date -u +%Y-%m-%dT%H:%M:%SZ)
-          LDFLAGS="-X github.com/jedwards1230/scrim/internal/version.Version=${VERSION} \
+          # -s -w leave out what only a debugger reads, about a third of the size.
+          # A crash still names its functions and lines.
+          LDFLAGS="-s -w \
+                   -X github.com/jedwards1230/scrim/internal/version.Version=${VERSION} \
                    -X github.com/jedwards1230/scrim/internal/version.Commit=${COMMIT} \
                    -X github.com/jedwards1230/scrim/internal/version.Date=${DATE}"
           mkdir -p dist

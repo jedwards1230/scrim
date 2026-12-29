@@ -250,7 +250,7 @@ export class Hub extends Server {
   }
 
   async run() {
-    this.scrim = new Process("scrim", this.args, this.root);
+    this.scrim = new Process("scrim", this.args, this.root, this.env);
     await this.scrim.waitUntil(() => responds(`${this.url}/readyz`));
   }
 
@@ -340,6 +340,48 @@ export class Hub extends Server {
     return `${this.url}/c/${id}/`;
   }
 }
+
+// Collector is an OpenTelemetry collector that keeps what it is sent. finish()
+// stops the hub, which sends the last of it, and returns everything.
+export class Collector {
+  metrics = [];
+  spans = [];
+
+  async start() {
+    const port = await freePort();
+    this.server = http.createServer(async (req, res) => {
+      let body = "";
+      for await (const chunk of req) body += chunk;
+      const { resourceMetrics = [], resourceSpans = [] } = JSON.parse(body);
+      for (const { scopeMetrics } of resourceMetrics) this.metrics = scopeMetrics[0].metrics;
+      for (const { resource, scopeSpans } of resourceSpans) {
+        const from = attributes(resource)["service.name"];
+        this.spans.push(...scopeSpans[0].spans.map((span) => ({ ...span, from, attributes: attributes(span) })));
+      }
+      res.end();
+    });
+    await new Promise((resolve) => this.server.listen(port, "127.0.0.1", resolve));
+    this.url = `http://127.0.0.1:${port}`;
+  }
+
+  async finish(hub) {
+    await hub.scrim.stop();
+    const series = (name) =>
+      this.metrics
+        .filter((m) => m.name === name)
+        .flatMap(({ sum, histogram }) => (sum ?? histogram).dataPoints)
+        .filter((p) => Number(p.asDouble ?? p.count) > 0) // a new series starts with a zero
+        .map((p) => ({ ...attributes(p), sum: p.asDouble ?? p.sum, count: Number(p.count) }));
+    return { series, spans: this.spans };
+  }
+
+  stop() {
+    this.server.closeAllConnections();
+    return new Promise((resolve) => this.server.close(resolve));
+  }
+}
+
+const attributes = ({ attributes = [] }) => Object.fromEntries(attributes.map(({ key, value }) => [key, value.stringValue ?? Number(value.intValue)]));
 
 // FlakyProxy forwards to a server until fail() is called; it then drops every
 // open connection and answers 502, like an ingress whose backend is restarting.

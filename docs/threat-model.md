@@ -306,6 +306,30 @@ apart.
   and says nothing about a canvas or a person. The gate exempts that one exact
   path, only on a hub that has the route.
 
+## Telemetry says nothing about anyone
+
+[Telemetry](hub.md#telemetry) is off unless the operator turns it on. A collector
+often has more readers than the hub, so it must not learn what is on the hub.
+
+- **Requests are known by route.** The path, the query, the caller and their
+  address never reach a metric or a span. A test sends requests that carry each
+  of these and searches everything that goes out for them.
+- **A page's word is held to closed sets.** `POST /__telemetry` accepts known
+  names, a few fixed values and possible durations, and leaves out the rest, so a
+  page can't put a name into the data or grow the number of series. It takes a
+  browser session on an Accounts hub and passes the read gate on an Open one, is
+  same-origin only, and is limited in size and rate. A viewer can still make up
+  plausible numbers: these are for tuning, not for billing or audit.
+- **Canvas script can't send anything itself.** The shell measures, and the
+  canvas and the editor run on opaque origins, so neither can call the hub's
+  endpoint. A canvas can tell the shell that it is ready or in use, so it can
+  skew its own page-open and active time.
+- **A caller doesn't choose what is recorded.** A `traceparent` header links a
+  request to the caller's trace, but sampling is the hub's own decision.
+- **The collector's credential stays with it.** `OTEL_EXPORTER_OTLP_HEADERS` goes
+  only to the address given: redirects aren't followed, and neither the headers
+  nor the address appear in a log.
+
 ## Revocable OIDC sessions, at the cost of a piece of state
 
 > **Reversed 2026-09-08.** This section previously described sessions as

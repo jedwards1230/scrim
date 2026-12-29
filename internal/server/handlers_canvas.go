@@ -18,6 +18,9 @@ var reloadScriptTemplate string
 //go:embed assets/frame.js
 var frameScript string
 
+//go:embed assets/frame-active.js
+var frameActiveScript string
+
 //go:embed assets/frame-storage.js
 var frameStorageScript string
 
@@ -304,7 +307,7 @@ func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode can
 	}
 	var injected []byte
 	if mode != serveDirect {
-		injected = injectFrameScript(html)
+		injected = s.injectActiveScript(injectFrameScript(html), mode)
 		// A hub's frame also gets the scrim.storage client (#200) and its
 		// localStorage (handlers_local.go), at the top of <head> so both exist
 		// before any canvas script runs. The default
@@ -341,6 +344,15 @@ func injectReloadScript(html []byte, id string) []byte {
 // the shell's is.
 func injectFrameScript(html []byte) []byte {
 	return injectBeforeBodyEnd(html, []byte("<script>\n"+frameScript+"</script>\n"))
+}
+
+// injectActiveScript has a framed page tell the shell that somebody is using it
+// (assets/frame-active.js), on a hub that measures that.
+func (s *Server) injectActiveScript(html []byte, mode canvasServeMode) []byte {
+	if mode != serveFramed || !s.telemetry.Browser() {
+		return html
+	}
+	return injectBeforeBodyEnd(html, []byte("<script>\n"+frameActiveScriptLean+"</script>\n"))
 }
 
 // injectBeforeBodyEnd inserts snippet before the last </body>, or appends it

@@ -44,6 +44,8 @@ const (
 	// CategoryConfig covers startup-time configuration concerns that aren't
 	// tied to a request, e.g. hubmode.go's legacy owner sweep.
 	CategoryConfig Category = "config"
+	// CategoryTelemetry covers what a hub could not send to its collector.
+	CategoryTelemetry Category = "telemetry"
 )
 
 var (

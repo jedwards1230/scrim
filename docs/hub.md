@@ -178,6 +178,8 @@ admin token's alone, through a transfer or the one-time
   account on an Accounts hub: the account the
   [operator migration](#operator-migration) moves admin-owned canvases to. The
   hub warns that it is ignored on an Open hub.
+- `--telemetry LIST` (env `SCRIM_HUB_TELEMETRY`) sends metrics, traces and
+  browser timings to an [OpenTelemetry collector](#telemetry). Off by default.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 
@@ -716,6 +718,77 @@ For Kubernetes, use the Helm chart at
 [`deploy/charts/scrim`](../deploy/charts/scrim/README.md)
 (`helm install scrim oci://ghcr.io/jedwards1230/charts/scrim`). The hub itself
 stays fully usable standalone, chart or no chart.
+
+## Telemetry
+
+A hub can send metrics and traces to an OpenTelemetry collector, or to anything
+else that takes OTLP over HTTP. It is off by default, and only `--telemetry`
+turns it on. `OTEL_*` variables that happen to be set don't.
+
+```bash
+SCRIM_HUB_TELEMETRY=metrics,traces,browser \
+OTEL_EXPORTER_OTLP_ENDPOINT=http://collector:4318 \
+  scrim hub --push-token "$TOKEN"
+```
+
+| Name | Sends |
+|---|---|
+| `metrics` | How many requests the hub answers and how long they take, canvases, and open pages. |
+| `traces` | A trace for each request. |
+| `browser` | What canvas pages measure in people's browsers, as metrics, traces or both. Needs at least one of the other two. |
+
+These standard variables set the rest:
+
+| Variable | Meaning |
+|---|---|
+| `OTEL_EXPORTER_OTLP_ENDPOINT` | The collector's address. scrim adds `/v1/metrics` and `/v1/traces`. |
+| `OTEL_EXPORTER_OTLP_HEADERS` | Headers to add, such as a credential: `Authorization=Bearer%20abc`. |
+| `OTEL_EXPORTER_OTLP_PROTOCOL` | Leave unset or `http/json`, the only one scrim speaks. |
+| `OTEL_EXPORTER_OTLP_METRICS_…`, `OTEL_EXPORTER_OTLP_TRACES_…` | `ENDPOINT` (the full address), `HEADERS` and `PROTOCOL` for one of the two, in place of the general one. |
+| `OTEL_SERVICE_NAME`, `OTEL_RESOURCE_ATTRIBUTES` | What to call this hub. The default is `scrim-hub`. Spans from browsers have `-browser` added. |
+| `OTEL_TRACES_SAMPLER`, `OTEL_TRACES_SAMPLER_ARG` | `traceidratio` and `0.1` keep a tenth of traces. `always_on` is the default. |
+
+Metrics go out once a minute and traces within a few seconds. A hub whose
+collector is away keeps working, drops the traces, and logs that at most every
+ten minutes.
+
+### What it measures
+
+| Metric | Type | Attributes |
+|---|---|---|
+| `http.server.request.duration` | histogram, seconds | `http.request.method`, `http.route`, `http.response.status_code` |
+| `scrim.canvases`, `scrim.viewers` | gauge | |
+| `scrim.browser.active.time` | counter, seconds | `scrim.activity` (`read`, `edit`, `comment`), `scrim.device` |
+| `scrim.browser.errors` | counter | `scrim.device` |
+| `scrim.browser.page.open.duration` | histogram, seconds | `scrim.device`, `scrim.outcome` |
+| `scrim.browser.editor.open.duration` | histogram, seconds | `scrim.device`, `scrim.outcome`, `scrim.file.size` |
+| `scrim.browser.editor.save.duration` | histogram, seconds | `scrim.device`, `scrim.outcome`, `scrim.file.size` |
+| `scrim.browser.editor.key.delay` | histogram, seconds | `scrim.device`, `scrim.file.size` |
+| `scrim.browser.editor.session.active.time` | histogram, seconds | `scrim.device` |
+
+`scrim.device` is `phone`, `tablet` or `desktop`. `scrim.outcome` is `ok`,
+`clash` (somebody else had changed the file), `refused`, `offline` or `failed`.
+`scrim.file.size` is the upper end of a group: `10KB`, `50KB`, `200KB`, `500KB`,
+`1024KB` or `larger`.
+
+Active time counts while the page is in front and somebody is using it. It stops
+after 5 minutes without a click, key, scroll or pointer movement, or 1 minute in
+the editor or the comments.
+
+Opening a canvas, opening the editor and saving are one trace each, from the
+browser through to the hub.
+
+### What it never sends
+
+No canvas name or ID, file name, address, text, person, account or IP address:
+not in a metric, a trace or an attribute. A request is known by its route, such
+as `/c/{id}/`. The hub accepts only the names and values listed above from a
+page. It uses the viewer's session to admit what a page sends, and doesn't
+record it.
+
+Browsers send to the hub, never to the collector. One that has Global Privacy
+Control or Do Not Track on sends nothing. With telemetry off, pages hold none of
+this script and are the same as on a hub without the feature.
 
 ## Canvas feedback
 

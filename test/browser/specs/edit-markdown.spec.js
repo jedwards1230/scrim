@@ -72,12 +72,12 @@ const status = (page) => page.locator("#edit-status");
 const edit = (page) => page.getByRole("button", { name: "Edit", exact: true });
 const done = (page) => page.getByRole("button", { name: "Done", exact: true });
 
-async function openEditor(page, url) {
+async function openEditor(page, url, options) {
   await page.goto(url);
   await expect(canvasHeading(page)).toHaveText("Plan");
   await waitForLiveStream(page);
   await edit(page).click();
-  await expect(text(page)).toContainText("First part.");
+  await expect(text(page)).toContainText("First part.", options);
 }
 
 // append types at the end of the paragraph that holds this text.
@@ -137,14 +137,16 @@ test("only what was edited changes in the file", async ({ hubPage: page, hub }) 
 
 test("a long file is edited like a short one", async ({ hubPage: page, hub }) => {
   test.slow();
-  await openEditor(page, hub.canvasURL("long"));
+  // Opening it and showing a change each take a CI machine about 10 seconds.
+  const patiently = { timeout: 40_000 };
+  await openEditor(page, hub.canvasURL("long"), patiently);
   await append(page, "First part.", " Yes.");
   await page.keyboard.press("Control+End");
   await page.keyboard.type("The end.");
   const want = LONG.replace("First part.", "First part. Yes.") + "\nThe end.\n";
   await expect.poll(() => onDisk(hub, "long") === want, { timeout: 15000 }).toBe(true);
   await write(hub, "long", (now) => now.replace("number 7.", "number seven."));
-  await expect(text(page)).toContainText("number seven.");
+  await expect(text(page)).toContainText("number seven.", patiently);
   await done(page).click();
   await expect(edit(page)).toBeVisible();
   expect(onDisk(hub, "long") === want.replace("number 7.", "number seven.")).toBe(true);
