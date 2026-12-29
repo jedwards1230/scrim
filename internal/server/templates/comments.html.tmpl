@@ -473,8 +473,10 @@
 
   // Coalesce changes during an in-flight read into one more read. A change
   // may have missed that response's snapshot even if it hasn't arrived yet.
+  // With an unsent draft it runs behind a closed panel too, because holdsReload
+  // needs to know whether the draft can still be posted.
   async function refresh() {
-    if (panel.hidden) return;
+    if (panel.hidden && !drafts.size) return;
     if (saving || pending) {
       refreshQueued = true;
       return;
@@ -601,8 +603,18 @@
   document.addEventListener("visibilitychange", function () {
     if (!document.hidden) refresh();
   });
+  // An unsent comment holds a reload only while its author can still get to it
+  // and post it: not once they may no longer comment, nor for a reply to a
+  // thread that was since resolved or deleted, unless it is the one on screen.
+  function holdsReload() {
+    if (saving) return true;
+    if (!data || !data.can_comment) return false;
+    return Array.from(drafts.keys()).some(function (id) {
+      return id === target || !id || data.threads.some(function (t) { return t.id === id && !t.resolved; });
+    });
+  }
   window.addEventListener("scrim-page-reload", function (e) {
-    if (drafts.size || saving) e.preventDefault();
+    if (holdsReload()) e.preventDefault();
   });
   window.addEventListener("scrim-content-change", function () {
     endInspection("The canvas reloaded. Try again on the current page.");

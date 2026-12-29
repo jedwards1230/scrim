@@ -17,6 +17,7 @@ test.use({
     "live-drop": { "index.html": html("before") },
     "live-idle-502": { "index.html": html("before") },
     "live-hold": { "index.html": html("before") },
+    "live-lost": { "index.html": html("before") },
   },
 });
 
@@ -221,4 +222,25 @@ test("reloading the page waits for an open dialog and an unsent comment", async 
   await draft.fill("");
   await expect(canvasHeading(page)).toHaveText("after");
   expect(await marked(page), "the page reloaded").toBe(false);
+});
+
+test("a comment that can no longer be posted doesn't hold the reload", async ({ hubPage: page, hub }) => {
+  test.slow();
+  await page.goto(hub.canvasURL("live-lost"));
+  await expect(canvasHeading(page)).toHaveText("before");
+  await waitForLiveStream(page);
+  await mark(page);
+  const toggle = page.locator("#comments-toggle");
+  await toggle.click();
+  await page.locator("#comments-panel").getByRole("textbox").fill("unsent");
+  await toggle.click();
+  await expect(page.locator("#comments-panel")).toBeHidden();
+
+  const gone = (route) => route.fulfill({ status: 404, body: "not found" });
+  await page.route("**/api/canvases/live-lost/comments", gone);
+  await page.route("**/c/live-lost/__raw/**", gone);
+  hub.writeFile("live-lost", "index.html", html("after"));
+  await expect(async () => {
+    expect(await marked(page), "the page reloaded").toBe(false);
+  }).toPass({ timeout: 20_000 });
 });
