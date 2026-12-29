@@ -1685,9 +1685,8 @@ paths:
         Open hub: on an Accounts hub a device is added by the person it acts as (`scrim login`, or
         the Devices & access page), so the admin push token is refused too, with `403`
         (`text/plain`, pointing at `scrim login`). Listing and revoking devices stay open to it. A browser
-        session is refused with `403`: canvas script runs on the hub's origin with the viewer's
-        session, so a session-authorized mint would hand any canvas a credential acting as its
-        viewer. A person mints from the Devices & access page (`/tokens`) instead, whose form
+        session is refused with `403`, because a session must not turn into a credential that
+        outlives it. A person mints from the Devices & access page (`/tokens`) instead, whose form
         posts to `POST /tokens/mint`. That is an HTML flow, not part of this API: it re-authenticates
         the person at the IdP (OIDC step-up, `prompt=login`, checked against `auth_time`) and shows
         the secret once on the callback's page. A user-token principal is likewise `403` (no
