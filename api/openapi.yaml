@@ -2107,8 +2107,8 @@ paths:
       operationId: listPrincipals
       summary: Autocomplete observed principals for the share dialog.
       description: >-
-        Returns the principals the hub has lazily observed (from logins, verified forwarded
-        actors, and grant targets) whose email or display name case-insensitively starts with `q`,
+        Returns the people the hub has seen (from logins and verified forwarded actors, never an
+        address that was only typed in as a grant target) whose email or display name case-insensitively starts with `q`,
         capped at 20 and sorted by email. With `q` omitted or empty it returns the first 20
         principals. This is a display-only, best-effort convenience feeding the browser share
         dialog's grantee field — it is NOT an authorization source, and a principal absent here can
@@ -3576,13 +3576,16 @@ components:
           type: string
           description: >-
             The canvas's owning principal id (an email; "admin" for legacy/bootstrap canvases).
-            Present on a hub, except for a canvas whose metadata cannot be read; the local daemon
-            omits it. Additive.
+            On a hub, present for a caller who may read the canvas's `/grants`; omitted for one who
+            may only view it (through a share link or an `everyone` grant), and for a canvas whose
+            metadata cannot be read. The local daemon omits it. Additive.
         grants:
           type: array
           description: >-
             The canvas's sharing list (hub). Secret-free — a share-link grant's secret hash is
-            never serialized here, only its public id + kind. Additive; omitted when empty.
+            never serialized here, only its public id + kind. Additive; omitted when empty and,
+            like `owner`, for a caller who may not read `/grants`. For that caller `visibility`
+            says only whether the hub enforces it.
           items:
             $ref: '#/components/schemas/Grant'
         visibility:
@@ -3920,7 +3923,9 @@ components:
           type: array
           items:
             type: string
-          description: Group memberships observed for this principal, for a group-grant hint.
+          description: >-
+            The caller's own observed groups. Set only on the row that is the caller; nobody is
+            told which groups another person is in.
       required: [email]
 
     WhoamiAccount:

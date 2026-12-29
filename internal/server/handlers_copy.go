@@ -202,7 +202,7 @@ func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, sta
 			return false
 		}
 	}
-	otherOwner := func(src canvas.Ref) bool { return ownerOrAdmin(src).Address != strandedOwner.Address }
+	otherOwner := func(src canvas.Ref) bool { return !sameOwner(src, strandedOwner) }
 	land := func(d canvasdata.Held) error {
 		// Belt and braces: the target was absent when authorized, and every
 		// creator of a canvas dir (create, push, copy, revert) holds this
@@ -256,6 +256,15 @@ func (s *Server) copyToNew(w http.ResponseWriter, r *http.Request, from, to, sta
 		writeJSONError(w, http.StatusInternalServerError, "the target's stored data could not be removed, so nothing was copied")
 	}
 	return false
+}
+
+// sameOwner reports whether two recorded owners are one: by account when both
+// name one, since an address can pass to another person, else by address.
+func sameOwner(a, b canvas.Ref) bool {
+	if a.Subject != "" && b.Subject != "" {
+		return a.Subject == b.Subject
+	}
+	return ownerOrAdmin(a).Address == ownerOrAdmin(b).Address
 }
 
 // recordCopyOwnerSubject gives a new copy an owner subject when CopyMeta
@@ -359,7 +368,7 @@ func (s *Server) overwriteCopy(w http.ResponseWriter, from, to, staging, staging
 			keepTargetGrants = func(sourceOwner canvas.Ref) bool {
 				// A content replacement must not silently turn off the target's
 				// collaboration guard or evict its Editors, even for one owner.
-				return hasEditorGrant(grants) || ownerOrAdmin(sourceOwner).Address != ownerOrAdmin(owner).Address
+				return hasEditorGrant(grants) || !sameOwner(sourceOwner, owner)
 			}
 		}
 		*metaErr = canvas.CopyMetaKeepOwner(s.metaDir, from, to, ownerOrAdmin(owner), keepTargetGrants)

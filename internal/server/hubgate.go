@@ -268,6 +268,10 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 		if !s.admitAgentConn(w, r, c, tok) {
 			return
 		}
+		// Only now is the actor somebody this hub admits.
+		if s.agentActorOf(r, c, tok) != nil {
+			s.observeForwardedActor(c)
+		}
 
 		// On an Accounts hub the admin push token creates nothing, and neither
 		// does a credential that would record what it creates as admin-owned
@@ -428,9 +432,7 @@ func forwardedActorClaims(r *http.Request) identity.Claims {
 // matched) and the browser session that resolved it (nil unless branch 3
 // matched -- the caller renews that session, which needs a ResponseWriter this
 // function deliberately does not take). It never calls out to the IdP -- it
-// reads the presented credential only. Its one side effect is feeding the
-// display-only principal registry when a forwarded actor is resolved
-// (best-effort; enforcement never reads that registry).
+// reads the presented credential only, and has no side effects.
 //
 // On an Accounts hub each person's claims carry the account the credential
 // acts as (withAccount), which is all ownership and user grants match
@@ -459,7 +461,6 @@ func (s *Server) resolveClaims(r *http.Request) (identity.Claims, *device.Device
 		}
 		fc := forwardedActorClaims(r)
 		c := s.withAccount(fc, s.attestedAccount(r, fc.Subject))
-		s.observeForwardedActor(c)
 		return c, nil, nil
 	}
 

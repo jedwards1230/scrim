@@ -97,6 +97,23 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	heartbeat := time.NewTicker(sseHeartbeatInterval)
 	defer heartbeat.Stop()
 
+	// The gate decided once, when the stream opened. Asked again before each
+	// event and heartbeat, so a stream ends within a heartbeat of the access.
+	linkID := ""
+	if _, grants, err := canvas.LoadOwnerGrants(s.metaDir, id); err == nil {
+		linkID = matchingLink(grants, linkSecretFrom(r))
+	}
+	viewer := s.requestGrant(r, id, linkID)
+	ended := func() bool {
+		if allowed, _ := s.frameGrantAccess(viewer); allowed {
+			return false
+		}
+		// The reload brings the page to what its viewer may see now.
+		_, _ = io.WriteString(w, "event: reload\ndata: reload\n\n")
+		flusher.Flush()
+		return true
+	}
+
 	for {
 		select {
 		case <-r.Context().Done():
@@ -108,6 +125,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			// left open indefinitely (see initiateShutdown).
 			return
 		case <-events.reload:
+			if ended() {
+				return
+			}
 			// Reload first: a client that gets only half of this must reload
 			// once too often rather than believe it is up to date.
 			if _, err := fmt.Fprintf(w, "event: reload\ndata: reload\n\n"+sseStateEvent, s.hub.state(id)); err != nil {
@@ -118,6 +138,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-events.comments:
+			if ended() {
+				return
+			}
 			// Admission to the canvas stream is not permission to read
 			// comments: a share link can watch the canvas, and a grant or
 			// session may have been revoked since the stream opened.
@@ -129,6 +152,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			}
 			flusher.Flush()
 		case <-heartbeat.C:
+			if ended() {
+				return
+			}
 			if _, err := fmt.Fprint(w, ": heartbeat\n\n"); err != nil {
 				return
 			}

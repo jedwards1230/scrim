@@ -617,9 +617,10 @@ the root write credential.
   [`scrim share`/`grants`/`unshare`](hub.md#sharing-from-the-terminal) verbs do
   the same over the machine API. See [The share dialog](#the-share-dialog)
   for what it tells the person sharing. Grantee autocomplete comes from
-  `GET /api/principals?q=` — principals the hub has *observed* (logins, verified
-  forwarded actors, grant targets), display-only, never an
-  authorization source. For anyone the hub has not seen yet, type the full email
+  `GET /api/principals?q=` — people the hub has *seen* (logins, verified
+  forwarded actors), display-only, never an
+  authorization source. It leaves out addresses somebody only typed in, and tells nobody
+  which groups another person is in. For anyone the hub has not seen yet, type the full email
   address.
 - **Duplicate & delete from the canvas shell** — `POST /api/canvases/{id}/copy`
   and `DELETE /api/canvases/{id}`. Both accept a browser session that may

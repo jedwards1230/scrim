@@ -124,7 +124,7 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas")
 		return
 	}
-	writeJSON(w, http.StatusCreated, s.canvasResponse(info))
+	writeJSON(w, http.StatusCreated, s.canvasResponse(info, claimsFrom(r.Context())))
 }
 
 // handleListCanvases serves GET /api/canvases.
@@ -138,7 +138,7 @@ func (s *Server) handleListCanvases(w http.ResponseWriter, r *http.Request) {
 	c := claimsFrom(r.Context())
 	resp := make([]apiclient.CanvasResponse, 0, len(infos))
 	for _, info := range infos {
-		item := s.canvasResponse(info)
+		item := s.canvasResponse(info, c)
 		item.CanEdit = s.isHub() && info.MetaErr == nil && c.Can(identity.Edit, ownerOrAdmin(info.Owner), info.Grants)
 		resp = append(resp, item)
 	}
@@ -398,7 +398,11 @@ func (s *Server) handleStop(w http.ResponseWriter, r *http.Request) {
 	s.initiateShutdown()
 }
 
-func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
+// canvasResponse describes a canvas to the caller holding claims c. On a hub,
+// who owns it and who it is shared with is told only to a caller who may read
+// that from /grants too: somebody who reached the canvas through a link or an
+// everyone grant may open it, not learn who else can.
+func (s *Server) canvasResponse(info canvas.Info, c identity.Claims) apiclient.CanvasResponse {
 	url := fmt.Sprintf("http://%s:%d/c/%s/", s.cfg.Host, s.port, info.ID)
 	if !s.cfg.NoAuth {
 		url += "?t=" + s.token
@@ -420,7 +424,14 @@ func (s *Server) canvasResponse(info canvas.Info) apiclient.CanvasResponse {
 	// byte-for-byte what it was (hub_test.go invariant). It is omitted for a
 	// canvas whose metadata cannot be read, which has no owner to summarize and
 	// is not the admin's; Owner and Grants above are already empty for one.
-	if s.isHub() && info.MetaErr == nil {
+	if !s.isHub() || info.MetaErr != nil {
+		return resp
+	}
+	if !c.Can(identity.ListGrants, ownerOrAdmin(info.Owner), info.Grants) {
+		resp.Owner, resp.Grants = "", nil
+		v := apiclient.HiddenVisibility(s.visibilityEnforced())
+		resp.Visibility = &v
+	} else {
 		v := s.canvasVisibility(info.Owner, info.Grants)
 		resp.Visibility = &v
 	}

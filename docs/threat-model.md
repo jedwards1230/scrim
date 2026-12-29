@@ -113,6 +113,22 @@ In local mode the file tools stay inside the canvas directory, also when a file
 in it is a symlink. That protects the rest of the disk from a canvas somebody
 else prepared, not from the agent, which usually has a shell of its own.
 
+## Access is re-checked, not only at the start
+
+The gate decides when a request arrives, but some requests last. So the hub asks
+again while they run:
+
+- **A write** checks, under the canvas's lock and just before it changes
+  anything, that the credential still works and may still do that. A long upload
+  whose device was revoked, whose session was signed out or whose account was
+  disabled meanwhile changes nothing (`401`).
+- **An open event stream** checks before every event and every 15 seconds. One
+  whose viewer lost access gets a last "reload" and ends.
+
+A caller who may view a canvas but not read its sharing list learns neither its
+owner nor who else it is shared with from `GET /api/canvases`. The page itself
+still names the owner to anyone who can open it.
+
 ## Canvas script never runs on the hub's origin
 
 Canvas content is agent-authored HTML and is never trusted. Before

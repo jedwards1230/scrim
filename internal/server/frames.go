@@ -5,6 +5,7 @@ import (
 	"encoding/base64"
 	"fmt"
 	"maps"
+	"net/http"
 	"slices"
 	"strconv"
 	"strings"
@@ -556,37 +557,60 @@ func (s *Server) frameAccess(id, tok string) (g frameGrant, allowed, review bool
 	return g, allowed, review
 }
 
-func (s *Server) frameGrantAccess(g frameGrant) (allowed, review bool) {
-	id := g.canvasID
+// requestGrant is what r's own credential may be re-checked with later, for
+// canvas id: a stream or an upload can outlast the credential that began it.
+func (s *Server) requestGrant(r *http.Request, id, linkID string) frameGrant {
+	c, dev := claimsFrom(r.Context()), deviceFrom(r.Context())
+	g := frameGrant{canvasID: id, claims: c, sessionID: sessionIDFrom(r.Context()), linkID: linkID, agent: s.agentActorOf(r, c, dev)}
+	if dev != nil {
+		g.userTokenID = dev.ID
+	}
+	return g
+}
+
+// credentialLive reports whether the credential behind g is still good: not
+// signed out, revoked or expired, and its account not disabled. A store that
+// cannot be read counts as not. It returns the claims the credential has now.
+func (s *Server) credentialLive(g frameGrant) (identity.Claims, bool) {
 	if g.agent != nil {
 		if ok, err := s.admitAgent(*g.agent); err != nil || !ok {
-			return false, false
+			return g.claims, false
 		}
 	}
 	if g.sessionID != "" && !s.sessionLive(g.sessionID) {
-		return false, false
+		return g.claims, false
 	}
 	var userTok *device.Device
 	if g.userTokenID != "" {
 		if s.devices == nil {
-			return false, false
+			return g.claims, false
 		}
 		d, ok, err := s.devices.Active(g.userTokenID)
 		if err != nil || !ok {
-			return false, false
+			return g.claims, false
 		}
 		userTok = &d
 		if s.HubMode() == HubModeAccounts {
 			current := s.withAccount(identity.Claims{Email: d.OwnerEmail}, s.deviceAccount(d))
 			if current.Account == "" || current.Account != g.claims.Account {
-				return false, false
+				return g.claims, false
 			}
 			g.claims = current
 		}
 	}
 	if disabled, err := s.accountDisabled(g.claims, userTok, g.sessionID != "", g.agent != nil); err != nil || disabled {
+		return g.claims, false
+	}
+	return g.claims, true
+}
+
+func (s *Server) frameGrantAccess(g frameGrant) (allowed, review bool) {
+	id := g.canvasID
+	claims, live := s.credentialLive(g)
+	if !live {
 		return false, false
 	}
+	g.claims = claims
 	if s.HubMode() != HubModeAccounts && g.snapshot == "" {
 		return true, false
 	}

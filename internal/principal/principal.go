@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
 	"sort"
 	"sync"
 	"time"
@@ -42,6 +43,11 @@ const (
 
 // fileName is the registry's single JSON document under the meta directory.
 const fileName = "principals.json"
+
+// lastSeenStep is how stale LastSeen may get before a sighting that changes
+// nothing else is written. An agent is seen on each of its requests, and each
+// write replaces the whole file.
+const lastSeenStep = time.Hour
 
 // Registry is the lazily-populated principal store. Construct it with New. It
 // is safe for concurrent use.
@@ -79,10 +85,18 @@ func (r *Registry) Observe(email, displayName string, groups []string, source st
 	if !ok {
 		p = Principal{Email: email, FirstSeen: now, Source: source}
 	}
+	before := p
+	if p.Source == SourceGrantTarget && source != SourceGrantTarget {
+		p.Source = source // first only typed in, now seen in person
+	}
 	if displayName != "" {
 		p.DisplayName = displayName
 	}
 	p.GroupsSeen = mergeGroups(p.GroupsSeen, groups)
+	if ok && p.Source == before.Source && p.DisplayName == before.DisplayName &&
+		slices.Equal(p.GroupsSeen, before.GroupsSeen) && now.Sub(before.LastSeen) < lastSeenStep {
+		return nil
+	}
 	p.LastSeen = now
 	principals[email] = p
 
@@ -159,7 +173,7 @@ func (r *Registry) save(principals map[string]Principal) error {
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing temp registry file: %w", err)
 	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil { //nolint:gosec // registry holds no secrets
+	if err := os.Chmod(tmpPath, 0o600); err != nil {
 		return fmt.Errorf("setting registry file permissions: %w", err)
 	}
 	if err := os.Rename(tmpPath, r.path); err != nil {
