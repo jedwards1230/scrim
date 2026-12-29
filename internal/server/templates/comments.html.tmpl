@@ -553,6 +553,7 @@
     try {
       var response = await fetch(base + path, options);
       if (response.ok) {
+        reloadNoted = false; // another draft may still hold the reload
         if (!path) {
           drafts.delete(target);
           body.value = "";

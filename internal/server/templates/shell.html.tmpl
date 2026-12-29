@@ -285,11 +285,7 @@
     var d = e.data;
     if (!d || d.scrim !== "ready" || pendingReload === null) return;
     clearTimeout(pendingReload);
-    pendingReload = null;
-    if (held) {
-      held = false;
-      window.dispatchEvent(new Event("scrim-page-reload-over"));
-    }
+    reloadSettled();
     if (reloadAgain) {
       // An edit landed while the previous reload was in flight; its message
       // may have reached the outgoing document. Reload once more so the frame
@@ -329,8 +325,15 @@
       pendingReload = setTimeout(reloadPage, 1000);
       return;
     }
-    pendingReload = null;
+    reloadSettled(); // before the browser asks "Leave site?", which may be refused
     window.location.reload();
+  }
+
+  function reloadSettled() {
+    pendingReload = null;
+    if (!held) return;
+    held = false;
+    window.dispatchEvent(new Event("scrim-page-reload-over"));
   }
 
   function reloadFrame() {
