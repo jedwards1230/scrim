@@ -2715,6 +2715,8 @@ paths:
       description: >-
         Redirects a browser to the OIDC provider. Present only when the hub is configured with OIDC.
         A machine client authenticates with the push-token bearer and never uses this.
+        On a hub with tool servers, a browser that is already signed in and comes from another site
+        (`Sec-Fetch-Site`) is sent to the dashboard instead.
       security: []
       parameters:
         - name: return_to
@@ -2725,7 +2727,8 @@ paths:
           description: Where to send the browser after a successful login.
       responses:
         '302':
-          description: Redirect to the OIDC provider's authorization endpoint.
+          description: >-
+            Redirect to the OIDC provider's authorization endpoint, or to the dashboard as above.
         '500':
           description: >-
             The per-attempt state or nonce could not be generated, so no login was started.

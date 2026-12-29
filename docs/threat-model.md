@@ -479,8 +479,9 @@ What that protects against:
   responses are limited in size and time, and an answer that names another issuer is
   refused. The hub sends no server scrim's own sign-in, or the login it holds for
   another server.
-- **Another site.** Only a click on the hub's own page starts a sign-in, and only the
-  browser session that started one can finish it, once.
+- **Another site.** Only a click on the hub's own page starts a sign-in at a tool
+  server, and only the browser session that started one can finish it, once. Another
+  site can't end somebody's connections by signing them in to the hub again either.
 
 What it does **not** protect against:
 

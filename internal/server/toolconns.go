@@ -166,6 +166,22 @@ func (s *Server) endToolSubject(subject string) {
 	}
 }
 
+// handleToolLogin is the login of a hub with tool connections. Signing in again
+// ends the connections of the session it replaces (giveToolKey), and a provider
+// that still knows the person does that without asking them. So another site
+// can't start it for somebody who is signed in. A session the gate sends here
+// for want of an account doesn't count as signed in, or it would go in circles.
+func (s *Server) handleToolLogin(w http.ResponseWriter, r *http.Request) {
+	site := r.Header.Get("Sec-Fetch-Site")
+	if site == "cross-site" || site == "same-site" {
+		if sess, ok := s.oidcAuth.SessionFromRequest(r); ok && s.sessionLive(sess.ID) && !s.sessionHasNoAccount(sess.Subject) {
+			http.Redirect(w, r, "/", http.StatusFound)
+			return
+		}
+	}
+	s.oidcAuth.HandleLogin(w, r)
+}
+
 // handleToolLogout is the logout of a hub with tool connections. The browser is
 // here with its key, so this is the moment its logins can be revoked at their
 // servers. Whatever happens here, oidc's logout ends the session and then

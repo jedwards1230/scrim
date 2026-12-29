@@ -19,6 +19,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
@@ -547,6 +548,46 @@ func TestSigningInAgainEndsToolConnections(t *testing.T) {
 		t.Errorf("%d sessions, then %d, %v", len(before), len(after), err)
 	}
 	alice.mustConnect("notes", "alice")
+}
+
+// TestAnotherSiteCannotSignInAgain: signing in again ends connections, and the
+// provider here never asks, so a page elsewhere mustn't be able to start it.
+func TestAnotherSiteCannotSignInAgain(t *testing.T) {
+	h := newToolHub(t)
+	alice := h.signIn("alice")
+	alice.mustConnect("notes", "alice")
+	from := func(site string) *http.Response {
+		header := navigation()
+		header.Set("Sec-Fetch-Site", site)
+		return alice.do(http.MethodGet, "/auth/login?return_to=/tokens", header, true)
+	}
+	for _, site := range []string{"cross-site", "same-site"} {
+		if at := from(site).Request.URL.Path; at != "/" {
+			t.Errorf("%s: ended at %s", site, at)
+		}
+		if alice.state("notes") != toolconn.StateConnected {
+			t.Fatalf("%s: the connection ended", site)
+		}
+	}
+	// Somebody whose account or session is gone still gets in by a link elsewhere.
+	accounts := h.s.accounts
+	h.s.accounts = account.New(t.TempDir())
+	if resp := from("cross-site"); resp.StatusCode != http.StatusOK || resp.Request.URL.Path != "/tokens" {
+		t.Errorf("without an account: %d at %s", resp.StatusCode, resp.Request.URL)
+	}
+	h.s.accounts = accounts
+	live, err := h.s.sessions.List("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, rec := range live {
+		if _, err := h.s.sessions.Revoke(rec.ID, "alice"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if resp := from("cross-site"); resp.StatusCode != http.StatusOK || resp.Request.URL.Path != "/tokens" {
+		t.Errorf("without a session: %d at %s", resp.StatusCode, resp.Request.URL)
+	}
 }
 
 // TestRunLooksAfterToolConnections: a running hub removes what a session left
