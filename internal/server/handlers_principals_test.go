@@ -60,8 +60,8 @@ func TestHandlePrincipalsFilters(t *testing.T) {
 		if got[0].Email != "alice@example.com" {
 			t.Errorf("first = %q, want alice@example.com (email-sorted)", got[0].Email)
 		}
-		if got[0].DisplayName != "Alice Anderson" || len(got[0].GroupsSeen) != 1 {
-			t.Errorf("alice suggestion = %+v, want name + one group", got[0])
+		if got[0].DisplayName != "Alice Anderson" || len(got[0].GroupsSeen) != 0 {
+			t.Errorf("alice suggestion = %+v, want a name and no groups", got[0])
 		}
 	})
 

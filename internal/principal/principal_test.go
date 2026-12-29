@@ -6,6 +6,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 func TestObserveUpsertsAndMergesGroups(t *testing.T) {
@@ -124,5 +125,32 @@ func TestObserveConcurrent(t *testing.T) {
 	wg.Wait()
 	if got := r.List(); len(got) != 1 {
 		t.Errorf("concurrent Observe of one email produced %d entries, want 1", len(got))
+	}
+}
+
+// TestObserveSkipsAnUnchangedSighting: an agent is seen on every request, and
+// each save rewrites the whole file.
+func TestObserveSkipsAnUnchangedSighting(t *testing.T) {
+	r := New(t.TempDir())
+	now := time.Date(2026, 12, 29, 12, 0, 0, 0, time.UTC)
+	r.now = func() time.Time { return now }
+	see := func(groups ...string) time.Time {
+		t.Helper()
+		if err := r.Observe("a@x", "A", groups, SourceForwardedHeader); err != nil {
+			t.Fatal(err)
+		}
+		return r.List()[0].LastSeen
+	}
+	first := see("eng")
+	now = now.Add(time.Minute)
+	if got := see("eng"); !got.Equal(first) {
+		t.Errorf("an unchanged sighting was saved: last seen %v", got)
+	}
+	if got := see("eng", "ops"); !got.Equal(now) {
+		t.Errorf("a new group was not saved: last seen %v", got)
+	}
+	now = now.Add(lastSeenStep)
+	if got := see("eng", "ops"); !got.Equal(now) {
+		t.Errorf("last seen %v, want it brought up to date", got)
 	}
 }

@@ -13,11 +13,19 @@ import (
 
 // lockForWrite locks the canvases and repeats the gate's decision, that the
 // caller may do a to each of them, after staging the request and while holding
-// the same locks as changes to ownership and grants. It answers a refusal
-// itself.
+// the same locks as changes to ownership and grants. It also checks that the
+// credential itself still works, since an upload can take minutes. It answers a
+// refusal itself.
 func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, a identity.Action, ids ...string) (func(), bool) {
 	c := claimsFrom(r.Context())
 	unlock, err := s.lockAuthorized(c, a, ids...)
+	if err == nil {
+		if _, live := s.credentialLive(s.requestGrant(r, "", "")); !live {
+			unlock()
+			writeJSONError(w, http.StatusUnauthorized, "this credential was revoked while the request was in progress; nothing was changed")
+			return nil, false
+		}
+	}
 	switch {
 	case errors.Is(err, errWriteDenied):
 		s.denyWrite(w, r, c, deviceFrom(r.Context()))

@@ -353,7 +353,9 @@ the people who actually call it. See [identity.md](identity.md#the-attestor-cred
 
 So the outcome is never silent, `add`, `copy_canvas`, and `push` in hub mode
 report it: the structured result carries `owner` and a `visibility` summary
-(also listed per canvas by `list`), the text result adds `owner:` and
+(also listed per canvas by `list`, for a caller who may read the canvas's sharing
+list; anyone else gets no `owner`, and a `visibility` that says only whether the hub
+enforces it), the text result adds `owner:` and
 `visible to:` lines, and when no signed-in person can see the canvas both carry a
 `warning` naming the hub's `/tokens` page. Agents should relay that warning to
 the human rather than hand over a URL that will not open.

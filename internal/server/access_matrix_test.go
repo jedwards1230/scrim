@@ -11,9 +11,11 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
+	"github.com/jedwards1230/scrim/internal/session"
 )
 
 // The access matrix (#79): every kind of caller against the real route of
@@ -466,10 +468,14 @@ func TestEditorIsNotAnOwnerAtEachCheck(t *testing.T) {
 	}{{"alice", true}, {"ed", false}, {"cora", false}} {
 		t.Run(tc.name, func(t *testing.T) {
 			c := accountClaims("sub-"+tc.name, tc.name+"@example.com")
+			now := time.Now()
+			if err := s.sessions.Create(session.Record{ID: "session-" + tc.name, Subject: c.Subject, CreatedAt: now, LastSeen: now, ExpiresAt: now.Add(time.Hour)}); err != nil {
+				t.Fatal(err)
+			}
 			request := func(path string) *http.Request {
 				r := httptest.NewRequest(http.MethodDelete, path, nil)
 				r.SetPathValue("id", "doc")
-				return r.WithContext(withSessionID(withClaims(r.Context(), c), "session"))
+				return r.WithContext(withSessionID(withClaims(r.Context(), c), "session-"+tc.name))
 			}
 			passes := func(scope, key string) bool {
 				reached := false

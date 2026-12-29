@@ -56,6 +56,16 @@ func NewVisibility(enforced bool, owner string, grants []CanvasGrant) Visibility
 	return v
 }
 
+// HiddenVisibility is the Visibility given to a caller who may see the canvas
+// but not who else can. It says only whether the hub enforces visibility.
+func HiddenVisibility(enforced bool) Visibility {
+	v := Visibility{Enforced: enforced, Summary: "you; this account may not see who else"}
+	if !enforced {
+		v.Summary = describeVisibility(false, "", nil)
+	}
+	return v
+}
+
 // Unreachable reports whether no signed-in person can see the canvas: an
 // admin-owned canvas, on a hub that enforces visibility, shared with nobody.
 // That is the case worth warning about -- every step "succeeded", and the

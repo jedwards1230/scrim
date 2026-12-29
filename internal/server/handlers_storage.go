@@ -418,6 +418,9 @@ var (
 func (s *Server) storageWriteCheck(r *http.Request, id string, scope canvasdata.Scope, c identity.Claims) canvasdata.Authorize {
 	linkKey := linkSecretFrom(r)
 	return func() (string, error) {
+		if _, live := s.credentialLive(s.requestGrant(r, id, "")); !live {
+			return "", errStorageForbidden
+		}
 		if !canvas.Exists(s.canvasesDir, id) {
 			return "", errStorageCanvasGone
 		}
@@ -590,6 +593,9 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	err := s.canvasData.PurgeViewers(id, func() error {
+		if _, live := s.credentialLive(s.requestGrant(r, id, "")); !live {
+			return errStorageForbidden
+		}
 		if !canvas.Exists(s.canvasesDir, id) {
 			return errStorageCanvasGone
 		}
