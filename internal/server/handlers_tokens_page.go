@@ -54,6 +54,8 @@ func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", shellCSP)
+	w.Header().Set("Cache-Control", "no-store")
 	if err := tokensTemplate.Execute(w, data); err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 	}

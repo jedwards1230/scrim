@@ -370,6 +370,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 			return c.Subject == cur.Subject && ownerOrAdmin(c).Address == current
 		})
 		if transferred {
+			s.retireFrames(id)
 			owner = newOwner.Address
 			if owner != current { // as TransferOwnerIf records it
 				previous = current

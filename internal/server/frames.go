@@ -4,6 +4,7 @@ import (
 	"crypto/rand"
 	"encoding/base64"
 	"fmt"
+	"maps"
 	"slices"
 	"strconv"
 	"strings"
@@ -39,6 +40,9 @@ import (
 //     for the daemon's lifetime -- the local daemon's capability token and a
 //     non-OIDC hub's --read-token are flags, so rotating either means a restart,
 //     and a restart forgets every frame token anyway;
+//   - retired when somebody loses the canvas (see retireFrames): the canvas's
+//     script can read its own frame URL, so whoever wrote that script may hold
+//     its viewers' tokens. Losing Edit, or the canvas itself, ends them all;
 //   - opaque: random bytes, never a signed copy of the viewer's identity, so the
 //     canvas script that can read its own URL learns nothing about the viewer.
 //
@@ -347,6 +351,31 @@ func (fs *frameStore) lookup(tok, canvasID string) (frameGrant, bool) {
 	return *g, true
 }
 
+// dropCanvas removes every token of canvasID and returns how many there were.
+func (fs *frameStore) dropCanvas(canvasID string) int {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	n := 0
+	for tok, g := range fs.grants {
+		if g.canvasID == canvasID {
+			fs.removeLocked(tok)
+			n++
+		}
+	}
+	return n
+}
+
+// canvases returns the ids that have a token.
+func (fs *frameStore) canvases() []string {
+	fs.mu.Lock()
+	defer fs.mu.Unlock()
+	ids := map[string]struct{}{}
+	for _, g := range fs.grants {
+		ids[g.canvasID] = struct{}{}
+	}
+	return slices.Collect(maps.Keys(ids))
+}
+
 func (fs *frameStore) removeLocked(tok string) {
 	if g, ok := fs.grants[tok]; ok {
 		if fs.byKey[g.reuseKey()] == tok {
@@ -463,6 +492,31 @@ func (s *Server) mintFrame(g frameGrant, owner canvas.Ref) (string, error) {
 		g.ownerPrincipal = ownerPrincipal(owner)
 	}
 	return s.frames.mint(g)
+}
+
+// retireFrames ends every frame token of canvas id. It is called when somebody
+// who could write the canvas no longer can, and when the id passes to another
+// canvas. A token is checked against the viewer it was minted for, not against
+// whoever presents it, and the canvas's script can read it and send it on, so
+// without this a former editor could go on reading as one of the viewers.
+//
+// Open shells are told to reload: their frame then fails to load, and the shell
+// reloads itself, which mints a new token if the viewer still has access.
+func (s *Server) retireFrames(id string) {
+	if s.frames.dropCanvas(id) > 0 {
+		s.hub.broadcast(id)
+	}
+}
+
+// retireFramesEditableBy is retireFrames for every canvas c may edit, for an
+// account that is switched off. A canvas whose metadata can't be read counts.
+func (s *Server) retireFramesEditableBy(c identity.Claims) {
+	for _, id := range s.frames.canvases() {
+		owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+		if err != nil || c.Can(identity.Edit, ownerOrAdmin(owner), grants) {
+			s.retireFrames(id)
+		}
+	}
 }
 
 // frameAccess reports whether tok authorizes a read of canvas id right

@@ -260,6 +260,7 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
+	s.retireFrames(id)
 	var left []string
 	if err := s.removeComments(id); err != nil {
 		left = append(left, "comments")

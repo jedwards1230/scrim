@@ -68,6 +68,9 @@ which frames the rendered page, so it works for anyone who may see the canvas,
 including through a share link. Any other request gets the rendered page with the
 same sandbox and `nosniff` headers.
 
+Other sites can't embed the hub's pages: the gallery, a canvas at `/c/<id>/` and
+the rest of the hub refuse to load in a frame. Link to a canvas instead.
+
 ### Gallery previews
 
 The hub gallery shows a passive preview of each canvas you can see. Your
