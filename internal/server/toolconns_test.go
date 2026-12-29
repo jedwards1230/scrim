@@ -701,6 +701,9 @@ func TestCorruptToolStoreFailsClosed(t *testing.T) {
 	if status, _ := alice.fetch(http.MethodGet, "/api/tool-connections"); status != http.StatusServiceUnavailable {
 		t.Errorf("listing = %d, want 503", status)
 	}
+	if status, _ := alice.fetch(http.MethodDelete, "/api/tool-connections/notes"); status != http.StatusServiceUnavailable {
+		t.Errorf("disconnecting = %d, want 503", status)
+	}
 	if status, _ := alice.fetch(http.MethodGet, "/readyz"); status != http.StatusServiceUnavailable {
 		t.Errorf("/readyz = %d, want 503", status)
 	}

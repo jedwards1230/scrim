@@ -55,3 +55,13 @@ test("signing out ends the connection, and another browser never had it", async 
   expect((await one.page.request.get(`${hub.url}/api/tool-connections`, { maxRedirects: 0 })).status()).toBe(401);
   for (const { page } of [one, two]) await page.context().close();
 });
+
+test("an answer that isn't the hub's own JSON reads as an error, not as a parser's", async ({ hub, hubPage: page }) => {
+  const card = page.locator('[data-tool="notes"]');
+  await page.goto(`${hub.url}/tokens`);
+  await page.getByRole("button", { name: "Connect notes", exact: true }).click();
+  await expect(card).toContainText("2 of 2 tools usable");
+  await page.route("**/api/tool-connections/notes/check", (route) => route.fulfill({ status: 502, contentType: "text/plain", body: "Bad Gateway" }));
+  await page.reload();
+  await expect(card).toContainText("Couldn't check its tools: HTTP 502.");
+});

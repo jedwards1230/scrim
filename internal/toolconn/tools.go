@@ -33,7 +33,7 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 	if err != nil {
 		return ToolCheck{}, err
 	}
-	defer m.timed(name, "listing its tools", &err)()
+	defer m.timed(ctx, name, "listing its tools", &err)()
 	found := ToolCheck{Listed: len(srv.Tools)}
 	err = m.use(ctx, c, srv, func(o *op, session *mcp.ClientSession) error {
 		seen := 0

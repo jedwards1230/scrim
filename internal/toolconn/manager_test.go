@@ -667,6 +667,66 @@ func hold(site *toolconntest.Site) (inside, release chan struct{}) {
 	return inside, release
 }
 
+// A person who leaves the page while a server takes its time is no news about
+// that server, so nothing calls it a fault.
+func TestLeavingIsNotTheServersFault(t *testing.T) {
+	for _, what := range []string{"sign-in", "callback", "refresh", "check"} {
+		t.Run(what, func(t *testing.T) {
+			h, site, alice := oneSite(t)
+			var work func(context.Context) error
+			switch what {
+			case "sign-in":
+				work = func(ctx context.Context) error {
+					_, err := h.m.Connect(ctx, alice, "notes")
+					return err
+				}
+			case "callback":
+				q := h.answer(alice, "notes")
+				work = func(ctx context.Context) error { return h.m.Callback(ctx, alice, "notes", q) }
+			default:
+				h.connect(alice, "notes")
+				work = func(ctx context.Context) error {
+					_, err := h.m.CheckTools(ctx, alice, "notes")
+					return err
+				}
+			}
+			var inside, release chan struct{}
+			if what == "callback" || what == "refresh" {
+				if what == "refresh" {
+					h.start()
+				}
+				inside, release = hold(site)
+			} else {
+				inside, release = make(chan struct{}, 1), make(chan struct{})
+				site.Set(func(k *toolconntest.Knobs) {
+					k.Serve = func(http.ResponseWriter, *http.Request) bool {
+						select {
+						case inside <- struct{}{}:
+						default:
+						}
+						<-release
+						return false
+					}
+				})
+			}
+			ctx, leave := context.WithCancel(context.Background())
+			result := make(chan error, 1)
+			go func() { result <- work(ctx) }()
+			<-inside
+			leave()
+			err := <-result
+			close(release)
+			h.m.work.Wait()
+			wantErr(t, err, context.Canceled)
+			h.mu.Lock()
+			defer h.mu.Unlock()
+			if all := strings.Join(h.reports, "\n"); strings.Contains(all, "reached") {
+				t.Errorf("reported as the server's fault:\n%s", all)
+			}
+		})
+	}
+}
+
 func TestLateAnswersBringNothingBack(t *testing.T) {
 	for name, end := range endings {
 		for _, what := range []string{"callback", "refresh"} {

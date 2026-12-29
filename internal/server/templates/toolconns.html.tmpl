@@ -77,11 +77,12 @@ and uses its relative(), absolute() and card styles. */}}
     function checkTools(el, t) {
       return fetch("/api/tool-connections/" + encodeURIComponent(t.name) + "/check", { method: "POST", credentials: "same-origin" })
         .then(function (resp) {
-          return resp.json().then(function (body) {
-            if (resp.ok) return body;
-            // A login that ended shows on the card itself.
-            if (resp.status === 409) { loadTools(); return null; }
-            throw new Error(body.error);
+          if (resp.ok) return resp.json();
+          // A login that ended shows on the card itself.
+          if (resp.status === 409) { loadTools(); return null; }
+          // The hub's gate and a proxy in front of it don't answer in JSON.
+          return resp.json().catch(function () { return {}; }).then(function (body) {
+            throw new Error(body.error || "HTTP " + resp.status);
           });
         })
         .then(function (found) {

@@ -303,7 +303,7 @@ func (m *Manager) Connect(ctx context.Context, c Caller, name string) (_ string,
 	if !c.Key.ok {
 		return "", ErrNoKey
 	}
-	defer m.timed(name, "starting a sign-in", &err)()
+	defer m.timed(ctx, name, "starting a sign-in", &err)()
 	o, err := m.begin(ctx, c.Session, c.Subject, name, connectTimeout)
 	if err != nil {
 		return "", err
@@ -373,7 +373,7 @@ func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Val
 	if !c.Key.ok {
 		return ErrNoKey
 	}
-	defer m.timed(name, "finishing a sign-in", &err)()
+	defer m.timed(ctx, name, "finishing a sign-in", &err)()
 	if err := checkCallback(q, srv, f.issuer); err != nil {
 		return err
 	}
@@ -744,8 +744,16 @@ func (m *Manager) unless(o *op, err error) error {
 	return err
 }
 
-// timed reports how the work between it and the returned call went.
-func (m *Manager) timed(server, doing string, err *error) func() {
+// timed reports how the work between it and the returned call went. When ctx, the
+// request it was for, is gone by then, the person left. That says nothing about
+// the server, so a Fault is not one.
+func (m *Manager) timed(ctx context.Context, server, doing string, err *error) func() {
 	started := time.Now()
-	return func() { m.report(server, doing, time.Since(started), *err) }
+	return func() {
+		var fault *Fault
+		if ctx.Err() != nil && errors.As(*err, &fault) {
+			*err = ctx.Err()
+		}
+		m.report(server, doing, time.Since(started), *err)
+	}
 }

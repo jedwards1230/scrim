@@ -119,8 +119,12 @@ func (s *store) put(r record) error {
 }
 
 // drop removes what is at each place. It counts at once, whether or not the
-// file can be written; sweep tries that again.
+// file can be written; sweep tries that again. A file that can't be read may hold
+// more, which the next start could bring back, so that is an error too.
 func (s *store) drop(places ...place) error {
+	if s.err != nil {
+		return s.err
+	}
 	for _, p := range places {
 		if _, ok := s.records[p]; ok {
 			delete(s.records, p)
