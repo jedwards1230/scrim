@@ -126,6 +126,9 @@ Flags (all verbs except hub/push/share/grants/unshare/mcp/login/logout/whoami/co
                          0 or negative disables idle exit entirely (the daemon
                          only stops via "scrim stop" or a signal)
   --no-auth              Disable the local auth token (env SCRIM_NO_AUTH)
+  --allow-host NAMES     Further hostnames to answer to with --no-auth,
+                         comma-separated (env SCRIM_ALLOW_HOST). IP addresses,
+                         localhost and this machine's own name always work
   --no-mdns              Don't advertise the daemon over mDNS, even when --host
                          binds beyond loopback (env SCRIM_NO_MDNS)
 

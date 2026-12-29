@@ -245,6 +245,9 @@ func spawnAndWait(cfg config.Config) error {
 	if cfg.NoMDNS {
 		args = append(args, "--no-mdns")
 	}
+	if cfg.AllowHost != "" {
+		args = append(args, "--allow-host", cfg.AllowHost)
+	}
 
 	cmd := exec.Command(exePath, args...) //nolint:gosec // exePath is our own binary (os.Executable), args are our own config
 	cmd.Stdout = logFile

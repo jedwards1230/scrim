@@ -265,7 +265,7 @@ func TestViewsReleaseTheirSlots(t *testing.T) {
 			rec, done := httptest.NewRecorder(), make(chan struct{})
 			go func() {
 				defer close(done)
-				s.serveFileView(rec, tc.req, "c", servable{target: tc.target, view: true, raw: "a.go"}, serveHubDeep)
+				s.serveFileView(rec, tc.req, "c", servable{target: tc.target, view: true, raw: "a.go"}, serveDeep)
 			}()
 			select {
 			case <-done:

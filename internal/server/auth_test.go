@@ -284,3 +284,68 @@ func TestWithAuthNoAuthBypassesGating(t *testing.T) {
 		}
 	}
 }
+
+// TestLocalDaemonRefusesOtherOrigins: a page from another server on localhost
+// sends this daemon's cookie along, since cookies have no port.
+func TestLocalDaemonRefusesOtherOrigins(t *testing.T) {
+	for _, noAuth := range []bool{false, true} {
+		s, ts := newAuthTestServer(t)
+		s.cfg.NoAuth = noAuth
+		h := s.routes()
+		host := strings.TrimPrefix(ts.URL, "http://")
+		post := func(hdr map[string]string) int {
+			req := httptest.NewRequest(http.MethodPost, ts.URL+"/api/canvases", strings.NewReader(`{"id":"report"}`))
+			req.AddCookie(&http.Cookie{Name: authCookieName, Value: testToken})
+			for k, v := range hdr {
+				req.Header.Set(k, v)
+			}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
+			return rec.Code
+		}
+		for name, hdr := range map[string]map[string]string{
+			"another port": {"Origin": "http://127.0.0.1:1", "Sec-Fetch-Site": "same-site"},
+			"another site": {"Origin": "https://evil.example", "Sec-Fetch-Site": "cross-site"},
+			"old browser":  {"Origin": "https://evil.example"},
+			"a canvas":     {"Origin": "null", "Sec-Fetch-Site": "cross-site"},
+		} {
+			if got := post(hdr); got != http.StatusForbidden {
+				t.Errorf("noAuth %v, %s: %d, want 403", noAuth, name, got)
+			}
+		}
+		for name, hdr := range map[string]map[string]string{
+			"no browser":      nil,
+			"its own pages":   {"Origin": "http://" + host, "Sec-Fetch-Site": "same-origin"},
+			"old, own origin": {"Origin": "http://" + host},
+		} {
+			if got := post(hdr); got == http.StatusForbidden || got == http.StatusUnauthorized {
+				t.Errorf("noAuth %v, %s: %d, want it let through", noAuth, name, got)
+			}
+		}
+	}
+}
+
+// TestNoAuthChecksTheHostname: a web page can point its own hostname here.
+func TestNoAuthChecksTheHostname(t *testing.T) {
+	s, _ := newAuthTestServer(t)
+	get := func(host string) int {
+		req := httptest.NewRequest(http.MethodGet, "/c/report/", nil)
+		req.Host = host
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		return rec.Code
+	}
+	if got := get("evil.example"); got != http.StatusUnauthorized {
+		t.Errorf("with a token: %d, want 401 as for anybody without it", got)
+	}
+	s.cfg.NoAuth, s.cfg.AllowHost = true, "a.example, b.example"
+	for host, want := range map[string]int{
+		"evil.example": http.StatusForbidden, "evil.example:7777": http.StatusForbidden, "": http.StatusForbidden,
+		"127.0.0.1:7777": http.StatusOK, "localhost:7777": http.StatusOK, "scrim.local:7777": http.StatusOK,
+		"192.168.1.5": http.StatusOK, "a.example": http.StatusOK, "b.example:7777": http.StatusOK,
+	} {
+		if got := get(host); got != want {
+			t.Errorf("--no-auth, Host %q: %d, want %d", host, got, want)
+		}
+	}
+}

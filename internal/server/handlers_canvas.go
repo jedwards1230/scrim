@@ -7,13 +7,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"path/filepath"
 	"strings"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
-
-//go:embed assets/reload.js
-var reloadScriptTemplate string
 
 //go:embed assets/frame.js
 var frameScript string
@@ -69,13 +67,10 @@ func (s *Server) handleCanvasIndexRedirect(w http.ResponseWriter, r *http.Reques
 // handleCanvas serves /c/{id}/{rest...}: a canvas's files at any path below
 // the shell and outside the frame route.
 //
-// On the local daemon it serves the file directly, injecting the SSE
-// live-reload script into any HTML response, exactly as it always has.
-//
-// On a hub it never serves canvas content on the hub's origin. The canvas is
+// Canvas content is never served on scrim's own origin. The canvas is
 // agent-authored and untrusted, and a deep path is cookie-authenticated, so a
 // page served here unsandboxed would run its script with the viewer's session
-// -- able to call every session-gated endpoint the viewer can. So on a hub:
+// -- able to call everything the viewer can. So:
 //
 //   - a browser's top-level navigation to an HTML page (Sec-Fetch-Dest:
 //     document) is redirected into the shell, which frames that page in its
@@ -92,28 +87,21 @@ func (s *Server) handleCanvasIndexRedirect(w http.ResponseWriter, r *http.Reques
 // The CSP sandbox, not the redirect, is the security boundary: a client that
 // is not redirected still gets the bytes only on an opaque origin.
 func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
-	if !s.isHub() {
-		s.serveCanvas(w, r, serveDirect)
-		return
-	}
 	allowFraming(w)
 	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
-	s.serveCanvas(w, r, serveHubDeep)
+	s.serveCanvas(w, r, serveDeep)
 }
 
 // canvasServeMode selects how serveCanvas shapes a response.
 type canvasServeMode int
 
 const (
-	// serveDirect is the local daemon's deep path: files served as-is, HTML
-	// with the EventSource live-reload script.
-	serveDirect canvasServeMode = iota
 	// serveFramed is the shell's frame route (/c/{id}/__raw/{token}/...):
 	// HTML gets the postMessage reload listener, since the shell holds SSE.
-	serveFramed
-	// serveHubDeep is a hub's deep path: sandboxed (handleCanvas sets the
+	serveFramed canvasServeMode = iota
+	// serveDeep is a path below the shell: sandboxed (handleCanvas sets the
 	// CSP), with an HTML document navigation redirected into the shell.
-	serveHubDeep
+	serveDeep
 	// servePreview is a hub gallery thumbnail. It uses the canvas's usual root
 	// rendering with no interactive helpers or network access off the hub.
 	servePreview
@@ -136,8 +124,8 @@ const (
 //     cookies; the frame token in the path is what authorizes them, so the
 //     wildcard (never combined with credentials) grants nothing a holder of
 //     the URL could not already fetch.
-//   - HTML gets the postMessage reload listener (assets/frame.js) instead of
-//     the EventSource script: the shell owns the SSE connection.
+//   - HTML gets the postMessage reload listener (assets/frame.js): the shell
+//     owns the SSE connection.
 func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
 	if name, ok := r.Context().Value(historyFrameKey{}).(string); ok {
 		s.serveHistoryFrame(w, r, name)
@@ -195,13 +183,11 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root str
 		return
 	}
 
-	// A hub never lets a browser sniff canvas bytes into a type the file's
-	// extension did not declare -- the local daemon is left exactly as it was.
-	if s.isHub() {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-	}
+	// Never let a browser sniff canvas bytes into a type the file's extension
+	// did not declare.
+	w.Header().Set("X-Content-Type-Options", "nosniff")
 
-	if mode == serveHubDeep && sv.isPage() && isDocumentNavigation(r) {
+	if mode == serveDeep && sv.isPage() && isDocumentNavigation(r) {
 		//nolint:gosec // G710 false positive: shellPageURL builds a same-origin path from a validated canvas id; the page and query ride only in its query string.
 		http.Redirect(w, r, shellPageURL(id, r), http.StatusFound)
 		return
@@ -248,6 +234,13 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root str
 	// otherwise let a cache retain and later revalidate against) out of any
 	// browser disk/memory cache entirely, not just marked stale.
 	w.Header().Set("Cache-Control", "no-store")
+	if mode == serveDeep && !s.isHub() && strings.EqualFold(filepath.Ext(target), ".pdf") {
+		// Chrome's PDF viewer doesn't open in a sandboxed document, and opening
+		// a PDF by its URL has always worked here. With its type declared and
+		// never sniffed, a file with this name can't be a page.
+		w.Header().Del("Content-Security-Policy")
+		w.Header().Set("Content-Type", "application/pdf")
+	}
 	http.ServeContent(w, r, target, fi.ModTime(), f)
 }
 
@@ -297,47 +290,28 @@ func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, ht
 	_, _ = w.Write(s.injectScripts(r, id, html, mode))
 }
 
-// injectScripts adds the scripts a canvas page gets in mode. Only the local
-// daemon's deep path can hold an EventSource of its own: a framed page and a
-// hub's sandboxed deep page both run on an opaque origin, where one would carry
-// no cookie and fail CORS, so they get the inert postMessage listener instead
-// (see handleCanvasFrame).
+// injectScripts adds the scripts a canvas page gets in mode. A canvas page runs
+// on an opaque origin, where an EventSource of its own would carry no cookie and
+// fail CORS, so it gets the postMessage listener (see handleCanvasFrame), which
+// does nothing in a page the shell doesn't frame.
 func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode canvasServeMode) []byte {
 	if mode == servePreview || mode == serveHistory {
 		return html
 	}
-	var injected []byte
-	if mode != serveDirect {
-		injected = s.injectActiveScript(injectFrameScript(html), mode)
-		// A hub's frame also gets the scrim.storage client (#200) and its
-		// localStorage (handlers_local.go), at the top of <head> so both exist
-		// before any canvas script runs. The default
-		// daemon has no storage, so its frames are left exactly as they were.
-		// The client carries this frame's bridge nonce, so the shell answers it
-		// and not a foreign page later navigated into the same frame. Only the
-		// frame route has a frame token to derive that nonce from and a shell
-		// to answer it: a hub's unframed deep page gets no client.
-		if s.isHub() && mode == serveFramed {
-			client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
-			injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"+frameLocalTag(id, r.PathValue("frame"))))
-		}
-	} else {
-		injected = injectReloadScript(html, id)
+	injected := s.injectActiveScript(injectFrameScript(html), mode)
+	// A hub's frame also gets the scrim.storage client (#200) and its
+	// localStorage (handlers_local.go), at the top of <head> so both exist
+	// before any canvas script runs. The default
+	// daemon has no storage, so its frames are left exactly as they were.
+	// The client carries this frame's bridge nonce, so the shell answers it
+	// and not a foreign page later navigated into the same frame. Only the
+	// frame route has a frame token to derive that nonce from and a shell
+	// to answer it: a hub's unframed deep page gets no client.
+	if s.isHub() && mode == serveFramed {
+		client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
+		injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"+frameLocalTag(id, r.PathValue("frame"))))
 	}
 	return injected
-}
-
-// injectReloadScript appends a small <script> that opens an EventSource
-// against the canvas's SSE endpoint and reloads on any message, plus a
-// <link rel="icon"> pointing at the canvas's favicon (see
-// handleCanvasFavicon) -- browsers honor an icon link anywhere in the
-// document, not just <head>, so it rides along with the reload script
-// rather than needing a separate injection point. Both are inserted before
-// </body> when present, or at the end of the document otherwise.
-func injectReloadScript(html []byte, id string) []byte {
-	script := strings.ReplaceAll(reloadScriptTemplate, "__SCRIM_EVENTS_URL__", "/c/"+id+"/__events")
-	snippet := []byte("<link rel=\"icon\" href=\"/c/" + id + "/favicon.ico\">\n<script>\n" + script + "</script>\n")
-	return injectBeforeBodyEnd(html, snippet)
 }
 
 // injectFrameScript appends the framed canvas's postMessage reload listener
@@ -445,8 +419,8 @@ func isDocumentNavigation(r *http.Request) bool {
 	return r.Header.Get("Sec-Fetch-Dest") == "document"
 }
 
-// shellPageURL is where a hub sends a top-level navigation to a deep canvas
-// page: the canvas shell, told which page to frame. The sub-path and the
+// shellPageURL is where a top-level navigation to a deep canvas
+// page goes: the canvas shell, told which page to frame. The sub-path and the
 // request's own query string travel as two parameters (page, pq), so a file
 // name containing a literal "?" is never re-split, and a page that reads its
 // query keeps it. The share-link secret is kept apart as the shell's own ?k=,

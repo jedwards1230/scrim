@@ -32,9 +32,8 @@ func (s *Server) routes() http.Handler {
 	// chrome -- title bar + menu -- around a sandboxed iframe pointing at
 	// "/c/{id}/__raw/{token}/" (#138: the token authorizes the opaque-origin
 	// frame's cookie-less requests; see frames.go). Every deeper path outside
-	// __raw is handleCanvas: served directly on the local daemon, and on a hub
-	// only under a CSP sandbox, with a browser's page navigation redirected
-	// back into the shell (see handleCanvas).
+	// __raw is handleCanvas: served only under a CSP sandbox, with a browser's
+	// page navigation redirected back into the shell (see handleCanvas).
 	//
 	// These patterns are more specific than the "/c/{id}/{rest...}" wildcard
 	// below, so ServeMux picks them without any registration-order dependency,

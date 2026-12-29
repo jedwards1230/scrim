@@ -46,6 +46,7 @@ func TestDefaultDaemonHasNoHealthz(t *testing.T) {
 		Port:        0,
 		IdleTimeout: time.Hour,
 		NoAuth:      true,
+		AllowHost:   "example.com",
 	}
 	s := New(cfg)
 	if s.isHub() {

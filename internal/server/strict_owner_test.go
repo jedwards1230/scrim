@@ -528,7 +528,7 @@ func TestLegacyOwnerSweepSkipsUnreadable(t *testing.T) {
 // owners, so a corrupt metadata file only costs a canvas its title and icon
 // there, and re-creating the canvas replaces it.
 func TestLocalDaemonKeepsLenientMetadata(t *testing.T) {
-	s := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true})
+	s := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true, AllowHost: "example.com"})
 	ownedCanvas(t, s, "c", "someone") // any record, so there is one to corrupt
 	corruptMeta(t, s, "c")
 	for _, c := range []struct {

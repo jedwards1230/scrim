@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/hostcheck"
 )
 
 const (
@@ -48,9 +50,26 @@ const apiRoutePrefix = "/api/"
 // directly -- so the token doesn't linger in the URL bar, browser history,
 // or a copied/shared link. The redirected request then serves normally,
 // authenticated by the cookie set moments earlier.
+//
+// Two more checks concern a browser on the same machine or network:
+//
+//   - a write another origin asks for is refused, whatever it carries. A cookie
+//     belongs to a host and not to a port, so a page from any other server on
+//     localhost sends this daemon's cookie along;
+//   - with --no-auth, only hostnames known to be this machine's are answered
+//     (see hostcheck), or a web page could point its own hostname here and read
+//     everything. With a token there is nothing to check: such a page has none.
 func (s *Server) withAuth(next http.Handler) http.Handler {
+	next = refuseCrossOriginWrites(next)
 	if s.cfg.NoAuth {
-		return next
+		hosts := hostcheck.New(strings.Split(s.cfg.AllowHost, ","))
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if !hosts.Allows(r.Host) {
+				hostcheck.Refused(w, "--allow-host")
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		// The shell's sandboxed canvas frame runs on an opaque origin, so its
@@ -68,6 +87,20 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 		// The hub's caller passes true (see hubgate.go); that asymmetry is the
 		// whole reason this is a parameter and not a constant.
 		checkToken(w, r, next, s.token, false)
+	})
+}
+
+// refuseCrossOriginWrites answers 403 to an unsafe method a browser sends on
+// behalf of another origin, going by Sec-Fetch-Site and Origin. Clients that are
+// not browsers send neither and pass.
+func refuseCrossOriginWrites(next http.Handler) http.Handler {
+	origins := http.NewCrossOriginProtection()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origins.Check(r) != nil {
+			http.Error(w, "forbidden: this request came from another site", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

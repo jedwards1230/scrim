@@ -209,11 +209,8 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	// holds the live-reload stream, so an index written later replaces it. The
 	// gate and canvas.Get above have already answered 404 for a canvas that
 	// doesn't exist or that this viewer may not see.
-	page, pageQuery := "", ""
-	if s.isHub() {
-		q := r.URL.Query()
-		page, pageQuery = shellPage(q.Get(shellPageParam), q.Get(shellPageQueryParam))
-	}
+	q := r.URL.Query()
+	page, pageQuery := shellPage(q.Get(shellPageParam), q.Get(shellPageQueryParam))
 	pageParams, _ := url.ParseQuery(pageQuery) // shellPage already dropped a malformed one
 	sv, err := resolveServable(canvas.Dir(s.canvasesDir, id), page, isViewQuery(pageParams))
 	if err != nil {
@@ -363,7 +360,7 @@ func canvasFrameRoot(id, token string) string {
 }
 
 // shellPageParam is the shell's query parameter naming the canvas page to
-// frame in place of the canvas root (hub only; see handleCanvasShell), and
+// frame in place of the canvas root (see handleCanvasShell), and
 // shellPageQueryParam carries that page's own query string. They are kept
 // apart so a file name containing "?" is never misread as a query.
 const (

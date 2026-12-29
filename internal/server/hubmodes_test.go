@@ -112,7 +112,7 @@ func TestNewHubRefusesContradictoryMode(t *testing.T) {
 }
 
 func TestServerHubMode(t *testing.T) {
-	local := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true})
+	local := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true, AllowHost: "example.com"})
 	if got := local.HubMode(); got != "" {
 		t.Errorf("local daemon HubMode() = %q, want empty (not a hub)", got)
 	}

@@ -29,6 +29,7 @@ func newTestServer(t *testing.T) (*Server, *httptest.Server) {
 		Port:        0,
 		IdleTimeout: time.Hour,
 		NoAuth:      true,
+		AllowHost:   "example.com", // what httptest.NewRequest asks for
 	}
 	s := New(cfg)
 	ts := httptest.NewServer(s.routes())

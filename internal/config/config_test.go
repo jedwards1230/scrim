@@ -27,6 +27,7 @@ func TestFromEnv(t *testing.T) {
 				"SCRIM_IDLE_TIMEOUT": "5s",
 				"SCRIM_NO_AUTH":      "true",
 				"SCRIM_NO_MDNS":      "true",
+				"SCRIM_ALLOW_HOST":   "a.example",
 			},
 			want: Config{
 				Dir:         "/tmp/scrim-test",
@@ -35,6 +36,7 @@ func TestFromEnv(t *testing.T) {
 				IdleTimeout: 5 * time.Second,
 				NoAuth:      true,
 				NoMDNS:      true,
+				AllowHost:   "a.example",
 			},
 		},
 		{
