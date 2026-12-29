@@ -375,10 +375,7 @@ func (s *Store) Revoke(id, subject string) (bool, error) {
 		return false, nil
 	}
 	delete(s.records, id)
-	if err := s.save(); err != nil {
-		return false, err
-	}
-	return true, nil
+	return true, s.save()
 }
 
 // End deletes the session with the given id unconditionally -- the logout path,

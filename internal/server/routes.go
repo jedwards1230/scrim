@@ -216,13 +216,22 @@ func (s *Server) routes() http.Handler {
 		// registering them only here keeps that exemption inert for a non-OIDC
 		// hub, where the paths simply 404.
 		if s.oidcAuth != nil {
-			mux.HandleFunc("GET "+oidc.LoginPath, s.oidcAuth.HandleLogin)
+			login := s.oidcAuth.HandleLogin
+			if s.tools != nil {
+				login = s.handleToolLogin
+			}
+			mux.HandleFunc("GET "+oidc.LoginPath, login)
 			mux.HandleFunc("GET "+oidc.CallbackPath, s.oidcAuth.HandleCallback)
 			// Logout is POST-only: a plain GET logout is CSRF-able (any page
 			// could force a logout via an <img>/link), so the mux answers a GET
 			// with 405. isAuthPath still exempts the path (it matches by path,
 			// method-agnostic), so the POST reaches the handler.
-			mux.HandleFunc("POST "+oidc.LogoutPath, s.oidcAuth.HandleLogout)
+			logout := s.oidcAuth.HandleLogout
+			if s.tools != nil {
+				s.registerToolConns(mux)
+				logout = s.handleToolLogout
+			}
+			mux.HandleFunc("POST "+oidc.LogoutPath, logout)
 
 			// The post-logout landing page. Registered only alongside the OIDC
 			// routes because it exists to be the IdP's post_logout_redirect_uri

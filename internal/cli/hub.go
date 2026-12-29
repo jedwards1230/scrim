@@ -17,6 +17,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/server"
 	"github.com/jedwards1230/scrim/internal/telemetry"
+	"github.com/jedwards1230/scrim/internal/toolconn"
 )
 
 // Hub-specific defaults, deliberately distinct from the default daemon's
@@ -85,6 +86,10 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	sessionMaxLifetime := fs.Duration("oidc-session-max-lifetime", envDurationOr("SCRIM_OIDC_SESSION_MAX_LIFETIME", oidc.DefaultSessionMaxLifetime), "absolute cap on an OIDC session measured from login; renewal never pushes past it, so a session in continuous use still ends here (env SCRIM_OIDC_SESSION_MAX_LIFETIME)")
 	secureCookies := fs.Bool("oidc-secure-cookies", envBoolOr("SCRIM_OIDC_SECURE_COOKIES", true), "set the Secure attribute on every cookie the hub sets (the OIDC cookies and the read-token cookie alike); leave true in production, pass =false only for a plain-HTTP local test hub (env SCRIM_OIDC_SECURE_COOKIES)")
 
+	// Tool connections (Accounts hubs only): both files or neither.
+	toolServersFile := fs.String("tool-servers-file", os.Getenv("SCRIM_TOOL_SERVERS_FILE"), "off unless set: JSON list of the remote MCP servers people may connect to with their own login, see docs/hub.md; needs --tool-secret-file and OIDC (env SCRIM_TOOL_SERVERS_FILE)")
+	toolSecretFile := fs.String("tool-secret-file", os.Getenv("SCRIM_TOOL_SECRET_FILE"), "file with the hub's half of the key those logins are encrypted under: at least 32 random characters, used for nothing else (env SCRIM_TOOL_SECRET_FILE)")
+
 	if err := parseArgs(fs, args); err != nil {
 		return exitForParseErr(err)
 	}
@@ -148,6 +153,12 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		// and the other doesn't.
 		SecureCookies: *secureCookies,
 	}
+	if *toolServersFile != "" || *toolSecretFile != "" {
+		if opts.Tools, err = toolconn.Load(*toolServersFile, *toolSecretFile); err != nil {
+			errOut(stderr, err)
+			return 1
+		}
+	}
 	// Only build an OIDC config when an issuer is set -- that single flag is
 	// what opts the hub into OIDC login. The remaining required fields
 	// (client id/secret, redirect URL) are validated by server.NewHub, which
@@ -197,6 +208,9 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	_, _ = fmt.Fprintln(stderr, "scrim hub:", srv.HubMode().Summary())
 	if measure != nil {
 		_, _ = fmt.Fprintln(stderr, "scrim hub:", measure.Summary())
+	}
+	if opts.Tools != nil {
+		_, _ = fmt.Fprintln(stderr, "scrim hub:", opts.Tools.Summary())
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

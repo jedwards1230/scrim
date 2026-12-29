@@ -4,6 +4,9 @@
 {{- fail (printf "hub.dataDir (%s) must live under hub.persistence.mountPath (%s) — otherwise the canvases directory is not on the volume and every canvas is lost on restart" .Values.hub.dataDir .Values.hub.persistence.mountPath) }}
 {{- end }}
 {{- end }}
+{{- if and .Values.hub.toolServers (not .Values.hub.oidc.issuer) }}
+{{- fail "hub.toolServers needs hub.oidc.issuer: people connect their own logins, so they have to sign in to the hub first" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -110,6 +113,14 @@ spec:
               mountPath: {{ .Values.hub.persistence.mountPath | default .Values.hub.dataDir }}
             - name: tmp
               mountPath: /tmp
+            {{- if .Values.hub.toolServers }}
+            - name: tool-servers
+              mountPath: /etc/scrim/tools
+              readOnly: true
+            - name: tool-secrets
+              mountPath: /etc/scrim/tool-secrets
+              readOnly: true
+            {{- end }}
       volumes:
         - name: data
           {{- if .Values.hub.persistence.enabled }}
@@ -120,6 +131,14 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
+        {{- if .Values.hub.toolServers }}
+        - name: tool-servers
+          configMap:
+            name: {{ include "scrim.hubFullname" . }}-tool-servers
+        - name: tool-secrets
+          secret:
+            secretName: {{ include "scrim.hubToolsSecret" . }}
+        {{- end }}
       {{- with .Values.hub.nodeSelector }}
       nodeSelector:
         {{- toYaml . | nindent 8 }}

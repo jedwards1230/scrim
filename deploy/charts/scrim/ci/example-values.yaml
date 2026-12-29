@@ -30,6 +30,18 @@ hub:
     clientId: scrim-hub
     redirectUrl: https://scrim.example.com/auth/callback
     postLogoutRedirectUrl: https://scrim.example.com/logged-out
+  # Remote MCP servers people connect to with their own login.
+  toolServers:
+    - name: notes
+      url: https://notes.example.com/mcp
+      issuer: https://login.example.com
+      client_id: scrim
+      client_secret_file: /etc/scrim/tool-secrets/NOTES_CLIENT_SECRET
+      tools: [search_notes, read_note]
+    - name: weather
+      url: https://weather.example.com/mcp
+      auth: none
+      tools: [forecast]
   ingress:
     enabled: true
     className: nginx
@@ -55,6 +67,7 @@ mcp:
 secrets:
   tokensSecret: scrim-tokens
   oidcSecret: scrim-oidc
+  toolsSecret: scrim-tools
 
 # Ships the Secrets with the release via a secrets operator. Shown with
 # External Secrets; any CR (or a plain Secret, for a throwaway install) works.
@@ -85,6 +98,19 @@ extraObjects:
       dataFrom:
         - extract:
             key: scrim/oidc
+  - apiVersion: external-secrets.io/v1
+    kind: ExternalSecret
+    metadata:
+      name: '{{ include "scrim.hubToolsSecret" . }}'
+    spec:
+      secretStoreRef:
+        kind: ClusterSecretStore
+        name: example-store
+      target:
+        name: '{{ include "scrim.hubToolsSecret" . }}'
+      dataFrom:
+        - extract:
+            key: scrim/tools
 
 networkPolicy:
   enabled: true

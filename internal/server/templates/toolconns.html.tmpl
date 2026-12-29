@@ -1,0 +1,295 @@
+{{/* The "Tool connections" section of Devices & access (tokens.html.tmpl), for a
+hub whose operator listed tool servers. The script runs inside that page's own,
+and uses its relative(), absolute() and card styles. */}}
+{{define "tool-connections"}}  <section id="tool-connections">
+    <h2>Tool connections</h2>
+    <p class="muted note">
+      Other services this hub can reach as you. Whoever runs the hub picked them; you connect each one with your own
+      account there. A connection is yours alone, works only in this browser, and ends when you disconnect it or sign
+      out of scrim here.
+    </p>
+    <p id="tool-result" class="note" role="status" tabindex="-1"></p>
+    <div id="tool-list"><p class="muted">Loading&hellip;</p></div>
+    <details class="muted note">
+      <summary>What connecting does</summary>
+      <p>
+        <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
+        The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
+        searching your notes. The hub only uses tools that whoever runs it listed and that the service marks as
+        read-only.
+      </p>
+      <p>Canvases can't use a connection. For now you can only make, check and end one here.</p>
+      <p>
+        <strong>Disconnect</strong> deletes the sign-in from the hub at once and asks the service to end it too. Not
+        every service does. To be sure, remove scrim in your account there. You can connect again whenever you like.
+      </p>
+    </details>
+  </section>
+{{end}}
+{{define "tool-connections-js"}}
+  // ---- Tool connections ---------------------------------------------------
+  //
+  // Connect is a form, not a fetch: it navigates to the server's own sign-in
+  // and comes back here with ?tool=…&result=…. The rest is JSON. Names and hosts
+  // come from the operator, and go in as text all the same.
+  (function () {
+    var list = document.getElementById("tool-list");
+    var resultEl = document.getElementById("tool-result");
+
+    // say tells a screen reader what changed. Everyone else sees it on the card,
+    // so the text itself only shows for a sign-in this page was sent back from.
+    function say(text) { resultEl.textContent = text; }
+    function showResult(show) { resultEl.classList.toggle("shown", show); }
+
+    function line(cls, text) {
+      var el = document.createElement("div");
+      el.className = cls;
+      el.textContent = text;
+      return el;
+    }
+
+    // keepInView puts the page and the keyboard at the result. The lists above
+    // load later and push it down, off a phone's screen where the browser doesn't
+    // make up for that. So it does this again until they are in, or the person
+    // does something.
+    function keepInView() {
+      var above = new ResizeObserver(function () {
+        // Focus can move without a key, as a screen reader moves it.
+        var at = document.activeElement;
+        if (at && at !== document.body && at !== resultEl) { stop(); return; }
+        resultEl.focus({ preventScroll: true });
+        document.getElementById("tool-connections").scrollIntoView();
+      });
+      function stop() { above.disconnect(); }
+      above.observe(document.getElementById("sessions"));
+      above.observe(document.getElementById("agents"));
+      ["pointerdown", "wheel", "keydown"].forEach(function (type) { addEventListener(type, stop, { once: true, passive: true }); });
+      setTimeout(stop, 5000);
+    }
+
+    // How the sign-in this page was sent back from went.
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var tool = q.get("tool");
+      var text = {
+        "connected": "Connected to " + tool + ".",
+        "denied": "The sign-in to " + tool + " was cancelled or refused. Nothing changed.",
+        "expired": "That sign-in to " + tool + " can't be finished any more. Connect again to start a new one.",
+        "sign-in": "Connecting " + tool + " needs a fresh sign-in to scrim first.",
+        "failed": "Couldn't connect to " + tool + ". Try again in a few minutes. If it keeps failing, tell whoever runs this hub: its log says why."
+      };
+      var result = q.get("result");
+      // Only for a name that can be a server's: the address can be anybody's.
+      if (!Object.hasOwn(text, result) || !/^[a-z0-9-]{1,40}$/.test(tool || "")) return;
+      say(text[result]);
+      showResult(true);
+      resultEl.classList.toggle("failed", result === "failed");
+      keepInView();
+      history.replaceState(null, "", location.pathname + location.hash);
+    })();
+
+    // Checks run a few at a time: the hub takes only so many from one browser at
+    // once. A result is kept, so that drawing the list again doesn't ask again.
+    var maxChecks = 6;
+    var checking = 0;
+    var waiting = [];
+    var usable = {};
+
+    function nextCheck() {
+      while (checking < maxChecks && waiting.length) {
+        checking++;
+        waiting.shift()().finally(function () { checking--; nextCheck(); });
+      }
+    }
+
+    function showUsable(el, t) {
+      if (Object.hasOwn(usable, t.name)) {
+        el.textContent = usable[t.name];
+        return;
+      }
+      el.textContent = "Checking its tools…";
+      waiting.push(function () { return checkTools(el, t); });
+    }
+
+    function checkTools(el, t) {
+      return fetch("/api/tool-connections/" + encodeURIComponent(t.name) + "/check", { method: "POST", credentials: "same-origin" })
+        .catch(function () { throw new Error("the hub did not answer"); })
+        .then(function (resp) {
+          // A login that ended, there or here, shows on the card itself.
+          if (resp.status === 409 || resp.status === 401) { loadTools(); return; }
+          // The hub's gate and a proxy in front of it don't answer in JSON.
+          return resp.json().catch(function () { return {}; }).then(function (body) {
+            if (!resp.ok || body.listed === undefined) throw new Error(body.error || "HTTP " + resp.status);
+            usable[t.name] = el.textContent = toolsText(body.usable, body.listed - body.usable);
+          });
+        })
+        .catch(function (err) {
+          el.textContent = "Couldn't check its tools: " + err.message + ". Reload the page to check again.";
+        });
+    }
+
+    function toolsText(count, others) {
+      if (!count) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
+      var text = count + (count === 1 ? " read-only tool" : " read-only tools");
+      if (!others) return text;
+      return text + ". " + others + " more can't be used: missing there or not marked read-only.";
+    }
+
+    // problem is what went wrong with the last action on this card, if anything.
+    function toolCard(t, needsSignIn, problem) {
+      var card = document.createElement("div");
+      card.className = "card token";
+      card.dataset.tool = t.name;
+      card.dataset.state = t.state;
+      var left = document.createElement("div");
+      left.appendChild(line("name", t.name));
+
+      var lead = line("lead", "Not connected");
+      if (t.state === "connected") {
+        lead.textContent = "Connected " + relative(t.connected_at);
+        lead.title = absolute(t.connected_at);
+      } else if (t.state === "reconnect") {
+        lead.textContent = "Your sign-in there ended." + (needsSignIn ? "" : " Connect again to use it.");
+      } else if (t.state === "no_sign_in") {
+        lead.textContent = "Ready. It needs no sign-in.";
+      } else {
+        lead.classList.add("never");
+      }
+      left.appendChild(lead);
+      left.appendChild(line("detail", t.host));
+      if (t.state === "connected" || t.state === "no_sign_in") {
+        var tools = line("detail", "");
+        tools.dataset.usable = "";
+        left.appendChild(tools);
+        showUsable(tools, t);
+      }
+      if (problem) left.appendChild(line("error", problem));
+      card.appendChild(left);
+
+      var btn = document.createElement("button");
+      btn.className = "btn";
+      if (t.state === "connected") {
+        btn.type = "button";
+        btn.textContent = "Disconnect";
+        btn.setAttribute("aria-label", "Disconnect " + t.name);
+        btn.addEventListener("click", function () {
+          // Not disabled, which would take the keyboard's place on the page away.
+          btn.setAttribute("aria-disabled", "true");
+          lead.textContent = "Disconnecting…";
+          disconnect(t);
+        }, { once: true });
+        card.appendChild(btn);
+      } else if (t.state !== "no_sign_in" && !needsSignIn) {
+        var form = document.createElement("form");
+        form.method = "post";
+        form.action = "/tool-connections/" + encodeURIComponent(t.name) + "/connect";
+        btn.type = "submit";
+        btn.textContent = "Connect";
+        btn.setAttribute("aria-label", "Connect " + t.name);
+        // The hub asks the server where to sign in first, which can take a while.
+        form.addEventListener("submit", function () {
+          lead.textContent = "Opening its sign-in…";
+          showResult(false);
+          say("Opening the sign-in to " + t.name + "…");
+        });
+        // The second half of a double click, which may have begun on Disconnect.
+        btn.addEventListener("click", function (e) { if (e.detail > 1) e.preventDefault(); });
+        form.appendChild(btn);
+        card.appendChild(form);
+      }
+      return card;
+    }
+
+    function action(text, onClick) {
+      var btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "btn";
+      btn.textContent = text;
+      btn.addEventListener("click", onClick);
+      return btn;
+    }
+
+    // notice replaces, or leads, the list with a sentence and what to do about it.
+    function notice(text, btn) {
+      var el = line("notice", "");
+      el.appendChild(line("note", text));
+      el.appendChild(btn);
+      return el;
+    }
+
+    // focusCard puts the keyboard on name's button, or else just before the list.
+    function focusCard(name) {
+      (list.querySelector('[data-tool="' + name + '"] button') || resultEl).focus({ preventScroll: true });
+    }
+
+    // loadTools draws the list. ended is {name, status} after a disconnect: which
+    // server, and how the hub answered.
+    function loadTools(ended) {
+      return fetch("/api/tool-connections", { credentials: "same-origin" })
+        .then(function (resp) {
+          if (resp.status === 401) return null;
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          return resp.json();
+        })
+        .then(function (all) { draw(all, ended); })
+        .catch(function () {
+          var text = "Couldn't load your tool connections. Reload the page to try again.";
+          list.replaceChildren(line("muted", text));
+          showResult(false);
+          say(text);
+        });
+    }
+
+    function draw(all, ended) {
+      var focused = list.contains(document.activeElement) && document.activeElement.closest("[data-tool]");
+      var focus = ended ? ended.name : focused && focused.dataset.tool;
+      waiting = [];
+      if (!all) {
+        var signedOut = "You're signed out of scrim in this browser. Sign in to see your connections.";
+        list.replaceChildren(notice(signedOut, action("Sign in", function () { location.reload(); })));
+        showResult(false);
+        say(signedOut);
+        if (focus) focusCard(focus);
+        return;
+      }
+      list.replaceChildren();
+      if (all.needs_sign_in && all.servers.some(function (t) { return t.state !== "no_sign_in"; })) {
+        list.appendChild(notice("To connect, you need a fresh sign-in to scrim. Sign out, sign in again, then come back here.",
+          action("Sign out of scrim", signOutHere)));
+      }
+      all.servers.forEach(function (t) {
+        var mine = ended && ended.name === t.name;
+        var problem = mine ? problemOf(t, ended.status) : "";
+        list.appendChild(toolCard(t, all.needs_sign_in, problem));
+        if (!mine) return;
+        showResult(false);
+        say(problem ? t.name + ": " + problem : "Disconnected from " + t.name + ".");
+      });
+      if (focus) focusCard(focus);
+      nextCheck();
+    }
+
+    // What went wrong with a disconnect, by where it left t. The hub answers 503
+    // when it ended the connection but couldn't write that down.
+    function problemOf(t, status) {
+      if (t.state === "connected") return "Couldn't disconnect. Try again.";
+      if (status !== 503) return "";
+      return "Disconnected, but the hub couldn't delete the saved sign-in yet. It keeps trying. Tell whoever runs this hub.";
+    }
+
+    function disconnect(t) {
+      fetch("/api/tool-connections/" + encodeURIComponent(t.name), { method: "DELETE", credentials: "same-origin" })
+        .then(function (resp) { return resp.status; }, function () { return 0; })
+        .then(function (status) { return loadTools({ name: t.name, status: status }); });
+    }
+
+    // Somebody who comes back to this tab later may have signed out, connected or
+    // disconnected elsewhere since.
+    document.addEventListener("visibilitychange", function () {
+      if (!document.hidden && !checking) loadTools();
+    });
+    // A page the back button brings back may show what is no longer so.
+    window.addEventListener("pageshow", function (e) { if (e.persisted) { usable = {}; loadTools(); } });
+    loadTools();
+  })();
+{{end}}

@@ -187,6 +187,10 @@ admin token's alone, through a transfer or the one-time
   hub warns that it is ignored on an Open hub.
 - `--telemetry LIST` (env `SCRIM_HUB_TELEMETRY`) sends metrics, traces and
   browser timings to an [OpenTelemetry collector](#telemetry). Off by default.
+- `--tool-servers-file PATH` (env `SCRIM_TOOL_SERVERS_FILE`) and
+  `--tool-secret-file PATH` (env `SCRIM_TOOL_SECRET_FILE`) let people
+  [connect their own logins](#tool-connections) to remote MCP servers you list. Off
+  by default; both or neither, and Accounts hubs only.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 
@@ -1169,6 +1173,118 @@ the file is repaired or their data is purged.
 client and it serves no storage routes, so a canvas meant for both should
 feature-detect `window.scrim?.storage` and fall back to memory.
 
+## Tool connections
+
+An operator can list remote [MCP](https://modelcontextprotocol.io) servers that
+people on the hub may connect to, each with **their own login** at that server.
+People do that in the *Tool connections* section of Devices & access (`/tokens`).
+Today a connection can be made, checked and ended; canvases can't use one yet.
+
+It is off by default, and only an Accounts hub can have it: with these settings
+an Open hub refuses to start. Two files turn it on:
+
+- `--tool-servers-file PATH` (env `SCRIM_TOOL_SERVERS_FILE`) lists the servers:
+
+  ```json
+  {
+    "servers": [
+      {
+        "name": "notes",
+        "url": "https://notes.example.com/mcp",
+        "issuer": "https://login.example.com",
+        "client_id": "scrim",
+        "client_secret_file": "/etc/scrim/tool-secrets/notes",
+        "tools": ["search_notes", "read_note"]
+      },
+      {
+        "name": "weather",
+        "url": "https://weather.example.com/mcp",
+        "auth": "none",
+        "tools": ["forecast"]
+      }
+    ]
+  }
+  ```
+
+- `--tool-secret-file PATH` (env `SCRIM_TOOL_SECRET_FILE`) holds the hub's half of
+  the encryption key: at least 32 random characters (`openssl rand -hex 32`),
+  used for nothing else. The hub refuses to start if it equals the session secret
+  or one of the hub's tokens.
+
+| Field | |
+|---|---|
+| `name` | What people see and the log says: lowercase letters, digits and hyphens. A connection is tied to it, so a renamed server has to be connected again |
+| `url` | The server's MCP endpoint, over streamable HTTP. HTTPS, except on loopback |
+| `tools` | The tools the hub may use there. One counts as usable only if the server also marks it read-only (`readOnlyHint`) |
+| `issuer` | The one authorization server that may issue logins for it, exactly as its metadata spells it. Its sign-in, token and revocation endpoints must be on that same host, or connecting is refused |
+| `client_id`, `client_secret_file` | scrim's registration there. Leave the secret out for a public client |
+| `auth` | `"none"` for a server without sign-in; it then takes no `issuer` or client |
+
+The hub reads both files, and the client secrets, once at start.
+
+**Register scrim yourself.** At each server's authorization server, create a client
+for the authorization code flow with PKCE (`S256`) and this exact redirect URI,
+with the hub's own address and the `name` from the list:
+
+```text
+https://scrim.example.com/tool-connections/notes/callback
+```
+
+**Use a client of its own for each server.** Some providers treat all of a person's
+logins through one client as one, and end them all when one is revoked. With a
+shared client, disconnecting one server could then end the others too.
+
+**Have the provider give each login one audience**, the server's own address. A
+login that another server accepts too could be used there by the first one. The hub
+refuses an access token that names, among its audiences, the address of another
+listed server or the root of that server's host. It only sees that in a JWT whose
+audiences are addresses: with an opaque token, or an audience that is just a name,
+it can't tell, so there it is up to the provider and the servers. Servers on the
+same scheme, host and port count as one, because one gateway serves them all and
+sees every login anyway.
+
+The hub never registers itself, never asks for `offline_access`, and never asks
+for more access when a call is refused. It asks for the scopes the server names in
+its challenge or its metadata. Give the client only what reading needs:
+`readOnlyHint` is the server's own word about a tool, and scrim can't check it.
+
+**What a person sees.** The page calls the servers *services* and shows each one's
+`name`, host and how many of its tools the hub can use. *What connecting does* under
+the list explains whose login is used and how to undo it. *Connect* goes to the
+server's sign-in and back. The
+connection works only in that browser, and ends when they disconnect, sign out,
+end that browser from another one, or their session runs out, and when an
+operator disables the account. Calls under way stop at once. The hub also revokes
+the login at the provider when it can open it and the provider has a revocation
+endpoint ([RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)). Signing in to the hub
+again without signing out first ends that browser's connections in the same way. The
+hub can't open a login it hasn't used in the last few minutes unless that browser is
+the one asking, so ending another browser's session may only delete the hub's copy.
+Enabling an account again doesn't bring its connections back.
+
+A browser that was signed in before the feature was turned on has no key yet: its
+person signs out and in again first. Set a fixed `--oidc-session-secret`, or every
+restart signs everybody out and ends their connections.
+
+### What is stored
+
+`meta/tool-connections.json` has one entry per person, browser session and server:
+those three, when it was connected, and the login encrypted with AES-256-GCM. The
+key comes from the tool secret **and** a random value that only that browser has, in
+an `HttpOnly` cookie. The hub never stores or logs that value, so the file and the
+tool secret together open nothing. What this does and doesn't protect against is in
+the [threat model](threat-model.md#tool-connections-hold-other-systems-logins).
+
+**Leave this file out of backups.** An old copy can hold logins that were ended
+since. It is of little use: it takes the browser's cookie and a session that is
+still live, and the hub renews a login that has a refresh token before its first
+use after a start, which fails for one the provider revoked. That leaves one gap:
+where the provider doesn't revoke, or issued no refresh token, a disconnected login
+could work again in the same browser until it expires. So **after restoring the hub
+from a backup, delete `meta/tool-connections.json` before starting it.** People then
+connect again. Changing the tool secret does the same for every copy at once, but
+people also have to sign out and in again.
+
 ## Recovering a corrupt store
 
 ### What a hub keeps on disk
@@ -1185,6 +1301,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `meta/tokens.json` | Devices | **Store failure** |
 | `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
 | `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
+| `meta/tool-connections.json` | People's logins at [tool servers](#tool-connections), encrypted (only with tool servers) | **Store failure** |
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
 | `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
 | `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
@@ -1193,7 +1310,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 
 ### What failing closed means
 
-The four store files fail closed. If one exists but can't be read or parsed,
+The store files fail closed. If one exists but can't be read or parsed,
 the hub never reads it as empty and never writes over it. It still starts,
 but refuses every request that needs that store with `503`:
 
@@ -1201,6 +1318,7 @@ but refuses every request that needs that store with `503`:
 - `tokens.json`: every device.
 - `sessions.json`: every browser session, and every new login.
 - `agent-connections.json`: every forwarded agent call (`scrim mcp` on behalf of a person).
+- `tool-connections.json`: every tool connection, and nothing else.
 
 A *missing* file is an empty store, which is how a hub first boots.
 
@@ -1218,7 +1336,7 @@ hub logs each broken store at startup and again every 5 minutes while it
 stays broken. `/readyz` reuses its answer for 2 seconds, so a fix can take
 that long to show.
 
-`/readyz` checks one thing: that the four store files can be read. It does not
+`/readyz` checks one thing: that the store files can be read. It does not
 notice a volume that is read-only or full, or a `meta/` directory the hub
 can't list. Those show up as failed writes in the log, not here.
 
@@ -1235,7 +1353,7 @@ of `meta/`), keeping the `0600` mode. The image has no shell, so edit the file
 from a helper pod that mounts the volume while the hub is scaled to zero, then
 scale it back up. Restoring with the hub stopped is the safe path. If you do
 edit a live hub, it re-reads `tokens.json` on the next request, but reads the
-other three only at start, so it needs a restart for those. A restore loses whatever changed
+others only at start, so it needs a restart for those. A restore loses whatever changed
 after the backup was taken: tokens minted since, plus revocations and disables
 made since. Redo those.
 
@@ -1245,6 +1363,7 @@ backup. What a reset loses depends on the file:
 | File | A reset loses | What to do |
 |---|---|---|
 | `sessions.json` | Every browser sign-in. People sign in again. | Nothing; this is the safe one |
+| `tool-connections.json` | Every tool connection. People connect again. | Nothing; also safe, and better than restoring an old copy |
 | `tokens.json` | Every device. Every CLI and agent token stops working. | People re-run `scrim login` or re-mint tokens |
 | `agent-connections.json` | Every revocation | Read the warning below first |
 | `accounts.json` | Every disable flag and email binding | Read the warning below first |

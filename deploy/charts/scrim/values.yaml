@@ -73,6 +73,19 @@ hub:
     # unregistered URI yields an error page, not a redirect.
     postLogoutRedirectUrl: ""
 
+  # Remote MCP servers people may connect to with their own login there, on
+  # Devices & access (docs/hub.md, "Tool connections"). Empty leaves the feature
+  # off. Needs oidc.issuer and the Secret in secrets.toolsSecret. Each entry has
+  # the fields of the hub's --tool-servers-file; a client_secret_file is a key of
+  # that Secret, mounted at /etc/scrim/tool-secrets. e.g.
+  #   - name: notes
+  #     url: https://notes.example.com/mcp
+  #     issuer: https://login.example.com
+  #     client_id: scrim
+  #     client_secret_file: /etc/scrim/tool-secrets/NOTES_CLIENT_SECRET
+  #     tools: [search_notes, read_note]
+  toolServers: []
+
   # Extra environment for the hub, as a NAME: value map (rendered into the
   # hub ConfigMap). Use envFrom for values that must come from a Secret.
   extraEnv: {}
@@ -255,6 +268,10 @@ secrets:
   # Empty means "<hub fullname>-oidc" (release `scrim` -> scrim-hub-oidc).
   # Key: oidcClientSecret below. Only read when hub.oidc.issuer is set.
   oidcSecret: ""
+  # Empty means "<hub fullname>-tools" (release `scrim` -> scrim-hub-tools).
+  # Keys: toolSecret below, plus one for each client secret hub.toolServers
+  # names. Mounted as files, and only when hub.toolServers is set.
+  toolsSecret: ""
   keys:
     pushToken: SCRIM_PUSH_TOKEN
     sessionSecret: SCRIM_OIDC_SESSION_SECRET
@@ -262,6 +279,8 @@ secrets:
     # It must differ from the push token (the hub refuses to start otherwise).
     attestorToken: SCRIM_ATTESTOR_TOKEN
     oidcClientSecret: SCRIM_OIDC_CLIENT_SECRET
+    # At least 32 random characters, used for nothing else.
+    toolSecret: SCRIM_TOOL_SECRET
 
 # Extra manifests rendered with the release, each passed through `tpl` (so
 # values and helpers such as {{ include "scrim.hubTokensSecret" . }} work).

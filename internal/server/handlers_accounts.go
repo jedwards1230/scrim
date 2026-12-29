@@ -132,6 +132,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) {
 	}
 	if rec.Disabled {
 		s.retireFramesEditableBy(s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject))
+		s.endToolSubject(rec.Subject)
 	}
 	writeJSON(w, http.StatusOK, toAccountResponse(rec))
 }

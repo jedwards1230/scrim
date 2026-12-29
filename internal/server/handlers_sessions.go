@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/toolconn"
 )
 
 // sessionResponse is the view of a browser sign-in returned by the session
@@ -76,6 +78,10 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	revoked, err := s.sessions.Revoke(id, c.Subject)
+	if revoked {
+		// Also when that couldn't be saved: asking again finds no session to end.
+		s.endToolSession(id, toolconn.Key{})
+	}
 	if err != nil {
 		msg := "session registry unavailable"
 		if s.sessions.Err() == nil {

@@ -273,6 +273,16 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			s.observeForwardedActor(c)
 		}
 
+		// A person's tool connections are for their own browser session, reads
+		// and writes alike. Decided before the admin bypass below, since the
+		// admin push token is refused too.
+		if s.tools != nil && isToolConnPath(r.URL.Path) {
+			if s.admitToolConn(w, r, c, sess) {
+				next.ServeHTTP(w, r)
+			}
+			return
+		}
+
 		// On an Accounts hub the admin push token creates nothing, and neither
 		// does a credential that would record what it creates as admin-owned
 		// (recoveryOnly). Refused
@@ -563,6 +573,7 @@ func (s *Server) renewSession(w http.ResponseWriter, r *http.Request, sess oidc.
 		return
 	}
 	s.oidcAuth.RenewSession(w, r, sess, rec.ExpiresAt)
+	s.keepToolKey(w, r, sess.ID, rec.ExpiresAt)
 }
 
 // sessionLive reports whether id names a live (unrevoked, unexpired) sign-in in

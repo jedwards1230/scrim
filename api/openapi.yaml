@@ -11,7 +11,7 @@ info:
     control, and canvas CRUD.
 
     **Mostly hub-only.** Every `push`/`files`/`copy`/`snapshots`/`grants`/`tokens`/`sessions`/
-    `agent-connections`/`accounts`/`transfer`/`operator-migration`/`identity-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
+    `agent-connections`/`tool-connections`/`accounts`/`transfer`/`operator-migration`/`identity-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
     daemon is started as a hub (`NewHub`). Five are NOT: `GET /api/status`, `GET`/`POST
     /api/canvases`, `DELETE /api/canvases/{id}`, and `POST /api/stop` are registered
     unconditionally, so the default local daemon (`scrim serve`) exposes them too — gated there by a
@@ -133,6 +133,10 @@ tags:
       The caller's own agent connections (list, revoke) — OAuth-authenticated MCP clients that have
       acted as the caller through scrim mcp's forwarded-actor plane. Session-authenticated only.
       Hub-only.
+  - name: tool-connections
+    description: >-
+      The caller's own logins at the remote MCP servers the operator listed (list, check,
+      disconnect). Browser-session-only, and only on a hub with tool servers.
   - name: accounts
     description: >-
       The hub's authoritative per-person account records (keyed on the IdP `sub`) and the hub-side
@@ -213,7 +217,7 @@ paths:
       description: >-
         `200` when every state store the hub fails closed on can be read, else `503` naming the
         unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, and
-        on an OIDC hub `sessions.json`). While a store is unreadable the hub answers `503` to every
+        on an OIDC hub `sessions.json`, and with tool servers `tool-connections.json`). While a store is unreadable the hub answers `503` to every
         request that needs it; the bare admin push token, which needs none, keeps working. The body
         never carries error text or file contents. It checks only that the store files can be read,
         not that the volume is writable, and the answer is reused for up to 2 seconds. Hub-only and
@@ -1906,6 +1910,125 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/tool-connections:
+    get:
+      tags: [tool-connections]
+      operationId: listToolConnections
+      summary: List the hub's tool servers and the caller's state at each.
+      description: >-
+        Lists the remote MCP servers the operator configured, with whether THIS browser session is
+        connected to each. It contacts none of them. Registered only on a hub with tool servers
+        (`--tool-servers-file`), else `404`. Browser-session-only: the admin push token, a device token
+        and a forwarded agent are `403`, on every route of this tag. Connecting is not part of this
+        API: it is a form navigation to `POST /tool-connections/{server}/connect`.
+      security:
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The listed servers.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolConnections'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '503':
+          description: The tool connection store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/tool-connections/{server}:
+    delete:
+      tags: [tool-connections]
+      operationId: disconnectTool
+      summary: End this browser's connection to a tool server.
+      description: >-
+        Deletes the login, stops calls under way and, where possible, revokes it at the server's
+        provider in the background. Not being connected is not an error.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: server
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The server's name, as listed by GET /api/tool-connections.
+      responses:
+        '204':
+          description: Not connected any more. No body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          description: The tool connection store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
+  /api/tool-connections/{server}/check:
+    post:
+      tags: [tool-connections]
+      operationId: checkToolConnection
+      summary: Ask a tool server which of the listed tools can be used.
+      description: >-
+        Has the hub call the server's `tools/list` with the caller's login. A tool is usable when the
+        operator listed it, the server has it, and the server marks it read-only.
+      security:
+        - sessionCookie: []
+      parameters:
+        - name: server
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The server's name, as listed by GET /api/tool-connections.
+      responses:
+        '200':
+          description: How many of the listed tools are usable.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolCheck'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Not connected in this browser, or the login ended there and has to be made again.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: This session already has as many tool requests under way as it may.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: The server could not be reached or gave an answer the hub refuses.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          description: The tool connection store is unreadable; the hub is failing closed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+
   /api/agent-connections:
     get:
       tags: [agent-connections]
@@ -2592,6 +2715,8 @@ paths:
       description: >-
         Redirects a browser to the OIDC provider. Present only when the hub is configured with OIDC.
         A machine client authenticates with the push-token bearer and never uses this.
+        On a hub with tool servers, a browser that is already signed in and comes from another site
+        (`Sec-Fetch-Site`) is sent to the dashboard instead.
       security: []
       parameters:
         - name: return_to
@@ -2602,7 +2727,8 @@ paths:
           description: Where to send the browser after a successful login.
       responses:
         '302':
-          description: Redirect to the OIDC provider's authorization endpoint.
+          description: >-
+            Redirect to the OIDC provider's authorization endpoint, or to the dashboard as above.
         '500':
           description: >-
             The per-attempt state or nonce could not be generated, so no login was started.
@@ -2864,7 +2990,8 @@ components:
         step-up instead. `/api/sessions*` goes
         further and is session-ONLY: a browser's own sign-ins are not the machine plane's business,
         so a device token is `403` and the admin push token, having no sessions of its own, is `404`.
-        `/api/agent-connections*` sits on that same session-only plane, for the same reason.
+        `/api/agent-connections*` sits on that same session-only plane, for the same reason, and so
+        does `/api/tool-connections*`, which refuses the admin push token outright with `403`.
 
   parameters:
     LinkSecret:
@@ -3229,7 +3356,7 @@ components:
           description: The unreadable state stores, by file name under the hub's `meta/` directory. Present only when `status` is `unavailable`.
           items:
             type: string
-            enum: [accounts.json, tokens.json, agent-connections.json, sessions.json]
+            enum: [accounts.json, tokens.json, agent-connections.json, sessions.json, tool-connections.json]
           example: [accounts.json]
     Error:
       type: object
@@ -3776,6 +3903,52 @@ components:
           type: boolean
       required: [id, name, owner_email, created_at]
 
+    ToolConnections:
+      type: object
+      properties:
+        needs_sign_in:
+          type: boolean
+          description: >-
+            This browser has no key for tool connections, because it signed in before the hub had tool
+            servers. Its person has to sign out and in again before connecting.
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolConnection'
+      required: [needs_sign_in, servers]
+    ToolConnection:
+      type: object
+      properties:
+        name:
+          type: string
+          example: notes
+        host:
+          type: string
+          description: The host the server runs on.
+          example: notes.example.com
+        state:
+          type: string
+          enum: [no_sign_in, connected, disconnected, reconnect]
+          description: >-
+            `no_sign_in` needs no login. `reconnect` means the login ended at the server, or this
+            browser can't open it any more.
+        connected_at:
+          type: string
+          format: date-time
+          description: Present only when connected.
+      required: [name, host, state]
+    ToolCheck:
+      type: object
+      properties:
+        listed:
+          type: integer
+          description: How many tools the operator listed for this server.
+          example: 3
+        usable:
+          type: integer
+          description: How many of them the server has and marks read-only.
+          example: 2
+      required: [listed, usable]
     SessionMeta:
       type: object
       description: >-
