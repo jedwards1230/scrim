@@ -43,6 +43,7 @@ test.use({
     offline: { "plan.md": PLAN },
     leaving: { "plan.md": PLAN },
     midsave: { "plan.md": PLAN },
+    latedraft: { "plan.md": PLAN },
     spelling: { "plan.md": SPELLING },
     midword: { "plan.md": PLAN },
     above: { "plan.md": PLAN },
@@ -406,6 +407,50 @@ test("closing the page just after a save still saves what came during it", async
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto(hub.url);
   await expect.poll(() => onDisk(hub, "midsave")).toContain("First part. One. Two.");
+});
+
+test("closing the page saves words the editor sent before it heard of a save", async ({ hubPage: page, hub }) => {
+  // What is typed during the save reaches the page only after the hub has
+  // answered, still naming the version from before. The editor never hears.
+  await page.addInitScript(() => {
+    const post = MessagePort.prototype.postMessage;
+    let replies = 0;
+    MessagePort.prototype.postMessage = function (message, ...rest) {
+      // The read that opens the editor is answered.
+      if (message?.op === "reply" && ++replies > 1) window.saveAnswered = true;
+      else post.call(this, message, ...rest);
+    };
+    if (window !== top) return;
+    const { set } = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
+    const late = [];
+    Object.defineProperty(MessagePort.prototype, "onmessage", {
+      set(listener) {
+        set.call(this, (event) => (event.data.op === "draft" ? late.push(event) : listener(event)));
+        window.deliverDrafts = () => {
+          const drafts = late.splice(0);
+          drafts.forEach(listener);
+          const last = drafts.at(-1)?.data.draft;
+          return last ? new TextDecoder().decode(last.bytes) : "";
+        };
+      },
+    });
+  });
+  await openEditor(page, hub.canvasURL("latedraft"));
+  let saves = 0;
+  await page.route("**/files/plan.md", async (route) => {
+    if (!saves++) await new Promise((resolve) => setTimeout(resolve, 600));
+    await route.continue();
+  });
+  const saving = page.waitForRequest((req) => req.method() === "PUT");
+  await append(page, "First part.", " One.");
+  await saving;
+  await page.keyboard.type(" Two.");
+  await page.waitForFunction(() => window.saveAnswered);
+  await expect.poll(() => page.evaluate(() => window.deliverDrafts())).toContain("First part. One. Two.");
+  expect(onDisk(hub, "latedraft")).not.toContain("Two.");
+  page.on("dialog", (dialog) => dialog.accept());
+  await page.goto(hub.url);
+  await expect.poll(() => onDisk(hub, "latedraft")).toContain("First part. One. Two.");
 });
 
 test("nothing can be typed after Done, while the page is brought up to date", async ({ hubPage: page, hub }) => {

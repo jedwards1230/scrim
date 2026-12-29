@@ -116,12 +116,12 @@ async function start(base: string): Promise<void> {
   }
   const doc = await show(file.text, base, () => {
     sync?.edited();
-    draft();
+    draft(true);
   });
   focus = doc.focus;
   const hub = {
     async read(): Promise<Reply> {
-      const { status, version, bytes } = await ask("read").finally(draft);
+      const { status, version, bytes } = await ask("read").finally(() => draft());
       if (status !== 200 || !bytes) return { status };
       const found = decode(bytes);
       if (found) file = found;
@@ -129,7 +129,7 @@ async function start(base: string): Promise<void> {
     },
     save(text: string, version: string): Promise<Reply> {
       const bytes = file!.encode(text).buffer;
-      return ask("save", { bytes, version }).finally(draft);
+      return ask("save", { bytes, version }).finally(() => draft());
     },
   };
   sync = new Sync(doc, hub, { text: file.text, version: first.version }, tell);
@@ -139,12 +139,13 @@ async function start(base: string): Promise<void> {
   // names the version to save over, so an answer from the hub renews it.
   // Mostly only the paragraph that is typed in has to be written out. When it
   // has to be the whole document, that can take long enough to feel: then it
-  // waits for a pause.
+  // waits for a pause in the typing, and only for that: an answer from the hub
+  // doesn't put it off.
   let due: ReturnType<typeof setTimeout> | undefined;
   let slow = false;
-  draft = () => {
-    if (slow) clearTimeout(due);
-    else if (due) return;
+  draft = (typed = false) => {
+    if (due && !(slow && typed)) return;
+    clearTimeout(due);
     due = setTimeout(
       () => {
         due = undefined;
@@ -168,7 +169,7 @@ async function start(base: string): Promise<void> {
   });
 }
 
-let draft = () => {};
+let draft = (_typed?: boolean) => {};
 let focus = () => {};
 const DRAFT_MS = 150;
 const DRAFT_SLOW_MS = 500;
