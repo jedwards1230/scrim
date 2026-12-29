@@ -23,7 +23,7 @@ info:
     **Authorization model** (`hubgate.go`). A machine bearer presented as `Authorization: Bearer
     <token>` authorizes the machine API, reads included. Two credentials qualify: the ADMIN PUSH
     TOKEN, which authorizes ANY method and is the sole credential `POST /api/stop` accepts; and a
-    USER TOKEN -- a *device* of a person: one opaque token (new ones start `scrim_dev_`) that acts
+    DEVICE TOKEN -- a *device* of a person: one opaque token (new ones start `scrim_dev_`) that acts
     fully as its owner, expires after 90 days unused and in any case a year after it was minted,
     and is revoked from the Devices page -- which authorizes the same API bounded to canvases its
     owner may write (`403` otherwise). While the hub's device store cannot be read, every bearer
@@ -39,7 +39,7 @@ info:
     browser navigation) and the CIDR/read-token path is NOT consulted at all; otherwise the client
     IP must fall inside the hub's CIDR allowlist (`403` if not) and, if a separate read token is
     configured, present it. A machine client holding the ADMIN PUSH TOKEN never touches that
-    browser gate — it is authorized before the read/write split. A USER TOKEN is only exempt on an
+    browser gate — it is authorized before the read/write split. A DEVICE TOKEN is only exempt on an
     OIDC hub: with no OIDC configured, EVERY non-admin read is decided by the CIDR allowlist plus
     the optional read token and the bearer is not consulted at all, so a device token buys no read
     privilege there.
@@ -391,7 +391,7 @@ paths:
       summary: Stop the daemon.
       description: >-
         Acknowledges the request, then triggers a graceful shutdown. The one ADMIN-ONLY operation:
-        only the hub's admin push token is accepted. A valid USER token is always `403` — never
+        only the hub's admin push token is accepted. A valid device token is always `403` — never
         `401` — regardless of what it owns; a session or an anonymous caller is `401`.
       responses:
         '200':
@@ -2826,7 +2826,7 @@ components:
         `X-Scrim-Actor-Issuer`, and name a subject that has signed in to the hub (`403`
         otherwise). The hub's ADMIN PUSH TOKEN (compared in constant time) authorizes ANY method —
         writes and reads alike, and it is the only credential `POST /api/stop` accepts. It speaks
-        for no person: with any `X-Scrim-Actor-*` header it is `403` on every hub. A USER
+        for no person: with any `X-Scrim-Actor-*` header it is `403` on every hub. A DEVICE
         TOKEN, minted by a logged-in principal, authorizes the same machine API bounded to canvases
         its owner may write (`403` otherwise) and, under OIDC, may read only what its owner may
         view. A device token grants NO read privilege on a hub without OIDC: that read is decided by
@@ -2851,8 +2851,8 @@ components:
         came from the hub's own origin (`Sec-Fetch-Site: same-origin`, or an `Origin` matching the
         hub's external origin, scheme, host and port), else `403`: `SameSite=Lax` keeps out a
         cross-site page but not a same-site page on another origin. `POST /api/tokens` is NOT among them: it accepts only the admin push token and
-        refuses a session (and a USER token) with `403`, because canvas script shares the hub's
-        origin and so holds the session too. A person mints through the `POST /tokens/mint` OIDC
+        refuses a session (and a device token) with `403`, because a session must not turn into
+        a credential that outlives it. A person mints through the `POST /tokens/mint` OIDC
         step-up instead. `/api/sessions*` goes
         further and is session-ONLY: a browser's own sign-ins are not the machine plane's business,
         so a device token is `403` and the admin push token, having no sessions of its own, is `404`.
