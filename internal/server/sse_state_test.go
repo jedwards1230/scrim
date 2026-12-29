@@ -3,7 +3,6 @@ package server
 import (
 	"bufio"
 	"context"
-	"errors"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -78,7 +77,7 @@ func TestSSECommentChangesRequireCurrentDiscussionAccess(t *testing.T) {
 	srv := httptest.NewServer(f.s.routes())
 	t.Cleanup(srv.Close)
 
-	open := func(c storageCaller) (*bufio.Reader, context.CancelFunc) {
+	open := func(c storageCaller) *bufio.Reader {
 		t.Helper()
 		ctx, cancel := context.WithTimeout(t.Context(), 10*time.Second)
 		t.Cleanup(cancel)
@@ -104,12 +103,12 @@ func TestSSECommentChangesRequireCurrentDiscussionAccess(t *testing.T) {
 		}
 		stream := bufio.NewReader(resp.Body)
 		openingState(t, stream)
-		return stream, cancel
+		return stream
 	}
 
-	owner, _ := open(f.owner)
-	viewer, cancelViewer := open(f.grantee)
-	link, cancelLink := open(f.strangerWithLink)
+	owner := open(f.owner)
+	viewer := open(f.grantee)
+	link := open(f.strangerWithLink)
 	state := f.s.hub.state("notes")
 	thread := startReview(t, f.s, f.owner, notesComments, "Private feedback")
 	for _, stream := range []*bufio.Reader{owner, viewer} {
@@ -131,13 +130,22 @@ func TestSSECommentChangesRequireCurrentDiscussionAccess(t *testing.T) {
 		t.Fatal("comment activity changed the canvas's reload state")
 	}
 
-	timeoutViewer := time.AfterFunc(200*time.Millisecond, cancelViewer)
-	defer timeoutViewer.Stop()
-	timeoutLink := time.AfterFunc(200*time.Millisecond, cancelLink)
-	defer timeoutLink.Stop()
-	for _, stream := range []*bufio.Reader{viewer, link} {
-		if line, err := stream.ReadString('\n'); !errors.Is(err, context.Canceled) {
-			t.Fatalf("stream without discussion access returned %q, %v", line, err)
+	// Each stream handles one signal at a time, so once it has taken the
+	// comment signal, a comments event could only come before this reload.
+	waitFor(t, func() bool {
+		f.s.hub.mu.Lock()
+		defer f.s.hub.mu.Unlock()
+		for events := range f.s.hub.clients["notes"] {
+			if len(events.comments) != 0 {
+				return false
+			}
+		}
+		return true
+	})
+	f.s.hub.broadcast("notes")
+	for name, stream := range map[string]*bufio.Reader{"revoked viewer": viewer, "share link": link} {
+		if got := readSSEEvent(t, stream); got.name != "reload" {
+			t.Fatalf("%s: first event = %+v, want the reload", name, got)
 		}
 	}
 }

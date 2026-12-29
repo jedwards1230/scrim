@@ -138,6 +138,9 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Server) canStreamComments(r *http.Request, id string) bool {
+	if s.hubCfg == nil {
+		return false
+	}
 	defer s.lockCanvas(id)()
 	a, ok := s.reviewer(r)
 	if !ok || !a.browser || !s.enabled(id, canvas.Comments) {

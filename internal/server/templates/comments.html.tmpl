@@ -138,6 +138,8 @@
   var saving = false;
   var needsRefresh = false;
   var refreshQueued = false;
+  // A request that is never answered must not hold up later reads and writes.
+  var REQUEST_TIMEOUT_MS = 15000;
 
   function element(tag, cls, text) {
     var el = document.createElement(tag);
@@ -480,6 +482,10 @@
     refreshQueued = false;
     var request = new AbortController();
     pending = request;
+    var timeout = setTimeout(function () {
+      status.textContent = "Comments took too long to load. Retrying automatically.";
+      request.abort();
+    }, REQUEST_TIMEOUT_MS);
     if (!data) status.textContent = "Loading comments…";
     try {
       var response = await fetch(base, { cache: "no-store", redirect: "error", signal: request.signal });
@@ -512,6 +518,7 @@
     } catch (e) {
       if (!request.signal.aborted) status.textContent = "Couldn’t load comments. Retrying automatically.";
     } finally {
+      clearTimeout(timeout);
       if (pending === request) {
         pending = null;
         if (refreshQueued) refresh();
@@ -534,7 +541,9 @@
     error.textContent = "";
     status.textContent = "Saving…";
     updateComposer();
-    var options = { method: method, redirect: "error" };
+    var request = new AbortController();
+    var timeout = setTimeout(function () { request.abort(); }, REQUEST_TIMEOUT_MS);
+    var options = { method: method, redirect: "error", signal: request.signal };
     if (payload) {
       options.headers = { "Content-Type": "application/json" };
       options.body = JSON.stringify(payload);
@@ -557,6 +566,7 @@
     } catch (e) {
       error.textContent = "Couldn’t confirm the change. Check the thread before trying again.";
     } finally {
+      clearTimeout(timeout);
       saving = false;
       updateComposer();
       refresh();

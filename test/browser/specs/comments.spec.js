@@ -7,7 +7,7 @@ const files = { "index.html": "<!doctype html><title>Review</title><h1>Original<
 test.use({
   canvases: {
     thread: files, roles: files, inbox: files, draft: files, conflict: files, phone: files,
-    live: files, reconnect: files,
+    live: files, reconnect: files, stalled: files,
     touch: files,
     tablet: { "index.html": files["index.html"] + '<a href="details.html">Details</a>', "details.html": "<h1>Details page</h1>" },
     anchors: {
@@ -216,6 +216,34 @@ test("the open discussion catches up after a reconnect without reloading the can
   } finally {
     await proxy.stop();
   }
+});
+
+test("a request that is never answered doesn't block the discussion", async ({ hubPage: page, hub }) => {
+  await page.clock.install();
+  let stall = "GET";
+  await page.route("**/api/canvases/stalled/comments", (route) => {
+    // Neither answered nor failed: the page has to give up on its own.
+    if (route.request().method() !== stall) return route.continue();
+  });
+  const panel = await openComments(page, hub, "stalled");
+  await expect(panel.getByText("Loading comments…")).toBeVisible();
+  await page.clock.runFor(16_000);
+  await expect(panel.getByText(/took too long to load/)).toBeVisible();
+  stall = "POST";
+  await page.clock.runFor(15_000);
+  await expect(panel.getByText(/No comments yet/)).toBeVisible();
+
+  const draft = panel.getByRole("textbox");
+  const post = panel.getByRole("button", { name: "Post comment" });
+  await draft.fill("Keep this draft");
+  await post.click();
+  await expect(post).toBeDisabled();
+  await page.clock.runFor(16_000);
+  await expect(panel.getByText(/Couldn’t confirm the change/)).toBeVisible();
+  await expect(draft).toHaveValue("Keep this draft");
+  stall = "";
+  await post.click();
+  await expect(panel.getByRole("article").getByText("Keep this draft", { exact: true })).toBeVisible();
 });
 
 async function replaceHeading(agent, id) {
