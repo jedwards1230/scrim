@@ -380,20 +380,28 @@ test("closing the page right after typing still saves", async ({ hubPage: page, 
 });
 
 test("closing the page just after a save still saves what came during it", async ({ hubPage: page, hub }) => {
+  // The page is closed before the editor hears that its save was made, so only
+  // the page itself can know which version the rest goes over.
+  await page.addInitScript(() => {
+    const post = MessagePort.prototype.postMessage;
+    let replies = 0;
+    MessagePort.prototype.postMessage = function (message, ...rest) {
+      // The read that opens the editor is answered.
+      if (message?.op === "reply" && ++replies > 1) window.saveAnswered = true;
+      else post.call(this, message, ...rest);
+    };
+  });
   await openEditor(page, hub.canvasURL("midsave"));
   let saves = 0;
   await page.route("**/files/plan.md", async (route) => {
-    // Never answered: after its own save the editor is still reading when the page closes.
-    if (route.request().method() === "GET") return;
     if (!saves++) await new Promise((resolve) => setTimeout(resolve, 600));
     await route.continue();
   });
   const saving = page.waitForRequest((req) => req.method() === "PUT");
-  const reading = page.waitForRequest((req) => req.method() === "GET" && req.url().includes("/files/plan.md"));
   await append(page, "First part.", " One.");
   await saving;
   await page.keyboard.type(" Two.");
-  await reading; // unanswered, so nothing more is saved until the page closes
+  await page.waitForFunction(() => window.saveAnswered);
   expect(onDisk(hub, "midsave")).not.toContain("Two.");
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto(hub.url);
