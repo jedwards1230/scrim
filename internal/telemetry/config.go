@@ -19,6 +19,8 @@ type Config struct {
 	MetricsURL, TracesURL string
 	// Browser has the hub's pages measure too (see the server package).
 	Browser bool
+	// EveryBrowser has them measure in a browser that asks not to be tracked too.
+	EveryBrowser bool
 	// The headers go with every request, for a collector that wants a credential.
 	MetricsHeaders, TracesHeaders http.Header
 	Service                       string
@@ -31,8 +33,8 @@ type Config struct {
 const defaultService = "scrim-hub"
 
 // FromEnv returns the configuration for what an operator asked to send: a
-// comma-separated list of metrics, traces and browser. It is nil for an empty
-// list. The rest comes from OpenTelemetry's own environment variables, but
+// comma-separated list of metrics, traces, and browser or every-browser. It is
+// nil for an empty list. The rest comes from OpenTelemetry's own environment variables, but
 // those alone turn nothing on: a machine may well have them set for something
 // else.
 //
@@ -49,8 +51,10 @@ func FromEnv(signals string, getenv func(string) string) (*Config, error) {
 			traces = true
 		case "browser":
 			cfg.Browser = true
+		case "every-browser":
+			cfg.Browser, cfg.EveryBrowser = true, true
 		default:
-			return nil, fmt.Errorf("telemetry: %q is not one of metrics, traces, browser", strings.TrimSpace(name))
+			return nil, fmt.Errorf("telemetry: %q is not one of metrics, traces, browser, every-browser", strings.TrimSpace(name))
 		}
 	}
 	switch {
@@ -105,7 +109,11 @@ func (c *Config) Summary() string {
 		}
 	}
 	if c.Browser {
-		what = append(what, "browser timings")
+		timings := "browser timings"
+		if c.EveryBrowser {
+			timings += " (also from browsers that ask not to be tracked)"
+		}
+		what = append(what, timings)
 	}
 	return "telemetry: sending " + strings.Join(what, ", ") + " to " + strings.Join(hosts, " and ")
 }

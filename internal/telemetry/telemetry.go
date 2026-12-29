@@ -66,6 +66,9 @@ func New(cfg Config) *Telemetry {
 // Browser reports whether browsers are to send what they measure.
 func (t *Telemetry) Browser() bool { return t != nil && t.cfg.Browser }
 
+// EveryBrowser reports whether that includes one that asks not to be tracked.
+func (t *Telemetry) EveryBrowser() bool { return t != nil && t.cfg.EveryBrowser }
+
 // Run sends until ctx is done, and then once more. A batch that cannot be
 // delivered is dropped: metrics are running totals, so the next one makes up
 // for it, and a trace is not worth holding memory for.

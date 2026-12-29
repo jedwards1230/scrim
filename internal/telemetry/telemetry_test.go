@@ -44,6 +44,8 @@ func TestFromEnv(t *testing.T) {
 			&Config{MetricsURL: "http://c:4318/v1/metrics", Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}}},
 		"everything": {" metrics, traces,browser ", env(at, "https://c/otlp/"),
 			&Config{MetricsURL: "https://c/otlp/v1/metrics", TracesURL: "https://c/otlp/v1/traces", Browser: true, Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}, TracesHeaders: http.Header{}}},
+		"every browser": {"metrics,every-browser", env(at, "http://c:4318"),
+			&Config{MetricsURL: "http://c:4318/v1/metrics", Browser: true, EveryBrowser: true, Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}}},
 		"an address of its own is used as it is": {"metrics,traces", env(at, "http://c:4318", "OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", "http://t/in"),
 			&Config{MetricsURL: "http://c:4318/v1/metrics", TracesURL: "http://t/in", Service: "scrim-hub", SampleRatio: 1, MetricsHeaders: http.Header{}, TracesHeaders: http.Header{}}},
 		"the rest of the standard variables": {"traces", env(at, "http://c:4318",
@@ -81,6 +83,7 @@ func TestFromEnvRefuses(t *testing.T) {
 		says    string
 	}{
 		"an unknown signal":           {"metrics,logs", env(at, "http://c"), `"logs"`},
+		"every-browser alone":         {"every-browser", env(at, "http://c"), "metrics, traces or both"},
 		"browser alone":               {"browser", env(at, "http://c"), "metrics, traces or both"},
 		"no address":                  {"metrics", env(), at},
 		"an address with no scheme":   {"metrics", env(at, "c:4318"), at},
