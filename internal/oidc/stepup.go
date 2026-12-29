@@ -20,11 +20,10 @@ import (
 // auth_time. The hub uses it to gate an action a live session alone must not
 // be able to perform: minting a persistent credential.
 //
-// Why the session alone is not enough: a canvas is agent-authored HTML served
-// from the hub's own origin, so its script runs with the viewer's session and
-// can call any same-origin endpoint the viewer could. Anything gated on "has a
-// session" is therefore reachable by whoever wrote the canvas. A step-up adds
-// the one thing that script cannot produce by itself -- the person typing their
+// Why the session alone is not enough: whoever gets hold of one (a stolen
+// cookie, an unlocked browser, script that slipped past the canvas sandbox) must
+// not be able to turn it into a credential that outlives it. A step-up adds the
+// one thing they cannot produce with the session alone -- the person typing their
 // credentials into the IdP -- and the action is COMPLETED inside the callback
 // that proves it, never in a later request a script could time to land inside
 // a freshness window.
