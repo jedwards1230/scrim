@@ -593,6 +593,9 @@ func (s *Server) handlePurgeViewerStorage(w http.ResponseWriter, r *http.Request
 		return
 	}
 	err := s.canvasData.PurgeViewers(id, func() error {
+		if _, live := s.credentialLive(s.requestGrant(r, id, "")); !live {
+			return errStorageForbidden
+		}
 		if !canvas.Exists(s.canvasesDir, id) {
 			return errStorageCanvasGone
 		}

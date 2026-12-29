@@ -121,7 +121,7 @@ again while they run:
 - **A write** checks, under the canvas's lock and just before it changes
   anything, that the credential still works and may still do that. A long upload
   whose device was revoked, whose session was signed out or whose account was
-  disabled meanwhile changes nothing (`401`).
+  disabled meanwhile is refused and changes nothing.
 - **An open event stream** checks before every event and every 15 seconds. One
   whose viewer lost access gets a last "reload" and ends.
 
