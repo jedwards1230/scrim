@@ -214,7 +214,7 @@ func TestForwardableGroups(t *testing.T) {
 }
 
 func TestUnauthenticatedEndpointChecksWhereRequestsComeFrom(t *testing.T) {
-	h := newHTTPHandlerWith(config.Config{Dir: t.TempDir()}, "test", nil, nil, []string{"mcp.example"}, defaultAdmissionLimits, nil)
+	h := newHTTPHandlerWith(config.Config{Dir: t.TempDir()}, "test", nil, nil, withBindHost([]string{"mcp.example"}, "bind.example:7799"), defaultAdmissionLimits, nil)
 	status := func(host string, header map[string]string) int {
 		req := httptest.NewRequest(http.MethodPost, mcpPath, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 		req.Host = host
@@ -227,7 +227,7 @@ func TestUnauthenticatedEndpointChecksWhereRequestsComeFrom(t *testing.T) {
 		h.ServeHTTP(rec, req)
 		return rec.Code
 	}
-	for _, host := range []string{"192.168.1.20:7799", "localhost:7799", "mcp.example"} {
+	for _, host := range []string{"192.168.1.20:7799", "localhost:7799", "mcp.example", "bind.example:7799"} {
 		if got := status(host, nil); got != http.StatusOK {
 			t.Errorf("Host %s = %d, want 200", host, got)
 		}

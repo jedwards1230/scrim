@@ -7,6 +7,7 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
@@ -191,6 +192,15 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	}
 }
 
+// withBindHost adds the name in addr, if any: clients use the name a server binds to.
+func withBindHost(allowHosts []string, addr string) []string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return allowHosts
+	}
+	return append(slices.Clone(allowHosts), host)
+}
+
 // ServeHTTP builds the scrim MCP server and serves it over the streamable-HTTP
 // transport on addr, blocking until ctx is cancelled. The MCP endpoint is
 // mounted at /mcp and a GET /healthz liveness probe at /healthz. On ctx
@@ -219,7 +229,7 @@ func ServeHTTP(ctx context.Context, addr string, cfg config.Config, ver string, 
 		}
 	}
 
-	httpSrv := newHTTPServer(addr, newHTTPHandlerWith(cfg, ver, hub, validator, allowHosts, defaultAdmissionLimits, stderr))
+	httpSrv := newHTTPServer(addr, newHTTPHandlerWith(cfg, ver, hub, validator, withBindHost(allowHosts, addr), defaultAdmissionLimits, stderr))
 
 	// Bind synchronously up front so a bind failure (port in use, bad addr)
 	// is returned to the caller BEFORE the "serving on ..." banner prints —
