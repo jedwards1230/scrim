@@ -52,7 +52,8 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 		errOut(stderr, err)
 		return 2
 	}
-	if *to == "" {
+	fromSetting := *to == ""
+	if fromSetting {
 		hub, err := publishHub()
 		if err != nil {
 			errOut(stderr, err)
@@ -68,7 +69,7 @@ func cmdPush(args []string, stdout, stderr io.Writer) int {
 	}
 	tokenSet := false
 	fs.Visit(func(f *flag.Flag) { tokenSet = tokenSet || f.Name == "token" })
-	tok, err := resolveHubToken(*to, *token, tokenSet, os.Getenv(hubTokenEnv), stderr)
+	tok, err := resolveHubToken(*to, *token, tokenSet, ambientToken(*to, fromSetting && !tokenSet, stderr), stderr)
 	if err != nil {
 		errOut(stderr, err)
 		return 1

@@ -243,3 +243,14 @@ func TestNewHubSendsABearer(t *testing.T) {
 		t.Errorf("redirected create: err %v after %d requests, want an error after 1", err, hits)
 	}
 }
+
+// TestErrorsDoNotQuoteTheToken: net/http's error names the whole URL, and the
+// daemon's token is in it.
+func TestErrorsDoNotQuoteTheToken(t *testing.T) {
+	ts := httptest.NewServer(http.NotFoundHandler())
+	ts.Close()
+	_, err := NewWithToken(ts.URL, "sekrit").Status(context.Background())
+	if err == nil || strings.Contains(err.Error(), "sekrit") {
+		t.Errorf("err = %v, want one without the token", err)
+	}
+}

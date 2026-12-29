@@ -78,7 +78,7 @@ func addHub(cfg config.Config, hub, id, title, desc, icon string, stdout, stderr
 	if err := canvas.ValidateID(id); err != nil {
 		return err
 	}
-	tok, err := resolveHubToken(hub, "", false, os.Getenv(hubTokenEnv), stderr)
+	tok, err := resolveHubToken(hub, "", false, ambientToken(hub, true, stderr), stderr)
 	if err != nil {
 		return err
 	}

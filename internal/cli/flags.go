@@ -5,8 +5,10 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"github.com/jedwards1230/scrim/internal/config"
 )
@@ -140,11 +142,25 @@ func outf(w io.Writer, format string, args ...any) {
 }
 
 func errOut(w io.Writer, err error) {
-	_, _ = fmt.Fprintln(w, "error:", err)
+	_, _ = fmt.Fprintln(w, "error:", printable(err.Error()))
 }
 
 // warn writes a non-fatal configuration warning to w (stderr), prefixed so it's
 // visibly distinct from an error and greppable in logs.
 func warn(w io.Writer, msg string) {
-	_, _ = fmt.Fprintln(w, "warning:", msg)
+	_, _ = fmt.Fprintln(w, "warning:", printable(msg))
+}
+
+// printable escapes what a terminal would act on rather than show (escape
+// sequences, direction overrides) in text that may quote a hub's answer.
+func printable(s string) string {
+	var b strings.Builder
+	for _, r := range s {
+		if unicode.IsPrint(r) || r == '\n' || r == '\t' {
+			b.WriteRune(r)
+		} else {
+			b.WriteString(strings.Trim(strconv.QuoteRune(r), "'"))
+		}
+	}
+	return b.String()
 }

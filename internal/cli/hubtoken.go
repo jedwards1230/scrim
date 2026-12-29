@@ -46,9 +46,32 @@ type hubToken struct {
 // loosened file mode, say) only fails the call when the store is the token's
 // source; otherwise it is reported and skipped.
 //
+// A token bound for a plain-http hub on another machine gets a warning.
+//
 // It returns a zero hubToken with a nil error when nothing resolves; the
 // caller decides how to say "log in first".
 func resolveHubToken(hubURL, flagVal string, flagSet bool, envVal string, stderr io.Writer) (hubToken, error) {
+	tok, err := pickToken(hubURL, flagVal, flagSet, envVal, stderr)
+	if err == nil && tok.token != "" && hubBearerInsecure(hubURL) {
+		warn(stderr, hubURL+" is plain http to another machine, so the hub login travels unencrypted. Prefer https")
+	}
+	return tok, err
+}
+
+// ambientToken is SCRIM_PUSH_TOKEN for a hub the person named in this command.
+// The publish setting is another matter: it was made from a stored login, long
+// before, and the variable may be meant for some other hub. It is ignored there,
+// which is said if there is one.
+func ambientToken(hub string, fromSetting bool, stderr io.Writer) string {
+	env := os.Getenv(hubTokenEnv)
+	if fromSetting && env != "" {
+		outf(stderr, "note: %s is not used for %s, which scrim config set publish chose; the stored login is\n", hubTokenEnv, hub)
+		return ""
+	}
+	return env
+}
+
+func pickToken(hubURL, flagVal string, flagSet bool, envVal string, stderr io.Writer) (hubToken, error) {
 	var picked hubToken
 	switch {
 	case flagSet:

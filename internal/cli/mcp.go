@@ -124,6 +124,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 
 	stdio := mcpserver.StdioOptions{Login: storedLogin}
 	attestorVal := os.Getenv(attestorTokenEnv)
+	fromSetting := false
 	if !plan.http && *hubURL == "" {
 		// The attestor needs --http with OAuth. An ambient one is meant for some
 		// other server and must not stop this one from using the stored login.
@@ -134,6 +135,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 			stdio.Unavailable = err.Error() + ". Then reconnect this MCP server."
 		}
 		*hubURL = target
+		fromSetting = target != ""
 	}
 
 	attestor, attestorWarns, err := resolveMcpAttestor(*hubURL, *hubAttestorFile, attestorVal, *hubTokenFile, os.Getenv(hubTokenEnv))
@@ -144,7 +146,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		outf(stderr, "scrim mcp: warning: %s\n", w)
 	}
 	var hub *mcpserver.HubTarget
-	warnTokenFileNoHub := false
+	warnTokenFileNoHub, storeConsulted := false, false
 	if *hubURL != "" {
 		if err := checkHubCredential(attestor != "", plan.http && oauthCfg.Enabled()); err != nil {
 			return usageError(stderr, "scrim mcp: %s", err.Error())
@@ -153,12 +155,11 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	if attestor != "" {
 		hub = &mcpserver.HubTarget{BaseURL: *hubURL, PublicBaseURL: orEnv(*hubPublicURL, hubPublicURLEnv), Token: attestor, Attestor: true}
 	} else {
-		envToken := os.Getenv(hubTokenEnv)
+		envToken := ambientToken(*hubURL, fromSetting && *hubTokenFile == "", stderr)
 		// On stdio (a person's own agent on their own machine) the hub token may
 		// also come from this machine's stored `scrim login` for that hub, after
 		// --hub-token-file and SCRIM_PUSH_TOKEN. The --http transport is a shared
 		// server and keeps its explicit-credential-only resolution.
-		storeConsulted := false
 		if !plan.http && *hubURL != "" && *hubTokenFile == "" {
 			tok, terr := resolveHubToken(*hubURL, "", false, envToken, stderr)
 			if terr != nil {
@@ -185,7 +186,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	if hub == nil && *hubPublicURL != "" {
 		outf(stderr, "scrim mcp: warning: --hub-public-url has no effect without --hub (local mode builds links from the local daemon's own address)\n")
 	}
-	if hub != nil && hubBearerInsecure(hub.BaseURL) {
+	if hub != nil && !storeConsulted && hubBearerInsecure(hub.BaseURL) {
 		outf(stderr, "scrim mcp: warning: --hub uses plain http to a non-loopback host — the hub credential is sent unencrypted; prefer https\n")
 	}
 	// Without OAuth an HTTP server cannot tell its callers apart, so everyone

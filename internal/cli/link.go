@@ -62,7 +62,7 @@ func cmdLink(args []string, stdout, stderr io.Writer) int {
 // that was never pushed would otherwise get a URL that opens nothing.
 func linkHub(hub, id string, stdout, stderr io.Writer) error {
 	if id != "" {
-		tok, err := resolveHubToken(hub, "", false, os.Getenv(hubTokenEnv), stderr)
+		tok, err := resolveHubToken(hub, "", false, ambientToken(hub, true, stderr), stderr)
 		if err != nil {
 			return err
 		}

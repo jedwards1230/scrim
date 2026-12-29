@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
+	"github.com/jedwards1230/scrim/internal/hubhttp"
 )
 
 // pushTimeout bounds a single push request -- these are local-network calls
@@ -153,6 +154,9 @@ func Post(ctx context.Context, hubURL, id, token, name string, content []byte, t
 	return send(ctx, http.MethodPut, hubURL, id, token, title, "", "", data, expectedVersion)
 }
 
+// maxResponseBytes bounds what is read of a hub's answer to a push.
+const maxResponseBytes = 1 << 20
+
 // ErrPostUnsupported is a post refused because the hub has no such request.
 // The post must not fall back to a push, which would replace the whole canvas
 // whatever it held.
@@ -198,20 +202,18 @@ func send(ctx context.Context, method, hubURL, id, token, title, description, ic
 	req.Header.Set("Content-Type", "application/x-tar")
 	req.Header.Set("Authorization", "Bearer "+token)
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := hubhttp.Client.Do(req)
 	if err != nil {
 		return Result{}, fmt.Errorf("pushing to %s: %w", hubURL, err)
 	}
 	defer func() { _ = resp.Body.Close() }()
 
-	body, err := io.ReadAll(resp.Body)
+	if err := hubhttp.Redirected(resp); err != nil {
+		return Result{}, fmt.Errorf("nothing was published: %w", err)
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
 		return Result{}, fmt.Errorf("reading push response: %w", err)
-	}
-	if method == http.MethodPut && resp.Request.Method != method {
-		// Following a 301 or 302 made it a GET without the file, and the hub's
-		// 405 to that would read as "too old".
-		return Result{}, fmt.Errorf("%s redirects elsewhere, so nothing was posted; use the hub's own URL", hubURL)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		if err := PostUnsupported(resp); err != nil {

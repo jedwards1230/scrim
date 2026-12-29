@@ -16,6 +16,7 @@ import (
 	"sync"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/version"
@@ -69,10 +70,8 @@ const (
 	// maxCLIFormBytes bounds the confirmation form and the exchange body.
 	maxCLIFormBytes = 8 * 1024
 
-	// maxCLIStateLen and maxDeviceNameLen bound the two free-form fields the
-	// CLI chooses.
-	maxCLIStateLen   = 256
-	maxDeviceNameLen = 100
+	// maxCLIStateLen bounds the state, which the CLI chooses.
+	maxCLIStateLen = 256
 
 	// defaultCLIDeviceName names a device whose CLI sent no name.
 	defaultCLIDeviceName = "scrim cli"
@@ -116,10 +115,9 @@ func cliLoginRequestFrom(q url.Values) (cliLoginRequest, error) {
 	if req.Name == "" {
 		req.Name = defaultCLIDeviceName
 	}
-	if len(req.Name) > maxDeviceNameLen {
-		return req, errors.New("name must be at most 100 bytes")
-	}
-	return req, nil
+	var err error
+	req.Name, err = device.CleanName(req.Name)
+	return req, err
 }
 
 // loopbackRedirectPort validates a redirect URI as a loopback one and returns

@@ -59,7 +59,7 @@ func putCred(t *testing.T, hub, token, account string) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := st.Put(hub, credstore.Credential{Token: token, Account: account, DeviceID: "dev-" + token, DeviceName: "test device"}); err != nil {
+	if _, _, err := st.Put(hub, credstore.Credential{Token: token, Account: account, DeviceID: "dev-" + token, DeviceName: "test device"}); err != nil {
 		t.Fatal(err)
 	}
 }
@@ -180,13 +180,13 @@ func newOpenHub(t *testing.T) (string, func(owner, name string) string) {
 }
 
 // loginStdin runs `scrim login --hub hub --token-stdin` with token on stdin.
-func loginStdin(t *testing.T, hub, token string) (int, string, string) {
+func loginStdin(t *testing.T, hub, token string, extra ...string) (int, string, string) {
 	t.Helper()
 	old := stdin
 	stdin = strings.NewReader(token + "\n")
 	t.Cleanup(func() { stdin = old })
 	var stdout, stderr bytes.Buffer
-	code := Run([]string{"login", "--hub", hub, "--token-stdin"}, &stdout, &stderr)
+	code := Run(append([]string{"login", "--hub", hub, "--token-stdin"}, extra...), &stdout, &stderr)
 	return code, stdout.String(), stderr.String()
 }
 
@@ -362,7 +362,7 @@ func TestWhoami(t *testing.T) {
 	if code := Run([]string{"logout"}, &out, &errb); code != 0 {
 		t.Fatalf("logout = %d", code)
 	}
-	if err := st.Put(hub, cred); err != nil {
+	if _, _, err := st.Put(hub, cred); err != nil {
 		t.Fatal(err)
 	}
 	errb.Reset()

@@ -66,6 +66,7 @@ func cmdPost(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 	if *local && *to != "" {
 		return usageError(stderr, postUsage+" (--local and --to exclude each other)")
 	}
+	fromSetting := *to == ""
 	hub, err := publishTarget(*to, *local)
 	if err != nil {
 		errOut(stderr, err)
@@ -101,7 +102,7 @@ func cmdPost(args []string, stdin io.Reader, stdout, stderr io.Writer) int {
 		err = postLocal(ctx, cf, req, stdout)
 	} else {
 		var tok hubToken
-		if tok, err = resolveHubToken(*to, *token, tokenSet, os.Getenv(hubTokenEnv), stderr); err == nil {
+		if tok, err = resolveHubToken(*to, *token, tokenSet, ambientToken(*to, fromSetting && !tokenSet, stderr), stderr); err == nil {
 			if tok.token == "" {
 				err = fmt.Errorf("no token for %s: run `scrim login --hub %s` to post as yourself, or pass --token / set %s", *to, *to, hubTokenEnv)
 			} else {

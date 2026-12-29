@@ -111,6 +111,11 @@ func (s *Server) handleCreateToken(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusBadRequest, "invalid request body: "+err.Error())
 		return
 	}
+	var err error
+	if body.Name, err = device.CleanName(body.Name); err != nil {
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return
+	}
 	// An absent owner is the admin; a present one is trimmed, and one that is
 	// blank after trimming is refused rather than silently becoming the admin.
 	// Any spelling of "admin" is recorded as "admin" itself.

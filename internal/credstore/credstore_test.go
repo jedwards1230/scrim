@@ -1,10 +1,13 @@
 package credstore
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"runtime"
+	"slices"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -51,10 +54,10 @@ func newStore(t *testing.T) *Store {
 // normalized URL, and removing one leaves the other.
 func TestTwoHubsTwoCredentials(t *testing.T) {
 	s := newStore(t)
-	if err := s.Put("https://a.example/", Credential{Token: "tok-a", Account: "alice@example.com"}); err != nil {
+	if _, _, err := s.Put("https://a.example/", Credential{Token: "tok-a", Account: "alice@example.com"}); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put("http://127.0.0.1:7788", Credential{Token: "tok-b"}); err != nil {
+	if _, _, err := s.Put("http://127.0.0.1:7788", Credential{Token: "tok-b"}); err != nil {
 		t.Fatal(err)
 	}
 	a, ok, err := s.Get("HTTPS://A.EXAMPLE:443")
@@ -70,7 +73,7 @@ func TestTwoHubsTwoCredentials(t *testing.T) {
 		t.Fatalf("Hubs() = %v, %v; want two", hubs, err)
 	}
 
-	removed, err := s.Delete("https://a.example")
+	removed, err := s.Delete("https://a.example", a.Token)
 	if err != nil || !removed {
 		t.Fatalf("Delete(a) = %v, %v", removed, err)
 	}
@@ -80,7 +83,7 @@ func TestTwoHubsTwoCredentials(t *testing.T) {
 	if _, ok, _ := s.Get("http://127.0.0.1:7788"); !ok {
 		t.Error("b lost when a was deleted")
 	}
-	removed, err = s.Delete("https://a.example")
+	removed, err = s.Delete("https://a.example", a.Token)
 	if err != nil || removed {
 		t.Errorf("second Delete(a) = %v, %v; want false, nil", removed, err)
 	}
@@ -98,7 +101,7 @@ func TestMissingFileIsEmpty(t *testing.T) {
 // otherwise read it first and carry its secrets forward).
 func TestFileModeEnforced(t *testing.T) {
 	s := newStore(t)
-	if err := s.Put("https://a.example", Credential{Token: "tok-a"}); err != nil {
+	if _, _, err := s.Put("https://a.example", Credential{Token: "tok-a"}); err != nil {
 		t.Fatal(err)
 	}
 	fi, err := os.Stat(s.Path())
@@ -123,7 +126,7 @@ func TestFileModeEnforced(t *testing.T) {
 		if _, _, err := s.Get("https://a.example"); err == nil || !strings.Contains(err.Error(), "chmod 600") {
 			t.Errorf("Get with mode %#o: err = %v, want a refusal naming chmod 600", mode, err)
 		}
-		if err := s.Put("https://b.example", Credential{Token: "tok-b"}); err == nil {
+		if _, _, err := s.Put("https://b.example", Credential{Token: "tok-b"}); err == nil {
 			t.Errorf("Put with mode %#o succeeded, want a refusal", mode)
 		}
 	}
@@ -146,7 +149,7 @@ func TestFileModeEnforced(t *testing.T) {
 func TestAtomicWriteLeavesNoTempFiles(t *testing.T) {
 	s := newStore(t)
 	for i := range 3 {
-		if err := s.Put("https://a.example", Credential{Token: "tok-" + string(rune('a'+i))}); err != nil {
+		if _, _, err := s.Put("https://a.example", Credential{Token: "tok-" + string(rune('a'+i))}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -154,12 +157,12 @@ func TestAtomicWriteLeavesNoTempFiles(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(entries) != 1 || entries[0].Name() != fileName {
-		names := make([]string, 0, len(entries))
-		for _, e := range entries {
-			names = append(names, e.Name())
-		}
-		t.Errorf("store dir holds %v, want only %s", names, fileName)
+	names := make([]string, 0, len(entries))
+	for _, e := range entries {
+		names = append(names, e.Name())
+	}
+	if want := []string{fileName, fileName + ".lock"}; !slices.Equal(names, want) {
+		t.Errorf("store dir holds %v, want %v", names, want)
 	}
 }
 
@@ -174,13 +177,13 @@ func TestCorruptFileIsAnError(t *testing.T) {
 	if _, _, err := s.Get("https://a.example"); err == nil {
 		t.Error("Get on a corrupt file succeeded, want an error")
 	}
-	if err := s.Put("https://a.example", Credential{Token: "x"}); err == nil {
+	if _, _, err := s.Put("https://a.example", Credential{Token: "x"}); err == nil {
 		t.Error("Put over a corrupt file succeeded, want an error (it must not be overwritten)")
 	}
 }
 
 func TestPutRefusesEmptyToken(t *testing.T) {
-	if err := newStore(t).Put("https://a.example", Credential{}); err == nil {
+	if _, _, err := newStore(t).Put("https://a.example", Credential{}); err == nil {
 		t.Error("Put with an empty token succeeded")
 	}
 }
@@ -219,7 +222,7 @@ func TestExplicitPathLeavesItsDirectoryAlone(t *testing.T) {
 	if err := s.CheckWritable(); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {
+	if _, _, err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(shared); fi.Mode().Perm() != 0o755 {
@@ -235,7 +238,7 @@ func TestExplicitPathLeavesItsDirectoryAlone(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := def.Put("https://a.example", Credential{Token: "tok"}); err != nil {
+	if _, _, err := def.Put("https://a.example", Credential{Token: "tok"}); err != nil {
 		t.Fatal(err)
 	}
 	if fi, _ := os.Stat(filepath.Join(xdg, "scrim")); fi.Mode().Perm() != 0o700 {
@@ -257,7 +260,7 @@ func TestCheckWritable(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("mode-bit refusals need a non-root Unix user")
 	}
-	if err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {
+	if _, _, err := s.Put("https://a.example", Credential{Token: "tok"}); err != nil {
 		t.Fatal(err)
 	}
 	if err := os.Chmod(s.Path(), 0o644); err != nil {
@@ -276,5 +279,53 @@ func TestCheckWritable(t *testing.T) {
 	t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
 	if err := s.CheckWritable(); err == nil || !strings.Contains(err.Error(), "not writable") {
 		t.Errorf("CheckWritable on a read-only dir = %v, want a not-writable error", err)
+	}
+}
+
+// TestPutReturnsWhatItReplaced: logins at once each get the credential they
+// replaced, exactly once, so each old device can be revoked and none is missed.
+func TestPutReturnsWhatItReplaced(t *testing.T) {
+	s := newStore(t)
+	const hub, n = "https://a.example", 20
+	var wg sync.WaitGroup
+	replaced := make(chan string, n)
+	for i := range n {
+		wg.Go(func() {
+			old, ok, err := s.Put(hub, Credential{Token: fmt.Sprint("tok-", i)})
+			if err != nil {
+				t.Error(err)
+			}
+			if ok {
+				replaced <- old.Token
+			}
+		})
+	}
+	wg.Wait()
+	close(replaced)
+	last, _, err := s.Get(hub)
+	if err != nil {
+		t.Fatal(err)
+	}
+	seen := map[string]bool{last.Token: true}
+	for tok := range replaced {
+		if seen[tok] {
+			t.Errorf("%s was handed out twice", tok)
+		}
+		seen[tok] = true
+	}
+	if len(seen) != n {
+		t.Errorf("%d of %d credentials accounted for", len(seen), n)
+	}
+}
+
+// TestDeleteKeepsANewerLogin: a logout that raced a login removes only the
+// credential it revoked.
+func TestDeleteKeepsANewerLogin(t *testing.T) {
+	s := newStore(t)
+	if _, _, err := s.Put("https://a.example", Credential{Token: "new"}); err != nil {
+		t.Fatal(err)
+	}
+	if removed, err := s.Delete("https://a.example", "old"); removed || err != nil {
+		t.Errorf("Delete = %v, %v; want the newer login kept", removed, err)
 	}
 }

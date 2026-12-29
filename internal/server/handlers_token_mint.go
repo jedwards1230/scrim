@@ -76,6 +76,11 @@ func (s *Server) handleBeginTokenMint(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	req := mintRequestFromForm(r)
+	var err error
+	if req.Name, err = device.CleanName(req.Name); err != nil {
+		http.Error(w, "bad request: "+err.Error(), http.StatusBadRequest)
+		return
+	}
 	payload, err := json.Marshal(req)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
