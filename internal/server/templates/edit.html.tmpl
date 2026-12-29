@@ -64,8 +64,12 @@
   function onMessage(e) {
     var d = e.data;
     if (d.op === "read" || (d.op === "save" && d.bytes instanceof ArrayBuffer && /^[A-Za-z0-9_-]{1,128}$/.test(d.version))) {
-      var to = port;
+      var to = port, before = draft;
       call(d).then(function (reply) {
+        // What was typed during the save goes over the version it made. The
+        // editor says so too, but a page closed first would send the old one
+        // and be refused. A draft from before the save lacks some of its text.
+        if (d.op === "save" && reply.version && reply.status < 300 && draft && draft !== before && draft.version === d.version) draft.version = reply.version;
         reply.op = "reply";
         reply.id = d.id;
         to.postMessage(reply);

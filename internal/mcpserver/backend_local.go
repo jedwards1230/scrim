@@ -9,7 +9,6 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
-	"slices"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -223,12 +222,7 @@ func (b *localBackend) PostFile(ctx context.Context, id, name string, content []
 		return CanvasInfo{}, false, err
 	}
 	defer release()
-	canvases, err := b.List(ctx)
-	if err != nil {
-		return CanvasInfo{}, false, err
-	}
-	i := slices.IndexFunc(canvases, func(c CanvasInfo) bool { return c.ID == id })
-	if i < 0 {
+	if !canvas.Exists(b.cfg.CanvasesDir(), id) {
 		info, err := b.Add(ctx, id, cmp.Or(title, name), "", "")
 		if err != nil {
 			return CanvasInfo{}, false, err
@@ -238,7 +232,11 @@ func (b *localBackend) PostFile(ctx context.Context, id, name string, content []
 		}
 		return info, false, nil
 	}
-	info := canvases[i]
+	c, err := canvas.Get(b.cfg.CanvasesDir(), b.cfg.MetaDir(), id)
+	if err != nil {
+		return CanvasInfo{}, false, err
+	}
+	info := CanvasInfo{ID: id, Title: c.Title, Description: c.Description, URL: b.canvasViewURL(id), Dir: c.Dir, Icon: c.Icon, Color: c.Color, ModifiedAt: c.ModTime}
 	files, err := b.ListFiles(ctx, id)
 	if err != nil {
 		return CanvasInfo{}, false, err
@@ -385,6 +383,10 @@ func (b *localBackend) CopyCanvas(_ context.Context, from, to string, overwrite 
 	}
 	if targetExists && !overwrite {
 		return CopyInfo{}, fmt.Errorf("target canvas %q already exists (set overwrite to replace it)", to)
+	}
+	if fi, err := os.Lstat(targetDir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// The swap below would replace the link, not what the linked folder holds.
+		return CopyInfo{}, fmt.Errorf("target canvas %q is a symlink, so it can't be overwritten", to)
 	}
 
 	// Stage the copy under the data dir but OUTSIDE canvasesDir (so the

@@ -845,3 +845,46 @@ func TestCreateUndoRemovesPartialCopies(t *testing.T) {
 		}
 	}
 }
+
+func TestCreateFollowsASymlinkedCanvas(t *testing.T) {
+	dir := t.TempDir()
+	writeCanvasFile(t, dir, "index.html", "v1")
+	link := filepath.Join(t.TempDir(), "canvas")
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	versionsDir := t.TempDir()
+	for _, label := range []string{"first", "second"} { // the second has a versions directory
+		entry, err := Create(link, versionsDir, "report", label)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if fi, err := os.Lstat(entry.Dir); err != nil || !fi.IsDir() {
+			t.Errorf("%s: the snapshot is not a directory: %v", label, err)
+		}
+		if got, err := os.ReadFile(filepath.Join(entry.Dir, "index.html")); err != nil || string(got) != "v1" {
+			t.Errorf("%s: index.html = %q, %v", label, got, err)
+		}
+	}
+}
+
+func TestRevertRefusesASymlinkedCanvas(t *testing.T) {
+	dir := t.TempDir()
+	writeCanvasFile(t, dir, "index.html", "v1")
+	link, versionsDir := filepath.Join(t.TempDir(), "canvas"), t.TempDir()
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(link, versionsDir, "report", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RevertWithSafety(link, versionsDir, "report", ""); err == nil {
+		t.Error("the revert was let through")
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link is gone: %v", err)
+	}
+	if entries, err := List(versionsDir, "report"); err != nil || len(entries) != 1 {
+		t.Errorf("snapshots = %v, %v, want only the first", entries, err)
+	}
+}

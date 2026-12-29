@@ -316,6 +316,11 @@ func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) 
 		return Entry{}, fmt.Errorf("%w: canvas %s: no such directory", ErrNotFound, id)
 	}
 
+	canvasDir, err := filepath.EvalSymlinks(canvasDir) // the canvas may be a symlink
+	if err != nil {
+		return Entry{}, fmt.Errorf("snapshotting canvas %s: %w", id, err)
+	}
+
 	now := time.Now().UTC()
 	name := now.Format(timestampLayout)
 	if label != "" {
@@ -339,7 +344,7 @@ func create(canvasDir, versionsDir, id, label string, undo bool) (Entry, error) 
 		}
 		dest = tmp
 	}
-	err := copyTree(canvasDir, dest, undo)
+	err = copyTree(canvasDir, dest, undo)
 	if err == nil && undo {
 		err = os.Rename(dest, dstDir)
 	}
@@ -516,6 +521,11 @@ func RevertWithSafety(canvasDir, versionsDir, id, name string) (Entry, error) {
 	entry, err := Resolve(versionsDir, id, name)
 	if err != nil {
 		return Entry{}, err
+	}
+	// Reverting swaps the directory, which would replace the link and leave the
+	// linked folder as it was.
+	if fi, err := os.Lstat(canvasDir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return Entry{}, fmt.Errorf("canvas %s is a symlink, so it can't be reverted; its snapshot is in %s", id, entry.Dir)
 	}
 
 	// Safety snapshot of the live contents, so the revert is itself undoable

@@ -32,14 +32,12 @@ import (
 type Category string
 
 // The defined category vocabulary -- the closed set a caller may label a line
-// with, not a claim that each one is in use. CategorySSE currently has no call
-// site anywhere, and CategoryDaemon only appears in this package's own tests;
-// both are kept as reserved labels for the subsystems they name.
+// with, not a claim that each one is in use: CategoryDaemon only appears in this package's
+// own tests.
 const (
 	CategoryHTTP   Category = "http"
 	CategoryMDNS   Category = "mdns"
 	CategoryAuth   Category = "auth"
-	CategorySSE    Category = "sse"
 	CategoryDaemon Category = "daemon"
 	// CategoryConfig covers startup-time configuration concerns that aren't
 	// tied to a request, e.g. hubmode.go's legacy owner sweep.

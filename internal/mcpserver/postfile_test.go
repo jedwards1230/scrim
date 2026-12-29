@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"sync"
@@ -260,4 +261,45 @@ func TestConcurrentPostFilesToOneCanvas(t *testing.T) {
 			}
 		}
 	})
+}
+
+// TestSymlinkedCanvas: the daemon's list leaves such a canvas out,
+// but it exists and its files count.
+func TestSymlinkedCanvas(t *testing.T) {
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}
+	ts := httptest.NewServer(scrimserver.New(cfg).Handler())
+	t.Cleanup(ts.Close)
+	withResolveDaemon(t, func(config.Config, bool) (*apiclient.Client, *state.State, bool, error) {
+		return apiclient.New(ts.URL), &state.State{Host: "127.0.0.1"}, true, nil
+	})
+	b := newLocalBackend(cfg)
+	real := t.TempDir()
+	if err := os.WriteFile(filepath.Join(real, "index.html"), []byte("<h1>app</h1>"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.MkdirAll(cfg.CanvasesDir(), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Symlink(real, filepath.Join(cfg.CanvasesDir(), "linked")); err != nil {
+		t.Fatal(err)
+	}
+	files, err := b.ListFiles(t.Context(), "linked")
+	if err != nil || len(files) != 1 || files[0].Path != "index.html" {
+		t.Errorf("ListFiles = %v, %v, want index.html", files, err)
+	}
+	if _, _, err := b.PostFile(t.Context(), "linked", "notes.md", []byte("x"), ""); err == nil {
+		t.Error("post_file added to a canvas that already has its own page, want it refused")
+	}
+	if _, err := os.Stat(filepath.Join(real, "notes.md")); err == nil {
+		t.Error("the refused file was written")
+	}
+	if err := os.Mkdir(filepath.Join(cfg.CanvasesDir(), "other"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.CopyCanvas(t.Context(), "other", "linked", true); err == nil {
+		t.Error("copy_canvas replaced the link, want it refused")
+	}
+	if fi, err := os.Lstat(filepath.Join(cfg.CanvasesDir(), "linked")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link is gone: %v", err)
+	}
 }

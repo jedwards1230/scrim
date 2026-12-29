@@ -252,3 +252,20 @@ func TestPushDecodesOwnership(t *testing.T) {
 		})
 	}
 }
+
+// TestPackFollowsASymlinkedRoot: an empty archive would empty the hub's canvas.
+func TestPackFollowsASymlinkedRoot(t *testing.T) {
+	src := t.TempDir()
+	writeFile(t, filepath.Join(src, "real.txt"), "real content")
+	link := filepath.Join(t.TempDir(), "canvas")
+	if err := os.Symlink(src, link); err != nil {
+		t.Fatal(err)
+	}
+	data, err := Pack(link)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if hdr, err := tar.NewReader(bytes.NewReader(data)).Next(); err != nil || hdr.Name != "real.txt" {
+		t.Errorf("first entry = %v, %v, want real.txt", hdr, err)
+	}
+}

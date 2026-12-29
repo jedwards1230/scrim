@@ -20,11 +20,10 @@ import (
 // auth_time. The hub uses it to gate an action a live session alone must not
 // be able to perform: minting a persistent credential.
 //
-// Why the session alone is not enough: a canvas is agent-authored HTML served
-// from the hub's own origin, so its script runs with the viewer's session and
-// can call any same-origin endpoint the viewer could. Anything gated on "has a
-// session" is therefore reachable by whoever wrote the canvas. A step-up adds
-// the one thing that script cannot produce by itself -- the person typing their
+// Why the session alone is not enough: whoever gets hold of one (a stolen
+// cookie, an unlocked browser, script that slipped past the canvas sandbox) must
+// not be able to turn it into a credential that outlives it. A step-up adds the
+// one thing they cannot produce with the session alone -- the person typing their
 // credentials into the IdP -- and the action is COMPLETED inside the callback
 // that proves it, never in a later request a script could time to land inside
 // a freshness window.
@@ -73,13 +72,11 @@ var ErrStepUpPayloadTooLarge = errors.New("oidc: step-up payload too large")
 var ErrStepUpBusy = errors.New("oidc: too many step-ups in progress")
 
 // StepUp is what a completed step-up hands Config.OnStepUp: the browser
-// session that started AND finished it (the same one, checked), the instant
-// the person re-authenticated at the IdP, and the payload BeginStepUp was
-// given, byte for byte.
+// session that started AND finished it (the same one, checked), and the
+// payload BeginStepUp was given, byte for byte.
 type StepUp struct {
-	Session  Session
-	AuthTime time.Time
-	Payload  []byte
+	Session Session
+	Payload []byte
 }
 
 // pendingStepUp is one started-but-not-completed step-up. It lives only in
@@ -306,7 +303,7 @@ func (a *Authenticator) completeStepUp(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	a.onStepUp(w, r, StepUp{Session: sess, AuthTime: authTime, Payload: p.payload})
+	a.onStepUp(w, r, StepUp{Session: sess, Payload: p.payload})
 }
 
 // stepUpFail logs a coarse reason and answers with a plain error that tells

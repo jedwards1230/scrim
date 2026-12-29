@@ -44,14 +44,13 @@ type tokenMintedData struct {
 // again. The token is minted by completeTokenMint, in the response to the
 // callback that proves the re-authentication happened.
 //
-// This is the fix for a canvas minting a credential as its viewer. Canvas
-// script runs on the hub's origin with the viewer's session, so it can reach
-// this endpoint as easily as the page can. What it cannot do is complete the
-// IdP login (prompt=login, checked against auth_time), and the page that
-// finally shows the secret is shielded from it (see writeTokenMinted). There is
-// deliberately no "recently re-authenticated" window during which a plain
-// session request may mint: any such window is one a canvas script can poll
-// for and land a request inside.
+// Whoever gets hold of a session (a stolen cookie, an unlocked browser, script
+// that slipped past the canvas sandbox) must not be able to turn it into a
+// credential that outlives it. They can reach this endpoint, but not complete
+// the IdP login (prompt=login, checked against auth_time), and the page that
+// finally shows the secret is shielded from script (see writeTokenMinted). There
+// is deliberately no "recently re-authenticated" window during which a plain
+// session request may mint: script could wait for one.
 //
 // The gate admits only a browser session here (serveWrite). This handler
 // additionally requires a top-level navigation -- a form submission, not a

@@ -10,6 +10,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/oidc"
 )
 
@@ -227,7 +228,7 @@ func TestAccountsHubAdminTokenIsRecoveryOnly(t *testing.T) {
 			}
 		})
 	}
-	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
+	if devs, err := s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "alice@example.com" }); err != nil || len(devs) != 0 {
 		t.Errorf("devices for alice after a refused mint = %v (err %v), want none", devs, err)
 	}
 
@@ -318,7 +319,7 @@ func TestAccountsHubAccountlessCredentials(t *testing.T) {
 			})
 		}
 	}
-	if devs, err := s.devices.List("victim@example.com"); err != nil || len(devs) != 0 {
+	if devs, err := s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "victim@example.com" }); err != nil || len(devs) != 0 {
 		t.Errorf("devices for the named actor after refused mints = %v (err %v), want none", devs, err)
 	}
 	// A device may still describe itself, so `scrim whoami` can say why.

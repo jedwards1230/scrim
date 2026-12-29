@@ -37,7 +37,13 @@ var ErrTooLarge = errors.New("dircopy: source exceeds the size or entry-count li
 // Total copied content is bounded by maxBytes and total entries by maxEntries
 // (ErrTooLarge past either), matching the caps the hub's push extraction
 // enforces.
+//
+// src itself may be a symlink to a directory; one inside it is refused.
 func Copy(src, dst string, maxBytes int64, maxEntries int) error {
+	src, err := filepath.EvalSymlinks(src)
+	if err != nil {
+		return fmt.Errorf("resolving copy source: %w", err)
+	}
 	if err := os.MkdirAll(dst, 0o755); err != nil { //nolint:gosec // dst is a caller-owned staging/canvas dir, not sensitive
 		return fmt.Errorf("creating copy destination: %w", err)
 	}

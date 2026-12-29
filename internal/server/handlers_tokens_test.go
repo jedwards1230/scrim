@@ -88,7 +88,7 @@ func TestUserTokenActsAsOwner(t *testing.T) {
 // on a store error.
 func listDevices(t *testing.T, s *Server, owner string) []device.Device {
 	t.Helper()
-	list, err := s.devices.List(owner)
+	list, err := s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == owner })
 	if err != nil {
 		t.Fatalf("listing devices: %v", err)
 	}

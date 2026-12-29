@@ -1,8 +1,8 @@
 // Package agentconn is the hub's server-side registry of AGENT CONNECTIONS:
 // the MCP clients that reach a principal's canvases through scrim mcp's OAuth
-// plane. Those requests arrive at the hub as the admin push token plus verified
-// X-Scrim-Actor-* headers, so before this package existed they resolved into
-// claims and vanished -- an agent holding a live refresh token had ongoing
+// plane. Those requests arrive at the hub with the attestor token and the
+// X-Scrim-Actor-* headers it vouches for, so before this package existed they
+// resolved into claims and vanished -- an agent holding a live refresh token had ongoing
 // access and appeared nowhere on the page whose whole job is "what has access".
 //
 // A record is keyed by the pair (IdP subject, OAuth client id): one row per

@@ -20,8 +20,7 @@ import (
 
 // OAuth 2.0 protected-resource support for the streamable-HTTP transport
 // (scrim#33). A remote MCP host (claude.ai, another agent runtime) presents an
-// OAuth bearer JWT minted by an OIDC/OAuth authorization server (Authentik is
-// the reference AS); scrim validates its signature/issuer/audience/expiry
+// OAuth bearer JWT minted by an OIDC/OAuth authorization server; scrim validates its signature/issuer/audience/expiry
 // against the AS's JWKS, enforces per-tool read/write scopes, and acts on the
 // hub as the token's person (actor.go). This is the only way scrim mcp learns
 // who a caller is: without OAuth there is no metadata endpoint, no bearer
@@ -392,8 +391,9 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 		}
 
 		// A token that cannot be attributed -- no subject or no email -- is
-		// refused here, at authentication. The hub keys ownership and grants on email and agent
-		// connections on the subject, and a token missing either used to end up
+		// refused here, at authentication. An Open hub keys ownership and grants
+		// on email, and every hub keys agent connections on the subject. A token
+		// missing either used to end up
 		// as the admin superuser: an emailless actor fell through the hub's gate
 		// to Admin, and a subjectless one was never stashed, so the call went out
 		// on the bare admin bearer. Being validly signed does not make such a
@@ -410,9 +410,9 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", connectScope, "bearer token has no email claim; scrim requires one to attribute the call")
 			return
 		}
-		// The hub still matches owners and grants on the email string (#208),
-		// so an address the identity provider has not verified is not one this
-		// endpoint will act as: it may be someone else's. 403, not 401: the
+		// An address the identity provider has not verified is not one this
+		// endpoint will act as: it may be someone else's, and an Open hub knows
+		// people by address alone. 403, not 401: the
 		// token is valid, and authorizing again yields the same claim until the
 		// address is verified at the IdP, so a re-auth challenge would only loop.
 		if !tokenEmailVerified(idt) {
@@ -538,7 +538,7 @@ func actorFromToken(idt *coreoidc.IDToken) actor {
 	}
 	if idt.Claims(&ec) == nil {
 		// Refused, not rewritten: an address the IdP issued with surrounding
-		// whitespace is not the string the hub (and the browser OIDC plane,
+		// whitespace is not the string an Open hub (and the browser OIDC plane,
 		// which keeps the raw claim) matches owners and grants by. Leaving it
 		// empty makes the middleware reject the token.
 		if ec.Email != strings.TrimSpace(ec.Email) {

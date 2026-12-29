@@ -53,7 +53,7 @@ func TestMissingFileIsEmptyStore(t *testing.T) {
 	if err := s.Err(); err != nil {
 		t.Fatalf("Err on a missing file = %v, want nil (first boot)", err)
 	}
-	if list, err := s.List("alice@example.com"); err != nil || len(list) != 0 {
+	if list, err := s.ListFunc(ownedBy("alice@example.com")); err != nil || len(list) != 0 {
 		t.Fatalf("List = %v, %v; want empty, nil", list, err)
 	}
 
@@ -163,7 +163,7 @@ func TestFailsClosed(t *testing.T) {
 			if _, _, err := s.Get("a"); err == nil {
 				t.Error("Get returned no error in the fail-closed state")
 			}
-			if _, err := s.List("alice@example.com"); err == nil {
+			if _, err := s.ListFunc(ownedBy("alice@example.com")); err == nil {
 				t.Error("List returned no error in the fail-closed state")
 			}
 			if _, err := s.Revoke("a", "alice@example.com"); err == nil {
@@ -301,7 +301,7 @@ func TestLegacyUserTokensBecomeDevices(t *testing.T) {
 			t.Errorf("legacy token after rewrite+reload: ok=%v err=%v, want authenticated", ok, err)
 		}
 	}
-	if list, _ := reloaded.List("justin@example.com"); len(list) != 4 {
+	if list, _ := reloaded.ListFunc(ownedBy("justin@example.com")); len(list) != 4 {
 		t.Errorf("reloaded store lists %d devices, want 4 (3 legacy + 1 new)", len(list))
 	}
 }
@@ -522,7 +522,7 @@ func TestListScopesToOwner(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.owner, func(t *testing.T) {
-			list, err := s.List(tt.owner)
+			list, err := s.ListFunc(ownedBy(tt.owner))
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -714,4 +714,8 @@ func TestPinDoesNotSurviveARollback(t *testing.T) {
 	if !reflect.DeepEqual(after, before) {
 		t.Fatalf("device after the rollback = %+v, want the pre-migration %+v", after, before)
 	}
+}
+
+func ownedBy(email string) func(Device) bool {
+	return func(d Device) bool { return d.OwnerEmail == email }
 }

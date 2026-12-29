@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
 )
@@ -409,7 +410,7 @@ func TestCLITokenExchangeRefusals(t *testing.T) {
 				t.Error("a refused exchange returned a token")
 			}
 			// Exactly the devices a successful first exchange made, no more.
-			devices, err := s.devices.List("alice@example.com")
+			devices, err := s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "alice@example.com" })
 			if err != nil {
 				t.Fatal(err)
 			}

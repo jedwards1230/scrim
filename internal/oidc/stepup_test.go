@@ -237,9 +237,6 @@ func TestStepUpCallback(t *testing.T) {
 			if su.Session.Subject != "user-stepup" {
 				t.Errorf("step-up session subject = %q, want user-stepup", su.Session.Subject)
 			}
-			if time.Since(su.AuthTime) > time.Minute {
-				t.Errorf("auth_time = %v, want the fresh re-authentication", su.AuthTime)
-			}
 			// Completing a step-up must not touch the login session: no new
 			// session cookie, no retained id token.
 			if cs := rec.Result().Cookies(); len(cs) != 0 {

@@ -69,10 +69,8 @@ var removedMintFields = []string{"auto_share", "allowed_grant_targets"}
 // token for a named owner (defaulting to "admin"). An Accounts hub refuses it:
 // there a device is minted by its person, never for them.
 //
-// A browser session can no longer mint here. A canvas is served from the
-// hub's own origin, so its script holds the viewer's session; minting on the
-// session alone handed any canvas a long-lived credential acting as whoever
-// opened it. A person mints through POST /tokens/mint instead, which
+// A browser session can't mint here: it must not turn into a credential that
+// outlives it. A person mints through POST /tokens/mint instead, which
 // re-authenticates them at the IdP and mints inside that step-up's callback
 // (see handlers_token_mint.go). The gate refuses a session here with 403
 // before this handler runs; the Admin check below keeps that true even if the

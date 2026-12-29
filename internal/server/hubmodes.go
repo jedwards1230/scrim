@@ -11,10 +11,10 @@ import (
 //
 //   - HubModeOpen: no accounts. Browser reads are gated by the CIDR allowlist
 //     plus the optional read token. With no sign-in, the admin push token
-//     is the root write credential: any user token on an Open hub was
+//     is the root write credential: any device token on an Open hub was
 //     minted with it (POST /api/tokens, for a named owner).
 //   - HubModeAccounts: people sign in through OIDC, every canvas has an
-//     owning person, and writes come from that person's user tokens and
+//     owning person, and writes come from that person's device tokens and
 //     browser session as well as the admin push token.
 //
 // Not to be confused with "hub mode" in the sense of NewHub versus New: the
@@ -73,7 +73,7 @@ func (o HubOptions) HubMode() (HubMode, error) {
 func (m HubMode) Summary() string {
 	switch m {
 	case HubModeOpen:
-		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); writes take the admin push token, or a user token minted with it."
+		return "Open mode: no accounts. Browser reads are gated by the CIDR allowlist (plus the read token, if set); writes take the admin push token, or a device token minted with it."
 	case HubModeAccounts:
 		return "Accounts mode: people sign in through OIDC and own their canvases. Writes take a device token (scrim login) or a browser session; the admin push token is recovery-only -- it reads, fixes, transfers and migrates, and creates no canvas or device."
 	default:
