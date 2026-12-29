@@ -107,6 +107,34 @@ func (w stdWriter) Write(p []byte) (int, error) {
 	return len(p), nil
 }
 
+// CaptureStd sends what libraries write to the standard logger through this
+// package, without anything they quote, until restore is called. net/http's
+// client has no logger to set: it writes there what a server sent when no answer
+// was due, quoted, and that can be a credential the server got a moment before.
+func CaptureStd(category Category) (restore func()) {
+	was, flags := log.Writer(), log.Flags()
+	log.SetOutput(unquoted{stdWriter{category}})
+	log.SetFlags(0)
+	return func() {
+		log.SetOutput(was)
+		log.SetFlags(flags)
+	}
+}
+
+// unquoted drops everything from a line's first quote on.
+type unquoted struct{ next io.Writer }
+
+func (u unquoted) Write(p []byte) (int, error) {
+	text, _, cut := strings.Cut(string(p), `"`)
+	if cut {
+		text += redactedQuote
+	}
+	if _, err := u.next.Write([]byte(text)); err != nil {
+		return 0, err
+	}
+	return len(p), nil
+}
+
 // scrub redacts substrings that could carry a request path, canvas ID, or
 // capability token from s, regardless of which category logged it or how
 // the text was built. It is defense-in-depth: Error's own API (category +
@@ -139,6 +167,7 @@ const (
 	redactedPath  = "<redacted-canvas-path>"
 	redactedQuery = "<redacted-query>"
 	redactedToken = "<redacted-token>"
+	redactedQuote = "<redacted-quote>"
 )
 
 func scrub(s string) string {

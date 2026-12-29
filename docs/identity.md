@@ -56,7 +56,7 @@ Every credential scrim accepts. The other docs link here rather than restating i
 | **`scrim login` code** | The CLI, for one exchange | The person who just signed in | Buys one device token, with the matching PKCE verifier | About 60 seconds, one use | Expires | Accounts |
 | **MCP OAuth token** | An MCP client | The person who authorized it | Presented to `scrim mcp`, never to the hub: `scrim mcp` verifies it, checks its `scrim:read`/`scrim:write` scope, and calls the hub with the attestor. It needs `--hub` (see [mcp.md](mcp.md#oauth-20-resource-mode---http-only)) | Set by the IdP | End the grant at the IdP; on Accounts, also revoke the agent connection | Both, through `scrim mcp --http` |
 | **[Tool key](#tool-connections)** (cookie) | A person's browser, beside its session | Nobody on its own: it only counts with the session it was made for | Opens the person's encrypted logins at the [tool servers](hub.md#tool-connections) the operator listed. Every use needs it | As long as the session | Whatever ends the session. For everyone: change the tool secret and restart | Accounts, with tool servers |
-| **Tool server login** (OAuth token) | The hub, encrypted; [never canvas script, a device or an agent](#tool-connections) | The person, at that tool server only | Calls that server's listed tools. Never sent to any other address | Set by the server's provider, and no longer than the session | Disconnect on the Devices & access page, whatever ends the session, or at the provider | Accounts, with tool servers |
+| **Tool server login** (OAuth token) | The hub, encrypted; [never canvas script, a device or an agent](#tool-connections) | The person, at that tool server only | Calls that server's listed tools. The hub sends it only there, and to the provider that issued it | Set by the server's provider, and no longer than the session | Disconnect on the Devices & access page, whatever ends the session, or at the provider | Accounts, with tool servers |
 | **Local capability token** (`?t=…`, then a cookie) | The person at that machine | n/a | Everything on that local daemon | Until the daemon restarts; the cookie lasts 24 hours | Restart the daemon | Local daemon only |
 
 On an Accounts hub, [disabling an account](#account-records) refuses every
@@ -330,11 +330,12 @@ and it ends with the session.
   `--oidc-secure-cookies=false`, where it is just `scrim_tools`), with a random value
   the hub doesn't keep. It is made once per sign-in, renewed unchanged when the
   session is, and bound to that session: another session's is refused.
-- **Ending access ends it at once**: disconnecting, signing out, ending that browser
-  from another one, the session running out, or disabling the account. Each removes
-  the encrypted login and stops calls under way.
-- **scrim's own sign-in is never used** at a tool server, and one server's login is
-  never sent to another.
+- **Ending access ends it at once**: disconnecting, signing out, signing in again in
+  the same browser, ending that browser from another one, the session running out, or
+  disabling the account. Each removes the encrypted login and stops calls under way.
+- **scrim's own sign-in is never used** at a tool server, and the hub never sends one
+  server the login it holds for another. A server can still pass on its own: see the
+  [threat model](threat-model.md#tool-connections-hold-other-systems-logins).
 
 ### Agent connections
 

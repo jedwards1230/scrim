@@ -66,6 +66,8 @@ func (s *Server) startTools(cfg toolconn.Config, redirectURL string) error {
 		Origin:  u.Scheme + "://" + u.Host,
 		Live:    s.toolSessionLive,
 		Report:  reportTools,
+
+		SweepEvery: s.hubCfg.toolSweepEvery,
 	})
 	if err := s.tools.Err(); err != nil {
 		logging.Error(logging.CategoryAuth, err)
@@ -94,8 +96,13 @@ func (s *Server) toolSessionLive(id, subject string) (time.Time, bool, error) {
 }
 
 // giveToolKey is oidc.Config.SessionStarted: every sign-in gets its key here and
-// nowhere else, so two tabs can never each make one.
-func (s *Server) giveToolKey(w http.ResponseWriter, sess oidc.Session, expiry time.Time) {
+// nowhere else, so two tabs can never each make one. It replaces the key of the
+// session the browser came with, if any, whose logins nothing could open or
+// revoke after that. So they end now.
+func (s *Server) giveToolKey(w http.ResponseWriter, r *http.Request, sess oidc.Session, expiry time.Time) {
+	if old, ok := s.oidcAuth.SessionFromRequest(r); ok && old.ID != sess.ID {
+		s.endToolSession(old.ID, s.toolKey(r, old.ID))
+	}
 	s.setToolKey(w, s.tools.NewKey(sess.ID), expiry)
 }
 
@@ -104,7 +111,7 @@ func (s *Server) keepToolKey(w http.ResponseWriter, r *http.Request, session str
 	if s.tools == nil {
 		return
 	}
-	if c, err := r.Cookie(s.toolKeyCookie()); err == nil && s.tools.ReadKey(session, c.Value).Valid() {
+	if c, err := r.Cookie(s.toolKeyCookie()); err == nil && s.toolKey(r, session).Valid() {
 		s.setToolKey(w, c.Value, expiry)
 	}
 }
@@ -122,14 +129,20 @@ func (s *Server) setToolKey(w http.ResponseWriter, value string, expiry time.Tim
 	})
 }
 
+// toolKey is session's key, if r's browser brought it.
+func (s *Server) toolKey(r *http.Request, session string) toolconn.Key {
+	c, err := r.Cookie(s.toolKeyCookie())
+	if err != nil {
+		return toolconn.Key{}
+	}
+	return s.tools.ReadKey(session, c.Value)
+}
+
 // toolCaller is the person and browser session behind a request that
 // admitToolConn let in.
 func (s *Server) toolCaller(r *http.Request) toolconn.Caller {
-	c := toolconn.Caller{Session: sessionIDFrom(r.Context()), Subject: claimsFrom(r.Context()).Subject}
-	if cookie, err := r.Cookie(s.toolKeyCookie()); err == nil {
-		c.Key = s.tools.ReadKey(c.Session, cookie.Value)
-	}
-	return c
+	session := sessionIDFrom(r.Context())
+	return toolconn.Caller{Session: session, Subject: claimsFrom(r.Context()).Subject, Key: s.toolKey(r, session)}
 }
 
 // endToolSession ends what a browser session was connected to. Call it once the
@@ -159,11 +172,7 @@ func (s *Server) endToolSubject(subject string) {
 // EndSession removes what is left.
 func (s *Server) handleToolLogout(w http.ResponseWriter, r *http.Request) {
 	if sess, ok := s.oidcAuth.SessionFromRequest(r); ok && s.sameOrigin(r) {
-		var key toolconn.Key
-		if c, err := r.Cookie(s.toolKeyCookie()); err == nil {
-			key = s.tools.ReadKey(sess.ID, c.Value)
-		}
-		s.endToolSession(sess.ID, key)
+		s.endToolSession(sess.ID, s.toolKey(r, sess.ID))
 		s.setToolKey(w, "", time.Time{})
 	}
 	s.oidcAuth.HandleLogout(w, r)

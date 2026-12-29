@@ -51,9 +51,31 @@ and uses its relative(), absolute() and card styles. */}}
       history.replaceState(null, "", location.pathname + location.hash);
     })();
 
+    // Checks run a few at a time: the hub takes only so many from one browser at
+    // once. A result is kept, so that drawing the list again doesn't ask again.
+    var maxChecks = 6;
+    var checking = 0;
+    var waiting = [];
+    var usable = {};
+
+    function nextCheck() {
+      while (checking < maxChecks && waiting.length) {
+        checking++;
+        waiting.shift()().finally(function () { checking--; nextCheck(); });
+      }
+    }
+
     function showUsable(el, t) {
+      if (Object.hasOwn(usable, t.name)) {
+        el.textContent = usable[t.name];
+        return;
+      }
       el.textContent = "Checking its tools…";
-      fetch("/api/tool-connections/" + encodeURIComponent(t.name) + "/check", { method: "POST", credentials: "same-origin" })
+      waiting.push(function () { return checkTools(el, t); });
+    }
+
+    function checkTools(el, t) {
+      return fetch("/api/tool-connections/" + encodeURIComponent(t.name) + "/check", { method: "POST", credentials: "same-origin" })
         .then(function (resp) {
           return resp.json().then(function (body) {
             if (resp.ok) return body;
@@ -68,6 +90,7 @@ and uses its relative(), absolute() and card styles. */}}
           if (found.usable < found.listed) {
             el.textContent += ". The others are missing there or not marked read-only.";
           }
+          usable[t.name] = el.textContent;
         })
         .catch(function (err) {
           el.textContent = "Couldn't check its tools" + (err && err.message ? ": " + err.message + "." : ".");
@@ -96,10 +119,10 @@ and uses its relative(), absolute() and card styles. */}}
       left.appendChild(lead);
       left.appendChild(line("detail", t.host));
       if (t.state === "connected" || t.state === "no_sign_in") {
-        var usable = line("detail", "");
-        usable.dataset.usable = "";
-        left.appendChild(usable);
-        showUsable(usable, t);
+        var tools = line("detail", "");
+        tools.dataset.usable = "";
+        left.appendChild(tools);
+        showUsable(tools, t);
       }
       card.appendChild(left);
 
@@ -132,11 +155,13 @@ and uses its relative(), absolute() and card styles. */}}
         })
         .then(function (all) {
           list.replaceChildren();
+          waiting = [];
           var signIns = all.servers.some(function (t) { return t.state !== "no_sign_in"; });
           if (all.needs_sign_in && signIns) {
             list.appendChild(line("note", "To connect, sign out of scrim in this browser and sign in again first."));
           }
           all.servers.forEach(function (t) { list.appendChild(toolCard(t, all.needs_sign_in)); });
+          nextCheck();
         })
         .catch(function () {
           list.replaceChildren(line("muted", "Couldn't load your tool connections."));
@@ -155,7 +180,7 @@ and uses its relative(), absolute() and card styles. */}}
     }
 
     // A page the back button brings back may show what is no longer so.
-    window.addEventListener("pageshow", function (e) { if (e.persisted) loadTools(); });
+    window.addEventListener("pageshow", function (e) { if (e.persisted) { usable = {}; loadTools(); } });
     loadTools();
   })();
 {{end}}

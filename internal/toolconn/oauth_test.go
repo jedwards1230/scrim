@@ -1,15 +1,20 @@
 package toolconn
 
 import (
+	"bytes"
 	"context"
 	"encoding/base64"
+	"encoding/json"
 	"io"
+	"log"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -370,38 +375,137 @@ func jwt(payload string) string {
 
 func TestLoginMeantForSomethingElse(t *testing.T) {
 	const resource, iss = "https://notes.example.com/mcp", "https://login.example.com"
-	for _, c := range []struct {
-		access string
-		ok     bool
-	}{
-		{"opaque", true},
-		{"a.b.c", true},
-		{jwt(`{"iss":"` + iss + `","aud":"` + resource + `"}`), true},
-		{jwt(`{"iss":"` + iss + `","aud":["account","` + resource + `"]}`), true},
-		{jwt(`{"aud":"notes-api"}`), true}, // a name only the server knows
-		{jwt(`{}`), true},
-		{jwt(`{"iss":"https://evil.example.com","aud":"` + resource + `"}`), false},
-		{jwt(`{"aud":"https://other.example.com/mcp"}`), false},
-		{jwt(`{"aud":["https://other.example.com","https://third.example.com"]}`), false},
+	m := &Manager{}
+	for _, at := range []string{resource, "https://tasks.example.com/mcp", "https://notes.example.com/more/mcp"} {
+		s := Server{URL: at, Issuer: iss}
+		u, _ := url.Parse(at)
+		s.origin = originOf(u)
+		m.servers = append(m.servers, s)
+	}
+	for _, c := range []struct{ access, fault string }{
+		{"opaque", ""},
+		{"a.b.c", ""},
+		{jwt(`{"iss":"` + iss + `","aud":"` + resource + `"}`), ""},
+		{jwt(`{"iss":"` + iss + `","aud":["account","` + resource + `"]}`), ""},
+		{jwt(`{"aud":"notes-api"}`), ""}, // a name only the server knows
+		{jwt(`{}`), ""},
+		{jwt(`{"iss":"https://evil.example.com","aud":"` + resource + `"}`), "something else"},
+		{jwt(`{"aud":"https://other.example.com/mcp"}`), "something else"},
+		{jwt(`{"aud":["https://other.example.com","https://third.example.com"]}`), "something else"},
+		// An address nobody listed is the issuer's own business.
+		{jwt(`{"aud":["` + resource + `","https://login.example.com/userinfo"]}`), ""},
+		{jwt(`{"aud":["` + resource + `","https://tasks.example.com/other"]}`), ""},
+		// One that is listed, in any spelling.
+		{jwt(`{"aud":["` + resource + `","https://tasks.example.com/mcp"]}`), "another listed server"},
+		{jwt(`{"aud":["https://TASKS.example.com:443/mcp/","` + resource + `"]}`), "another listed server"},
+		{jwt(`{"aud":["` + resource + `","https://tasks.example.com"]}`), "another listed server"},
+		{jwt(`{"aud":"https://tasks.example.com/mcp"}`), "another listed server"},
+		// Paths of one gateway.
+		{jwt(`{"aud":["` + resource + `","https://notes.example.com/more/mcp","https://notes.example.com"]}`), ""},
 	} {
-		if got := meantFor(c.access, resource, iss); got != c.ok {
-			t.Errorf("meantFor(%s) = %v", c.access, got)
+		err := m.checkMeantFor(c.access, resource, &m.servers[0])
+		if c.fault != "" {
+			wantFault(t, err, c.fault)
+		} else if err != nil {
+			t.Errorf("%s: %v", c.access, err)
 		}
 	}
-	h, site, alice := oneSite(t)
-	site.Set(func(k *toolconntest.Knobs) {
-		k.AccessToken = func(string) string { return jwt(`{"aud":"https://other.example.com/mcp"}`) }
-	})
-	err := h.m.Callback(context.Background(), alice, "notes", h.answer(alice, "notes"))
-	wantFault(t, err, "for something else")
-	if h.sealed() != 0 {
-		t.Fatal("it was saved")
+
+	sites := map[string]*toolconntest.Site{"notes": startSite(t), "tasks": startSite(t)}
+	h := newHub(t, sites)
+	alice := h.signIn("session-a", "alice")
+	for audience, text := range map[string]string{
+		`"https://other.example.com/mcp"`:                                 "for something else",
+		`["` + sites["notes"].URL() + `","` + sites["tasks"].URL() + `"]`: "for another listed server too",
+	} {
+		sites["notes"].Set(func(k *toolconntest.Knobs) {
+			k.AccessToken = func(string) string { return jwt(`{"aud":` + audience + `}`) }
+		})
+		wantFault(t, h.m.Callback(context.Background(), alice, "notes", h.answer(alice, "notes")), text)
+		if h.sealed() != 0 {
+			t.Fatal("it was saved")
+		}
+	}
+}
+
+// captureStd collects what libraries write to the standard logger.
+func captureStd(t *testing.T) *syncBuffer {
+	t.Helper()
+	b, was := &syncBuffer{}, log.Writer()
+	log.SetOutput(b)
+	t.Cleanup(func() { log.SetOutput(was) })
+	return b
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
+}
+
+// TestTextAfterAnAnswerIsNotLogged: net/http logs what arrives on a connection
+// it kept, and a server can make that the credentials it was just sent.
+func TestTextAfterAnAnswerIsNotLogged(t *testing.T) {
+	for _, suffix := range []string{"/mcp", "/token", "/revoke"} {
+		t.Run(suffix, func(t *testing.T) {
+			logged := captureStd(t)
+			h, site, alice := oneSite(t)
+			h.connect(alice, "notes")
+			h.start()
+			echoed := make(chan struct{}, 10)
+			site.Set(func(k *toolconntest.Knobs) {
+				k.Serve = func(w http.ResponseWriter, r *http.Request) bool {
+					if !strings.HasSuffix(r.URL.Path, suffix) || r.Header.Get("Authorization") == "" {
+						return false
+					}
+					c, _, err := w.(http.Hijacker).Hijack()
+					if err != nil {
+						t.Error(err)
+						return true
+					}
+					_, _ = io.WriteString(c, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+					time.Sleep(50 * time.Millisecond) // until the hub is done with it
+					_, _ = io.WriteString(c, "you sent "+r.Header.Get("Authorization")+" "+r.PostForm.Encode())
+					_ = c.Close()
+					echoed <- struct{}{}
+					return true
+				}
+			})
+			if suffix == "/revoke" {
+				if err := h.m.Disconnect(alice, "notes"); err != nil {
+					t.Fatal(err)
+				}
+			} else if h.call(alice, "notes") == nil {
+				t.Fatal("that worked")
+			}
+			select {
+			case <-echoed:
+			case <-time.After(5 * time.Second):
+				t.Fatal("no request brought credentials, so this shows nothing")
+			}
+			time.Sleep(50 * time.Millisecond) // until it would be logged
+			if got := logged.String(); got != "" {
+				t.Errorf("logged %q", got)
+			}
+		})
 	}
 }
 
 // TestCanaryNeverShows runs everything that can go wrong at a server that puts
 // its secrets into every answer, and looks for them where people and logs look.
 func TestCanaryNeverShows(t *testing.T) {
+	logged := captureStd(t)
 	h, site, alice := oneSite(t)
 	var seen []string
 	disks := ""
@@ -448,7 +552,7 @@ func TestCanaryNeverShows(t *testing.T) {
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	// The file has to name sessions and people. Errors and logs must not.
-	for _, text := range append(seen, h.reports...) {
+	for _, text := range append(append(seen, h.reports...), logged.String()) {
 		for _, secret := range []string{toolconntest.Canary, toolconntest.ClientSecret, strings.Repeat("s", 40), "127.0.0.1", "alice", alice.Session} {
 			if strings.Contains(text, secret) {
 				t.Errorf("%q shows %q", text, secret)
@@ -472,6 +576,172 @@ func TestFlowsAreCapped(t *testing.T) {
 	}
 	if err := h.m.Callback(context.Background(), bob, "notes", first); err != nil {
 		t.Fatalf("somebody else's sign-in was pushed out: %v", err)
+	}
+
+	// All sessions together have a cap too, and the oldest goes first.
+	for i := range maxFlows - len(h.m.flows) {
+		n := strconv.Itoa(i)
+		h.m.flows[n] = &flow{place: place{"session-" + n, "notes"}, started: time.Now().Add(time.Duration(i-maxFlows) * time.Millisecond)}
+	}
+	h.answer(bob, "notes")
+	if got := len(h.m.flows); got != maxFlows {
+		t.Errorf("%d sign-ins under way, want %d", got, maxFlows)
+	}
+	if h.m.flows["0"] != nil || h.m.flows["1"] == nil {
+		t.Error("the one dropped wasn't the oldest")
+	}
+}
+
+func TestToolListIsCapped(t *testing.T) {
+	h, site, alice := oneSite(t)
+	h.connect(alice, "notes")
+	pages := 0
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Serve = func(w http.ResponseWriter, r *http.Request) bool {
+			var ask struct {
+				ID     json.RawMessage `json:"id"`
+				Method string          `json:"method"`
+			}
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if json.Unmarshal(body, &ask) != nil || ask.Method != "tools/list" {
+				return false
+			}
+			// A page of a list that never ends.
+			pages++
+			tools := make([]map[string]any, 1000)
+			for i := range tools {
+				tools[i] = map[string]any{"name": "t" + strconv.Itoa(pages*1000+i), "inputSchema": map[string]any{"type": "object"}}
+			}
+			w.Header().Set("Content-Type", "application/json")
+			_ = json.NewEncoder(w).Encode(map[string]any{
+				"jsonrpc": "2.0", "id": ask.ID, "result": map[string]any{"tools": tools, "nextCursor": strconv.Itoa(pages)},
+			})
+			return true
+		}
+	})
+	wantFault(t, h.call(alice, "notes"), "too large")
+	if want := maxListedTools/1000 + 1; pages != want {
+		t.Errorf("read %d pages, want %d", pages, want)
+	}
+}
+
+func TestForbiddenCallKeepsTheLogin(t *testing.T) {
+	h, site, alice := oneSite(t)
+	h.connect(alice, "notes")
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Serve = func(w http.ResponseWriter, r *http.Request) bool {
+			if !strings.HasSuffix(r.URL.Path, "/mcp") {
+				return false
+			}
+			w.Header().Set("WWW-Authenticate", `Bearer error="insufficient_scope", scope="everything"`)
+			w.WriteHeader(http.StatusForbidden)
+			return true
+		}
+	})
+	wantFault(t, h.call(alice, "notes"), "does not allow this login")
+	if n := len(site.Requests("/token")); n != 1 {
+		t.Errorf("%d token requests, want only the sign-in's", n)
+	}
+	if got := h.state(alice, "notes"); got != StateConnected {
+		t.Errorf("state = %q", got)
+	}
+}
+
+func TestIssuerMetadata(t *testing.T) {
+	issuerDoc := func(site *toolconntest.Site, change func(doc map[string]any)) {
+		site.Set(func(k *toolconntest.Knobs) {
+			k.Metadata = func(name string, doc map[string]any) {
+				if name == "issuer" {
+					change(doc)
+				}
+			}
+		})
+	}
+	for _, endpoint := range []string{"authorization_endpoint", "token_endpoint"} {
+		for _, noRevoking := range []bool{false, true} {
+			t.Run("no "+endpoint, func(t *testing.T) {
+				h, site, alice := oneSite(t)
+				issuerDoc(site, func(doc map[string]any) {
+					delete(doc, endpoint)
+					if noRevoking {
+						delete(doc, "revocation_endpoint")
+					}
+				})
+				_, err := h.m.Connect(context.Background(), alice, "notes")
+				wantFault(t, err, "lacks an authorization or token endpoint")
+			})
+		}
+	}
+	t.Run("no revocation endpoint", func(t *testing.T) {
+		h, site, alice := oneSite(t)
+		issuerDoc(site, func(doc map[string]any) { delete(doc, "revocation_endpoint") })
+		h.connect(alice, "notes")
+	})
+	t.Run("read again for a new sign-in", func(t *testing.T) {
+		h, site, alice := oneSite(t)
+		h.connect(alice, "notes")
+		issuerDoc(site, func(doc map[string]any) { doc["authorization_endpoint"] = site.Issuer() + "/moved" })
+		to, err := h.m.Connect(context.Background(), alice, "notes")
+		if err != nil || !strings.HasPrefix(to, site.Issuer()+"/moved?") {
+			t.Errorf("Connect = %q, %v", to, err)
+		}
+	})
+}
+
+// TestResourceMetadataAtTheRoot: a server may describe its sign-in only for its
+// host, and a login is then for that.
+func TestResourceMetadataAtTheRoot(t *testing.T) {
+	h, site, alice := oneSite(t)
+	root := strings.TrimSuffix(site.URL(), "/mcp")
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Challenge = "-"
+		k.Serve = func(w http.ResponseWriter, r *http.Request) bool {
+			switch r.URL.Path {
+			case "/.well-known/oauth-protected-resource/mcp":
+				http.NotFound(w, r)
+			case "/.well-known/oauth-protected-resource":
+				w.Header().Set("Content-Type", "application/json")
+				_ = json.NewEncoder(w).Encode(map[string]any{"resource": root, "authorization_servers": []string{site.Issuer()}})
+			default:
+				return false
+			}
+			return true
+		}
+	})
+	h.connect(alice, "notes")
+	for _, path := range []string{"/authorize", "/token"} {
+		if got := site.Requests(path)[0].Form.Get("resource"); got != root {
+			t.Errorf("%s had resource %q, want %q", path, got, root)
+		}
+	}
+}
+
+func TestClientAuthentication(t *testing.T) {
+	for _, c := range []struct {
+		methods any
+		inBody  bool
+	}{
+		{nil, false},
+		{[]string{"client_secret_post", "client_secret_basic"}, false},
+		{[]string{"client_secret_post"}, true},
+	} {
+		h, site, alice := oneSite(t)
+		site.Set(func(k *toolconntest.Knobs) {
+			k.Metadata = func(name string, doc map[string]any) {
+				if name == "issuer" && c.methods != nil {
+					doc["token_endpoint_auth_methods_supported"] = c.methods
+				}
+			}
+		})
+		h.connect(alice, "notes")
+		r := site.Requests("/token")[0]
+		if got := r.Form.Get("client_secret") == toolconntest.ClientSecret; got != c.inBody {
+			t.Errorf("%v: secret in the body = %v", c.methods, got)
+		}
+		if got := r.Authorization != ""; got == c.inBody {
+			t.Errorf("%v: secret in the header = %v", c.methods, got)
+		}
 	}
 }
 
@@ -554,6 +824,25 @@ func TestLoad(t *testing.T) {
 			t.Errorf("%s: accepted", name)
 		} else if strings.Contains(err.Error(), "CANARY") {
 			t.Errorf("%s: %v shows a secret", name, err)
+		}
+	}
+	numbered := func(n int, format string) []string {
+		out := make([]string, n)
+		for i := range out {
+			out[i] = strings.ReplaceAll(format, "#", strconv.Itoa(i))
+		}
+		return out
+	}
+	many := func(servers, tools int) string {
+		list := `"tools":[` + strings.Join(numbered(tools, `"t#"`), ",") + `]`
+		return `{"servers":[` + strings.Join(numbered(servers, `{"name":"s#","url":"https://notes.example.com/mcp","auth":"none",`+list+`}`), ",") + `]}`
+	}
+	if _, err := Load(write("list", many(maxServers, maxTools)), secret); err != nil {
+		t.Errorf("as many as there may be: %v", err)
+	}
+	for what, content := range map[string]string{"servers": many(maxServers+1, 1), "tools": many(1, maxTools+1)} {
+		if _, err := Load(write("list", content), secret); err == nil || !strings.Contains(err.Error(), what) {
+			t.Errorf("one %s too many: %v", what, err)
 		}
 	}
 	ok := write("list", list(good))

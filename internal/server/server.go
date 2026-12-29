@@ -281,6 +281,7 @@ func (s *Server) Run(ctx context.Context) error {
 		}()
 	}
 	if s.tools != nil {
+		defer logging.CaptureStd(logging.CategoryHTTP)()
 		// Stopped after the HTTP server, so what the last requests began can end.
 		toolsDone := make(chan struct{})
 		toolsCtx, stop := context.WithCancel(context.WithoutCancel(ctx))

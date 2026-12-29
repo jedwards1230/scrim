@@ -1,6 +1,7 @@
 package toolconn
 
 import (
+	"cmp"
 	"context"
 	"crypto/subtle"
 	"errors"
@@ -24,14 +25,17 @@ const (
 	// maxFlows and maxSessionFlows cap the sign-ins under way.
 	maxFlows        = 1000
 	maxSessionFlows = 20
-	// maxSessionOps caps the work one browser session can have the hub do at once.
+	// maxSessionOps caps what one browser session can have the hub do at once.
+	// Renewing a login isn't counted: there is one at a time for each connection,
+	// always for something that is. The Devices & access page asks for a few
+	// servers at a time (toolconns.html.tmpl), so several tabs fit.
 	maxSessionOps = 32
 	// idleTTL is how long an opened grant stays in memory after its last use.
 	idleTTL = 5 * time.Minute
 	// refreshEarly renews a login this long before it ends.
 	refreshEarly = 30 * time.Second
-	// SweepEvery is how often Run looks for what expired.
-	SweepEvery = 30 * time.Second
+	// sweepEvery is how often Run looks for what expired.
+	sweepEvery = 30 * time.Second
 )
 
 // Caller is one person in one browser session, with that browser's key.
@@ -54,6 +58,8 @@ type Options struct {
 	// Report, if set, is told how each contact with a server went: its name, what
 	// was done, how long it took, and an error that is safe to log.
 	Report func(server, doing string, took time.Duration, err error)
+	// SweepEvery is how often Run looks for what expired, if not every 30 seconds.
+	SweepEvery time.Duration
 }
 
 // Manager holds everybody's connections. Create it with New.
@@ -65,6 +71,7 @@ type Manager struct {
 	live      func(session, subject string) (time.Time, bool, error)
 	report    func(server, doing string, took time.Duration, err error)
 	transport http.RoundTripper
+	sweeps    time.Duration
 	now       func() time.Time
 	// work is refreshes and revocations that outlive the request that began them.
 	work sync.WaitGroup
@@ -90,6 +97,8 @@ type op struct {
 	ctx     context.Context
 	cancel  context.CancelFunc
 	over    bool
+	// renews is a refresh, which doesn't count towards maxSessionOps.
+	renews bool
 }
 
 // flow is a sign-in under way, from Connect to its callback.
@@ -132,6 +141,7 @@ func New(o Options) *Manager {
 		live:      o.Live,
 		report:    o.Report,
 		transport: newTransport(),
+		sweeps:    cmp.Or(o.SweepEvery, sweepEvery),
 		now:       time.Now,
 		store:     openStore(o.MetaDir),
 		issuers:   map[string]issuer{},
@@ -212,32 +222,35 @@ func (m *Manager) opens(k Key, r record, srv *Server) bool {
 	return err == nil
 }
 
-// begin starts work for c, which ends when the access does: at the latest when
-// the session does.
+// begin starts work under a session, which ends when the access does: at the
+// latest when the session does.
 func (m *Manager) begin(ctx context.Context, session, subject, server string, timeout time.Duration) (*op, error) {
-	o := &op{place: place{session, server}, subject: subject}
+	return m.start(ctx, &op{place: place{session, server}, subject: subject}, timeout)
+}
+
+func (m *Manager) start(ctx context.Context, o *op, timeout time.Duration) (*op, error) {
 	o.ctx, o.cancel = context.WithTimeout(ctx, timeout)
 	// Listed first and checked second: whoever ends the access either finds o or
 	// has already made the check fail.
 	m.mu.Lock()
 	busy := 0
 	for other := range m.ops {
-		if other.session == session {
+		if other.session == o.session && !other.renews {
 			busy++
 		}
 	}
 	m.ops[o] = struct{}{}
 	m.mu.Unlock()
-	if busy >= maxSessionOps {
+	if busy >= maxSessionOps && !o.renews {
 		m.finish(o)
 		return nil, ErrBusy
 	}
-	until, live, err := m.live(session, subject)
+	until, live, err := m.live(o.session, o.subject)
 	if err != nil {
 		m.finish(o)
 		return nil, ErrStore
 	}
-	if !live || session == "" || subject == "" {
+	if !live || o.session == "" || o.subject == "" {
 		m.finish(o)
 		return nil, ErrEnded
 	}
@@ -386,7 +399,9 @@ func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Val
 		return m.unless(o, err)
 	}
 	if err := m.connected(o, c, srv, t); err != nil {
-		m.revokeLater(srv, t) // nobody will use it, so it shouldn't stay valid
+		m.mu.Lock()
+		m.revokeUnused(o.place, srv, t)
+		m.mu.Unlock()
 		return err
 	}
 	return nil
@@ -410,8 +425,7 @@ func (m *Manager) connected(o *op, c Caller, srv *Server, t token) error {
 	if m.store.put(r) != nil {
 		return ErrStore
 	}
-	// The login this replaces isn't revoked: a server may count both as one, and
-	// end the new one with it.
+	// The login this replaces isn't revoked, for revokeUnused's reason.
 	delete(m.current, old)
 	m.current[r.ID] = true
 	m.opened[o.place] = &opened{id: r.ID, key: key, token: t, used: m.now()}
@@ -507,7 +521,7 @@ func (m *Manager) renew(by *op, srv *Server, e *opened) *renewal {
 		case !ok || r.ID != e.id:
 			// The connection ended, or was made anew, meanwhile.
 			if err == nil {
-				m.revokeLater(srv, t)
+				m.revokeUnused(place{session, srv.Name}, srv, t)
 			}
 			err = ErrEnded
 		case errors.Is(err, errGrantOver):
@@ -534,7 +548,7 @@ func (m *Manager) renew(by *op, srv *Server, e *opened) *renewal {
 }
 
 func (m *Manager) refreshed(session, subject string, srv *Server, refresh, resource string) (token, error) {
-	o, err := m.begin(context.Background(), session, subject, srv.Name, refreshTimeout)
+	o, err := m.start(context.Background(), &op{place: place{session, srv.Name}, subject: subject, renews: true}, refreshTimeout)
 	if err != nil {
 		return token{}, err
 	}
@@ -649,6 +663,15 @@ func (m *Manager) stillOpens(r record, srv *Server, by Caller) (token, bool) {
 	return t, err == nil
 }
 
+// revokeUnused revokes a login that came too late to be kept, so that it doesn't
+// stay valid with nobody to use it. Not while there is another one at p: a
+// provider may count both as one, and end the good one with it.
+func (m *Manager) revokeUnused(p place, srv *Server, t token) {
+	if r, ok := m.store.records[p]; !ok || len(r.Sealed) == 0 {
+		m.revokeLater(srv, t)
+	}
+}
+
 func (m *Manager) revokeLater(srv *Server, t token) {
 	m.work.Go(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), revokeTimeout)
@@ -662,7 +685,7 @@ func (m *Manager) revokeLater(srv *Server, t token) {
 // Run removes what expired, until ctx ends. It then waits a little for
 // refreshes under way, so that a restart doesn't lose the logins they bring.
 func (m *Manager) Run(ctx context.Context) {
-	tick := time.NewTicker(SweepEvery)
+	tick := time.NewTicker(m.sweeps)
 	defer tick.Stop()
 	for {
 		select {

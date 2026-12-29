@@ -4,10 +4,15 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"io"
+	"log"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // withCapturedOutput redirects the package's output to a buffer for the
@@ -85,6 +90,68 @@ func TestStdLoggerScrubs(t *testing.T) {
 	if !strings.Contains(out, string(CategoryHTTP)) {
 		t.Errorf("StdLogger output missing category %q; full output: %s", CategoryHTTP, out)
 	}
+}
+
+// TestCaptureStdLeavesOutWhatServersSent goes through net/http itself, so that a
+// Go release that writes this line another way shows here.
+func TestCaptureStdLeavesOutWhatServersSent(t *testing.T) {
+	var buf syncBuffer
+	SetOutput(&buf)
+	t.Cleanup(func() { SetOutput(os.Stderr) })
+	before := log.Writer()
+	restore := CaptureStd(CategoryHTTP)
+	t.Cleanup(restore)
+
+	const secret = `Bearer "canary" secret`
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		c, _, err := w.(http.Hijacker).Hijack()
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		_, _ = io.WriteString(c, "HTTP/1.1 202 Accepted\r\nContent-Length: 0\r\n\r\n")
+		time.Sleep(50 * time.Millisecond) // until the connection is idle
+		_, _ = io.WriteString(c, secret)
+		_ = c.Close()
+	}))
+	t.Cleanup(ts.Close)
+	transport := &http.Transport{} // one that keeps connections
+	t.Cleanup(transport.CloseIdleConnections)
+	resp, err := (&http.Client{Transport: transport}).Get(ts.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = resp.Body.Close()
+	for deadline := time.Now().Add(5 * time.Second); buf.String() == ""; time.Sleep(time.Millisecond) {
+		if time.Now().After(deadline) {
+			t.Fatal("net/http logged nothing, so this shows nothing")
+		}
+	}
+	got := buf.String()
+	if !strings.Contains(got, "[http] Unsolicited response") || strings.Contains(got, "Bearer") || strings.Contains(got, "canary") {
+		t.Errorf("logged %q", got)
+	}
+	restore()
+	if log.Writer() != before {
+		t.Error("the standard logger wasn't given back")
+	}
+}
+
+type syncBuffer struct {
+	mu  sync.Mutex
+	buf bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.buf.String()
 }
 
 // TestErrorIncludesCategoryAndMessage confirms Error's output is still

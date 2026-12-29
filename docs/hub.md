@@ -1230,6 +1230,19 @@ with the hub's own address and the `name` from the list:
 https://scrim.example.com/tool-connections/notes/callback
 ```
 
+**Use a client of its own for each server.** Some providers treat all of a person's
+logins through one client as one, and end them all when one is revoked. With a
+shared client, disconnecting one server could then end the others too.
+
+**Have the provider give each login one audience**, the server's own address. A
+login that another server accepts too could be used there by the first one. The hub
+refuses an access token that names, among its audiences, the address of another
+listed server or the root of that server's host. It only sees that in a JWT whose
+audiences are addresses: with an opaque token, or an audience that is just a name,
+it can't tell, so there it is up to the provider and the servers. Servers on the
+same scheme, host and port count as one, because one gateway serves them all and
+sees every login anyway.
+
 The hub never registers itself, never asks for `offline_access`, and never asks
 for more access when a call is refused. It asks for the scopes the server names in
 its challenge or its metadata. Give the client only what reading needs:
@@ -1240,10 +1253,11 @@ connection works only in that browser, and ends when they disconnect, sign out,
 end that browser from another one, or their session runs out, and when an
 operator disables the account. Calls under way stop at once. The hub also revokes
 the login at the provider when it can open it and the provider has a revocation
-endpoint ([RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)). It can't open one it
-hasn't used in the last few minutes unless that browser is the one asking, so
-ending another browser's session may only delete the hub's copy. Enabling an
-account again doesn't bring its connections back.
+endpoint ([RFC 7009](https://www.rfc-editor.org/rfc/rfc7009)). Signing in to the hub
+again without signing out first ends that browser's connections in the same way. The
+hub can't open a login it hasn't used in the last few minutes unless that browser is
+the one asking, so ending another browser's session may only delete the hub's copy.
+Enabling an account again doesn't bring its connections back.
 
 A browser that was signed in before the feature was turned on has no key yet: its
 person signs out and in again first. Set a fixed `--oidc-session-secret`, or every

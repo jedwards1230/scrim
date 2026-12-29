@@ -308,9 +308,12 @@ func (s *Site) authorize(w http.ResponseWriter, r *http.Request) {
 }
 
 func (s *Site) isClient(w http.ResponseWriter, r *http.Request) bool {
-	id, secret, _ := r.BasicAuth()
+	id, secret, basic := r.BasicAuth()
 	id, _ = url.QueryUnescape(id)
 	secret, _ = url.QueryUnescape(secret)
+	if !basic {
+		id, secret = r.PostForm.Get("client_id"), r.PostForm.Get("client_secret")
+	}
 	if id != ClientID || secret != ClientSecret {
 		answer(w, http.StatusUnauthorized, map[string]any{"error": "invalid_client"})
 		return false

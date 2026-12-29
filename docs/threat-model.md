@@ -476,8 +476,9 @@ What that protects against:
   session and server, and the cookie is bound to its session.
 - **A tool server that wants more than its own login.** Every request is pinned to
   the listed address or its listed issuer, a redirect anywhere else is refused,
-  responses are limited in size and time, and an answer that names another issuer is refused. No
-  server receives scrim's own sign-in or another server's login.
+  responses are limited in size and time, and an answer that names another issuer is
+  refused. The hub sends no server scrim's own sign-in, or the login it holds for
+  another server.
 - **Another site.** Only a click on the hub's own page starts a sign-in, and only the
   browser session that started one can finish it, once.
 
@@ -491,6 +492,12 @@ What it does **not** protect against:
   the session ends. End it from another browser, which also ends its connections.
 - **A tool server that lies.** `readOnlyHint` is its own word. What limits a login is
   the access the operator gave scrim's client at the provider.
+- **A login that more than one server accepts.** A tool server gets the person's login
+  for it and can use that wherever else it is valid. The hub refuses one that says it
+  is also for another listed server, but can't tell from an opaque token or from
+  audiences that aren't addresses, and doesn't tell servers on one origin apart
+  ([hub.md](hub.md#tool-connections)). The provider has to issue a login for one
+  server, and each server has to refuse the others'.
 - **A provider that doesn't revoke.** The hub deletes its copy, which was the only
   one, but can't make the token invalid. Revoking is best effort and never holds up a
   sign-out, and the hub can't do it for a login it has no key for.
@@ -498,7 +505,9 @@ What it does **not** protect against:
   remains and the step that closes it.
 
 The log gets a server's name, what was tried, how long it took and one of a fixed
-set of reasons; never a token, code, cookie, person or any text a server sent.
+set of reasons; never a token, code, cookie, person or any text a server sent. Go's
+HTTP client can log a server's text by itself, so the hub gives each request a
+connection of its own and leaves out what a library quotes in its log lines.
 
 ## scrim login and the loopback redirect
 

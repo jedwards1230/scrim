@@ -144,11 +144,14 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 	case !slices.Contains(meta.CodeChallengeMethodsSupported, "S256"):
 		return issuer{}, fault("its issuer does not support PKCE with S256")
 	}
+	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" {
+		return issuer{}, fault("its issuer's metadata lacks an authorization or token endpoint")
+	}
 	// The issuer is where the client's secret and every login may go, so its
 	// endpoints have to be on it.
 	for _, raw := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RevocationEndpoint} {
-		if raw == "" && raw == meta.RevocationEndpoint {
-			continue // optional
+		if raw == "" {
+			continue // revoking is optional
 		}
 		u, err := url.Parse(raw)
 		if err != nil || u.User != nil || originOf(u) != srv.issuerOrigin {
@@ -245,8 +248,8 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 	if json.Unmarshal(body, &got) != nil || got.Access == "" || !strings.EqualFold(got.Type, "Bearer") {
 		return token{}, fault("its issuer did not give a login scrim can use")
 	}
-	if !meantFor(got.Access, resource, srv.Issuer) {
-		return token{}, fault("its issuer gave a login that is for something else")
+	if err := m.checkMeantFor(got.Access, resource, srv); err != nil {
+		return token{}, err
 	}
 	t := token{Access: got.Access, Refresh: got.Refresh, Resource: resource}
 	if seconds, err := got.ExpiresIn.Float64(); err == nil && seconds > 0 {
@@ -255,43 +258,77 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 	return t, nil
 }
 
-// meantFor reports false for an access token that says it is for something
-// else. Most say nothing a client can read, and an audience can be any name an
-// authorization server knows its resource by, so only two things tell: another
-// issuer, and audiences that are addresses of which none is the resource. The
-// tool server is what has to check the rest.
-func meantFor(access, resource, iss string) bool {
+// checkMeantFor refuses an access token that says it is for something else, or
+// for another listed server too: srv could use it there as the person.
+//
+// Most tokens say nothing a client can read, and an audience can be any name an
+// authorization server knows its resource by. So only an issuer and audiences
+// that are addresses tell anything, and the tool server has to check the rest.
+//
+// Servers on one origin count as one here. They are paths of one gateway, which
+// gets every login for any of them anyway, and may well have one audience list.
+func (m *Manager) checkMeantFor(access, resource string, srv *Server) error {
+	iss, audiences := claimsOf(access)
+	elsewhere := fault("its issuer gave a login that is for something else")
+	if iss != "" && iss != srv.Issuer {
+		return elsewhere
+	}
+	var addresses []string
+	for _, a := range audiences {
+		u, err := url.Parse(a)
+		if err != nil || u.Host == "" {
+			continue
+		}
+		addresses = append(addresses, a)
+		for i := range m.servers {
+			if other := &m.servers[i]; other.origin != srv.origin && other.takes(u) {
+				return fault("its issuer gave a login that is for another listed server too")
+			}
+		}
+	}
+	if len(addresses) > 0 && !oauthex.MatchesResource(addresses, resource) {
+		return elsewhere
+	}
+	return nil
+}
+
+// takes reports whether an audience is s's address, or the root of its host,
+// which is what a server that describes its sign-in there goes by.
+func (s *Server) takes(audience *url.URL) bool {
+	own, err := url.Parse(s.URL)
+	if err != nil || originOf(audience) != s.origin {
+		return false
+	}
+	path := strings.TrimSuffix(audience.EscapedPath(), "/")
+	return path == "" || path == strings.TrimSuffix(own.EscapedPath(), "/")
+}
+
+// claimsOf reads the issuer and audiences of an access token, as far as it is a
+// JWT that has them. Nothing here checks its signature.
+func claimsOf(access string) (iss string, audiences []string) {
 	parts := strings.Split(access, ".")
 	if len(parts) != 3 {
-		return true
+		return "", nil
 	}
 	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
 	if err != nil {
-		return true
+		return "", nil
 	}
 	var claims struct {
 		Issuer   string          `json:"iss"`
 		Audience json.RawMessage `json:"aud"`
 	}
 	if json.Unmarshal(payload, &claims) != nil {
-		return true
+		return "", nil
 	}
-	if claims.Issuer != "" && claims.Issuer != iss {
-		return false
-	}
-	var audiences []string
 	if json.Unmarshal(claims.Audience, &audiences) != nil {
 		var one string
 		if json.Unmarshal(claims.Audience, &one) != nil {
-			return true
+			return claims.Issuer, nil
 		}
 		audiences = []string{one}
 	}
-	addresses := slices.DeleteFunc(slices.Clone(audiences), func(a string) bool {
-		u, err := url.Parse(a)
-		return err != nil || u.Host == ""
-	})
-	return len(addresses) == 0 || oauthex.MatchesResource(addresses, resource)
+	return claims.Issuer, audiences
 }
 
 // revoke tells the authorization server that a login is over (RFC 7009). It is

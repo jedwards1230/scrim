@@ -164,8 +164,9 @@ type Config struct {
 	// (this package's own tests); the hub always wires it.
 	RegisterSession func(sess Session, userAgent string, expiry time.Time) error
 	// SessionStarted, if non-nil, is called right after a login's session cookie
-	// was set, once per session, to set cookies that belong to that session.
-	SessionStarted func(w http.ResponseWriter, sess Session, expiry time.Time)
+	// was set, once per session, to set cookies that belong to that session. r is
+	// the callback, with whatever cookies the browser had before.
+	SessionStarted func(w http.ResponseWriter, r *http.Request, sess Session, expiry time.Time)
 	// EndSession, if non-nil, is called on logout with the session id being
 	// signed out, so the registry entry goes away at the same moment the
 	// cookie does. Best-effort by contract: logout has already cleared the
@@ -289,7 +290,7 @@ type Authenticator struct {
 	onLogin         func(email, name string, groups []string)
 	upsertAccount   func(p Profile) error
 	registerSession func(sess Session, userAgent string, expiry time.Time) error
-	sessionStarted  func(w http.ResponseWriter, sess Session, expiry time.Time)
+	sessionStarted  func(w http.ResponseWriter, r *http.Request, sess Session, expiry time.Time)
 	endSession      func(id string)
 	onStepUp        func(w http.ResponseWriter, r *http.Request, su StepUp)
 	onFreshLogin    func(w http.ResponseWriter, r *http.Request, fl FreshLogin)
@@ -709,7 +710,7 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 
 	a.setCookie(w, SessionCookieName, value, expiry.Sub(now))
 	if a.sessionStarted != nil {
-		a.sessionStarted(w, sess, expiry)
+		a.sessionStarted(w, r, sess, expiry)
 	}
 
 	// The new cookie replaces the one this browser had, so nobody could sign

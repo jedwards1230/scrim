@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"log"
 	"net/http"
 	"net/http/cookiejar"
 	"net/http/httptest"
@@ -408,6 +409,11 @@ func TestToolConnectionsEndWithTheirSession(t *testing.T) {
 				}
 			}
 		},
+		"signed in again": func(h *toolHub, b *browser) {
+			if resp := b.navigate(http.MethodGet, "/auth/login"); resp.StatusCode != http.StatusOK {
+				h.t.Fatalf("signing in again = %d", resp.StatusCode)
+			}
+		},
 		"account disabled": func(h *toolHub, _ *browser) {
 			if status := h.admin(http.MethodPatch, "/api/accounts/alice", `{"disabled":true}`); status != http.StatusOK {
 				h.t.Fatalf("disabling = %d", status)
@@ -453,6 +459,131 @@ func TestToolConnectionsEndWithTheirSession(t *testing.T) {
 				t.Fatal("the login is still on disk")
 			}
 		})
+	}
+}
+
+// TestToolSessionEndThatCannotBeSaved: the session is over in memory, so the
+// calls under it have to stop now. Asking again would find no session.
+func TestToolSessionEndThatCannotBeSaved(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	h := newToolHub(t)
+	alice, bob := h.signIn("alice"), h.signIn("bob")
+	alice.mustConnect("notes", "alice")
+	recs, err := h.s.sessions.List("alice")
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("sessions = %v, %v", recs, err)
+	}
+	other := h.signIn("alice")
+	inside, stopped := make(chan struct{}, 1), make(chan struct{})
+	h.notes.Set(func(k *toolconntest.Knobs) {
+		k.Tool = func(ctx context.Context) {
+			inside <- struct{}{}
+			<-ctx.Done()
+			close(stopped)
+		}
+	})
+	result := make(chan int, 1)
+	go func() {
+		status, _ := alice.fetch(http.MethodPost, "/api/tool-connections/notes/check")
+		result <- status
+	}()
+	<-inside
+	if err := os.Chmod(h.s.metaDir, 0o500); err != nil { //nolint:gosec // a directory needs its x bit
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = os.Chmod(h.s.metaDir, 0o700) }) //nolint:gosec // as above
+
+	if status, _ := bob.fetch(http.MethodDelete, "/api/sessions/"+recs[0].ID); status != http.StatusNotFound {
+		t.Errorf("somebody else ending it = %d, want 404", status)
+	}
+	select {
+	case <-stopped:
+		t.Fatal("somebody else stopped the call")
+	case <-time.After(50 * time.Millisecond):
+	}
+	if status, _ := other.fetch(http.MethodDelete, "/api/sessions/"+recs[0].ID); status != http.StatusServiceUnavailable {
+		t.Errorf("ending it = %d, want 503", status)
+	}
+	select {
+	case <-stopped:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the call goes on")
+	}
+	if status := <-result; status != http.StatusConflict {
+		t.Errorf("the call ended with %d", status)
+	}
+}
+
+// TestSigningInAgainEndsToolConnections: the new sign-in replaces the browser's
+// key, so the old session's logins are revoked while it still has the old one.
+func TestSigningInAgainEndsToolConnections(t *testing.T) {
+	h := newToolHub(t)
+	alice, other := h.signIn("alice"), h.signIn("alice")
+	alice.mustConnect("notes", "alice")
+	other.mustConnect("tasks", "alice")
+	before, err := h.s.sessions.List("alice")
+	if err != nil {
+		t.Fatal(err)
+	}
+	key := alice.cookie("scrim_tools")
+	h.restart() // so that only the old key can revoke
+	if resp := alice.navigate(http.MethodGet, "/auth/login"); resp.StatusCode != http.StatusOK {
+		t.Fatalf("signing in again = %d", resp.StatusCode)
+	}
+	if got := alice.cookie("scrim_tools"); got == key || got == "" {
+		t.Error("the new session has the old key, or none")
+	}
+	waitFor(t, func() bool { return len(h.notes.Requests("/revoke")) == 2 }) // both tokens
+	if got := strings.Count(h.grants(), "sealed"); got != 1 {
+		t.Errorf("%d logins on disk, want the other browser's", got)
+	}
+	if other.state("tasks") != toolconn.StateConnected || len(h.tasks.Requests("/revoke")) != 0 {
+		t.Error("the other browser's connection ended")
+	}
+	// The old scrim session is left as it was.
+	if after, err := h.s.sessions.List("alice"); err != nil || len(after) != len(before)+1 {
+		t.Errorf("%d sessions, then %d, %v", len(before), len(after), err)
+	}
+	alice.mustConnect("notes", "alice")
+}
+
+// TestRunLooksAfterToolConnections: a running hub removes what a session left
+// behind when it ran out, with nobody asking for anything, and keeps what a
+// library logs away from its log.
+func TestRunLooksAfterToolConnections(t *testing.T) {
+	var logs syncBuffer
+	logging.SetOutput(&logs)
+	t.Cleanup(func() { logging.SetOutput(nil) })
+	h := newToolHub(t)
+	alice := h.signIn("alice")
+	alice.mustConnect("notes", "alice")
+	recs, err := h.s.sessions.List("alice")
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("sessions = %v, %v", recs, err)
+	}
+	h.s.hubCfg.toolSweepEvery = 5 * time.Millisecond
+	h.restart()
+	ctx, stop := context.WithCancel(context.Background())
+	ran := make(chan error, 1)
+	go func() { ran <- h.s.Run(ctx) }()
+	t.Cleanup(stop)
+	waitForState(t, h.s.cfg.StateFilePath())
+	if !strings.Contains(h.grants(), "sealed") {
+		t.Fatal("removed before the session ran out, so this shows nothing")
+	}
+	stale(t, h.s, oidc.Session{ID: recs[0].ID, Subject: "alice"}, -time.Minute)
+	waitFor(t, func() bool { return !strings.Contains(h.grants(), "sealed") })
+
+	log.Printf("a library got %q from a server", toolconntest.Canary)
+	waitFor(t, func() bool { return strings.Contains(logs.String(), "a library got") })
+	stop()
+	if err := <-ran; err != nil {
+		t.Fatal(err)
+	}
+	if strings.Contains(logs.String(), toolconntest.Canary) {
+		t.Errorf("the log has what the server sent:\n%s", logs.String())
 	}
 }
 
@@ -595,6 +726,9 @@ func TestToolSecretsNeverShow(t *testing.T) {
 	var logs syncBuffer
 	logging.SetOutput(&logs)
 	t.Cleanup(func() { logging.SetOutput(nil) })
+	std := log.Writer()
+	log.SetOutput(&logs)
+	t.Cleanup(func() { log.SetOutput(std) })
 	h := newToolHub(t)
 	alice := h.signIn("alice")
 	key := alice.cookie("scrim_tools")
@@ -635,7 +769,7 @@ func TestToolConfigIsRefused(t *testing.T) {
 	idp := oidctest.New(t)
 	hub := func(change func(*HubOptions)) error {
 		o := HubOptions{
-			PushToken: strings.Repeat("p", 40), Tools: toolConfig(t, map[string]*toolconntest.Site{"notes": site}),
+			PushToken: strings.Repeat("p", 40), AttestorToken: strings.Repeat("a", 40), ReadToken: strings.Repeat("r", 40), Tools: toolConfig(t, map[string]*toolconntest.Site{"notes": site}),
 			OIDC: &oidc.Config{IssuerURL: idp.Issuer(), ClientID: idp.ClientID(), ClientSecret: idp.ClientSecret(), RedirectURL: "https://hub.test/auth/callback", SessionSecret: oidcTestSecret},
 		}
 		change(&o)
@@ -649,9 +783,11 @@ func TestToolConfigIsRefused(t *testing.T) {
 		"open hub":           func(o *HubOptions) { o.OIDC = nil },
 		"the session secret": func(o *HubOptions) { o.Tools.Secret = o.OIDC.SessionSecret },
 		"the push token":     func(o *HubOptions) { o.Tools.Secret = []byte(o.PushToken) },
+		"the attestor token": func(o *HubOptions) { o.Tools.Secret = []byte(o.AttestorToken) },
+		"the read token":     func(o *HubOptions) { o.Tools.Secret = []byte(o.ReadToken) },
 	} {
-		if hub(change) == nil {
-			t.Errorf("%s: accepted", name)
+		if err := hub(change); err == nil || !strings.Contains(err.Error(), "tool se") {
+			t.Errorf("%s: %v", name, err)
 		}
 	}
 }
@@ -660,16 +796,32 @@ func TestToolConfigIsRefused(t *testing.T) {
 func TestNoToolsNoRoutes(t *testing.T) {
 	s, auth, idp := newOIDCHub(t)
 	session := idp.Login(t, auth, "")
-	for _, route := range toolRoutes {
-		if route.method != http.MethodGet {
-			continue // refused by the gate before the routes are asked
+	// The hub answers as it does for an address nobody ever thought of. A person's
+	// session gets no further than the gate with a change, and the admin token does.
+	ask := func(method, path string, header http.Header) string {
+		req := httptest.NewRequest(method, path, nil)
+		req.Header = navigation()
+		for k, v := range header {
+			req.Header[k] = v
 		}
-		req := httptest.NewRequest(route.method, route.path, nil)
-		req.AddCookie(session)
 		rec := httptest.NewRecorder()
 		s.routes().ServeHTTP(rec, req)
-		if rec.Code != http.StatusNotFound || rec.Body.String() != "404 page not found\n" {
-			t.Errorf("%s = %d %s", route.path, rec.Code, rec.Body)
+		return fmt.Sprintf("%d %v %s", rec.Code, rec.Header(), rec.Body)
+	}
+	for who, header := range map[string]http.Header{
+		"nobody":   {},
+		"a person": {"Cookie": {session.Name + "=" + session.Value}},
+		"admin":    {"Authorization": {"Bearer test-push-token"}},
+	} {
+		for _, route := range toolRoutes {
+			got := ask(route.method, route.path, header)
+			want := ask(route.method, strings.Replace(route.path, "tool-connections", "made-up-address", 1), header)
+			if got = strings.ReplaceAll(got, "tool-connections", "made-up-address"); got != want {
+				t.Errorf("%s: %s %s = %s, want %s", who, route.method, route.path, got, want)
+			}
+			if who == "admin" && !strings.HasPrefix(got, "404 ") && !strings.HasPrefix(got, "405 ") {
+				t.Errorf("%s %s = %s: is there a route?", route.method, route.path, got)
+			}
 		}
 	}
 	req := httptest.NewRequest(http.MethodGet, "/tokens", nil)

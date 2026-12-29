@@ -78,6 +78,10 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 	}
 
 	revoked, err := s.sessions.Revoke(id, c.Subject)
+	if revoked {
+		// Also when that couldn't be saved: asking again finds no session to end.
+		s.endToolSession(id, toolconn.Key{})
+	}
 	if err != nil {
 		msg := "session registry unavailable"
 		if s.sessions.Err() == nil {
@@ -90,7 +94,6 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
-	s.endToolSession(id, toolconn.Key{})
 	w.WriteHeader(http.StatusNoContent)
 }
 

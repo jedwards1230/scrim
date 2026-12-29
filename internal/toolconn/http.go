@@ -20,6 +20,10 @@ const (
 
 func newTransport() *http.Transport {
 	t := http.DefaultTransport.(*http.Transport).Clone()
+	// Each request has a connection of its own. What a server sends on an idle one
+	// goes to the process's standard logger, and that can be the login it just got.
+	// logging.CaptureStd is there for what this alone doesn't stop.
+	t.DisableKeepAlives = true
 	t.TLSHandshakeTimeout = 5 * time.Second
 	t.ResponseHeaderTimeout = 30 * time.Second
 	t.MaxResponseHeaderBytes = 64 << 10

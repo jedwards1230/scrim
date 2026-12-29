@@ -142,6 +142,9 @@ type hubConfig struct {
 	// storeLogEvery is how often Run logs a state store the hub cannot read
 	// (storeLogInterval; a test shortens it).
 	storeLogEvery time.Duration
+	// toolSweepEvery is how often tool connections look for what expired. Zero is
+	// their default; a test shortens it.
+	toolSweepEvery time.Duration
 	// readyz caches /readyz's store check (handlers_readyz.go).
 	readyz readyzCache
 }

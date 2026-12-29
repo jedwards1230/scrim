@@ -14,6 +14,7 @@ import (
 	"os"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
@@ -740,6 +741,15 @@ func TestLateRefreshDoesNotReplaceANewLogin(t *testing.T) {
 	h.connect(alice, "notes")
 	id := h.m.store.records[place{alice.Session, "notes"}].ID
 	saved := h.disk()
+	// This provider takes one login's end for the end of them all.
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Serve = func(_ http.ResponseWriter, r *http.Request) bool {
+			if strings.HasSuffix(r.URL.Path, "/revoke") {
+				site.EndLogins()
+			}
+			return false
+		}
+	})
 	close(release)
 	wantErr(t, <-result, ErrEnded)
 	h.m.work.Wait()
@@ -747,7 +757,121 @@ func TestLateRefreshDoesNotReplaceANewLogin(t *testing.T) {
 		t.Fatal("the old login's refresh wrote over the new one")
 	}
 	if err := h.call(alice, "notes"); err != nil {
-		t.Fatal(err)
+		t.Fatalf("the new login afterwards: %v", err)
+	}
+}
+
+// TestLateRefreshOfARemovedLoginIsRevoked ends the access in the moment between
+// a renewed login arriving and being saved.
+func TestLateRefreshOfARemovedLoginIsRevoked(t *testing.T) {
+	for name, end := range endings {
+		t.Run(name, func(t *testing.T) {
+			h, site, alice := oneSite(t)
+			h.connect(alice, "notes")
+			h.start()
+			var once sync.Once
+			h.m.now = func() time.Time { // read after the login arrived, outside the lock
+				if len(site.Requests("/token")) > 1 {
+					once.Do(func() { _ = end(h, alice) })
+				}
+				return time.Now()
+			}
+			wantErr(t, h.call(alice, "notes"), ErrEnded)
+			h.m.work.Wait()
+			revoked := map[string]bool{}
+			for _, r := range site.Requests("/revoke") {
+				revoked[r.Form.Get("token")] = true
+			}
+			if len(revoked) != 4 {
+				t.Errorf("%d tokens revoked, want both of the old login and both of the new one", len(revoked))
+			}
+			if h.sealed() != 0 {
+				t.Error("the login was saved")
+			}
+		})
+	}
+}
+
+// TestLoginThatCannotBeSaved: it is revoked, unless an older one is still there.
+func TestLoginThatCannotBeSaved(t *testing.T) {
+	if os.Getuid() == 0 {
+		t.Skip("root writes everywhere")
+	}
+	for _, older := range []bool{false, true} {
+		h, site, alice := oneSite(t)
+		if older {
+			h.connect(alice, "notes")
+		}
+		q := h.answer(alice, "notes")
+		if err := os.MkdirAll(h.dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.Chmod(h.dir, 0o500); err != nil { //nolint:gosec // a directory needs its x bit
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { _ = os.Chmod(h.dir, 0o700) }) //nolint:gosec // as above
+		wantErr(t, h.m.Callback(context.Background(), alice, "notes", q), ErrStore)
+		h.m.work.Wait()
+		if got := len(site.Requests("/revoke")); (got == 0) != older {
+			t.Errorf("with an older login %v: %d revocations", older, got)
+		}
+		if older {
+			if err := h.call(alice, "notes"); err != nil {
+				t.Errorf("the older login afterwards: %v", err)
+			}
+		}
+	}
+}
+
+func TestSessionWorkIsCapped(t *testing.T) {
+	site := startSite(t)
+	sites := map[string]*toolconntest.Site{}
+	for i := range maxSessionOps + 1 {
+		sites["s"+strconv.Itoa(i)] = site
+	}
+	h := newHub(t, sites)
+	alice, bob := h.signIn("session-a", "alice"), h.signIn("session-b", "bob")
+	for name := range sites {
+		h.connect(alice, name)
+	}
+	h.connect(bob, "s0")
+	h.start()
+
+	// As many calls as one session may make at once, each of which renews first.
+	inside, release := make(chan struct{}, maxSessionOps), make(chan struct{})
+	letGo := sync.OnceFunc(func() { close(release) })
+	t.Cleanup(letGo)
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Token = func(http.ResponseWriter, url.Values) bool {
+			inside <- struct{}{}
+			<-release
+			return false
+		}
+	})
+	results := make(chan error, maxSessionOps)
+	for i := range maxSessionOps {
+		go func() { results <- h.call(alice, "s"+strconv.Itoa(i)) }()
+	}
+	for range maxSessionOps {
+		select {
+		case <-inside:
+		case err := <-results:
+			t.Fatalf("a call within the cap ended with %v", err)
+		}
+	}
+	wantErr(t, h.call(alice, "s"+strconv.Itoa(maxSessionOps)), ErrBusy)
+	site.Set(func(k *toolconntest.Knobs) { k.Token = nil })
+	if err := h.call(bob, "s0"); err != nil {
+		t.Errorf("somebody else's call: %v", err)
+	}
+	letGo()
+	for range maxSessionOps {
+		if err := <-results; err != nil {
+			t.Errorf("a call within the cap: %v", err)
+		}
+	}
+	if err := h.call(alice, "s"+strconv.Itoa(maxSessionOps)); err != nil {
+		t.Errorf("a call after the others: %v", err)
 	}
 }
 
