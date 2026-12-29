@@ -140,7 +140,7 @@ func (o *oauthValidator) noteDroppedGroups(n int) {
 		return
 	}
 	o.loggedAt = time.Now()
-	_, _ = fmt.Fprintf(o.logTo, "scrim mcp: left out %d group(s) of a user whose names hold a comma or control character; canvases shared with them stay closed to that user here\n", n)
+	_, _ = fmt.Fprintf(o.logTo, "scrim mcp: left out %d group(s) of a user whose names hold a comma or control character, or start or end with a space; canvases shared with them stay closed to that user here\n", n)
 }
 
 // newOAuthValidator validates cfg and performs OIDC discovery against the issuer
@@ -618,11 +618,12 @@ func tokenGroupsClaim(idt *coreoidc.IDToken) []string {
 
 // forwardableGroups returns the groups that survive the trip to the hub, and
 // how many do not. The header that carries them is split at commas, so a group
-// named "a,admins" would arrive as a membership in "admins"; and a control
-// character would make the whole request unsendable.
+// named "a,admins" would arrive as a membership in "admins"; the hub trims each
+// name, so " admins" would too; and a control character would make the whole
+// request unsendable.
 func forwardableGroups(groups []string) ([]string, int) {
 	kept := slices.DeleteFunc(slices.Clone(groups), func(g string) bool {
-		return strings.ContainsFunc(g, func(r rune) bool { return r == ',' || unicode.IsControl(r) })
+		return g != strings.TrimSpace(g) || strings.ContainsFunc(g, func(r rune) bool { return r == ',' || unicode.IsControl(r) })
 	})
 	return kept, len(groups) - len(kept)
 }

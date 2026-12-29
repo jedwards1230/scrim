@@ -200,9 +200,9 @@ func TestHopelessTokensFetchNoKeys(t *testing.T) {
 }
 
 func TestForwardableGroups(t *testing.T) {
-	groups, dropped := forwardableGroups([]string{"team", "a,admins", "bad\r\nX-Evil: 1", "Größe"})
-	if want := []string{"team", "Größe"}; !slices.Equal(groups, want) || dropped != 2 {
-		t.Errorf("forwardableGroups = %q, %d, want %q, 2", groups, dropped, want)
+	groups, dropped := forwardableGroups([]string{"team", "a,admins", "bad\r\nX-Evil: 1", " admins", "admins ", "Größe", "two words"})
+	if want := []string{"team", "Größe", "two words"}; !slices.Equal(groups, want) || dropped != 4 {
+		t.Errorf("forwardableGroups = %q, %d, want %q, 4", groups, dropped, want)
 	}
 	var log strings.Builder
 	v := &oauthValidator{logTo: &log}

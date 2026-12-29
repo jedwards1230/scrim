@@ -55,7 +55,7 @@ spec:
             {{- $name := include "scrim.mcpFullname" . }}
             {{- $svc := printf "%s.%s" $name .Release.Namespace }}
             - --allow-host
-            - {{ concat (list $name $svc (printf "%s.svc" $svc) (printf "%s.svc.cluster.local" $svc)) .Values.mcp.allowHosts | join "," | quote }}
+            - {{ concat (list $name $svc (printf "%s.svc" $svc) (printf "%s.svc.cluster.local" $svc)) (.Values.mcp.allowHosts | default list) | join "," | quote }}
             {{- end }}
           {{- with .Values.mcp.envFrom }}
           envFrom:

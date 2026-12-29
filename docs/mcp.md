@@ -542,6 +542,8 @@ included, if a request ever reaches it without a verified token's scopes.
 
 ```bash
 scrim mcp --http 0.0.0.0:9797 \
+  --hub https://scrim.example.com \
+  --hub-attestor-file /path/to/attestor \
   --oauth-issuer https://auth.example.com/application/o/scrim-mcp/ \
   --oauth-audience scrim-mcp
 ```
@@ -574,8 +576,9 @@ answer, the last ones stay in use. Tokens signed with an unknown key can't make
 scrim fetch them more than once in 10 seconds, after a burst of three.
 
 Groups go to the hub as a comma-separated header, so a group whose name contains
-a comma or a control character is left out, and logged at most once an hour. A
-canvas shared with such a group is not visible through MCP.
+a comma or a control character, or starts or ends with a space, is left out, and
+logged at most once an hour. A canvas shared with such a group is not visible
+through MCP.
 
 On the validated-JWT path `scrim mcp` also forwards the OAuth **client id**
 (`azp`, falling back to `client_id`) to the hub as `X-Scrim-Actor-Client-Id`,
