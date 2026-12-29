@@ -262,7 +262,7 @@ and uses its relative(), absolute() and card styles. */}}
         var problem = mine ? problemOf(t, ended.status) : "";
         list.appendChild(toolCard(t, all.needs_sign_in, problem));
         if (!mine) return;
-        if (problem) showResult(false);
+        showResult(false);
         say(problem ? t.name + ": " + problem : "Disconnected from " + t.name + ".");
       });
       if (focus) focusCard(focus);

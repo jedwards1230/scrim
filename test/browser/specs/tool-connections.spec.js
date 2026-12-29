@@ -142,9 +142,12 @@ test("disconnecting by keyboard keeps its place and says what happened", async (
 
   await page.unroute("**/api/tool-connections/notes");
   await connect.click();
+  await expect(result(page)).toHaveClass(/shown/);
   await disconnect.focus();
   await page.keyboard.press("Enter");
   await expect(result(page)).toHaveText("Disconnected from notes.");
+  // The card shows it, so the sign-in's banner, or its error colour, goes.
+  await expect(result(page)).not.toHaveClass(/shown/);
   await expect(connect).toBeFocused();
 
   // Connect is now where Disconnect was: a double click there only disconnects.
