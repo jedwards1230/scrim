@@ -52,9 +52,8 @@ func TestHandleCanvasServesFileAndInjectsScript(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	// A deeper path serves the canvas unframed, with the EventSource reload
-	// script injected exactly as the canvas root did before the shell (#126)
-	// took the root over and framed it (#138).
+	// A client that isn't navigating a browser gets a deeper path's file, with
+	// the same reload listener as in the frame.
 	resp, err := http.Get(ts.URL + "/c/report/index.html")
 	if err != nil {
 		t.Fatal(err)
@@ -65,8 +64,8 @@ func TestHandleCanvasServesFileAndInjectsScript(t *testing.T) {
 	if !strings.Contains(body, "hello") {
 		t.Errorf("response missing original content: %s", body)
 	}
-	if !strings.Contains(body, "/c/report/__events") {
-		t.Errorf("response missing injected SSE script pointing at the canvas events endpoint: %s", body)
+	if !strings.Contains(body, frameScript) {
+		t.Errorf("response missing the injected reload listener: %s", body)
 	}
 	if !strings.Contains(body, "<script>") {
 		t.Errorf("response missing injected <script> tag: %s", body)
