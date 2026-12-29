@@ -1918,7 +1918,7 @@ paths:
       description: >-
         Lists the remote MCP servers the operator configured, with whether THIS browser session is
         connected to each. It contacts none of them. Registered only on a hub with tool servers
-        (`--tool-servers-file`), else `404`. Browser-session-only: the admin push token, a user token
+        (`--tool-servers-file`), else `404`. Browser-session-only: the admin push token, a device token
         and a forwarded agent are `403`, on every route of this tag. Connecting is not part of this
         API: it is a form navigation to `POST /tool-connections/{server}/connect`.
       security:
