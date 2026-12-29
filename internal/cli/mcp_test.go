@@ -27,6 +27,29 @@ func TestMcpHTTPRefusesNonLoopbackWithoutAllowLAN(t *testing.T) {
 	}
 }
 
+// TestMcpOAuthNeedsHub: local canvases have no owners, so signing in would keep
+// nobody apart.
+func TestMcpOAuthNeedsHub(t *testing.T) {
+	var out, errb bytes.Buffer
+	code := Run([]string{"mcp", "--dir", t.TempDir(), "--http", "127.0.0.1:0",
+		"--oauth-issuer", "https://idp.invalid", "--oauth-audience", "scrim-mcp"}, &out, &errb)
+	if code != 2 || !strings.Contains(errb.String(), "OAuth needs --hub") {
+		t.Errorf("exit = %d, stderr = %q, want a usage error naming --hub", code, errb.String())
+	}
+}
+
+// TestMcpAllowHostWithOAuthWarns: the flag does nothing there, and saying so
+// beats a setting that is silently ignored.
+func TestMcpAllowHostWithOAuthWarns(t *testing.T) {
+	t.Setenv(attestorTokenEnv, "") // so it stops before it serves
+	var out, errb bytes.Buffer
+	Run([]string{"mcp", "--dir", t.TempDir(), "--http", "127.0.0.1:0", "--allow-host", "a.example", "--hub", "https://hub.invalid",
+		"--oauth-issuer", "https://idp.invalid", "--oauth-audience", "scrim-mcp"}, &out, &errb)
+	if !strings.Contains(errb.String(), "--allow-host has no effect") {
+		t.Errorf("stderr = %q, want a warning", errb.String())
+	}
+}
+
 // TestPlanMcp exercises the pure flag/gate decision without ever starting a
 // blocking server.
 func TestPlanMcp(t *testing.T) {

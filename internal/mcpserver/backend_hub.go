@@ -706,9 +706,9 @@ func hubStatusError(status int, body []byte) error {
 // capExcerpt bounds an error-body excerpt so a large (up to ~2 MiB) hub
 // response can never balloon an error string handed back to an MCP client.
 func capExcerpt(s string) string {
-	const max = 4096
+	const max = 1024
 	if len(s) > max {
-		return s[:max] + "... (truncated)"
+		return strings.ToValidUTF8(s[:max], "") + "... (truncated)"
 	}
 	return s
 }

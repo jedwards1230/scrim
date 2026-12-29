@@ -3,8 +3,10 @@ package mcpserver
 import (
 	"cmp"
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"slices"
@@ -184,27 +186,12 @@ func (b *localBackend) ReadFile(_ context.Context, id, path string) ([]byte, err
 	if err != nil {
 		return nil, err
 	}
-	root := canvas.Dir(b.cfg.CanvasesDir(), id)
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
-		return nil, fmt.Errorf("canvas %q not found", id)
-	}
-	target, err := safeJoinLocal(root, path)
+	root, err := b.openCanvas(id)
 	if err != nil {
 		return nil, err
 	}
-	// Mirror the write cap on the read side: read_file returns inline content
-	// to an MCP client, so an oversize file is an error, not a full buffer.
-	if fi, err := os.Stat(target); err == nil && fi.Size() > maxFileBytes {
-		return nil, fmt.Errorf("file %q is %d bytes, over the %d-byte read_file cap", path, fi.Size(), maxFileBytes)
-	}
-	data, err := os.ReadFile(target) //nolint:gosec // target is validated by safeJoinLocal to stay within the canvas root
-	if err != nil {
-		if os.IsNotExist(err) {
-			return nil, fmt.Errorf("file %q not found in canvas %q", path, id)
-		}
-		return nil, err
-	}
-	return data, nil
+	defer func() { _ = root.Close() }()
+	return readCanvasFile(root, id, path, "read_file")
 }
 
 func (b *localBackend) WriteFile(_ context.Context, id, path string, content []byte) error {
@@ -215,19 +202,15 @@ func (b *localBackend) WriteFile(_ context.Context, id, path string, content []b
 	if len(content) > maxFileBytes {
 		return fmt.Errorf("file exceeds the %d-byte (2 MiB) per-file limit", maxFileBytes)
 	}
-	root := canvas.Dir(b.cfg.CanvasesDir(), id)
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
-		return fmt.Errorf("canvas %q not found (add it before writing files)", id)
-	}
-	target, err := safeJoinLocal(root, path)
+	root, err := b.openCanvas(id)
 	if err != nil {
-		return err
+		return fmt.Errorf("%w (add it before writing files)", err)
 	}
-	dir := filepath.Dir(target)
-	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // dir lives under the canvas working directory, within-root per safeJoinLocal
+	defer func() { _ = root.Close() }()
+	if err := root.MkdirAll(filepath.Dir(path), 0o755); err != nil {
 		return fmt.Errorf("creating parent directory: %w", err)
 	}
-	return atomicWriteFileLocal(target, dir, content)
+	return atomicWriteFileLocal(root, path, content)
 }
 
 func (b *localBackend) PostFile(ctx context.Context, id, name string, content []byte, title string) (CanvasInfo, bool, error) {
@@ -297,24 +280,13 @@ func (b *localBackend) editFile(id, path string, apply func([]byte) ([]byte, int
 	if err != nil {
 		return EditInfo{}, err
 	}
-	root := canvas.Dir(b.cfg.CanvasesDir(), id)
-	if fi, err := os.Stat(root); err != nil || !fi.IsDir() {
-		return EditInfo{}, fmt.Errorf("canvas %q not found", id)
-	}
-	target, err := safeJoinLocal(root, path)
+	root, err := b.openCanvas(id)
 	if err != nil {
 		return EditInfo{}, err
 	}
-	// Mirror ReadFile's cap on the source: an edit reads the whole file into
-	// memory first, so an oversize file is an error, not a full buffer.
-	if fi, err := os.Stat(target); err == nil && fi.Size() > maxFileBytes {
-		return EditInfo{}, fmt.Errorf("file %q is %d bytes, over the %d-byte edit_file cap", path, fi.Size(), maxFileBytes)
-	}
-	data, err := os.ReadFile(target) //nolint:gosec // target is validated by safeJoinLocal to stay within the canvas root
+	defer func() { _ = root.Close() }()
+	data, err := readCanvasFile(root, id, path, "edit_file")
 	if err != nil {
-		if os.IsNotExist(err) {
-			return EditInfo{}, fmt.Errorf("file %q not found in canvas %q", path, id)
-		}
 		return EditInfo{}, err
 	}
 	edited, replacements, err := apply(data)
@@ -324,7 +296,7 @@ func (b *localBackend) editFile(id, path string, apply func([]byte) ([]byte, int
 	// The file exists, so its parent directory does too -- no MkdirAll. The
 	// same atomic temp+rename path WriteFile uses keeps the daemon's fsnotify
 	// watcher seeing one clean event per edit.
-	if err := atomicWriteFileLocal(target, filepath.Dir(target), edited); err != nil {
+	if err := atomicWriteFileLocal(root, path, edited); err != nil {
 		return EditInfo{}, err
 	}
 	return EditInfo{Path: path, Replacements: replacements}, nil
@@ -504,21 +476,53 @@ func (b *localBackend) canvasViewURL(id string) string {
 	return url
 }
 
-// atomicWriteFileLocal writes content to a temp file in dir and renames it over
-// target (same-dir rename is atomic, so the daemon's fsnotify watcher observes
-// one clean event and broadcasts a single SSE reload). The temp file is
-// cleaned up on any error path. It mirrors server.atomicWriteFile without
-// importing internal/server.
-func atomicWriteFileLocal(target, dir string, content []byte) (err error) {
-	tmp, err := os.CreateTemp(dir, ".scrim-mcp-write-*")
+// openCanvas opens a canvas's directory for its file tools. Paths are resolved
+// inside it by the os.Root, so a symlink in the canvas (one that came with an
+// unpacked archive, say) can't lead a tool to a file elsewhere on the machine.
+// The canvas directory itself may be a symlink: the person put that there.
+func (b *localBackend) openCanvas(id string) (*os.Root, error) {
+	if err := canvas.ValidateID(id); err != nil {
+		return nil, err
+	}
+	root, err := os.OpenRoot(canvas.Dir(b.cfg.CanvasesDir(), id))
+	if err != nil {
+		return nil, fmt.Errorf("canvas %q not found", id)
+	}
+	return root, nil
+}
+
+// readCanvasFile reads one file for tool. It mirrors the write cap on the read
+// side: the content is returned inline or edited in memory, so an oversize file
+// is an error, not a full buffer.
+func readCanvasFile(root *os.Root, id, path, tool string) ([]byte, error) {
+	fi, err := root.Stat(path)
+	switch {
+	case errors.Is(err, fs.ErrNotExist):
+		return nil, fmt.Errorf("file %q not found in canvas %q", path, id)
+	case err != nil:
+		return nil, err
+	case !fi.Mode().IsRegular():
+		return nil, fmt.Errorf("%q in canvas %q is not a file", path, id)
+	case fi.Size() > maxFileBytes:
+		return nil, fmt.Errorf("file %q is %d bytes, over the %d-byte %s cap", path, fi.Size(), maxFileBytes, tool)
+	}
+	return root.ReadFile(path)
+}
+
+// atomicWriteFileLocal writes content to a temp file beside name and renames it
+// into place (a same-directory rename is atomic, so the daemon's fsnotify
+// watcher observes one clean event and broadcasts a single SSE reload). The temp
+// file is cleaned up on any error path.
+func atomicWriteFileLocal(root *os.Root, name string, content []byte) (err error) {
+	tmpName := filepath.Join(filepath.Dir(name), ".scrim-mcp-write-"+rand.Text())
+	tmp, err := root.OpenFile(tmpName, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0o600)
 	if err != nil {
 		return err
 	}
-	tmpPath := tmp.Name()
 	renamed := false
 	defer func() {
 		if !renamed {
-			_ = os.Remove(tmpPath)
+			_ = root.Remove(tmpName)
 		}
 	}()
 
@@ -529,10 +533,10 @@ func atomicWriteFileLocal(target, dir string, content []byte) (err error) {
 	if err = tmp.Close(); err != nil {
 		return err
 	}
-	if err = os.Chmod(tmpPath, 0o644); err != nil { //nolint:gosec // canvas content is not sensitive
+	if err = root.Chmod(tmpName, 0o644); err != nil {
 		return err
 	}
-	if err = os.Rename(tmpPath, target); err != nil {
+	if err = root.Rename(tmpName, name); err != nil {
 		return err
 	}
 	renamed = true

@@ -205,6 +205,10 @@ The chart refuses to render rather than ship an open door:
   push token speaks for no person.
 - `mcp.hubCredential: attestor` with nothing to authenticate a caller fails.
 
+An `mcp` without OAuth answers only to hostnames it knows, so a web page can't
+reach it by pointing its own name at the Service. The chart passes the Service's
+names; add others with `mcp.allowHosts`.
+
 `NOTES.txt` warns when either component is running unauthenticated, since both
 are legitimate configurations for a private network but neither should be a
 surprise.

@@ -207,21 +207,6 @@ type CopyInfo struct {
 	Visibility *apiclient.Visibility
 }
 
-// safeJoinLocal resolves name (a caller-supplied relative file path) against
-// root, rejecting anything that would escape root: an absolute path or a ".."
-// that walks above it. It mirrors server.safeJoin exactly rather than
-// importing it -- mcpserver deliberately does not depend on internal/server.
-func safeJoinLocal(root, name string) (string, error) {
-	if filepath.IsAbs(name) {
-		return "", fmt.Errorf("invalid file path %q: absolute paths are not allowed", name)
-	}
-	target := filepath.Join(root, name)
-	if target != root && !strings.HasPrefix(target, root+string(filepath.Separator)) {
-		return "", fmt.Errorf("invalid file path %q: escapes the canvas directory", name)
-	}
-	return target, nil
-}
-
 // cleanRelPath is the shared validation/canonicalization layer BOTH backends
 // run on a caller-supplied relative file path before touching disk (local) or
 // building a request URL (hub), so the two use identical canonical paths. It

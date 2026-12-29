@@ -324,6 +324,13 @@ jobs:
           helm template scrim deploy/charts/scrim --namespace scrim \
             -f deploy/charts/scrim/ci/example-values.yaml
 
+      - name: An mcp without OAuth answers to its Service's names
+        # Without them the server refuses every request from the cluster.
+        run: |
+          helm template scrim deploy/charts/scrim --namespace ns \
+            --set 'mcp.allowHosts={mcp.example}' |
+            grep -F '"scrim-mcp,scrim-mcp.ns,scrim-mcp.ns.svc,scrim-mcp.ns.svc.cluster.local,mcp.example"'
+
       - name: Reject a dataDir outside the mounted volume
         # dataDir and persistence.mountPath are separate on purpose. Collapsing
         # or mismatching them puts the canvases directory off the volume, which

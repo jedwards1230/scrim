@@ -8,7 +8,8 @@ The owner is whoever the server's credential belongs to. `add`, `copy_canvas`,
 
 ## Publishing a local canvas
 
-`push` uploads a canvas from the disk of the machine running the MCP server. Do it
+`push` uploads a canvas from the disk of the machine running the MCP server. A
+shared server doesn't have it: write the files with `write_file` there. Do it
 when the user asks to publish, share or keep a canvas. The hub copy changes only
 when you push again.
 

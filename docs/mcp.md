@@ -5,7 +5,8 @@ tools, so an agent drives scrim natively instead of shelling out.
 
 Tools: `guide`, `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `revert`,
 `status`, `list_files`, `read_file`, `write_file`, `edit_file`, `post_file`,
-`share_canvas`, `list_grants`, `unshare_canvas`, `push` (plus `path` in local mode only — a server-local
+`share_canvas`, `list_grants`, `unshare_canvas`, `push` (except on a shared server, `--http` with `--hub`, whose
+disk isn't yours; plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
 daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
@@ -99,10 +100,11 @@ The server also teaches an agent how to use it: see [the agent skill](#the-agent
 
 Each maps to the same code path as the matching verb, so the same safety
 invariants hold: `link` returns a URL as data and **never** launches a browser,
-no tool logs URLs/canvas content/tokens, and `push` is one-shot. Whichever
-mode, `push` packs the canvas from the MCP server process's own disk, so a
-remote/in-cluster deployment should author with `write_file`/`edit_file`
-instead.
+no tool logs URLs/canvas content/tokens, and `push` is one-shot. `push`
+packs the canvas from the MCP server process's own disk, so a shared server
+(`--http` with `--hub`) doesn't have it: its disk isn't the caller's. Author
+with `write_file`/`edit_file` there. In local mode the file tools stay inside
+the canvas directory: a symlink that leads out of it is refused.
 
 ```jsonc
 // e.g. an MCP client config — local mode
@@ -364,6 +366,13 @@ is refused unless you pass `--allow-lan` or configure OAuth resource mode
 (below), which authenticates every request instead.
 `scrim mcp --http 127.0.0.1:9797` is the safe default.
 
+Without OAuth, the endpoint answers only to hostnames it knows: IP addresses,
+`localhost`, `scrim.local` and this machine's own name (also as `NAME.local`).
+Any other `Host` gets a `403`, and so does a request a browser sent from another
+site. Otherwise a web page could reach the server through a browser on the same
+network. If clients use another name, pass it with `--allow-host NAME`
+(comma-separated for several).
+
 The HTTP handler is **stateless**: each POST to `/mcp` is served on its own
 temporary session, no `Mcp-Session-Id` is issued, and `GET`/`DELETE /mcp`
 answer `405`. That is what lets it serve MCP `2026-07-28` (the sessionless
@@ -541,6 +550,8 @@ scrim mcp --http 0.0.0.0:9797 \
   issuer URL; setting it turns OAuth resource mode on. A bad/unreachable issuer
   fails startup (one-shot OIDC discovery). Once set, a non-loopback `--http`
   bind no longer needs `--allow-lan` — the endpoint is authenticated.
+  OAuth needs `--hub`: local canvases have no owners, so everybody who signed in
+  would share them.
 - `--oauth-audience` (env `SCRIM_MCP_OAUTH_AUDIENCE`) — the expected `aud` claim
   (the resource id the AS mints tokens for). Required whenever the issuer is
   set; a resource with no pinned audience would accept any token the AS ever
@@ -555,6 +566,16 @@ scrim mcp --http 0.0.0.0:9797 \
   request (honoring `X-Forwarded-Proto`) when unset; set it explicitly when that
   can't be derived correctly (e.g. behind a TLS-terminating proxy scrim can't
   see through).
+
+Only access tokens are accepted: a token whose payload `typ` claim says it is an
+ID, refresh or logout token is refused, even with the right audience. The signing
+keys are fetched again after an hour; while the authorization server doesn't
+answer, the last ones stay in use. Tokens signed with an unknown key can't make
+scrim fetch them more than once in 10 seconds, after a burst of three.
+
+Groups go to the hub as a comma-separated header, so a group whose name contains
+a comma or a control character is left out, and logged at most once an hour. A
+canvas shared with such a group is not visible through MCP.
 
 On the validated-JWT path `scrim mcp` also forwards the OAuth **client id**
 (`azp`, falling back to `client_id`) to the hub as `X-Scrim-Actor-Client-Id`,

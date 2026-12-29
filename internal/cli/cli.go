@@ -99,8 +99,8 @@ Verbs:
                           (the default) or a hub you are logged in to. Applies
                           to add, post, push, link, and to mcp on stdio
                           without --hub
-  mcp [--http ADDR] [--allow-lan] [--hub URL | --local]
-      [--hub-public-url URL]
+  mcp [--http ADDR] [--allow-lan] [--allow-host NAMES]
+      [--hub URL | --local] [--hub-public-url URL]
       [--hub-token-file PATH] [--oauth-issuer URL] [--oauth-audience AUD]
       [--oauth-resource URL]
                           Run an MCP server exposing scrim as tools (guide, add,

@@ -34,7 +34,7 @@ const (
 	oauthResourceEnv = "SCRIM_MCP_OAUTH_RESOURCE"
 )
 
-// cmdMcp implements `scrim mcp [--http ADDR] [--allow-lan] [--hub URL]
+// cmdMcp implements `scrim mcp [--http ADDR] [--allow-lan] [--allow-host NAMES] [--hub URL]
 // [--hub-public-url URL] [--hub-token-file PATH | --hub-attestor-file PATH]
 // [--oauth-issuer URL] [--oauth-audience AUD] [--oauth-resource URL]`. It runs an MCP server
 // exposing scrim's verbs as tools. The default transport is stdio (stdout is
@@ -66,6 +66,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	cf := registerCommonFlags(fs)
 	httpAddr := fs.String("http", "", "serve streamable-HTTP MCP on this addr (e.g. 127.0.0.1:7799); default empty = stdio")
 	allowLAN := fs.Bool("allow-lan", false, "allow a non-loopback --http bind despite the endpoint being unauthenticated (not needed when OAuth is configured)")
+	allowHost := fs.String("allow-host", "", "further hostnames the unauthenticated --http endpoint answers to, comma-separated (e.g. scrim.example); it always answers to IP addresses, localhost and this machine's own name")
 	hubURL := fs.String("hub", "", "drive a remote scrim hub's machine API over HTTP instead of the local daemon (e.g. https://scrim-hub.example); default empty = local mode. "+
 		"The hub token (--hub-token-file, else SCRIM_PUSH_TOKEN, else on stdio the stored `scrim login` for that hub) decides who OWNS every canvas this server creates")
 	local := fs.Bool("local", false, "use the local daemon, whatever scrim config says; exclusive with --hub")
@@ -82,7 +83,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		return exitForParseErr(err)
 	}
 	if fs.NArg() != 0 {
-		return usageError(stderr, "usage: scrim mcp [--http ADDR] [--allow-lan] [--hub URL | --local] [--hub-public-url URL] [--hub-token-file PATH | --hub-attestor-file PATH] [--oauth-issuer URL] [--oauth-audience AUD] [--oauth-resource URL]")
+		return usageError(stderr, "usage: scrim mcp [--http ADDR] [--allow-lan] [--allow-host NAMES] [--hub URL | --local] [--hub-public-url URL] [--hub-token-file PATH | --hub-attestor-file PATH] [--oauth-issuer URL] [--oauth-audience AUD] [--oauth-resource URL]")
 	}
 	if *local && *hubURL != "" {
 		return usageError(stderr, "scrim mcp: --local and --hub exclude each other")
@@ -110,6 +111,15 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	// request to carry a bearer), a no-op worth a one-line warning.
 	if oauthCfg.Enabled() && !plan.http {
 		outf(stderr, "scrim mcp: warning: --oauth-issuer has no effect without --http (stdio carries no bearer to validate)\n")
+	}
+
+	if plan.http && oauthCfg.Enabled() && *hubURL == "" {
+		// Everybody would share this machine's canvases, whoever they signed in
+		// as: local mode has no owners.
+		return usageError(stderr, "scrim mcp: OAuth needs --hub: local canvases have no owners, so signing in would keep nobody apart")
+	}
+	if *allowHost != "" && (!plan.http || oauthCfg.Enabled()) {
+		outf(stderr, "scrim mcp: warning: --allow-host has no effect without an unauthenticated --http endpoint\n")
 	}
 
 	stdio := mcpserver.StdioOptions{Login: storedLogin}
@@ -192,7 +202,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	defer cancel()
 
 	if plan.http {
-		return serveResult(mcpserver.ServeHTTP(ctx, *httpAddr, cfg, version.Short(), hub, oauthCfg, stderr), stderr)
+		return serveResult(mcpserver.ServeHTTP(ctx, *httpAddr, cfg, version.Short(), hub, oauthCfg, splitCSV(*allowHost), stderr), stderr)
 	}
 	return serveResult(mcpserver.Serve(ctx, cfg, version.Short(), hub, stdio), stderr)
 }

@@ -106,7 +106,7 @@ func TestAdmissionBoundsResponseMemory(t *testing.T) {
 	file := bytes.Repeat([]byte("abcdefghijklmnopqrstuvwxyz012345"), maxFileBytes/32)
 	hub := memFakeHub(t, file)
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
-	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil,
+	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil, nil,
 		admissionLimits{
 			inFlight: maxInFlight, largeInFlight: maxLargeInFlight, heavyInFlight: maxHeavyInFlight,
 			// Long enough that no call is refused: every one is served, and
@@ -244,7 +244,7 @@ func TestHeavyIdleSlowHub(t *testing.T) {
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
 	l := limits(4, 1, 3*time.Second)
 	l.writeIdle = 300 * time.Millisecond
-	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil, l, nil))
+	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", &HubTarget{BaseURL: hub.URL, Token: "admin-token"}, nil, nil, l, nil))
 	t.Cleanup(srv.Close)
 
 	req, err := http.NewRequest(http.MethodPost, srv.URL+mcpPath,

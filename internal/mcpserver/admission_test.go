@@ -71,7 +71,7 @@ func limits(inFlight, large int, wait time.Duration) admissionLimits {
 // post sends a POST with a body of the given declared length (-1 = unknown,
 // as for a chunked body) through h and returns the recorder.
 func post(h http.Handler, declared int64, body io.Reader) *httptest.ResponseRecorder {
-	req := httptest.NewRequest(http.MethodPost, "http://scrim-mcp.test"+mcpPath, body)
+	req := httptest.NewRequest(http.MethodPost, "http://127.0.0.1:7799"+mcpPath, body)
 	req.ContentLength = declared
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -301,10 +301,10 @@ func TestAdmissionOversizeBody(t *testing.T) {
 	} {
 		t.Run("undeclared length over the cap, "+tc.name, func(t *testing.T) {
 			var logged bytes.Buffer
-			h := newHTTPHandlerWith(cfg, "test", nil, tc.oauth, defaultAdmissionLimits, &logged)
+			h := newHTTPHandlerWith(cfg, "test", nil, tc.oauth, nil, defaultAdmissionLimits, &logged)
 			const size = 3 * maxRPCBodyBytes
 			body := &countingReader{left: size}
-			req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, body)
+			req := httptest.NewRequest(http.MethodPost, "https://127.0.0.1:7799"+mcpPath, body)
 			req.ContentLength = -1
 			req.Header.Set("Content-Type", "application/json")
 			req.Header.Set("Accept", "application/json, text/event-stream")
@@ -629,7 +629,7 @@ func TestHTTPHandlerAdmissionOrder(t *testing.T) {
 
 	t.Run("no slots at all: unauthenticated is 401, authenticated is busy", func(t *testing.T) {
 		// A general pool of size zero never admits anything.
-		h := newHTTPHandlerWith(cfg, "test", nil, v, limits(0, 1, 20*time.Millisecond), nil)
+		h := newHTTPHandlerWith(cfg, "test", nil, v, nil, limits(0, 1, 20*time.Millisecond), nil)
 		req := httptest.NewRequest(http.MethodPost, "https://scrim-mcp.example"+mcpPath, strings.NewReader(rpcBody("status")))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
@@ -648,7 +648,7 @@ func TestHTTPHandlerAdmissionOrder(t *testing.T) {
 	t.Run("one subject cannot take every slot", func(t *testing.T) {
 		l := limits(maxInFlight, 1, 200*time.Millisecond)
 		l.smallRead = 3 * time.Second
-		srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", nil, v, l, nil))
+		srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", nil, v, nil, l, nil))
 		t.Cleanup(srv.Close)
 		alice := mint("alice")
 		// maxPerSubject requests whose bodies never arrive: each holds a

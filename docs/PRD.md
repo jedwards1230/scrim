@@ -362,7 +362,7 @@ scrim's own `/logged-out` (§7.3) lands the user on a signed-out page instead of
 already seen, and type a full email address for anyone else. There is no directory source to
 configure (§13.11).
 
-`scrim mcp` adds `--http ADDR`, `--allow-lan`, `--hub URL`, `--hub-public-url` (`SCRIM_HUB_PUBLIC_URL`),
+`scrim mcp` adds `--http ADDR`, `--allow-lan`, `--allow-host NAMES`, `--hub URL`, `--hub-public-url` (`SCRIM_HUB_PUBLIC_URL`),
 `--hub-token-file` (falls back to `SCRIM_PUSH_TOKEN`) or `--hub-attestor-file`
 (`SCRIM_ATTESTOR_TOKEN`), and `--oauth-{issuer,audience,resource}`
 (`SCRIM_MCP_OAUTH_ISSUER` / `_AUDIENCE` / `_RESOURCE`).
@@ -500,7 +500,7 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `unshare_canvas` | write | Remove one grant by link id, email, group name or `everyone` (destructive) |
 | `list_canvas_data` / `get_canvas_data` | read | Keys, or one value, of a canvas's `shared` storage (hub mode only) |
 | `set_canvas_data` / `delete_canvas_data` | write | Write or remove one `shared` value (hub mode only) |
-| `push` | write | Pack from the MCP process's own disk and push once to a hub |
+| `push` | write | Pack from the MCP process's own disk and push once to a hub (not on a shared server: `--http` with `--hub`) |
 | `list_comments`, `comment_inbox` | read | Version-stamped threads and the presenting connection’s paged inbox (hub only) |
 | `show_comments` | read | The same open threads, shown to the person as an [MCP App](mcp.md#mcp-apps) in the chat (hub only) |
 | `post_comment`, `resolve_comment`, `reopen_comment`, `delete_comment`, `acknowledge_comment` | write | Start or reply, change thread state, remove a message or acknowledge one delivery (hub only) |
@@ -508,7 +508,7 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 Transports: stdio by default; `--http ADDR` for stateless streamable HTTP at `/mcp` (health at
 `/healthz`; POST only, no `Mcp-Session-Id`, serves MCP `2026-07-28` and the legacy handshake).
 HTTP binds loopback unless `--allow-lan` or OAuth is configured — it fails closed rather than
-silently exposing. There is deliberately **no `open` tool**.
+silently exposing. Without OAuth it answers only to known hostnames (`--allow-host` adds more). There is deliberately **no `open` tool**.
 
 ### 7.6 Hub, identity & sharing
 

@@ -27,7 +27,7 @@ func newListenEnv(t *testing.T, l admissionLimits) *listenEnv {
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
 	as := newFakeAS(t)
 	v := newTestValidator(t, as, "https://scrim-mcp.example")
-	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", nil, v, l, nil))
+	srv := httptest.NewServer(newHTTPHandlerWith(cfg, "test", nil, v, nil, l, nil))
 	t.Cleanup(srv.Close)
 	return &listenEnv{srv: srv, as: as}
 }
