@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/hostcheck"
+	"github.com/jedwards1230/scrim/internal/mdns"
 )
 
 const (
@@ -70,7 +71,11 @@ func (s *Server) withAuth(next http.Handler) http.Handler {
 	}
 	if s.cfg.NoAuth {
 		// The CLI and the printed URLs use the name the daemon binds to.
-		hosts := hostcheck.New(append(strings.Split(s.cfg.AllowHost, ","), s.cfg.Host))
+		names := append(strings.Split(s.cfg.AllowHost, ","), s.cfg.Host)
+		if mdns.Advertises(s.cfg.Host, s.cfg.NoMDNS) {
+			names = append(names, mdns.ServiceHost)
+		}
+		hosts := hostcheck.New(names)
 		gate = func(w http.ResponseWriter, r *http.Request) {
 			if !hosts.Allows(r.Host) {
 				hostcheck.Refused(w, "--allow-host")

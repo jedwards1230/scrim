@@ -66,6 +66,12 @@ func IsLoopbackHost(host string) bool {
 	return ip.IsLoopback()
 }
 
+// Advertises reports whether a daemon with these settings advertises
+// ServiceHost, so whether that name is its own to answer to.
+func Advertises(host string, noMDNS bool) bool {
+	return !noMDNS && !IsLoopbackHost(host)
+}
+
 // MaybeStart starts advertising scrim.local via mDNS if noMDNS is false and
 // host is not a loopback address (see IsLoopbackHost), returning (nil, nil)
 // otherwise. noMDNS decouples "bound beyond loopback" from "advertises on
@@ -76,7 +82,7 @@ func IsLoopbackHost(host string) bool {
 // so callers can unconditionally defer cleanup regardless of which branch
 // ran.
 func MaybeStart(host string, port int, noMDNS bool) (*Advertiser, error) {
-	if noMDNS || IsLoopbackHost(host) {
+	if !Advertises(host, noMDNS) {
 		return nil, nil
 	}
 	return Start(host, port)

@@ -349,6 +349,15 @@ func TestNoAuthChecksTheHostname(t *testing.T) {
 			t.Errorf("--no-auth, Host %q: %d, want %d", host, got, want)
 		}
 	}
+	// Another machine can claim scrim.local when this one doesn't advertise it.
+	s.cfg.NoMDNS = true
+	if got := get("scrim.local:7777"); got != http.StatusForbidden {
+		t.Errorf("scrim.local with --no-mdns: %d, want 403", got)
+	}
+	s.cfg.NoMDNS, s.cfg.Host = false, "127.0.0.1"
+	if got := get("scrim.local:7777"); got != http.StatusForbidden {
+		t.Errorf("scrim.local on loopback: %d, want 403", got)
+	}
 }
 
 // TestNoAuthFramesNeedTheirToken: any origin may read a frame route's answer, so
