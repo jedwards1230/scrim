@@ -66,7 +66,6 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	cf := registerCommonFlags(fs)
 	httpAddr := fs.String("http", "", "serve streamable-HTTP MCP on this addr (e.g. 127.0.0.1:7799); default empty = stdio")
 	allowLAN := fs.Bool("allow-lan", false, "allow a non-loopback --http bind despite the endpoint being unauthenticated (not needed when OAuth is configured)")
-	allowHost := fs.String("allow-host", "", "further hostnames the unauthenticated --http endpoint answers to, comma-separated (e.g. scrim.example); it always answers to IP addresses, localhost and this machine's own name")
 	hubURL := fs.String("hub", "", "drive a remote scrim hub's machine API over HTTP instead of the local daemon (e.g. https://scrim-hub.example); default empty = local mode. "+
 		"The hub token (--hub-token-file, else SCRIM_PUSH_TOKEN, else on stdio the stored `scrim login` for that hub) decides who OWNS every canvas this server creates")
 	local := fs.Bool("local", false, "use the local daemon, whatever scrim config says; exclusive with --hub")
@@ -118,8 +117,8 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 		// as: local mode has no owners.
 		return usageError(stderr, "scrim mcp: OAuth needs --hub: local canvases have no owners, so signing in would keep nobody apart")
 	}
-	if *allowHost != "" && (!plan.http || oauthCfg.Enabled()) {
-		outf(stderr, "scrim mcp: warning: --allow-host has no effect without an unauthenticated --http endpoint\n")
+	if cf.allowHost != "" && plan.http && oauthCfg.Enabled() {
+		outf(stderr, "scrim mcp: warning: --allow-host has no effect with OAuth\n")
 	}
 
 	stdio := mcpserver.StdioOptions{Login: storedLogin}
@@ -203,7 +202,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	defer cancel()
 
 	if plan.http {
-		return serveResult(mcpserver.ServeHTTP(ctx, *httpAddr, cfg, version.Short(), hub, oauthCfg, splitCSV(*allowHost), stderr), stderr)
+		return serveResult(mcpserver.ServeHTTP(ctx, *httpAddr, cfg, version.Short(), hub, oauthCfg, splitCSV(cf.allowHost), stderr), stderr)
 	}
 	return serveResult(mcpserver.Serve(ctx, cfg, version.Short(), hub, stdio), stderr)
 }

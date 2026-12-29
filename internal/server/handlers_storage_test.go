@@ -552,7 +552,7 @@ func TestFrameStorageClientInjection(t *testing.T) {
 		t.Errorf("hub frame: localStorage at %d, want it between the client (%d) and the canvas's first script (%d)", local, client, early)
 	}
 
-	local := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true})
+	local := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true, AllowHost: "example.com"})
 	writeCanvas(t, local, "demo", doc)
 	rec = storageCaller{name: "browser"}.do(t, local, http.MethodGet, frameURL(t, local, "demo"), "")
 	if rec.Code != http.StatusOK || strings.Contains(rec.Body.String(), "scrim.storage") {

@@ -225,7 +225,7 @@ func (s *Server) buildFileView(r *http.Request, id string, sv servable, mode can
 	page := s.fileViewPage(r.Context(), file, kind, content)
 	if mode != servePreview && mode != serveHistory {
 		if sv.view {
-			page = s.injectActiveScript(viewScripts(id, mode, page), mode)
+			page = s.injectActiveScript(viewScripts(page), mode)
 		} else {
 			page = s.injectScripts(r, id, page, mode)
 		}
@@ -302,13 +302,11 @@ func (s *Server) markdownPage(ctx context.Context, source string, preview bool) 
 	return wrapInSkeleton(html), nil
 }
 
-// frameScriptLean and reloadScriptLean are the injected scripts without their
-// comments, for file views. HTML canvases keep the scripts exactly as they
+// frameScriptLean is the injected script without its comments, for file views. HTML canvases keep the scripts exactly as they
 // were. frameActiveScriptLean is for both.
 var (
 	frameScriptLean       = withoutComments(frameScript)
 	frameActiveScriptLean = withoutComments(frameActiveScript)
-	reloadScriptLean      = withoutComments(reloadScriptTemplate)
 )
 
 // withoutComments drops a script's whole-line // comments and indentation. It
@@ -323,15 +321,10 @@ func withoutComments(js string) string {
 	return b.String()
 }
 
-// viewScripts appends live reload to a file view, choosing the script the way
-// writeHTML does. A file view gets no scrim.storage client: it is a file, not
-// an app.
-func viewScripts(id string, mode canvasServeMode, page []byte) []byte {
-	if mode != serveDirect {
-		return injectBeforeBodyEnd(page, []byte("<script>\n"+frameScriptLean+"</script>\n"))
-	}
-	js := strings.ReplaceAll(reloadScriptLean, "__SCRIM_EVENTS_URL__", "/c/"+id+"/__events")
-	return injectBeforeBodyEnd(page, []byte("<link rel=\"icon\" href=\"/c/"+id+"/favicon.ico\">\n<script>\n"+js+"</script>\n"))
+// viewScripts appends live reload to a file view. A file view gets no
+// scrim.storage client: it is a file, not an app.
+func viewScripts(page []byte) []byte {
+	return injectBeforeBodyEnd(page, []byte("<script>\n"+frameScriptLean+"</script>\n"))
 }
 
 // renderedPage is a page scrim rendered itself (a file view, or markdown),

@@ -392,49 +392,42 @@ func TestHubDeepNavigationCarriesTheLinkSecret(t *testing.T) {
 	}
 }
 
-// TestLocalDaemonDeepPathsUnchanged is the hub-additivity half of this change:
-// the local daemon serves deep paths exactly as before -- raw, with the
-// EventSource reload script, no CSP, no nosniff, no redirect even for a
-// browser navigation -- and its shell neither sends a CSP nor honors ?page=.
-func TestLocalDaemonDeepPathsUnchanged(t *testing.T) {
+// TestLocalDaemonDeepPathsAreSandboxed: a canvas is untrusted on the local
+// daemon too, whose cookie allows everything there.
+func TestLocalDaemonDeepPathsAreSandboxed(t *testing.T) {
 	s, _ := newTestServer(t)
-	page := `<!doctype html><html><body>page two</body></html>`
 	writeCanvas(t, s, "deep", "<html><body>root</body></html>")
-	writeCanvasFile(t, s, "deep", "page2.html", page)
-	writeCanvasFile(t, s, "deep", "pic.svg", `<svg xmlns="http://www.w3.org/2000/svg"/>`)
-
-	for _, hdr := range []map[string]string{nil, navigate} {
-		rec := getWithHeaders(t, s, "/c/deep/page2.html", nil, hdr)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("local deep page (headers %v) = %d, want 200", hdr, rec.Code)
-		}
-		if got, want := rec.Body.String(), string(injectReloadScript([]byte(page), "deep")); got != want {
-			t.Errorf("local deep page body = %q, want %q", got, want)
-		}
-		svg := getWithHeaders(t, s, "/c/deep/pic.svg", nil, hdr)
-		for _, r := range []*httptest.ResponseRecorder{rec, svg} {
-			if got := r.Header().Get("Content-Security-Policy"); got != "" {
-				t.Errorf("local deep path CSP = %q, want none", got)
-			}
-			if got := r.Header().Get("X-Content-Type-Options"); got != "" {
-				t.Errorf("local deep path X-Content-Type-Options = %q, want none", got)
-			}
-		}
+	writeCanvasFile(t, s, "deep", "page2.html", `<!doctype html><html><body>page two</body></html>`)
+	for name, body := range map[string]string{
+		"pic.svg": `<svg xmlns="http://www.w3.org/2000/svg"/>`, "notes.bin": "<html>", "a.pdf": "<html>", "favicon.ico": "<html>",
+		"dir.pdf/index.html": "<html>",
+	} {
+		writeCanvasFile(t, s, "deep", name, body)
 	}
 
-	shell := getWithHeaders(t, s, "/c/deep/?page=page2.html", nil, navigate)
-	if shell.Code != http.StatusOK {
-		t.Fatalf("local shell = %d", shell.Code)
+	nav := getWithHeaders(t, s, "/c/deep/page2.html?x=1", nil, navigate)
+	if loc := nav.Header().Get("Location"); nav.Code != http.StatusFound || loc != "/c/deep/?page=page2.html&pq=x%3D1" {
+		t.Fatalf("navigating to a deep page = %d to %q, want the shell", nav.Code, loc)
 	}
-	if got := shell.Header().Get("Content-Security-Policy"); got != "" {
-		t.Errorf("local shell CSP = %q, want none", got)
+	shell := getWithHeaders(t, s, nav.Header().Get("Location"), nil, navigate)
+	if src := iframeSrc(t, shell.Body.String()); !regexp.MustCompile(`^/c/deep/__raw/[A-Za-z0-9_-]{43}/page2\.html\?x=1$`).MatchString(src) {
+		t.Errorf("shell frames %q, want the page asked for", src)
 	}
-	if src := iframeSrc(t, shell.Body.String()); !regexp.MustCompile(`^/c/deep/__raw/[A-Za-z0-9_-]{43}/$`).MatchString(src) {
-		t.Errorf("local shell iframe src = %q, want the canvas root (page ignored)", src)
-	}
-	frame := getWithHeaders(t, s, frameURL(t, s, "deep"), nil, nil)
-	if got := frame.Header().Get("X-Content-Type-Options"); got != "" {
-		t.Errorf("local frame X-Content-Type-Options = %q, want none", got)
+
+	for path, wantCSP := range map[string]string{
+		"page2.html": "sandbox " + frameSandboxPolicy, "pic.svg": "sandbox " + frameSandboxPolicy,
+		"notes.bin": "sandbox " + frameSandboxPolicy, "favicon.ico": "sandbox " + frameSandboxPolicy,
+		"dir.pdf/": "sandbox " + frameSandboxPolicy, "a.pdf?view": "sandbox " + frameSandboxPolicy,
+		// Chrome's PDF viewer doesn't open in a sandbox.
+		"a.pdf": "",
+	} {
+		rec := getWithHeaders(t, s, "/c/deep/"+path, nil, nil)
+		if rec.Code != http.StatusOK || rec.Header().Get("Content-Security-Policy") != wantCSP || rec.Header().Get("X-Content-Type-Options") != "nosniff" {
+			t.Errorf("%s = %d, headers %v, want 200, CSP %q and nosniff", path, rec.Code, rec.Header(), wantCSP)
+		}
+		if ct := rec.Header().Get("Content-Type"); path == "a.pdf" && ct != "application/pdf" {
+			t.Errorf("a.pdf is served as %q", ct)
+		}
 	}
 }
 
@@ -475,25 +468,29 @@ func TestHubOtherCanvasByteRoutesAreSandboxed(t *testing.T) {
 	}
 }
 
-// TestLocalDaemonFaviconUnchanged: the local daemon's favicon route gains
-// none of the hub's headers.
-func TestLocalDaemonFaviconUnchanged(t *testing.T) {
-	s, _ := newTestServer(t)
-	writeCanvas(t, s, "fav", "<html><body>x</body></html>")
-	writeCanvasFile(t, s, "fav", "favicon.ico", "\x00\x00\x01\x00")
-	for _, id := range []string{"fav", "deep-none"} {
-		if id == "deep-none" {
-			writeCanvas(t, s, id, "<html><body>y</body></html>") // generated SVG path
-		}
-		rec := getWithHeaders(t, s, "/c/"+id+"/favicon.ico", nil, nil)
-		if rec.Code != http.StatusOK {
-			t.Fatalf("local favicon %s = %d", id, rec.Code)
-		}
-		if got := rec.Header().Get("Content-Security-Policy"); got != "" {
-			t.Errorf("local favicon %s CSP = %q, want none", id, got)
-		}
-		if got := rec.Header().Get("X-Content-Type-Options"); got != "" {
-			t.Errorf("local favicon %s nosniff = %q, want none", id, got)
+// TestLocalDeepNavigationWithoutFetchMetadata: browsers send no Sec-Fetch-* to
+// a plain-HTTP address beyond loopback, and must still land on the shell.
+func TestLocalDeepNavigationWithoutFetchMetadata(t *testing.T) {
+	s, _ := newAuthTestServer(t)
+	s.cfg.NoAuth = true
+	writeCanvas(t, s, "deep", "root")
+	writeCanvasFile(t, s, "deep", "page2.html", "page two")
+	for _, tc := range []struct {
+		name, host, accept string
+		want               int
+	}{
+		{"browser on the LAN", "192.168.1.5:7777", navigate["Accept"], http.StatusFound},
+		{"curl on the LAN", "192.168.1.5:7777", "*/*", http.StatusOK},
+		{"loopback, where a browser sends them", "127.0.0.1:7777", "text/html", http.StatusOK},
+		{"IPv6 loopback", "[::1]:7777", "text/html", http.StatusOK},
+	} {
+		req := httptest.NewRequest(http.MethodGet, "/c/deep/page2.html", nil)
+		req.Host = tc.host
+		req.Header.Set("Accept", tc.accept)
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		if rec.Code != tc.want {
+			t.Errorf("%s: %d, want %d", tc.name, rec.Code, tc.want)
 		}
 	}
 }

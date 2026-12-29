@@ -59,7 +59,8 @@ back its own output (no `Sec-Fetch-Dest: document`), gets the file's bytes with
 shell sends `Content-Security-Policy: frame-src 'self'`, so its frame only ever
 holds this hub's pages. An authored `favicon.ico` and the machine API's file
 read (`GET /api/canvases/<id>/files/<path>`, which a browser session may also
-call) are sandboxed the same way. The local daemon keeps serving deep paths directly.
+call) are sandboxed the same way. The local daemon does the same, except that it
+serves a PDF without the sandbox.
 Rationale: [threat model](threat-model.md#canvas-script-never-runs-on-the-hubs-origin).
 
 The [rendered view of a file](cli.md#file-views) (`?view`) follows the same

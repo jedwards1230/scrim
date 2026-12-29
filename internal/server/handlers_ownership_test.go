@@ -218,7 +218,7 @@ func TestPushResponseKeepsExistingFields(t *testing.T) {
 // TestDefaultDaemonCreateHasNoVisibility upholds the hard invariant: the
 // default daemon's create response gains no visibility field.
 func TestDefaultDaemonCreateHasNoVisibility(t *testing.T) {
-	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0, IdleTimeout: time.Hour, NoAuth: true}
+	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 0, IdleTimeout: time.Hour, NoAuth: true, AllowHost: "example.com"}
 	s := New(cfg)
 	req := httptest.NewRequest(http.MethodPost, "/api/canvases", bytes.NewReader([]byte(`{"id":"local"}`)))
 	req.Header.Set("Content-Type", "application/json")

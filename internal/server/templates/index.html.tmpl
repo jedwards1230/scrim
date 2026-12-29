@@ -355,7 +355,7 @@
   // calls -- rather than opening a second, dashboard-wide SSE connection.
   // A few seconds of staleness on a viewer count is a fine tradeoff for
   // staying consistent with this project's "no build step, no framework"
-  // approach (see assets/reload.js): one more plain fetch/setInterval loop
+  // approach (see assets/frame.js): one more plain fetch/setInterval loop
   // is simpler than standing up and wiring a whole extra live-connection
   // mechanism just for this.
   // The same poll keeps each card's "Updated" age current.

@@ -447,7 +447,8 @@ func (fs *frameStore) evictLRULocked(principal string) {
 // segment. isFrame is true for ANY path with that /c/{id}/__raw/<segment>/
 // shape, whether or not the segment is a well-formed token: the gates treat
 // the whole family as token-only, so a malformed token is a refusal rather
-// than a fall-through to cookie auth. The bare /c/{id}/__raw/ (no token
+// than a fall-through to cookie auth. That includes an empty one: "__raw/%2Fx/"
+// is "__raw//x/" here but reaches the frame route as the token "/x". The bare /c/{id}/__raw/ (no token
 // segment) is not a frame path -- it is the pre-token URL, redirected to the
 // shell.
 func framePathParts(p string) (id, tok string, isFrame bool) {
@@ -464,7 +465,7 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 		return "", "", false
 	}
 	tok, _, ok = strings.Cut(rest, "/")
-	if !ok || tok == "" {
+	if !ok {
 		return "", "", false
 	}
 	return id, tok, true

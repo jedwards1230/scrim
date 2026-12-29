@@ -67,7 +67,7 @@ func cmdAdd(args []string, stdout, stderr io.Writer) int {
 	}
 
 	outln(stdout, info.Dir)
-	printURLLines(stdout, urlLines(st.Host, info.URL))
+	printURLLines(stdout, urlLines(st, info.URL))
 	return 0
 }
 

@@ -23,6 +23,7 @@ type commonFlags struct {
 	idleTimeout time.Duration
 	noAuth      bool
 	noMDNS      bool
+	allowHost   string
 }
 
 // registerCommonFlags adds the shared flags to fs and returns a handle to
@@ -36,6 +37,7 @@ func registerCommonFlags(fs *flag.FlagSet) *commonFlags {
 	fs.DurationVar(&cf.idleTimeout, "idle-timeout", envDefaults.IdleTimeout, "idle time before the daemon exits (env SCRIM_IDLE_TIMEOUT); 0 or negative disables idle exit entirely")
 	fs.BoolVar(&cf.noAuth, "no-auth", envDefaults.NoAuth, "disable the local auth token (env SCRIM_NO_AUTH)")
 	fs.BoolVar(&cf.noMDNS, "no-mdns", envDefaults.NoMDNS, "don't advertise the daemon over mDNS, even when --host binds beyond loopback (env SCRIM_NO_MDNS)")
+	fs.StringVar(&cf.allowHost, "allow-host", envDefaults.AllowHost, "further hostnames to answer to without authentication, comma-separated (e.g. scrim.example); IP addresses, localhost and this machine's own name always work (env SCRIM_ALLOW_HOST)")
 	return cf
 }
 
@@ -51,6 +53,7 @@ func (cf *commonFlags) toConfig() config.Config {
 		IdleTimeout: cf.idleTimeout,
 		NoAuth:      cf.noAuth,
 		NoMDNS:      cf.noMDNS,
+		AllowHost:   cf.allowHost,
 	}
 }
 

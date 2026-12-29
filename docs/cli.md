@@ -105,10 +105,11 @@ canvas script can't read the shell or call scrim's API as you. The shell holds
 the one live-reload connection and tells the frame to reload, so a sub-page you
 navigated to inside the frame stays put across edits. The frame loads from
 `/c/<id>/__raw/<frame token>/`, with the same skeleton wrapping and markdown
-rendering as ever; on the local daemon any deeper path (`/c/<id>/report.pdf`,
-`/c/<id>/page2.html`) still serves the file directly, with no chrome and no
-sandbox. (A [hub](hub.md#canvas-pages-on-a-hub) frames or sandboxes deep
-paths too.)
+rendering as ever. Opening a deeper page in a browser (`/c/<id>/page2.html`)
+shows it in the shell as well, at `/c/<id>/?page=page2.html`. Any other request
+for a deeper path gets the file itself, with headers that sandbox it if a browser
+shows it as a document. A PDF opens in the browser's own viewer on the local
+daemon.
 
 ### What the sandbox changes for a canvas
 
@@ -224,6 +225,7 @@ overrides several — data dir, host, port, idle timeout, mDNS — and replaces
 | `--host`         | `SCRIM_HOST`         | `127.0.0.1` | Host the daemon binds to            |
 | `--idle-timeout` | `SCRIM_IDLE_TIMEOUT` | `30m`       | Idle time before the daemon exits. `0` or negative disables idle exit entirely — the daemon then only stops via `scrim stop` or a signal |
 | `--no-auth`      | `SCRIM_NO_AUTH`      | `false`     | Disable local auth token            |
+| `--allow-host`   | `SCRIM_ALLOW_HOST`   |             | Further hostnames to answer to with `--no-auth`, comma-separated (see below) |
 | `--no-mdns`      | `SCRIM_NO_MDNS`      | `false`     | Don't advertise over mDNS, even when `--host` binds beyond loopback |
 | `--dir`          | `SCRIM_DIR`          | `~/.scrim`  | Directory for canvases + state. A relative value is resolved to an absolute path immediately (against the CLI's cwd), before it's ever handed to a self-started daemon |
 
@@ -242,11 +244,22 @@ run with `--no-auth` on a trusted machine to turn tokens off entirely.
 Requests with neither a valid token nor a valid cookie get 401. `SCRIM_NO_AUTH=1`
 does the same as `--no-auth`.
 
+With `--no-auth` the daemon answers only to hostnames it knows: IP addresses,
+`localhost`, this machine's own name (also as `NAME.local`), the name given to
+`--host`, and `scrim.local` when the daemon [advertises it](#beyond-this-machine).
+Any other name gets a 403, because a web page could otherwise point its own
+hostname at the daemon and read your canvases through your browser. If you reach
+it by another name, pass `--allow-host NAME`. A daemon that is already running
+keeps the names it started with; run `scrim stop` first.
+
+Either way, the daemon refuses writes a browser sends for another site or another
+port on the same machine. The CLI is not affected.
+
 ### Beyond this machine
 
 When `--host` binds beyond loopback, the daemon also advertises itself as
-`scrim.local` over mDNS unless `--no-mdns` (or `SCRIM_NO_MDNS=1`) is set; printed
-URLs then show both the `scrim.local` form and the plain `ip:port` fallback,
+`scrim.local` over mDNS unless `--no-mdns` (or `SCRIM_NO_MDNS=1`) is set. While it
+does, printed URLs show both the `scrim.local` form and the plain `ip:port` fallback,
 since mDNS can be blocked on some networks. There's no cross-network relay —
 Tailscale or similar handles viewing from off-network.
 

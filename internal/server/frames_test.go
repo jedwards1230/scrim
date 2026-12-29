@@ -613,6 +613,7 @@ func TestFramePathParts(t *testing.T) {
 		// Any token-position segment makes it a frame path, malformed or not:
 		// the gates refuse it rather than falling back to cookie auth.
 		{path: "/c/demo/__raw/assets/app.js", wantID: "demo", wantTok: "assets", wantIsFrame: true},
+		{path: "/c/demo/__raw//x/", wantID: "demo", wantIsFrame: true},
 		{path: "/c/demo/__raw/"},
 		{path: "/c/demo/__raw/index.html"},
 		{path: "/c/demo/__raw"},

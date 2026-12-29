@@ -38,6 +38,9 @@ type Config struct {
 	// from "advertises on mDNS": a daemon can be reachable on the LAN
 	// without broadcasting its presence to it.
 	NoMDNS bool
+	// AllowHost names further hostnames, comma-separated, that a server without
+	// authentication answers to (see hostcheck).
+	AllowHost string
 }
 
 // Default returns the configuration that would be used with no flags and no
@@ -86,6 +89,7 @@ func FromEnv() Config {
 			cfg.NoMDNS = b
 		}
 	}
+	cfg.AllowHost = os.Getenv("SCRIM_ALLOW_HOST")
 	cfg.Dir = ExpandHome(cfg.Dir)
 	return cfg
 }

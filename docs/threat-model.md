@@ -8,6 +8,27 @@ a conscious choice with a mitigation, not an oversight. One invariant of its
 write path closes the document. What each credential can do is in one
 [table](identity.md#credentials).
 
+## The local daemon and the browser next to it
+
+The daemon listens on loopback, but every page open in a browser on that machine
+can send requests there.
+
+- **A cookie has no port.** Any other server on `localhost` that you open gets the
+  daemon's cookie with each request, and could use it until the daemon restarts.
+  A cookie can't be limited to a port, so don't open pages from local servers you
+  don't trust in the browser you use for scrim. A page from such a server can't
+  read the cookie or the daemon's answers itself.
+- **Writes from another origin are refused**, going by `Sec-Fetch-Site` and
+  `Origin`. That covers a page on another port, whose requests carry the cookie,
+  and a canvas, whose origin is opaque.
+- **`--no-auth` checks the hostname.** Otherwise a web page could point its own
+  hostname at the daemon and read it as part of its own site. Only IP addresses,
+  the machine's own names, `--host` and `--allow-host` are answered. With a token
+  this isn't needed: such a page has neither the token nor the cookie.
+- **Canvas frames need their token even with `--no-auth`.** Any origin may read
+  those routes, so without it every page you open could read a canvas whose id it
+  knows.
+
 ## Push token is admin (read+write)
 
 The hub's `--push-token` is **read+write, not write-only**, and it's the hub's
@@ -228,7 +249,9 @@ done the other way round, the tokens sent out in between stay good.
   `/c/{id}/favicon.ico` (sandboxed, `nosniff`, served as `image/x-icon` rather
   than a sniffed type) and the machine API's
   `GET /api/canvases/{id}/files/{path}` (`Content-Security-Policy: sandbox`, no
-  scripts at all). The local daemon is unchanged.
+  scripts at all). The local daemon sandboxes the same paths. Its one exception
+  is a PDF, which Chrome's viewer doesn't open in a sandbox: it is served as
+  `application/pdf` with `nosniff`, so a file with that name can't be a page.
 - **Rendered file views are canvas content.** `?view` turns a file into a page
   scrim generates, but the text in it is still the author's, so the response
   carries the same CSP sandbox and `nosniff` as any deep path and the page

@@ -336,6 +336,7 @@ Common to every local verb:
 | `--port PORT` | `SCRIM_PORT` | `7777` |
 | `--idle-timeout DUR` | `SCRIM_IDLE_TIMEOUT` | `30m` (≤0 disables idle exit) |
 | `--no-auth` | `SCRIM_NO_AUTH` | `false` |
+| `--allow-host` | `SCRIM_ALLOW_HOST` | none |
 | `--no-mdns` | `SCRIM_NO_MDNS` | `false` |
 | — | `SCRIM_OPEN_BROWSER` | unset (`open` only) |
 
@@ -676,11 +677,11 @@ What the sandbox takes from a canvas: `localStorage`, `sessionStorage`, IndexedD
 CORS-preflighted fetch of its own files is refused; and a window it opens stays sandboxed, so an
 external site opened from a canvas link runs without its own cookies or storage.
 
-Deep paths are closed on a hub too. A browser's page navigation to a deeper HTML path
+Deep paths are closed too, on a hub and on the local daemon. A browser's page navigation to a deeper HTML path
 (`/c/<id>/page2.html`, a link someone was sent) is redirected into the shell as
 `/c/<id>/?page=page2.html`, which frames that page; every other deep-path response carries the
 same CSP sandbox plus `nosniff`, and the shell sends `frame-src 'self'` so the frame only ever holds
-the hub's own pages. What remains is the shared origin itself: a separate content origin
+the hub's own pages. The local daemon serves a PDF without the sandbox, which Chrome's viewer needs. What remains is the shared origin itself: a separate content origin
 (`jedwards1230/scrim#184`) would make the isolation structural rather than per-route.
 
 Three constraints it keeps:
@@ -690,7 +691,7 @@ Three constraints it keeps:
 - **The raw content stays addressable.** An agent verifying its own output, a `curl`, and any
   deep link into a sub-page must still reach the bytes without the shell.
 - **The local daemon gains no hub surface.** Its shell has no identity, no sharing and no storage
-  bridge, and it still serves deeper canvas paths directly. Hub-additivity (§4 goal 5, §10) binds
+  bridge. Hub-additivity (§4 goal 5, §10) binds
   here like everywhere, and `internal/server/hub_test.go` enforces it.
 
 #### Landing page (not built)

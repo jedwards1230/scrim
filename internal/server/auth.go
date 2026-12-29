@@ -7,6 +7,9 @@ import (
 	"net/url"
 	"strings"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/hostcheck"
+	"github.com/jedwards1230/scrim/internal/mdns"
 )
 
 const (
@@ -48,26 +51,65 @@ const apiRoutePrefix = "/api/"
 // directly -- so the token doesn't linger in the URL bar, browser history,
 // or a copied/shared link. The redirected request then serves normally,
 // authenticated by the cookie set moments earlier.
+//
+// Two more checks concern a browser on the same machine or network:
+//
+//   - a write another origin asks for is refused, whatever it carries. A cookie
+//     belongs to a host and not to a port, so a page from any other server on
+//     localhost sends this daemon's cookie along;
+//   - with --no-auth, only hostnames known to be this machine's are answered
+//     (see hostcheck), or a web page could point its own hostname here and read
+//     everything. With a token there is nothing to check: such a page has none.
 func (s *Server) withAuth(next http.Handler) http.Handler {
-	if s.cfg.NoAuth {
-		return next
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The shell's sandboxed canvas frame runs on an opaque origin, so its
-		// requests carry no cookie; its frame token (in the path) is the whole
-		// credential there. Token-only on purpose: a frame path never falls
-		// back to the cookie, so canvas content under __raw is never served on
-		// any other basis.
-		if id, tok, ok := framePathParts(r.URL.Path); ok {
-			s.serveFrameRead(w, r, next, id, tok)
-			return
-		}
+	gate := func(w http.ResponseWriter, r *http.Request) {
 		// secure=false: the default daemon serves plain HTTP on localhost (or
 		// the LAN) and never terminates TLS, so a Secure cookie would simply
 		// never be sent back -- auth would break outright rather than harden.
 		// The hub's caller passes true (see hubgate.go); that asymmetry is the
 		// whole reason this is a parameter and not a constant.
 		checkToken(w, r, next, s.token, false)
+	}
+	if s.cfg.NoAuth {
+		// The CLI and the printed URLs use the name the daemon binds to.
+		names := append(strings.Split(s.cfg.AllowHost, ","), s.cfg.Host)
+		if mdns.Advertises(s.cfg.Host, s.cfg.NoMDNS) {
+			names = append(names, mdns.ServiceHost)
+		}
+		hosts := hostcheck.New(names)
+		gate = func(w http.ResponseWriter, r *http.Request) {
+			if !hosts.Allows(r.Host) {
+				hostcheck.Refused(w, "--allow-host")
+				return
+			}
+			next.ServeHTTP(w, r)
+		}
+	}
+	return refuseCrossOriginWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The shell's sandboxed canvas frame runs on an opaque origin, so its
+		// requests carry no cookie; its frame token (in the path) is the whole
+		// credential there. Token-only on purpose: a frame path never falls
+		// back to the cookie, so canvas content under __raw is never served on
+		// any other basis. --no-auth needs the token too: these routes let any
+		// origin read the answer.
+		if id, tok, ok := framePathParts(r.URL.Path); ok {
+			s.serveFrameRead(w, r, next, id, tok)
+			return
+		}
+		gate(w, r)
+	}))
+}
+
+// refuseCrossOriginWrites answers 403 to an unsafe method a browser sends on
+// behalf of another origin, going by Sec-Fetch-Site and Origin. Clients that are
+// not browsers send neither and pass.
+func refuseCrossOriginWrites(next http.Handler) http.Handler {
+	origins := http.NewCrossOriginProtection()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if origins.Check(r) != nil {
+			http.Error(w, "forbidden: this request came from another site", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
 	})
 }
 

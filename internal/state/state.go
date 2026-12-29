@@ -30,7 +30,9 @@ type State struct {
 	// "auth disabled" from Token being empty -- an empty Token is only
 	// meaningful once NoAuth is known, so the two fields are always set
 	// together (see NewToken/Run).
-	NoAuth    bool      `json:"no_auth"`
+	NoAuth bool `json:"no_auth"`
+	// NoMDNS records that the daemon was told not to advertise scrim.local.
+	NoMDNS    bool      `json:"no_mdns,omitempty"`
 	Version   string    `json:"version"`
 	StartedAt time.Time `json:"started_at"`
 }
