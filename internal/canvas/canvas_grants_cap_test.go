@@ -128,6 +128,10 @@ func TestMetadataIsPrivate(t *testing.T) {
 	if _, err := Create(canvasesDir, metaDir, "c", "title", "", "", Ref{}); err != nil {
 		t.Fatal(err)
 	}
+	// An older build left this one readable by others.
+	if err := os.WriteFile(metaPath(metaDir, "d"), []byte("{}"), 0o644); err != nil { //nolint:gosec // the mode under test
+		t.Fatal(err)
+	}
 	if err := CopyMeta(metaDir, "c", "d"); err != nil {
 		t.Fatal(err)
 	}

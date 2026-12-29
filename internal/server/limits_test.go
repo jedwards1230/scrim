@@ -13,32 +13,36 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
-// TestCommentShare: a Commenter can't fill a canvas's feedback space, whichever
-// of their devices they use, and the owner still can post.
+// TestCommentShare: neither a Commenter nor an Editor can fill a canvas's
+// feedback space, whichever of their devices they use, and the owner still can post.
 func TestCommentShare(t *testing.T) {
-	f := newStorageFixture(t)
-	mustStatus(t, "grant", f.owner.do(t, f.s, "POST", "/api/canvases/notes/grants", `{"kind":"user","target":"bob@example.com","role":"commenter"}`), 200)
-	post := func(c storageCaller) int {
-		page := reviewGet[commentPage](t, f.s, c, notesComments)
-		b, _ := json.Marshal(commentInput{Body: strings.Repeat("x", maxCommentBytes), Version: page.Version})
-		return c.do(t, f.s, "POST", notesComments, string(b)).Code
-	}
-	posted := 0
-	for ; posted < 64; posted++ {
-		if code := post(f.grantee); code == http.StatusRequestEntityTooLarge {
-			break
-		} else if code != http.StatusCreated {
-			t.Fatalf("post %d = %d", posted, code)
-		}
-	}
-	if used := posted * maxCommentBytes; used > maxDiscussionBytes/2 || used < maxDiscussionBytes/2-3*maxCommentBytes {
-		t.Errorf("a Commenter could post %d bytes, want about half of %d", used, maxDiscussionBytes)
-	}
-	if code := post(f.granteeToken); code != http.StatusRequestEntityTooLarge {
-		t.Errorf("the same person's device = %d, want 413", code)
-	}
-	if code := post(f.owner); code != http.StatusCreated {
-		t.Errorf("the owner = %d, want 201", code)
+	for _, role := range []string{"commenter", "editor"} {
+		t.Run(role, func(t *testing.T) {
+			f := newStorageFixture(t)
+			mustStatus(t, "grant", f.owner.do(t, f.s, "POST", "/api/canvases/notes/grants", `{"kind":"user","target":"bob@example.com","role":"`+role+`"}`), 200)
+			post := func(c storageCaller) int {
+				page := reviewGet[commentPage](t, f.s, c, notesComments)
+				b, _ := json.Marshal(commentInput{Body: strings.Repeat("x", maxCommentBytes), Version: page.Version})
+				return c.do(t, f.s, "POST", notesComments, string(b)).Code
+			}
+			posted := 0
+			for ; posted < 64; posted++ {
+				if code := post(f.grantee); code == http.StatusRequestEntityTooLarge {
+					break
+				} else if code != http.StatusCreated {
+					t.Fatalf("post %d = %d", posted, code)
+				}
+			}
+			if used := posted * maxCommentBytes; used > maxDiscussionBytes/2 || used < maxDiscussionBytes/2-3*maxCommentBytes {
+				t.Errorf("a grantee could post %d bytes, want about half of %d", used, maxDiscussionBytes)
+			}
+			if code := post(f.granteeToken); code != http.StatusRequestEntityTooLarge {
+				t.Errorf("the same person's device = %d, want 413", code)
+			}
+			if code := post(f.owner); code != http.StatusCreated {
+				t.Errorf("the owner = %d, want 201", code)
+			}
+		})
 	}
 }
 

@@ -897,13 +897,7 @@ func CopyMeta(metaDir, from, to string) error {
 			return fmt.Errorf("encoding canvas metadata %s: %w", to, err)
 		}
 	}
-	if err := os.MkdirAll(metaDir, 0o755); err != nil { //nolint:gosec // metadata dir is user-owned working state, not sensitive
-		return fmt.Errorf("creating metadata dir: %w", err)
-	}
-	if err := os.WriteFile(metaPath(metaDir, to), data, 0o600); err != nil {
-		return fmt.Errorf("writing canvas metadata %s: %w", to, err)
-	}
-	return nil
+	return writeMetaFile(metaDir, to, data)
 }
 
 // CopyMetaKeepOwner is CopyMeta for an overwrite that must not transfer the
@@ -1077,14 +1071,19 @@ func metaPath(metaDir, id string) string {
 // only ever observe the file fully written or not yet renamed -- never a
 // partial write that fails to unmarshal and silently degrades to defaults.
 func writeMeta(metaDir, id string, m meta) error {
-	if err := os.MkdirAll(metaDir, 0o755); err != nil { //nolint:gosec // metadata dir is user-owned working state, not sensitive
-		return fmt.Errorf("creating metadata dir: %w", err)
-	}
 	data, err := json.Marshal(m)
 	if err != nil {
 		return fmt.Errorf("encoding canvas metadata: %w", err)
 	}
+	return writeMetaFile(metaDir, id, data)
+}
 
+// writeMetaFile replaces id's metadata file with data, atomically. Writing a new
+// file each time also makes one an older build left readable by others private.
+func writeMetaFile(metaDir, id string, data []byte) error {
+	if err := os.MkdirAll(metaDir, 0o755); err != nil { //nolint:gosec // metadata dir is user-owned working state, not sensitive
+		return fmt.Errorf("creating metadata dir: %w", err)
+	}
 	// CreateTemp makes the file 0600, and it stays so: it names the owner and
 	// everybody the canvas is shared with.
 	tmp, err := os.CreateTemp(metaDir, "."+id+"-*.json.tmp")
