@@ -186,6 +186,12 @@ mcp:
   #               exist yet.
   hubCredential: ""
 
+  # Further hostnames an mcp WITHOUT OAuth answers to. It always answers to its
+  # Service's names (up to .svc.cluster.local), localhost and IP addresses;
+  # any other Host gets a 403. Add the name clients use if it is another one,
+  # such as a different cluster domain. Not used with OAuth.
+  allowHosts: []
+
   # Extra environment for the mcp container, as a NAME: value map.
   extraEnv: {}
   # Extra envFrom sources for the mcp container (same shape as hub.envFrom, and

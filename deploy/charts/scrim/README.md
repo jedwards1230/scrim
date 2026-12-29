@@ -61,6 +61,10 @@ pod from starting: the hub then just doesn't accept the attestor, and the `mcp`
 pod (whose reference is required) waits for the key rather than falling back to
 another credential.
 
+**Upgrading an install without OAuth.** `mcp` now answers a hostname it doesn't
+know with a `403`. If clients use a name other than the Service's, add it to
+`mcp.allowHosts` (the name only, no port) before syncing.
+
 **Upgrading an OAuth install.** With `mcp.oauth.issuer` set and
 `mcp.hubCredential` unset, the render fails with a message naming the Secret
 and key to add — on purpose, so an upgrade doesn't silently need a key that isn't
@@ -204,6 +208,10 @@ The chart refuses to render rather than ship an open door:
 - `mcp.oauth.issuer` set with `mcp.hubCredential: pushToken` fails: the admin
   push token speaks for no person.
 - `mcp.hubCredential: attestor` with nothing to authenticate a caller fails.
+
+An `mcp` without OAuth answers only to hostnames it knows, so a web page can't
+reach it by pointing its own name at the Service. The chart passes the Service's
+names; add others with `mcp.allowHosts`.
 
 `NOTES.txt` warns when either component is running unauthenticated, since both
 are legitimate configurations for a private network but neither should be a

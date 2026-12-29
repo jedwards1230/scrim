@@ -1831,8 +1831,11 @@ EOF
     bad "oauth scenario: fake AS discovery document is being served"
   fi
 
-  "$BIN" mcp --dir "$WORKDIR/oauth-mcp" --http "127.0.0.1:$OAUTH_MCP_PORT" \
-    --oauth-issuer "$ISS" --oauth-audience "scrim-mcp" >"$WORKDIR/oauth-mcp.log" 2>&1 &
+  # OAuth needs --hub and the attestor. No request here gets as far as the hub, so
+  # its URL names none.
+  SCRIM_PUSH_TOKEN="" SCRIM_ATTESTOR_TOKEN="$(openssl rand -hex 16)" \
+    "$BIN" mcp --dir "$WORKDIR/oauth-mcp" --http "127.0.0.1:$OAUTH_MCP_PORT" \
+    --hub "http://127.0.0.1:1" --oauth-issuer "$ISS" --oauth-audience "scrim-mcp" >"$WORKDIR/oauth-mcp.log" 2>&1 &
   OAUTH_MCP_PID=$!
   MCP_UP=0
   for _ in $(seq 1 25); do

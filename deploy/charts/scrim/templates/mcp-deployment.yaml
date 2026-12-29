@@ -51,6 +51,12 @@ spec:
             - --http
             - 0.0.0.0:7799
             - --allow-lan
+            {{- if eq (include "scrim.mcpHubCredential" .) "pushToken" }}
+            {{- $name := include "scrim.mcpFullname" . }}
+            {{- $svc := printf "%s.%s" $name .Release.Namespace }}
+            - --allow-host
+            - {{ concat (list $name $svc (printf "%s.svc" $svc) (printf "%s.svc.cluster.local" $svc)) (.Values.mcp.allowHosts | default list) | join "," | quote }}
+            {{- end }}
           {{- with .Values.mcp.envFrom }}
           envFrom:
             {{- toYaml . | nindent 12 }}

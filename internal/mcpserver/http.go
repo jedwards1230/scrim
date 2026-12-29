@@ -7,12 +7,14 @@ import (
 	"io"
 	"net"
 	"net/http"
+	"slices"
 	"strings"
 	"time"
 
 	mcp "github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/hostcheck"
 )
 
 // MCP endpoint and health paths served by the streamable-HTTP transport.
@@ -70,6 +72,10 @@ func IsLoopbackAddr(addr string) bool {
 // streams, which clients hold open, are bounded apart from the rest. /healthz
 // and the metadata endpoint are outside it.
 //
+// Without oauth nothing identifies a caller, so /mcp answers only requests made
+// to a name of this machine (hostcheck, plus allowHosts) and none a browser sent
+// for another site. With it, every request needs a bearer that no web page has.
+//
 // The handler is stateless: every POST gets a temporary session, no
 // Mcp-Session-Id is issued, and GET/DELETE /mcp answer 405. go-sdk serves MCP
 // 2026-07-28 over HTTP only in this mode, and a stateful handler rejects any
@@ -80,13 +86,18 @@ func IsLoopbackAddr(addr string) bool {
 // is accepted, but neither list changes while it runs), and identity is
 // resolved per request from the bearer (oauth.go).
 func newHTTPHandler(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator) http.Handler {
-	return newHTTPHandlerWith(cfg, ver, hub, oauth, defaultAdmissionLimits, nil)
+	return newHTTPHandlerWith(cfg, ver, hub, oauth, nil, defaultAdmissionLimits, nil)
 }
 
 // newHTTPHandlerWith is newHTTPHandler with the admission limits and the
 // writer admission refusals are logged to (nil: not logged).
-func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator, limits admissionLimits, logTo io.Writer) http.Handler {
+func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oauthValidator, allowHosts []string, limits admissionLimits, logTo io.Writer) http.Handler {
 	srv, b := newServerWithBackend(cfg, ver, hub, nil)
+	if hub != nil {
+		// The callers' canvases are on the hub, never on this server's disk,
+		// which they have no business reading.
+		srv.RemoveTools("push")
+	}
 	adm := newAdmission(limits, logTo)
 	// File tools take a heavy slot that is held until their response is
 	// written (admission.go).
@@ -96,9 +107,12 @@ func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oa
 		func(*http.Request) *mcp.Server { return srv },
 		// The SDK's own body cap, pinned to the one admission enforces so
 		// the two cannot drift apart.
-		&mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRPCBodyBytes},
+		// ownHostOnly replaces the SDK's Host check, which knows no allowed
+		// names and covers only connections that arrive on loopback.
+		&mcp.StreamableHTTPOptions{Stateless: true, MaxRequestBodyBytes: maxRPCBodyBytes, DisableLocalhostProtection: oauth == nil},
 	)
 	if oauth != nil {
+		oauth.logTo = logTo
 		// Hub mode only: let the OAuth gate register a newly-seen agent
 		// connection with the hub the moment its token validates, instead of
 		// leaving it invisible (and unrevokable) until its first tool call. In
@@ -125,7 +139,7 @@ func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oa
 			newListenLimiter(limits.wait, adm.log).wrap(adm.wrapListen(checked)),
 			newSubjectLimiter(maxPerSubject, limits.wait, adm.log).wrap(adm.wrap(checked))))
 	} else {
-		mcpHandler = splitListens(adm.wrapListen(mcpHandler), adm.wrap(mcpHandler))
+		mcpHandler = ownHostOnly(hostcheck.New(allowHosts), splitListens(adm.wrapListen(mcpHandler), adm.wrap(mcpHandler)))
 	}
 	mux.Handle(mcpPath, mcpHandler)
 	mux.HandleFunc("GET "+healthPath, func(w http.ResponseWriter, _ *http.Request) {
@@ -133,6 +147,23 @@ func newHTTPHandlerWith(cfg config.Config, ver string, hub *HubTarget, oauth *oa
 		_, _ = io.WriteString(w, "ok\n")
 	})
 	return mux
+}
+
+// ownHostOnly refuses requests that a web page may have caused: ones made to a
+// name that is not this machine's, and ones a browser marks as cross-origin.
+func ownHostOnly(hosts hostcheck.Hosts, next http.Handler) http.Handler {
+	sameOrigin := http.NewCrossOriginProtection()
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if !hosts.Allows(r.Host) {
+			hostcheck.Refused(w, "--allow-host")
+			return
+		}
+		if err := sameOrigin.Check(r); err != nil {
+			http.Error(w, "forbidden: cross-origin request", http.StatusForbidden)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 // newHTTPServer constructs the http.Server for the streamable-HTTP transport
@@ -161,6 +192,15 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 	}
 }
 
+// withBindHost adds the name in addr, if any: clients use the name a server binds to.
+func withBindHost(allowHosts []string, addr string) []string {
+	host, _, err := net.SplitHostPort(addr)
+	if err != nil {
+		return allowHosts
+	}
+	return append(slices.Clone(allowHosts), host)
+}
+
 // ServeHTTP builds the scrim MCP server and serves it over the streamable-HTTP
 // transport on addr, blocking until ctx is cancelled. The MCP endpoint is
 // mounted at /mcp and a GET /healthz liveness probe at /healthz. On ctx
@@ -172,8 +212,9 @@ func newHTTPServer(addr string, handler http.Handler) *http.Server {
 // that can't validate tokens. An empty OAuthConfig leaves the transport
 // unauthenticated as before -- the caller (cli.cmdMcp) still gates a
 // non-loopback bind behind --allow-lan via IsLoopbackAddr, unless OAuth makes
-// the endpoint authenticated.
-func ServeHTTP(ctx context.Context, addr string, cfg config.Config, ver string, hub *HubTarget, oauth OAuthConfig, stderr io.Writer) error {
+// the endpoint authenticated. allowHosts are further names an unauthenticated
+// endpoint answers to.
+func ServeHTTP(ctx context.Context, addr string, cfg config.Config, ver string, hub *HubTarget, oauth OAuthConfig, allowHosts []string, stderr io.Writer) error {
 	var validator *oauthValidator
 	if oauth.Enabled() {
 		v, err := newOAuthValidator(ctx, oauth)
@@ -188,7 +229,7 @@ func ServeHTTP(ctx context.Context, addr string, cfg config.Config, ver string, 
 		}
 	}
 
-	httpSrv := newHTTPServer(addr, newHTTPHandlerWith(cfg, ver, hub, validator, defaultAdmissionLimits, stderr))
+	httpSrv := newHTTPServer(addr, newHTTPHandlerWith(cfg, ver, hub, validator, withBindHost(allowHosts, addr), defaultAdmissionLimits, stderr))
 
 	// Bind synchronously up front so a bind failure (port in use, bad addr)
 	// is returned to the caller BEFORE the "serving on ..." banner prints —

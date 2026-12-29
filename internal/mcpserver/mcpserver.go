@@ -293,13 +293,13 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 
 	// push moves a whole canvas from LOCAL DISK to an external hub, reading the
 	// canvas straight off that disk — unchanged from single-mode. "Local" here
-	// describes the source, not the registration: push is registered in BOTH
-	// modes, and always operates on the mcp process's own --dir, independent of
-	// the backend. (Contrast `path` just below, which really is registered in
-	// local mode only.)
+	// describes the source, not the registration: push always operates on the
+	// mcp process's own --dir, independent of the backend, and is registered in
+	// both modes, except on a shared server for a hub (newHTTPHandlerWith takes it
+	// out). `path` just below is registered in local mode only.
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "push",
-		Description: "Pack a canvas from the MACHINE RUNNING THIS MCP SERVER's own disk (its --dir) and push it once to a hub. It sources from the MCP server's filesystem — NOT the calling agent's machine and NOT the hub — so it's only useful when scrim mcp runs where the canvas files live. For a remotely-hosted MCP server (e.g. in-cluster beside the hub) that disk is the pod's, not yours: author canvas content over the wire with write_file/edit_file instead. Never launches a browser.",
+		Description: "Pack a canvas from the MACHINE RUNNING THIS MCP SERVER's own disk (its --dir) and push it once to a hub. It sources from the MCP server's filesystem — NOT the calling agent's machine and NOT the hub — so it's only useful when scrim mcp runs where the canvas files live. With a shared server, author canvas content with write_file/edit_file instead. Never launches a browser.",
 		Annotations: toolAnnotations("push", "Push canvas", false, false),
 	}, s.handlePush)
 

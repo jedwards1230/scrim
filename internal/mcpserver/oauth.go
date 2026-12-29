@@ -2,14 +2,18 @@ package mcpserver
 
 import (
 	"context"
+	"encoding/base64"
 	"encoding/json"
 	"errors"
 	"fmt"
+	"io"
 	"net/http"
 	"net/url"
 	"slices"
 	"strings"
+	"sync"
 	"time"
+	"unicode"
 
 	coreoidc "github.com/coreos/go-oidc/v3/oidc"
 )
@@ -107,8 +111,7 @@ func (c OAuthConfig) Validate() error {
 
 // oauthValidator is the runtime OAuth gate: the resolved config plus the
 // coreoidc verifier (signature via the AS's JWKS, issuer, audience, and expiry).
-// It is safe for concurrent use -- the verifier's RemoteKeySet caches and
-// refreshes JWKS internally.
+// It is safe for concurrent use. keySet caches and refreshes the signing keys.
 type oauthValidator struct {
 	cfg      OAuthConfig
 	verifier *coreoidc.IDTokenVerifier
@@ -121,43 +124,149 @@ type oauthValidator struct {
 	// Tests replace it with a permissive one to prove the go-sdk-layer gate
 	// (scopeGateMiddleware) holds on its own.
 	bodyScope func(*http.Request) (string, bodyVerdict)
+
+	// logTo gets a line about groups that could not be forwarded, at most once
+	// an hour. nil: not logged.
+	logTo    io.Writer
+	logMu    sync.Mutex
+	loggedAt time.Time
+}
+
+// noteDroppedGroups says that groups are missing, without naming them.
+func (o *oauthValidator) noteDroppedGroups(n int) {
+	o.logMu.Lock()
+	defer o.logMu.Unlock()
+	if o.logTo == nil || (!o.loggedAt.IsZero() && time.Since(o.loggedAt) < time.Hour) {
+		return
+	}
+	o.loggedAt = time.Now()
+	_, _ = fmt.Fprintf(o.logTo, "scrim mcp: left out %d group(s) of a user whose names hold a comma or control character, or start or end with a space; canvases shared with them stay closed to that user here\n", n)
 }
 
 // newOAuthValidator validates cfg and performs OIDC discovery against the issuer
 // so a bad issuer fails FAST at startup (before the listener binds), exactly
 // like oidc.New. Discovery is bounded by a short timeout derived from ctx: a
-// hung AS cannot hang bring-up. Once running, the verifier fetches JWKS lazily
-// (with its own caching), so a transient network blip degrades a single
-// request's validation rather than crashing the server.
+// hung AS cannot hang bring-up. Once running, the signing keys are fetched
+// lazily (keyset.go), so a transient network blip degrades a single request's
+// validation rather than crashing the server.
 func newOAuthValidator(ctx context.Context, cfg OAuthConfig) (*oauthValidator, error) {
 	if err := cfg.Validate(); err != nil {
 		return nil, err
 	}
 	discCtx, cancel := context.WithTimeout(ctx, oauthDiscoveryTimeout)
 	defer cancel()
-	provider, err := coreoidc.NewProvider(discCtx, cfg.Issuer)
+	client := &http.Client{Timeout: keyFetchTimeout}
+	provider, err := coreoidc.NewProvider(coreoidc.ClientContext(discCtx, client), cfg.Issuer)
 	if err != nil {
 		return nil, fmt.Errorf("oauth discovery against issuer failed: %w", err)
+	}
+	var meta struct {
+		JWKSURL string   `json:"jwks_uri"`
+		Algs    []string `json:"id_token_signing_alg_values_supported"`
+	}
+	if err := provider.Claims(&meta); err != nil {
+		return nil, fmt.Errorf("oauth discovery document: %w", err)
+	}
+	if meta.JWKSURL == "" {
+		return nil, errors.New("oauth discovery document names no jwks_uri")
 	}
 	return &oauthValidator{
 		cfg: cfg,
 		// coreoidc's own audience check takes a single value, so it is off here
 		// and verify makes it. Never call the verifier directly.
-		verifier: provider.Verifier(&coreoidc.Config{SkipClientIDCheck: true}),
+		verifier: coreoidc.NewVerifier(cfg.Issuer, newKeySet(meta.JWKSURL, client),
+			&coreoidc.Config{SkipClientIDCheck: true, SupportedSigningAlgs: signingAlgs(meta.Algs)}),
 	}, nil
+}
+
+// signingAlgs drops what coreoidc cannot verify from the algorithms an
+// authorization server lists, as its own provider does ("none" and the HMACs
+// among them). Empty means RS256 only.
+func signingAlgs(listed []string) []string {
+	return slices.DeleteFunc(listed, func(alg string) bool {
+		switch alg {
+		case coreoidc.RS256, coreoidc.RS384, coreoidc.RS512,
+			coreoidc.ES256, coreoidc.ES384, coreoidc.ES512,
+			coreoidc.PS256, coreoidc.PS384, coreoidc.PS512, coreoidc.EdDSA:
+			return false
+		}
+		return true
+	})
 }
 
 // verify validates a raw bearer token: signature, issuer and expiry through
 // coreoidc, then that its `aud` names one of the configured audiences.
 func (o *oauthValidator) verify(ctx context.Context, raw string) (*coreoidc.IDToken, error) {
+	if err := o.precheck(raw, time.Now()); err != nil {
+		return nil, err
+	}
 	idt, err := o.verifier.Verify(ctx, raw)
 	if err != nil {
 		return nil, err
 	}
-	if !slices.ContainsFunc(idt.Audience, func(aud string) bool { return slices.Contains(o.cfg.Audiences, aud) }) {
-		return nil, errors.New("token audience is not one this resource accepts")
+	if !o.accepts(idt.Audience) {
+		return nil, errOtherAudience
 	}
 	return idt, nil
+}
+
+// precheck refuses a token that says itself it is not for this resource, before
+// its signature is looked at: an unknown key id makes the key set ask the
+// authorization server, which a token that could never pass must not cause. It
+// accepts nothing; a token that gets through is still verified in full.
+//
+// It is also the only check of the payload's `typ`. Keycloak signs ID, refresh
+// and logout tokens with the same key and marks them there, and only an access
+// token is a credential for a resource. One without a `typ` passes.
+func (o *oauthValidator) precheck(raw string, now time.Time) error {
+	parts := strings.Split(raw, ".")
+	if len(parts) != 3 {
+		return errors.New("malformed token")
+	}
+	payload, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return errors.New("malformed token")
+	}
+	var c struct {
+		Issuer   string          `json:"iss"`
+		Audience json.RawMessage `json:"aud"`
+		Expiry   json.Number     `json:"exp"`
+		Type     any             `json:"typ"`
+	}
+	if err := json.Unmarshal(payload, &c); err != nil {
+		return errors.New("malformed token")
+	}
+	if c.Issuer != o.cfg.Issuer {
+		return errors.New("token is from another issuer")
+	}
+	var auds []string
+	if json.Unmarshal(c.Audience, &auds) != nil {
+		var one string
+		if json.Unmarshal(c.Audience, &one) != nil {
+			return errors.New("malformed token audience")
+		}
+		auds = []string{one}
+	}
+	if !o.accepts(auds) {
+		return errOtherAudience
+	}
+	if exp, err := c.Expiry.Float64(); err != nil || float64(now.Unix()) > exp {
+		return errors.New("token has expired")
+	}
+	if typ, ok := c.Type.(string); ok {
+		switch strings.ToLower(typ) {
+		case "id", "refresh", "offline", "logout":
+			return errors.New("not an access token")
+		}
+	}
+	return nil
+}
+
+var errOtherAudience = errors.New("token audience is not one this resource accepts")
+
+// accepts reports whether one of auds is a configured audience.
+func (o *oauthValidator) accepts(auds []string) bool {
+	return slices.ContainsFunc(auds, func(aud string) bool { return slices.Contains(o.cfg.Audiences, aud) })
 }
 
 // protectedResourceMetadata is the RFC 9728 document shape scrim serves at
@@ -277,6 +386,10 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 		// Derive per-user attribution from the now-validated token and stash it in
 		// the request context, where hubBackend reads it.
 		a := actorFromToken(idt)
+		var dropped int
+		if a.Groups, dropped = forwardableGroups(a.Groups); dropped > 0 {
+			o.noteDroppedGroups(dropped)
+		}
 
 		// A token that cannot be attributed -- no subject or no email -- is
 		// refused here, at authentication. The hub keys ownership and grants on email and agent
@@ -501,6 +614,18 @@ func tokenGroupsClaim(idt *coreoidc.IDToken) []string {
 		return parseGroups(str.Groups)
 	}
 	return nil
+}
+
+// forwardableGroups returns the groups that survive the trip to the hub, and
+// how many do not. The header that carries them is split at commas, so a group
+// named "a,admins" would arrive as a membership in "admins"; the hub trims each
+// name, so " admins" would too; and a control character would make the whole
+// request unsendable.
+func forwardableGroups(groups []string) ([]string, int) {
+	kept := slices.DeleteFunc(slices.Clone(groups), func(g string) bool {
+		return g != strings.TrimSpace(g) || strings.ContainsFunc(g, func(r rune) bool { return r == ',' || unicode.IsControl(r) })
+	})
+	return kept, len(groups) - len(kept)
 }
 
 // toolScopes maps each MCP tool to the scope its invocation requires. Read tools

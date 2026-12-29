@@ -88,6 +88,31 @@ connected* peer.
   takes canvases already recorded under an address out of reach of a later
   binding. See [identity.md](identity.md#account-records).
 
+## The MCP endpoint and who can reach it
+
+`scrim mcp --http` without OAuth lets whoever reaches it act with the server's
+credential, so what keeps people out is the network. A browser inside that
+network must not become a way in:
+
+- **A name it doesn't know gets a `403`.** A web page can point its own hostname
+  at an address on the reader's network, and the browser then treats the server
+  as part of that site. The `Host` header still names the page's own hostname, so
+  the server answers only to IP addresses, its own names and `--allow-host`. A
+  request a browser marks as coming from another site is refused too.
+- **OAuth needs `--hub`.** Local canvases have no owners, so signing in would
+  keep nobody apart.
+- **A shared server has no `push`.** It packs a canvas from the server's own disk,
+  and a caller has no business there.
+
+With OAuth, the token decides. Only access tokens for the right audience count,
+withdrawn signing keys stop working within about an hour (longer only while the
+authorization server doesn't answer), and unknown key ids can't make the server
+flood the authorization server with requests.
+
+In local mode the file tools stay inside the canvas directory, also when a file
+in it is a symlink. That protects the rest of the disk from a canvas somebody
+else prepared, not from the agent, which usually has a shell of its own.
+
 ## Canvas script never runs on the hub's origin
 
 Canvas content is agent-authored HTML and is never trusted. Before

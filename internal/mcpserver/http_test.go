@@ -88,7 +88,7 @@ func TestServeHTTPLifecycle(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 
 	errCh := make(chan error, 1)
-	go func() { errCh <- ServeHTTP(ctx, addr, cfg, "test", nil, OAuthConfig{}, io.Discard) }()
+	go func() { errCh <- ServeHTTP(ctx, addr, cfg, "test", nil, OAuthConfig{}, nil, io.Discard) }()
 
 	// Poll /healthz until the server is up (or give up).
 	var up bool
