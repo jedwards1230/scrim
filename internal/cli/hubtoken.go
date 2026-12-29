@@ -65,7 +65,7 @@ func resolveHubToken(hubURL, flagVal string, flagSet bool, envVal string, stderr
 func ambientToken(hub string, fromSetting bool, stderr io.Writer) string {
 	env := os.Getenv(hubTokenEnv)
 	if fromSetting && env != "" {
-		outf(stderr, "note: %s is not used for %s, which scrim config set publish chose; the stored login is\n", hubTokenEnv, hub)
+		outf(stderr, "note: %s is not used for %s, which scrim config set publish chose; the stored login is used instead\n", hubTokenEnv, hub)
 		return ""
 	}
 	return env

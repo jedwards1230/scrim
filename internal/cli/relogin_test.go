@@ -117,7 +117,7 @@ func TestPublishSettingUsesTheStoredLogin(t *testing.T) {
 		if !seen["Bearer stored"] || len(seen) != 1 {
 			t.Errorf("%v sent %v, want the stored login (stderr %q)", args, seen, errText)
 		}
-		if !strings.Contains(errText, hubTokenEnv+" is not used") {
+		if !strings.Contains(errText, hubTokenEnv+" is not used for ") || !strings.Contains(errText, "the stored login is used instead") {
 			t.Errorf("%v: stderr %q does not say the variable is ignored", args, errText)
 		}
 	}
