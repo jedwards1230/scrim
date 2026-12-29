@@ -48,6 +48,7 @@ func (s *Server) handleLoggedOut(w http.ResponseWriter, _ *http.Request) {
 	data := loggedOutPageData{Version: version.Short(), LoginPath: oidc.LoginPath}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", shellCSP)
 	// No-store: this is a post-logout page; a cached copy served to the next
 	// visitor would wrongly suggest their session had ended too.
 	w.Header().Set("Cache-Control", "no-store")

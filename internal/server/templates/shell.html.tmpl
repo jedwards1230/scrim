@@ -276,6 +276,7 @@
   var READY_TIMEOUT_MS = 5000;
   var pendingReload = null; // timer while a reload awaits the frame's "ready"
   var reloadAgain = false; // another reload was asked for while one was pending
+  var held = false; // the frame never answered, and reloadPage waits for the viewer
 
   window.addEventListener("message", function (e) {
     // Only the frame's own window speaks this protocol; anything else (a
@@ -284,7 +285,7 @@
     var d = e.data;
     if (!d || d.scrim !== "ready" || pendingReload === null) return;
     clearTimeout(pendingReload);
-    pendingReload = null;
+    reloadSettled();
     if (reloadAgain) {
       // An edit landed while the previous reload was in flight; its message
       // may have reached the outgoing document. Reload once more so the frame
@@ -313,17 +314,36 @@
     if (!document.hidden) updateAge();
   });
 
+  // The frame never answered, so load the whole page again. That would close an
+  // open dialog and lose an unsent comment (its script cancels this event), so
+  // wait for both. A frame that answers in the meantime ends the wait, so
+  // reloads are still passed on to it.
+  function reloadPage() {
+    if (document.querySelector("dialog[open]") ||
+        !window.dispatchEvent(new Event("scrim-page-reload", { cancelable: true }))) {
+      held = true;
+      pendingReload = setTimeout(reloadPage, 1000);
+      return;
+    }
+    reloadSettled(); // before the browser asks "Leave site?", which may be refused
+    window.location.reload();
+  }
+
+  function reloadSettled() {
+    pendingReload = null;
+    if (!held) return;
+    held = false;
+    window.dispatchEvent(new Event("scrim-page-reload-over"));
+  }
+
   function reloadFrame() {
     {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
     if (window.scrimEditing.changed()) return;{{end}}
-    if (pendingReload !== null) {
+    if (pendingReload !== null && !held) {
       reloadAgain = true;
       return;
     }
-    pendingReload = setTimeout(function () {
-      pendingReload = null;
-      window.location.reload();
-    }, READY_TIMEOUT_MS);
+    if (!held) pendingReload = setTimeout(reloadPage, READY_TIMEOUT_MS);
     // "*" because the frame's origin is opaque and cannot be named; the
     // message carries nothing but the request itself.
     frame.contentWindow.postMessage({ scrim: "reload" }, "*");
@@ -421,6 +441,7 @@
     clearNote();
     reloadFrame();
     closeMenu();
+    if (held) window.dispatchEvent(new Event("scrim-page-reload-asked"));
   });
 
   // Version history: an ordinal ("Version 3"), the snapshot's label when it

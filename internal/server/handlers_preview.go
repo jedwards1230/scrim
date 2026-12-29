@@ -25,6 +25,7 @@ func (s *Server) redirectCanvasPreview(w http.ResponseWriter, r *http.Request, i
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	allowFraming(w)
 	location := canvasFrameRoot(info.ID, token) + "?" + previewQuery
 	w.Header().Set("Cache-Control", "no-store")
 	w.Header().Set("Referrer-Policy", "no-referrer")

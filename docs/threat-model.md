@@ -141,8 +141,22 @@ process's lifetime, so rotating either means a restart, which forgets every
 frame token. Framed responses send `Access-Control-Allow-Origin: *` without
 credentials, so the canvas can `fetch()` its own files, and
 `Content-Security-Policy: sandbox`, so the frame URL opened in a tab of its own
-is opaque too. Canvas script can read its own frame token. That gives it read
-access to the canvas it already is, which is nothing new.
+is opaque too. Canvas script can read its own frame token, and
+nothing stops it sending the token elsewhere, so whoever wrote the script may
+come to hold its viewers' tokens. That adds nothing while they can write the
+canvas. So that it adds nothing afterwards either, the hub ends every token of
+a canvas when somebody loses the right to write it (an Editor's grant is removed
+or lowered, the canvas is transferred, or an Editor's or the owner's account is
+disabled) and when the id is freed for another canvas (a delete). Open pages
+reload, once no dialog is open and no comment is unsent, and get a new token if
+their viewer still has access. Two things are left. A person dropped from an
+Editor group at the IdP, or a stolen device or an agent connection that wrote to
+the canvas before it was revoked, ends no tokens on the hub, so one sent out
+before then works until it lapses (12 hours unused, 7 days at most). And ending
+the tokens does not remove the script: until somebody replaces the content, it
+runs for each viewer and can send out their new token, which also works until it
+lapses. So replace content you no longer trust **before** removing its author;
+done the other way round, the tokens sent out in between stay good.
 
 - **Gallery previews run nothing.** A card frames its canvas with an empty
   `sandbox` and a response policy of `default-src 'none'` that allows only the
@@ -208,6 +222,16 @@ access to the canvas it already is, which is nothing new.
   once, so someone who can read a canvas can take memory with many connections
   for as long as those two minutes, up to about 40 MB each for the worst 2 MB
   file. An HTML canvas or a raw file has no such time limit.
+- **No hub page can be framed.** The shell, the gallery, `/tokens` and the
+  hub's other pages act with the viewer's session, so each sends
+  `frame-ancestors 'none'`, and the gate puts `X-Frame-Options: DENY` on every
+  response by default. Only what is made to be framed lifts it, all of it on an
+  opaque origin: canvas content, gallery previews and the markdown editor.
+- **A window a canvas opens can count frames.** It gets a handle to the hub page
+  it opened. The page's contents stay out of reach, but any window may read how
+  many frames another has, which can tell a canvas the viewer may open from one
+  they may not. Accepted: isolating the pages (`Cross-Origin-Opener-Policy`)
+  would break canvases that link to each other in a new window.
 - **The frame holds only this hub's pages.** The shell sends
   `Content-Security-Policy: frame-src 'self'`, so a canvas link cannot navigate
   the frame to a third-party page, which would then sit under the shell's

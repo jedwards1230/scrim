@@ -749,6 +749,9 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 		writeJSONError(w, http.StatusInternalServerError, "clearing the record left under this canvas id failed")
 		return false
 	}
+	// Tokens are normally gone with the delete; a canvas removed on disk leaves
+	// them.
+	s.retireFrames(id)
 	return true
 }
 

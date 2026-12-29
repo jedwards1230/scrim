@@ -174,6 +174,7 @@ the gate re-checks that on **every** framed request:
 | A device token | the device is revoked or expires |
 | A forwarded agent (OAuth via `scrim mcp`) | the agent connection is revoked from the devices page |
 | Any of these | the canvas's current owner and grants no longer admit the viewer |
+| Any of these | somebody loses the right to write the canvas, or it is deleted ([why](threat-model.md#canvas-script-never-runs-on-the-hubs-origin)); viewers who still have access get a new token when their page reloads |
 
 The frame path accepts only its token. A session cookie never stands in for one,
 and a token minted for one canvas is refused on any other. Tokens are random,

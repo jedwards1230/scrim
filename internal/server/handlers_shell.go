@@ -374,7 +374,15 @@ const (
 // shellCSP is the hub shell's Content-Security-Policy (see handleCanvasShell).
 // It restricts only what the shell does not use: its own inline script and
 // styles are untouched.
-const shellCSP = "frame-src 'self'; object-src 'none'; base-uri 'none'"
+//
+// Every page of the hub's own carries it, and none may be framed: they act with
+// the viewer's session, so a page around one could place its buttons under the
+// viewer's clicks.
+const shellCSP = "frame-src 'self'; object-src 'none'; base-uri 'none'; frame-ancestors 'none'"
+
+// allowFraming lifts the hub's default X-Frame-Options (see withHubGate) from a
+// response that is made to be framed: canvas content, which is sandboxed.
+func allowFraming(w http.ResponseWriter) { w.Header().Del("X-Frame-Options") }
 
 // shellPage normalizes the ?page= and ?pq= values into the canvas sub-path
 // and the page's own query string. The query is re-encoded rather than

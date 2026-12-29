@@ -27,10 +27,6 @@ const (
 	// script runs so that it looks as it did, but it opens, submits and
 	// downloads nothing.
 	historySandboxPolicy = "allow-scripts"
-
-	// historyCSP is shellCSP, plus no framing: the page holds a Restore button
-	// that acts with the viewer's session.
-	historyCSP = shellCSP + "; frame-ancestors 'none'"
 )
 
 // historyFrameKey carries the snapshot name a frame token was minted for from
@@ -92,7 +88,7 @@ func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
-	w.Header().Set("Content-Security-Policy", historyCSP)
+	w.Header().Set("Content-Security-Policy", shellCSP)
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(buf.Bytes())
 }

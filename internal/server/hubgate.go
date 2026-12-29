@@ -80,6 +80,13 @@ const bearerPrefix = "Bearer "
 // isn't itself permitted to browse from).
 func (s *Server) withHubGate(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// Nothing on the hub may be framed unless its handler says so
+		// (allowFraming), so a new page is covered without remembering to be.
+		// The frame route is lifted here, so that a dead token's 404 is too.
+		if _, _, framed := framePathParts(r.URL.Path); !framed {
+			w.Header().Set("X-Frame-Options", "DENY")
+		}
+
 		// Every canvas storage response is inert data -- including the
 		// gate's own refusals below, not only what the handlers write.
 		if _, _, _, ok := storagePathOf(r.URL.Path); ok || isCommentPath(r.URL.Path) || r.URL.Path == inboxPath {

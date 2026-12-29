@@ -65,6 +65,7 @@ func writeNotSharedPage(w http.ResponseWriter, c identity.Claims) {
 		return
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
+	w.Header().Set("Content-Security-Policy", shellCSP)
 	// Identity-bearing: never let a shared cache serve one viewer's page to
 	// another.
 	w.Header().Set("Cache-Control", "no-store")

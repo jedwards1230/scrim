@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/account"
+	"github.com/jedwards1230/scrim/internal/identity"
 )
 
 // accountsPath is the account collection route, shared by routes.go and the
@@ -128,6 +129,9 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) {
 	if !found {
 		writeJSONError(w, http.StatusNotFound, "account not found")
 		return
+	}
+	if rec.Disabled {
+		s.retireFramesEditableBy(s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject))
 	}
 	writeJSON(w, http.StatusOK, toAccountResponse(rec))
 }
