@@ -543,8 +543,8 @@ func TestSigningInAgainEndsToolConnections(t *testing.T) {
 	if other.state("tasks") != toolconn.StateConnected || len(h.tasks.Requests("/revoke")) != 0 {
 		t.Error("the other browser's connection ended")
 	}
-	// The old scrim session is left as it was.
-	if after, err := h.s.sessions.List("alice"); err != nil || len(after) != len(before)+1 {
+	// The new session took the old one's place.
+	if after, err := h.s.sessions.List("alice"); err != nil || len(after) != len(before) {
 		t.Errorf("%d sessions, then %d, %v", len(before), len(after), err)
 	}
 	alice.mustConnect("notes", "alice")
