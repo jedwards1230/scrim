@@ -569,7 +569,8 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   `meta/tool-connections.json` (0600), `meta/accounts.json`
   (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/canvas-data/local/<id>/`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,
-  `meta/comments/<id>.json` (§7.9).
+  `meta/comments/<id>.json` (§7.9). On a hub, a canvas id can't be the name of one of the hub's own
+  files in `meta/` ([hub.md](hub.md#reserved-canvas-names)).
 
 **Collaboration end state.** Sharing is finished when a canvas can be handed to another person
 without the owner thinking about mechanism, *and the person receiving it can act on it*. The

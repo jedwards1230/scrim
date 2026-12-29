@@ -67,7 +67,7 @@ func TestMissingFileIsAnEmptyStore(t *testing.T) {
 	now := time.Now().Truncate(time.Second)
 	s, dir := newStore(t, &now)
 
-	if _, err := os.Stat(filepath.Join(dir, fileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
 		t.Fatalf("registry file exists before any write, want it absent (stat err = %v)", err)
 	}
 	if err := s.Err(); err != nil {
@@ -138,7 +138,7 @@ func TestUnreadableAndCorruptFailClosed(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			tc.write(t, filepath.Join(dir, fileName))
+			tc.write(t, filepath.Join(dir, FileName))
 
 			s := New(dir, testIdleTTL, testMaxLifetime)
 			s.now = func() time.Time { return now }
@@ -169,7 +169,7 @@ func TestUnreadableAndCorruptFailClosed(t *testing.T) {
 // message names a filesystem path.
 func TestErrorsArePathFree(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	if err := os.WriteFile(path, []byte("nope"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +186,7 @@ func TestErrorsArePathFree(t *testing.T) {
 		if err == nil {
 			t.Fatal("expected an error to inspect")
 		}
-		if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), fileName) {
+		if strings.Contains(err.Error(), dir) || strings.Contains(err.Error(), FileName) {
 			t.Errorf("error %q names a path, want a path-free message", err)
 		}
 	}
@@ -324,7 +324,7 @@ func TestExpiredSessionsAreInvisibleAndPruned(t *testing.T) {
 	if err := s.Create(fresh); err != nil {
 		t.Fatal(err)
 	}
-	data, err := os.ReadFile(filepath.Join(dir, fileName)) //nolint:gosec // fixture path
+	data, err := os.ReadFile(filepath.Join(dir, FileName)) //nolint:gosec // fixture path
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -347,7 +347,7 @@ func TestLookupNeverWrites(t *testing.T) {
 	if err := s.Create(rec("sess-1", "sub-1", now)); err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	before := statFile(t, path)
 
 	// Well past any throttle window, and many times over.
@@ -377,7 +377,7 @@ func TestRenewThrottles(t *testing.T) {
 		t.Fatal(err)
 	}
 	created := now
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	before := statFile(t, path)
 
 	// Inside the throttle: nothing moves, nothing is written, and the caller
@@ -605,7 +605,7 @@ func TestCreateClampsToMaxLifetime(t *testing.T) {
 // an unreadable registry errors rather than quietly extending anything.
 func TestRenewFailsClosed(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, fileName), []byte("{not json"), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte("{not json"), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := New(dir, testIdleTTL, testMaxLifetime)
@@ -655,7 +655,7 @@ func TestStartupPrunesExpired(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, fileName), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 
@@ -667,7 +667,7 @@ func TestStartupPrunesExpired(t *testing.T) {
 		t.Error("a live session was pruned at startup, want it kept")
 	}
 
-	after, err := os.ReadFile(filepath.Join(dir, fileName)) //nolint:gosec // fixture path
+	after, err := os.ReadFile(filepath.Join(dir, FileName)) //nolint:gosec // fixture path
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -699,7 +699,7 @@ func TestEndedSessionsStayEnded(t *testing.T) {
 		}
 	}
 	file := s.path
-	s.path = filepath.Join(file, "not-a-dir", fileName) // under a file: cannot be written
+	s.path = filepath.Join(file, "not-a-dir", FileName) // under a file: cannot be written
 	if _, err := s.Revoke("a", "alice"); err == nil {
 		t.Error("Revoke reported success without saving")
 	}
@@ -741,7 +741,7 @@ func TestFailedSaveIsRetried(t *testing.T) {
 	s.mu.Lock()
 	s.retryEvery = time.Millisecond
 	file := s.path
-	s.path = filepath.Join(file, "not-a-dir", fileName)
+	s.path = filepath.Join(file, "not-a-dir", FileName)
 	s.mu.Unlock()
 	var log syncBuffer
 	logging.SetOutput(&log)
@@ -790,7 +790,7 @@ func TestEachOutageIsLogged(t *testing.T) {
 	}
 	file := s.path
 	for range 2 {
-		s.path = filepath.Join(file, "not-a-dir", fileName)
+		s.path = filepath.Join(file, "not-a-dir", FileName)
 		if err := s.End("a"); err == nil {
 			t.Fatal("End saved, so this test proves nothing")
 		}

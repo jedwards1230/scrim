@@ -145,6 +145,8 @@ func (s *Server) handleOperatorMigration(w http.ResponseWriter, r *http.Request)
 			moved, links, err = s.migrateToOperator(info.ID, operator)
 		}
 		switch {
+		case errors.Is(err, canvas.ErrReservedID):
+			resp.Failed = append(resp.Failed, migrationFailure{ID: info.ID, Error: reservedNameFailure})
 		case err != nil:
 			resp.Failed = append(resp.Failed, migrationFailure{ID: info.ID, Error: "the canvas's metadata could not be read or written"})
 		case moved:
@@ -191,6 +193,9 @@ func (s *Server) legacyDevices() (admins, unbound []adminDevice, err error) {
 // links moving it would drop, reading its metadata strictly: unreadable
 // metadata is an error, never "admin". It is the dry run's question.
 func (s *Server) adminOwned(id string) (bool, int, error) {
+	if err := canvas.CheckReserved(s.metaDir, id); err != nil {
+		return false, 0, err
+	}
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		return false, 0, err
