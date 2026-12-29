@@ -6,7 +6,8 @@
 #
 # ARG VERSION/COMMIT/DATE mirror the Makefile's -ldflags stamping (see
 # internal/version) so a container-built binary reports the same version
-# info `make build` would.
+# info `make build` would. Like the release binaries, it is built without
+# debugging data (-s -w).
 ARG VERSION=docker
 ARG COMMIT=unknown
 ARG DATE=
@@ -20,7 +21,7 @@ COPY go.mod go.sum ./
 RUN go mod download
 COPY . .
 RUN CGO_ENABLED=0 GOOS=linux go build \
-    -ldflags "-X github.com/jedwards1230/scrim/internal/version.Version=${VERSION} -X github.com/jedwards1230/scrim/internal/version.Commit=${COMMIT} -X github.com/jedwards1230/scrim/internal/version.Date=${DATE}" \
+    -ldflags "-s -w -X github.com/jedwards1230/scrim/internal/version.Version=${VERSION} -X github.com/jedwards1230/scrim/internal/version.Commit=${COMMIT} -X github.com/jedwards1230/scrim/internal/version.Date=${DATE}" \
     -o /out/scrim .
 RUN mkdir /data
 
