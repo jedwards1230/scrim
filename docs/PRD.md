@@ -465,7 +465,9 @@ and on the gallery's own render context.
   frame token died (§7.9). No answer, or a `5xx`, is not a refusal: it asks again, after 2s at first
   and at most every 30s. A server that sends no `state` gets a reload on every reconnect.
 - **Caps (hub only):** 256 connections global, 32 per canvas; over-cap returns `503` before any
-  200 header is written. The local daemon is uncapped.
+  200 header is written. On an Accounts hub each person may hold half of either cap, over all
+  their sessions, devices and agents, and all viewers who aren't signed in may together hold half
+  of the global one. The local daemon is uncapped.
 - The connection is registered with the hub *before* response headers are written, so a
   connection count is never observably behind the socket.
 
@@ -561,7 +563,7 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   nothing else: no canvas creation, no devices, no sharing onward. The role bounds what a
   principal may do; ownership and grants still decide which canvas it may do it to, so this adds a
   ceiling rather than a second ACL.
-- **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json`, `meta/tokens.json`
+- **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json` (0600), `meta/tokens.json`
   (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json`
   (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/canvas-data/local/<id>/`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,

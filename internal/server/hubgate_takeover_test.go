@@ -198,7 +198,7 @@ func TestCreateRechecksTargetUnderLock(t *testing.T) {
 	s, _ := newHubTestServer(t, []string{"127.0.0.0/8"}, "")
 	bob := takeoverCallers(t, s)[0]
 
-	unlock := s.hubCfg.pushLocks.lock("contested")
+	unlock := s.hubCfg.pushLocks.Lock("contested")
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()
@@ -238,7 +238,7 @@ func TestCopyRechecksTargetUnderLock(t *testing.T) {
 	ownedCanvas(t, s, "bobs", "bob@example.com")
 	bob := takeoverCallers(t, s)[0]
 
-	unlock := s.hubCfg.pushLocks.lock("contested")
+	unlock := s.hubCfg.pushLocks.Lock("contested")
 	done := make(chan *httptest.ResponseRecorder, 1)
 	go func() {
 		rec := httptest.NewRecorder()

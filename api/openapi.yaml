@@ -1021,7 +1021,9 @@ paths:
                 $ref: '#/components/schemas/Error'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
-          description: Request too large or feedback exceeds the 512 KiB canvas limit.
+          description: >-
+            Request too large, feedback exceeds the 512 KiB canvas limit, or a caller who is neither
+            the canvas's owner nor the admin already takes up half of it.
         '500':
           $ref: '#/components/responses/InternalError'
         '503':
@@ -1338,7 +1340,8 @@ paths:
           $ref: '#/components/responses/NotFound'
         '409':
           description: >-
-            The canvas already has the maximum of 32 share links; delete one before adding another.
+            The canvas already has the maximum of 32 share links or of 200 grants; delete one before
+            adding another. An existing grant's role can still be changed.
           content:
             application/json:
               schema:
@@ -3703,7 +3706,9 @@ components:
           description: The class of principal to share with.
         target:
           type: string
-          description: Required for user (email) and group (group name) kinds; omitted for everyone/link.
+          description: >-
+            Required for user (email) and group (group name) kinds, at most 256 bytes; omitted for
+            everyone/link.
       required: [kind]
 
     CreateGrantResponse:

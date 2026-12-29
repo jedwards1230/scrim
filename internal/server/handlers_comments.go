@@ -222,6 +222,10 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 			t.Messages = append(t.Messages, m)
 			t.notify(a.principal)
 		}
+		// The owner can delete anything here, so only others have a share.
+		if !a.moderator && d.overShare(a.author) {
+			return http.StatusRequestEntityTooLarge, nil
+		}
 		status, result = http.StatusCreated, map[string]string{"id": m.ID, "thread_id": in.ThreadID}
 	case "delete":
 		status = d.delete(r.PathValue("commentID"), a)

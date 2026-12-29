@@ -305,7 +305,7 @@ func TestHubRegisterStateIsAtomic(t *testing.T) {
 		before := h.state("a")
 		var wg sync.WaitGroup
 		wg.Go(func() { h.broadcast("a") })
-		events, state, unregister, _ := h.register("a", false)
+		events, state, unregister, _ := h.register("a", "", false)
 		wg.Wait()
 		signaled := len(events.reload) == 1
 		if inState := state != before; inState == signaled {

@@ -34,15 +34,20 @@ var frameStorageScript string
 const frameSandboxPolicy = "allow-scripts allow-forms allow-popups allow-modals allow-downloads"
 
 // handleCanvasRedirect sends /c/<id> (no trailing slash) to /c/<id>/, which
-// is what the static-serving pattern actually matches.
+// is what the static-serving pattern actually matches. A share link's ?k= comes
+// along: without it the viewer would have no access there.
 func (s *Server) handleCanvasRedirect(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	if err := canvas.ValidateID(id); err != nil {
 		http.NotFound(w, r)
 		return
 	}
+	target := "/c/" + id + "/"
+	if k := r.URL.Query().Get("k"); k != "" {
+		target += "?" + url.Values{"k": {k}}.Encode()
+	}
 	//nolint:gosec // G710 false positive: the target is the relative "/c/<id>/", and ValidateID has already 404'd anything that isn't a plain canvas id.
-	http.Redirect(w, r, "/c/"+id+"/", http.StatusMovedPermanently)
+	http.Redirect(w, r, target, http.StatusMovedPermanently)
 }
 
 // handleCanvasIndexRedirect sends the bare canvas prefix -- /c and /c/, a

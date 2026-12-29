@@ -171,7 +171,10 @@ admin token's alone, through a transfer or the one-time
   (`ReadTimeout` 60s / `IdleTimeout` 120s, so a slow-trickle body can't pin a
   connection forever — SSE responses stay unbounded, `WriteTimeout` is 0) and a
   concurrent SSE (live-reload) connection cap (256 total, 32 per canvas;
-  `/c/<id>/__events` returns 503 past the ceiling). Both are hub-only, so the
+  `/c/<id>/__events` returns 503 past the ceiling). On an Accounts hub one
+  person can hold at most half of either cap, and everyone who isn't signed in
+  at most half of the total, so nobody can use up live reload for the rest.
+  Both guards are hub-only, so the
   local daemon is byte-identical.
 - `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and pins the
   [hub mode](#hub-modes). Unset, the mode follows `--oidc-issuer`; a value that
@@ -876,7 +879,8 @@ browser only, `agent_id` from the picker), or `/ack` (`delivery_id` from
 assignment; the API still requires an authenticated owner, admin or role grant.
 
 Each message is plain text up to 8 KiB UTF-8. The discussion and delivery
-state share 512 KiB per canvas including JSON and attribution. They live in
+state share 512 KiB per canvas including JSON and attribution, and anyone but
+the owner and the admin can fill at most half of that (`413`). They live in
 `meta/comments/<id>.json`, outside the servable files, snapshots and canvas
 storage. Copies never import source discussion. Replacing content or reverting
 keeps the target’s discussion. Transfer keeps it for the new owner and retained

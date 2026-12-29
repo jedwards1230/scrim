@@ -19,12 +19,14 @@ type canvasEvents struct {
 // connected" liveness signal.
 type hub struct {
 	mu      sync.Mutex
-	clients map[string]map[canvasEvents]struct{}
+	clients map[string]map[canvasEvents]string // to the viewer (see register)
 	// total is the running count of connected clients across every canvas
 	// (the sum of the inner map lengths), maintained incrementally so the
 	// global-cap check in register stays O(1) under a connection flood
 	// rather than re-summing the map on every open.
 	total int
+	// viewers counts the connections of each viewer with a share (see register).
+	viewers map[string]int
 
 	// maxGlobal and maxPerCanvas cap the number of concurrent SSE clients
 	// (0 = unlimited). They are set only for a hub (see NewHub); newHub
@@ -51,7 +53,8 @@ type hub struct {
 
 func newHub() *hub {
 	return &hub{
-		clients:  make(map[string]map[canvasEvents]struct{}),
+		clients:  make(map[string]map[canvasEvents]string),
+		viewers:  make(map[string]int),
 		instance: rand.Text(),
 		changes:  make(map[string]string),
 		closed:   make(chan struct{}),
@@ -65,7 +68,11 @@ func newHub() *hub {
 // to be signaled on reload, never both and never neither. ok is false (and
 // unregister nil) when a configured cap is already at its ceiling. Both caps
 // are checked under the same lock as the insert.
-func (h *hub) register(id string, watchComments bool) (events canvasEvents, state string, unregister func(), ok bool) {
+//
+// viewer names who connects. One viewer gets at most half of each cap, so
+// nobody can keep everybody else from live reload. anonymousViewers are many
+// people, so they share only half of the global cap, and "" has no share.
+func (h *hub) register(id, viewer string, watchComments bool) (events canvasEvents, state string, unregister func(), ok bool) {
 	h.mu.Lock()
 	if h.maxGlobal > 0 && h.total >= h.maxGlobal {
 		h.mu.Unlock()
@@ -75,14 +82,21 @@ func (h *hub) register(id string, watchComments bool) (events canvasEvents, stat
 		h.mu.Unlock()
 		return canvasEvents{}, "", nil, false
 	}
+	if h.overShareLocked(id, viewer) {
+		h.mu.Unlock()
+		return canvasEvents{}, "", nil, false
+	}
 	events.reload = make(chan struct{}, 1)
 	if watchComments {
 		events.comments = make(chan struct{}, 1)
 	}
 	if h.clients[id] == nil {
-		h.clients[id] = make(map[canvasEvents]struct{})
+		h.clients[id] = make(map[canvasEvents]string)
 	}
-	h.clients[id][events] = struct{}{}
+	h.clients[id][events] = viewer
+	if viewer != "" {
+		h.viewers[viewer]++
+	}
 	h.total++
 	state = h.stateLocked(id)
 	h.mu.Unlock()
@@ -93,9 +107,38 @@ func (h *hub) register(id string, watchComments bool) (events canvasEvents, stat
 		if len(h.clients[id]) == 0 {
 			delete(h.clients, id)
 		}
+		if viewer != "" {
+			if h.viewers[viewer]--; h.viewers[viewer] == 0 {
+				delete(h.viewers, viewer)
+			}
+		}
 		h.total--
 		h.mu.Unlock()
 	}, true
+}
+
+// anonymousViewers is the viewer of every connection to an Accounts hub that
+// nobody signed in for.
+const anonymousViewers = "anonymous"
+
+// overShareLocked reports whether viewer already holds its half of a cap.
+func (h *hub) overShareLocked(id, viewer string) bool {
+	if viewer == "" {
+		return false
+	}
+	if h.maxGlobal > 0 && h.viewers[viewer] >= max(h.maxGlobal/2, 1) {
+		return true
+	}
+	if h.maxPerCanvas == 0 || viewer == anonymousViewers {
+		return false
+	}
+	here := 0
+	for _, v := range h.clients[id] {
+		if v == viewer {
+			here++
+		}
+	}
+	return here >= max(h.maxPerCanvas/2, 1)
 }
 
 // stateLocked returns canvas id's state: an opaque value that stays the same

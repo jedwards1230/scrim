@@ -21,8 +21,9 @@ import (
 	"regexp"
 	"sort"
 	"strings"
-	"sync"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/keylock"
 )
 
 // metaLocks serializes the read-modify-write of a single canvas's metadata
@@ -39,36 +40,7 @@ import (
 // UpdateSubjects take it too. The other two mutators of the file take no lock
 // at all: CopyMeta writes (and removes) it directly, and
 // Delete removes it directly, so neither is serialized against them.
-var metaLocks keyedMutex
-
-// keyedMutex hands out a distinct mutex per string key, so callers can
-// serialize work on the same key while letting different keys run in parallel.
-// Entries are created on demand and never reclaimed -- the key space is canvas
-// ids, which is small and bounded, so the leak is negligible and dropping an
-// entry would reintroduce the very race the lock exists to prevent (same
-// rationale as internal/server's keyedMutex).
-type keyedMutex struct {
-	mu sync.Mutex
-	m  map[string]*sync.Mutex
-}
-
-// lock acquires (creating if needed) the mutex for key and returns its unlock
-// func for the caller to defer.
-func (k *keyedMutex) lock(key string) func() {
-	k.mu.Lock()
-	if k.m == nil {
-		k.m = make(map[string]*sync.Mutex)
-	}
-	mu, ok := k.m[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		k.m[key] = mu
-	}
-	k.mu.Unlock()
-
-	mu.Lock()
-	return mu.Unlock
-}
+var metaLocks keylock.Map
 
 // Grant kinds. A canvas is private by default (visible only to its owner);
 // each grant on a canvas widens that visibility for one class of principal.
@@ -310,7 +282,7 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 	}
 	// Serialize the metadata read->mutate->write against every other writer of
 	// this id, so a concurrent grant op (or another Create) can't clobber it.
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	var existing meta
 	if strict {
 		m, err := readMetaStrict(metaDir, id)
@@ -401,7 +373,7 @@ func SetOwner(metaDir, id string, owner Ref) error {
 	if err := ValidateID(id); err != nil {
 		return err
 	}
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
 		return err
@@ -420,7 +392,7 @@ func MarkDeleting(metaDir, id string) error {
 	if err := ValidateID(id); err != nil {
 		return err
 	}
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
 		return err
@@ -497,7 +469,7 @@ func setOwnerIf(metaDir, id string, newOwner Ref, allow func(current Ref) bool, 
 	if err := ValidateID(id); err != nil {
 		return Ref{}, false, nil, err
 	}
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	// Read strictly: readMeta's zero value on ANY failure would present an
 	// unreadable or corrupt file as "no owner", and an ownership decision must
 	// not be made on that. Only a missing file is genuinely ownerless.
@@ -533,6 +505,13 @@ var ErrTooManyLinks = fmt.Errorf("canvas already has %d share links; delete one 
 // ErrInvalidGrantRole rejects an unknown role or a non-viewer link.
 var ErrInvalidGrantRole = errors.New("role must be viewer, commenter or editor; links are viewer only")
 
+// MaxGrants bounds all of one canvas's grants. Every gate decision reads them. A
+// canvas that has more already keeps them.
+const MaxGrants = 200
+
+// ErrTooManyGrants is SetGrant's refusal of a new grant past MaxGrants.
+var ErrTooManyGrants = fmt.Errorf("canvas already has %d grants; delete one first, or share with a group", MaxGrants)
+
 // AddGrant records g when the caller does not need SetGrant's result.
 func AddGrant(metaDir, id string, g Grant) error {
 	_, _, err := SetGrant(metaDir, id, g, nil)
@@ -543,7 +522,8 @@ func AddGrant(metaDir, id string, g Grant) error {
 // kind and target. It returns the resulting role and whether it added a grant.
 // Omitting the role preserves an existing grant (old clients) and defaults to
 // Viewer on creation. Changing roles never rebinds a user to another account.
-// Every link is a new grant, subject to MaxLinkGrants.
+// Every link is a new grant, subject to MaxLinkGrants. New grants of any kind are
+// subject to MaxGrants.
 func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role string, created bool, err error) {
 	if err := ValidateID(id); err != nil {
 		return "", false, err
@@ -551,7 +531,7 @@ func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role st
 	if g.Role != "" && g.Role != g.EffectiveRole() {
 		return "", false, ErrInvalidGrantRole
 	}
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
 		return "", false, err
@@ -591,6 +571,9 @@ func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role st
 			return role, false, nil
 		}
 	}
+	if len(m.Grants) >= MaxGrants {
+		return "", false, ErrTooManyGrants
+	}
 	g.Role = g.EffectiveRole()
 	m.Grants = append(m.Grants, g)
 	if err := writeMeta(metaDir, id, m); err != nil {
@@ -608,7 +591,7 @@ func RemoveGrant(metaDir, id string, match func(Grant) bool) (removed int, err e
 	if err := ValidateID(id); err != nil {
 		return 0, err
 	}
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
 		return 0, err
@@ -917,7 +900,7 @@ func CopyMeta(metaDir, from, to string) error {
 	if err := os.MkdirAll(metaDir, 0o755); err != nil { //nolint:gosec // metadata dir is user-owned working state, not sensitive
 		return fmt.Errorf("creating metadata dir: %w", err)
 	}
-	if err := os.WriteFile(metaPath(metaDir, to), data, 0o644); err != nil { //nolint:gosec // metadata is not sensitive
+	if err := os.WriteFile(metaPath(metaDir, to), data, 0o600); err != nil {
 		return fmt.Errorf("writing canvas metadata %s: %w", to, err)
 	}
 	return nil
@@ -962,7 +945,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 	default:
 		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
 	}
-	defer metaLocks.lock(to)()
+	defer metaLocks.Lock(to)()
 	cur, err := readMetaStrict(metaDir, to)
 	if err != nil {
 		return err
@@ -1001,7 +984,7 @@ func UpdateSubjects(metaDir, id string, edit func(*Subjects) bool) (bool, error)
 	if err := ValidateID(id); err != nil {
 		return false, err
 	}
-	defer metaLocks.lock(id)()
+	defer metaLocks.Lock(id)()
 	data, err := os.ReadFile(metaPath(metaDir, id)) //nolint:gosec // id is validated above
 	switch {
 	case errors.Is(err, fs.ErrNotExist):
@@ -1102,6 +1085,8 @@ func writeMeta(metaDir, id string, m meta) error {
 		return fmt.Errorf("encoding canvas metadata: %w", err)
 	}
 
+	// CreateTemp makes the file 0600, and it stays so: it names the owner and
+	// everybody the canvas is shared with.
 	tmp, err := os.CreateTemp(metaDir, "."+id+"-*.json.tmp")
 	if err != nil {
 		return fmt.Errorf("creating temp metadata file: %w", err)
@@ -1115,9 +1100,6 @@ func writeMeta(metaDir, id string, m meta) error {
 	}
 	if err := tmp.Close(); err != nil {
 		return fmt.Errorf("closing temp metadata file: %w", err)
-	}
-	if err := os.Chmod(tmpPath, 0o644); err != nil { //nolint:gosec // metadata is not sensitive
-		return fmt.Errorf("setting metadata file permissions: %w", err)
 	}
 	if err := os.Rename(tmpPath, metaPath(metaDir, id)); err != nil {
 		return fmt.Errorf("renaming metadata file into place: %w", err)
