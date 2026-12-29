@@ -71,6 +71,11 @@ Secret that holds the admin push token at all.
 {{- .Values.secrets.oidcSecret | default (printf "%s-oidc" (include "scrim.hubFullname" .)) -}}
 {{- end -}}
 
+{{/* The Secret with the hub's tool secret and its client secrets at tool servers. */}}
+{{- define "scrim.hubToolsSecret" -}}
+{{- .Values.secrets.toolsSecret | default (printf "%s-tools" (include "scrim.hubFullname" .)) -}}
+{{- end -}}
+
 {{/*
 The credential the mcp workload presents to the hub (#190): "attestor" or
 "pushToken". mcp.hubCredential pins it; empty derives it, and refuses to guess

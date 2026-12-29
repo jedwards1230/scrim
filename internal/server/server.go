@@ -31,6 +31,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/session"
 	"github.com/jedwards1230/scrim/internal/state"
 	"github.com/jedwards1230/scrim/internal/telemetry"
+	"github.com/jedwards1230/scrim/internal/toolconn"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -99,6 +100,10 @@ type Server struct {
 	// record. The admin push-token path deliberately never consults it, so a
 	// broken registry leaves the machine plane (and hub recovery) untouched.
 	sessions *session.Store
+
+	// tools holds people's logins to remote MCP servers (toolconns.go). Non-nil
+	// only for an Accounts hub whose operator listed such servers.
+	tools *toolconn.Manager
 
 	// agents is the hub's registry of agent connections: the OAuth-authenticated
 	// MCP clients that reach a principal's canvases through scrim mcp's
@@ -273,6 +278,19 @@ func (s *Server) Run(ctx context.Context) error {
 		defer func() {
 			cancel()
 			<-logDone
+		}()
+	}
+	if s.tools != nil {
+		// Stopped after the HTTP server, so what the last requests began can end.
+		toolsDone := make(chan struct{})
+		toolsCtx, stop := context.WithCancel(context.WithoutCancel(ctx))
+		go func() {
+			defer close(toolsDone)
+			s.tools.Run(toolsCtx)
+		}()
+		defer func() {
+			stop()
+			<-toolsDone
 		}()
 	}
 	if s.telemetry != nil {

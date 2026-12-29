@@ -4,6 +4,9 @@
 //
 // It signs every authorization request in as one fixed person, so it is a
 // test fixture and nothing else. It is never part of a release build.
+//
+// With --tools it also runs a remote MCP server that has its own login system,
+// for the tool connections tests.
 package main
 
 import (
@@ -11,9 +14,11 @@ import (
 	"fmt"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
+	"github.com/jedwards1230/scrim/internal/toolconn/toolconntest"
 )
 
 func main() {
@@ -21,6 +26,7 @@ func main() {
 	subject := flag.String("subject", "user-abc", "the sub claim every issued ID token carries")
 	email := flag.String("email", "user@example.com", "the email claim every issued ID token carries")
 	emailVerified := flag.Bool("email-verified", false, "issue email_verified=true, so a sign-in binds the address to the account")
+	tools := flag.String("tools", "", "also run an MCP server with these read-only tools, comma-separated, and print \"tools <url> <issuer>\"")
 	flag.Parse()
 
 	idp, err := oidctest.Start(*addr)
@@ -33,6 +39,12 @@ func main() {
 		idp.EmailVerified = true
 	}
 	fmt.Println(idp.Issuer())
+	if *tools != "" {
+		site := toolconntest.Start(strings.Split(*tools, ",")...)
+		defer site.Close()
+		site.Set(func(k *toolconntest.Knobs) { k.Person = *subject })
+		fmt.Println("tools", site.URL(), site.Issuer())
+	}
 
 	sig := make(chan os.Signal, 1)
 	signal.Notify(sig, os.Interrupt, syscall.SIGTERM)

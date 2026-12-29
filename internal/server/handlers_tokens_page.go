@@ -10,7 +10,10 @@ import (
 //go:embed templates/tokens.html.tmpl
 var tokensTemplateSrc string
 
-var tokensTemplate = mustPageTemplate("tokens", tokensTemplateSrc)
+//go:embed templates/toolconns.html.tmpl
+var toolConnsTemplateSrc string
+
+var tokensTemplate = mustPageTemplate("tokens", toolConnsTemplateSrc+tokensTemplateSrc)
 
 // tokensPageData is the devices-and-access page's render context. All three
 // lists -- browser sign-ins (GET /api/sessions), agent connections
@@ -25,6 +28,8 @@ type tokensPageData struct {
 	// CanMint says whether this hub can mint from the browser at all: minting
 	// is a step-up re-login, so it needs OIDC (see handlers_token_mint.go).
 	CanMint bool
+	// ToolConnections says whether the operator listed any tool servers.
+	ToolConnections bool
 }
 
 // handleTokensPage serves GET /tokens (hub only): the server-rendered "devices
@@ -51,6 +56,8 @@ func (s *Server) handleTokensPage(w http.ResponseWriter, r *http.Request) {
 		Version: version.Short(),
 		Account: accountFrom(claimsFrom(r.Context())),
 		CanMint: s.oidcAuth != nil,
+
+		ToolConnections: s.tools != nil,
 	}
 
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")

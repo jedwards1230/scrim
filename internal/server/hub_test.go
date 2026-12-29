@@ -110,6 +110,12 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodPost, operatorMigrationPath},
 		// The identity migration (#208).
 		{http.MethodPost, identityMigrationPath},
+		// Tool connections need an Accounts hub, and an operator who asked.
+		{http.MethodGet, "/api/tool-connections"},
+		{http.MethodPost, "/api/tool-connections/notes/check"},
+		{http.MethodDelete, "/api/tool-connections/notes"},
+		{http.MethodPost, "/tool-connections/notes/connect"},
+		{http.MethodGet, "/tool-connections/notes/callback"},
 	} {
 		req := httptest.NewRequest(mr.method, mr.path, nil)
 		rec := httptest.NewRecorder()

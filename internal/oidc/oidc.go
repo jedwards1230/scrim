@@ -163,6 +163,9 @@ type Config struct {
 	// there is simply nothing to consult. That is the standalone-oidc case
 	// (this package's own tests); the hub always wires it.
 	RegisterSession func(sess Session, userAgent string, expiry time.Time) error
+	// SessionStarted, if non-nil, is called right after a login's session cookie
+	// was set, once per session, to set cookies that belong to that session.
+	SessionStarted func(w http.ResponseWriter, sess Session, expiry time.Time)
 	// EndSession, if non-nil, is called on logout with the session id being
 	// signed out, so the registry entry goes away at the same moment the
 	// cookie does. Best-effort by contract: logout has already cleared the
@@ -286,6 +289,7 @@ type Authenticator struct {
 	onLogin         func(email, name string, groups []string)
 	upsertAccount   func(p Profile) error
 	registerSession func(sess Session, userAgent string, expiry time.Time) error
+	sessionStarted  func(w http.ResponseWriter, sess Session, expiry time.Time)
 	endSession      func(id string)
 	onStepUp        func(w http.ResponseWriter, r *http.Request, su StepUp)
 	onFreshLogin    func(w http.ResponseWriter, r *http.Request, fl FreshLogin)
@@ -419,6 +423,7 @@ func New(ctx context.Context, cfg Config) (*Authenticator, error) {
 		onLogin:               cfg.OnLogin,
 		upsertAccount:         cfg.UpsertAccount,
 		registerSession:       cfg.RegisterSession,
+		sessionStarted:        cfg.SessionStarted,
 		endSession:            cfg.EndSession,
 		onStepUp:              cfg.OnStepUp,
 		onFreshLogin:          cfg.OnFreshLogin,
@@ -703,6 +708,9 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	}
 
 	a.setCookie(w, SessionCookieName, value, expiry.Sub(now))
+	if a.sessionStarted != nil {
+		a.sessionStarted(w, sess, expiry)
+	}
 
 	// The new cookie replaces the one this browser had, so nobody could sign
 	// that session out by logging out any more. End it.

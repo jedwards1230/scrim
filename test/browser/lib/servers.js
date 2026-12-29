@@ -14,6 +14,7 @@ import { promisify } from "node:util";
 
 const PERSON = "person@browser.example";
 const ADMIN_TOKEN = "browser-test-admin";
+const TOOL_CLIENT_SECRET = "tool-client:secret%/+"; // as internal/toolconn/toolconntest has it
 
 // Ports come from 10000-19999: above 7777/7788, below scripts/e2e.sh's block
 // and below the ephemeral range, so a client socket can't take a server's port
@@ -213,11 +214,18 @@ export class LocalDaemon extends Server {
 }
 
 export class Hub extends Server {
-  async start(browser, roles = {}) {
+  // tools lists the remote MCP servers people can connect to here, as
+  // {name: [tools]}. They are all the fake provider's one server, which has the
+  // read-only tools of the first.
+  async start(browser, roles = {}, tools = {}) {
     const idpPort = await freePort();
+    const [readOnly] = Object.values(tools);
     this.idp = new Process(
       "fakeidp",
-      ["--addr", `127.0.0.1:${idpPort}`, "--subject", "browser-person", "--email", PERSON, "--email-verified"],
+      [
+        ...["--addr", `127.0.0.1:${idpPort}`, "--subject", "browser-person", "--email", PERSON, "--email-verified"],
+        ...(readOnly ? ["--tools", readOnly.join()] : []),
+      ],
       this.root,
     );
     const issuer = await this.idp.waitUntil(() => this.idp.output.match(/^http\S+$/m)?.[0]);
@@ -233,6 +241,7 @@ export class Hub extends Server {
       ...["--oidc-redirect-url", `${this.url}/auth/callback`, "--oidc-secure-cookies=false"],
       // Fixed, so a sign-in survives a restart as it does on a real hub.
       ...["--oidc-session-secret", "browser-test-session-secret-0123456789"],
+      ...(readOnly ? await this.toolArgs(tools) : []),
     ];
     await this.run();
 
@@ -247,6 +256,20 @@ export class Hub extends Server {
       if (Object.hasOwn(roles, id)) await this.grantPerson(id, roles[id]);
       else await this.giveToPerson(id);
     }
+  }
+
+  async toolArgs(tools) {
+    const [, url, issuer] = await this.idp.waitUntil(() => this.idp.output.match(/^tools (\S+) (\S+)$/m));
+    const write = (name, content) => {
+      writeFileSync(path.join(this.root, name), content);
+      return path.join(this.root, name);
+    };
+    const client = { issuer, client_id: "scrim-tools", client_secret_file: write("client-secret", TOOL_CLIENT_SECRET) };
+    const servers = Object.entries(tools).map(([name, tools]) => ({ name, url, tools, ...client }));
+    return [
+      ...["--tool-servers-file", write("tool-servers.json", JSON.stringify({ servers }))],
+      ...["--tool-secret-file", write("tool-secret", "browser-test-tool-secret-0123456789")],
+    ];
   }
 
   async run() {

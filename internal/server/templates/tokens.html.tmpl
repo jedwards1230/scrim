@@ -47,6 +47,7 @@
   }
   .muted { color: var(--muted); font-size: 0.82rem; }
   .note { max-width: 42rem; line-height: 1.45; margin: 0 0 0.9rem; }
+  #tool-result, #tool-list > .note { font-size: 0.88rem; }
   .disclosure { margin-top: 0.5rem; }
   details.note summary { cursor: pointer; }
   details.note p { margin: 0.5rem 0 0; }
@@ -86,7 +87,7 @@
       </p>
     </details>
   </section>
-  <section id="access">
+{{if .ToolConnections}}{{template "tool-connections"}}{{end}}  <section id="access">
     <h2>Devices that act as you</h2>
     <p class="muted note">
       A CLI, agent or MCP client with a device token. What it creates is yours, and it can do anything you can
@@ -606,7 +607,7 @@
   loadSessions();
   loadAgents();
   load();
-})();
+{{if .ToolConnections}}{{template "tool-connections-js"}}{{end}}})();
 </script>
 </body>
 </html>

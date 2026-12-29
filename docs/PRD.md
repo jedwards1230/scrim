@@ -347,7 +347,8 @@ Common to every local verb:
 `--read-token`/`SCRIM_READ_TOKEN`, `--allow`/`SCRIM_HUB_ALLOW` (`127.0.0.0/8,::1/128`),
 `--idle-timeout` (disabled), `--no-mdns` (on), the `--oidc-*` family (`issuer`, `client-id`,
 `client-secret`, `redirect-url`, `post-logout-redirect-url`, `scopes`, `session-secret`,
-`session-ttl`, `session-max-lifetime`, `secure-cookies`).
+`session-ttl`, `session-max-lifetime`, `secure-cookies`), and `--tool-servers-file`/
+`SCRIM_TOOL_SERVERS_FILE` with `--tool-secret-file`/`SCRIM_TOOL_SECRET_FILE` (off).
 
 `--oidc-session-ttl` (default `168h`) is an **idle** window, not an absolute lifetime: using a
 session slides its deadline forward, so an active user is never signed out mid-use.
@@ -564,7 +565,8 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   principal may do; ownership and grants still decide which canvas it may do it to, so this adds a
   ceiling rather than a second ACL.
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json` (0600), `meta/tokens.json`
-  (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600), `meta/accounts.json`
+  (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600),
+  `meta/tool-connections.json` (0600), `meta/accounts.json`
   (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/canvas-data/local/<id>/`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,
   `meta/comments/<id>.json` (§7.9).

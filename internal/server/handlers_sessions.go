@@ -3,6 +3,8 @@ package server
 import (
 	"net/http"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/toolconn"
 )
 
 // sessionResponse is the view of a browser sign-in returned by the session
@@ -88,6 +90,7 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, "session not found")
 		return
 	}
+	s.endToolSession(id, toolconn.Key{})
 	w.WriteHeader(http.StatusNoContent)
 }
 

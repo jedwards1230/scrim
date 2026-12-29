@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/toolconn"
 )
 
 // readyzPath is the readiness probe (hub mode only). Like healthzPath it is the
@@ -70,6 +71,9 @@ func (s *Server) storeChecks() []storeCheck {
 	}
 	if s.sessions != nil {
 		checks = append(checks, storeCheck{"sessions.json", s.sessions.Err})
+	}
+	if s.tools != nil {
+		checks = append(checks, storeCheck{toolconn.FileName, s.tools.Err})
 	}
 	return checks
 }

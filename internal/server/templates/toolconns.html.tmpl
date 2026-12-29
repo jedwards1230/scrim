@@ -1,0 +1,161 @@
+{{/* The "Tool connections" section of Devices & access (tokens.html.tmpl), for a
+hub whose operator listed tool servers. The script runs inside that page's own,
+and uses its relative(), absolute() and card styles. */}}
+{{define "tool-connections"}}  <section id="tool-connections">
+    <h2>Tool connections</h2>
+    <p class="muted note">
+      Tool servers this hub's operator listed. You connect with your own login there. A connection is yours alone,
+      works only in this browser, and ends when you sign out of scrim here.
+    </p>
+    <p id="tool-result" class="note" role="status" hidden></p>
+    <div id="tool-list"><p class="muted">Loading&hellip;</p></div>
+    <div id="tool-error" class="error" role="alert" hidden></div>
+  </section>
+{{end}}
+{{define "tool-connections-js"}}
+  // ---- Tool connections ---------------------------------------------------
+  //
+  // Connect is a form, not a fetch: it navigates to the server's own sign-in
+  // and comes back here with ?tool=…&result=…. The rest is JSON. Names and hosts
+  // come from the operator, and go in as text all the same.
+  (function () {
+    var list = document.getElementById("tool-list");
+    var errorEl = document.getElementById("tool-error");
+    var resultEl = document.getElementById("tool-result");
+
+    function showToolError(msg) { errorEl.textContent = msg; errorEl.hidden = !msg; }
+
+    function line(cls, text) {
+      var el = document.createElement("div");
+      el.className = cls;
+      el.textContent = text;
+      return el;
+    }
+
+    // How the sign-in this page was sent back from went.
+    (function () {
+      var q = new URLSearchParams(location.search);
+      var tool = q.get("tool");
+      var text = {
+        "connected": "Connected to " + tool + ".",
+        "denied": tool + " did not allow the sign-in. Nothing was connected.",
+        "expired": "That sign-in to " + tool + " is no longer valid. Connect again.",
+        "sign-in": "Sign out of scrim and in again, then connect " + tool + ".",
+        "failed": "Couldn't connect to " + tool + ". Try again later; the hub's log says why for its operator."
+      };
+      var result = q.get("result");
+      // Only for a name that can be a server's: the address can be anybody's.
+      if (!Object.hasOwn(text, result) || !/^[a-z0-9-]{1,40}$/.test(tool || "")) return;
+      resultEl.textContent = text[result];
+      resultEl.hidden = false;
+      history.replaceState(null, "", location.pathname + location.hash);
+    })();
+
+    function showUsable(el, t) {
+      el.textContent = "Checking its tools…";
+      fetch("/api/tool-connections/" + encodeURIComponent(t.name) + "/check", { method: "POST", credentials: "same-origin" })
+        .then(function (resp) {
+          return resp.json().then(function (body) {
+            if (resp.ok) return body;
+            // A login that ended shows on the card itself.
+            if (resp.status === 409) { loadTools(); return null; }
+            throw new Error(body.error);
+          });
+        })
+        .then(function (found) {
+          if (!found) return;
+          el.textContent = found.usable + " of " + found.listed + (found.listed === 1 ? " tool" : " tools") + " usable";
+          if (found.usable < found.listed) {
+            el.textContent += ". The others are missing there or not marked read-only.";
+          }
+        })
+        .catch(function (err) {
+          el.textContent = "Couldn't check its tools" + (err && err.message ? ": " + err.message + "." : ".");
+        });
+    }
+
+    function toolCard(t, needsSignIn) {
+      var card = document.createElement("div");
+      card.className = "card token";
+      card.dataset.tool = t.name;
+      card.dataset.state = t.state;
+      var left = document.createElement("div");
+      left.appendChild(line("name", t.name));
+
+      var lead = line("lead", "Not connected");
+      if (t.state === "connected") {
+        lead.textContent = "Connected " + relative(t.connected_at);
+        lead.title = absolute(t.connected_at);
+      } else if (t.state === "reconnect") {
+        lead.textContent = "The login there ended. Connect again to use it.";
+      } else if (t.state === "no_sign_in") {
+        lead.textContent = "Ready. It needs no sign-in.";
+      } else {
+        lead.classList.add("never");
+      }
+      left.appendChild(lead);
+      left.appendChild(line("detail", t.host));
+      if (t.state === "connected" || t.state === "no_sign_in") {
+        var usable = line("detail", "");
+        usable.dataset.usable = "";
+        left.appendChild(usable);
+        showUsable(usable, t);
+      }
+      card.appendChild(left);
+
+      var btn = document.createElement("button");
+      btn.className = "btn";
+      if (t.state === "connected") {
+        btn.type = "button";
+        btn.textContent = "Disconnect";
+        btn.setAttribute("aria-label", "Disconnect " + t.name);
+        btn.addEventListener("click", function () { btn.disabled = true; disconnect(t); });
+        card.appendChild(btn);
+      } else if (t.state !== "no_sign_in" && !needsSignIn) {
+        var form = document.createElement("form");
+        form.method = "post";
+        form.action = "/tool-connections/" + encodeURIComponent(t.name) + "/connect";
+        btn.type = "submit";
+        btn.textContent = "Connect";
+        btn.setAttribute("aria-label", "Connect " + t.name);
+        form.appendChild(btn);
+        card.appendChild(form);
+      }
+      return card;
+    }
+
+    function loadTools() {
+      fetch("/api/tool-connections", { credentials: "same-origin" })
+        .then(function (resp) {
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          return resp.json();
+        })
+        .then(function (all) {
+          list.replaceChildren();
+          var signIns = all.servers.some(function (t) { return t.state !== "no_sign_in"; });
+          if (all.needs_sign_in && signIns) {
+            list.appendChild(line("note", "To connect, sign out of scrim in this browser and sign in again first."));
+          }
+          all.servers.forEach(function (t) { list.appendChild(toolCard(t, all.needs_sign_in)); });
+        })
+        .catch(function () {
+          list.replaceChildren(line("muted", "Couldn't load your tool connections."));
+        });
+    }
+
+    function disconnect(t) {
+      showToolError("");
+      resultEl.hidden = true;
+      fetch("/api/tool-connections/" + encodeURIComponent(t.name), { method: "DELETE", credentials: "same-origin" })
+        .then(function (resp) {
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+        })
+        .catch(function () { showToolError("Couldn't finish disconnecting " + t.name + ". Try again."); })
+        .then(loadTools);
+    }
+
+    // A page the back button brings back may show what is no longer so.
+    window.addEventListener("pageshow", function (e) { if (e.persisted) loadTools(); });
+    loadTools();
+  })();
+{{end}}

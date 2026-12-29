@@ -23,6 +23,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/principal"
 	"github.com/jedwards1230/scrim/internal/session"
 	"github.com/jedwards1230/scrim/internal/telemetry"
+	"github.com/jedwards1230/scrim/internal/toolconn"
 	"github.com/jedwards1230/scrim/internal/version"
 )
 
@@ -103,6 +104,9 @@ type HubOptions struct {
 	// Telemetry, when non-nil, has the hub measure itself and send the result
 	// to the operator's OpenTelemetry collector (see telemetry.go).
 	Telemetry *telemetry.Config
+	// Tools, when non-nil, lists the remote MCP servers people may connect with a
+	// login of their own (toolconns.go). Accounts hubs only.
+	Tools *toolconn.Config
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
@@ -188,6 +192,9 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// discovery), so a contradictory config is refused on its own terms.
 	mode, err := opts.HubMode()
 	if err != nil {
+		return nil, err
+	}
+	if err := opts.checkTools(mode); err != nil {
 		return nil, err
 	}
 	nets, err := parseCIDRs(opts.AllowCIDRs)
@@ -370,7 +377,15 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 				if err := sessions.End(id); err != nil {
 					logging.Error(logging.CategoryAuth, fmt.Errorf("session registry: %w", err))
 				}
+				s.endToolSession(id, toolconn.Key{})
 			}
+		}
+
+		if opts.Tools != nil {
+			if err := s.startTools(*opts.Tools, oc.RedirectURL); err != nil {
+				return nil, err
+			}
+			oc.SessionStarted = s.giveToolKey
 		}
 
 		// Minting a user token from a browser completes inside a step-up
