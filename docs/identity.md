@@ -605,8 +605,8 @@ the root write credential.
   `pending` while it is bound to nobody), `group`,
   `everyone` (any authenticated viewer), `link` (an unguessable secret, shown
   once at creation, redeemed as `?k=<secret>`). The browser's share dialog drives
-  these natively for a session that owns the canvas. Like every browser write, it
-  must come from the hub's own pages (`Sec-Fetch-Site` or `Origin`). The
+  these natively for a session that owns the canvas. A browser's
+  request must come from the hub's own pages (`Sec-Fetch-Site` or `Origin`). The
   `share_canvas`/`list_grants`/`unshare_canvas` MCP tools and the
   [`scrim share`/`grants`/`unshare`](hub.md#sharing-from-the-terminal) verbs do
   the same over the machine API. See [The share dialog](#the-share-dialog)
