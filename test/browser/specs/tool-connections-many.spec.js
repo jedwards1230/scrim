@@ -15,6 +15,8 @@ test("every connection is checked after a restart, a few at a time", async ({ hu
     await expect(page.locator("#tool-connections").getByRole("status")).toHaveText(`Connected to ${name}.`);
   }
 
+  // This page checks them too. Let it finish, or its last checks count below.
+  await expect(cards.filter({ hasText: "1 read-only tool" })).toHaveCount(names.length);
   await hub.restart();
   const checks = new Set();
   let most = 0;
