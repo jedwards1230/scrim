@@ -200,7 +200,7 @@ func TestCLILoginFlow(t *testing.T) {
 
 // TestCLILoginRefusesNonLoopbackRedirect: the hub sends a code only to the
 // CLI's own loopback listener -- 127.0.0.1 or [::1], plain http, an explicit
-// port -- on both the page and the form.
+// port, the one path it serves -- on both the page and the form.
 func TestCLILoginRefusesNonLoopbackRedirect(t *testing.T) {
 	s, _, _ := newOIDCHub(t)
 	good := newCLIPKCE("http://127.0.0.1:53682/callback")
@@ -217,6 +217,12 @@ func TestCLILoginRefusesNonLoopbackRedirect(t *testing.T) {
 		"http://127.0.0.1:53682/callback?x=1",
 		"http://127.0.0.1:53682/callback#frag",
 		"http://127.0.0.1:53682",
+		"http://127.0.0.1:53682/",
+		"http://127.0.0.1:53682/c/x/",
+		"http://127.0.0.1:53682/callback/",
+		"http://127.0.0.1:53682/callback?",
+		"http://127.0.0.1:53682/%63allback",
+		"http://127.0.0.1:53682//callback",
 		"//127.0.0.1:53682/callback",
 		"javascript:alert(1)",
 		"",

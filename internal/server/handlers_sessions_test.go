@@ -2,12 +2,14 @@ package server
 
 import (
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"testing"
 
+	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/session"
 )
@@ -314,4 +316,31 @@ func TestPreRegistrySessionCookieIsRejected(t *testing.T) {
 	if code := authedRead(t, s, cookie); code == http.StatusOK {
 		t.Error("a session cookie with no registry record authenticated a read, want it rejected")
 	}
+}
+
+// TestLongGroupListStillShares: groups that do not fit the session cookie come
+// from the account record the same login wrote, so group grants keep working.
+func TestLongGroupListStillShares(t *testing.T) {
+	s, auth, idp := newOIDCHub(t)
+	ownedCanvas(t, s, "c", "alice@example.com")
+	if err := canvas.AddGrant(s.metaDir, "c", canvas.Grant{Kind: canvas.GrantGroup, Target: "/design"}); err != nil {
+		t.Fatal(err)
+	}
+	groups := []string{"/design"}
+	for i := range 200 {
+		groups = append(groups, fmt.Sprintf("/another/group/number-%d", i))
+	}
+	bob := sessionFor(t, auth, idp, "sub-bob", "bob@example.com", groups)
+	if sess, ok := auth.SessionFromRequest(requestWith(bob)); !ok || !sess.GroupsOmitted {
+		t.Fatalf("session = %+v, %v; want its groups left out", sess, ok)
+	}
+	if rec := getAs(t, s, "/c/c/", bob, "text/html"); rec.Code != http.StatusOK {
+		t.Errorf("a canvas shared with the group = %d, want 200", rec.Code)
+	}
+}
+
+func requestWith(c *http.Cookie) *http.Request {
+	r := httptest.NewRequest(http.MethodGet, "/", nil)
+	r.AddCookie(c)
+	return r
 }

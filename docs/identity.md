@@ -143,6 +143,9 @@ scrim hub \
   leave on in production; pass `=false` only for a plain-HTTP local test hub.
   Despite the `oidc-` prefix it governs **every** cookie the hub sets: the OIDC
   cookies *and* the `--read-token` capability cookie, so the two can't drift.
+  With it on, the OIDC cookies are also named `__Host-scrim_…`, which a browser
+  accepts only from this exact host over HTTPS, so another host under the same
+  parent domain can't plant one. Turning it on or off signs everybody out.
   It has to be operator configuration rather than something derived from the
   request — a hub is normally behind a TLS-terminating proxy, so `r.TLS` is nil
   on exactly the requests that need `Secure` set.
@@ -568,10 +571,12 @@ so a value that could never work fails the hub at boot rather than at someone's
 first logout.
 
 Logout is `POST`-only — a `GET` logout is CSRF-able via an `<img>` or a link, so
-the route answers `GET` with `405`. A session-less `POST` (what a forged
-cross-site request produces, since `SameSite=Lax` withholds the cookie) clears
-cookies but does **not** redirect to the IdP, so scrim can't be used as an open
-"end this person's IdP session" redirector.
+the route answers `GET` with `405`. A `POST` the browser marks as coming from
+another site or another host of the same parent domain gets a `403` and changes
+nothing. A session-less `POST` (what any other forged request produces, since
+`SameSite=Lax` withholds the cookie) clears no cookie and does **not** redirect to
+the IdP, so scrim can't be used as an open "end this person's IdP session"
+redirector.
 
 [rpl]: https://openid.net/specs/openid-connect-rpinitiated-1_0.html
 
@@ -979,8 +984,8 @@ PKCE with S256).
 1. The CLI listens on a random port on `127.0.0.1` (or `[::1]`), makes a PKCE
    verifier and a `state`, and opens `GET /cli/login` with the challenge, the
    loopback `redirect_uri`, the `state`, and the device name. The hub accepts
-   only `http://127.0.0.1:<port>/...` or `http://[::1]:<port>/...` with an
-   explicit port and nothing else in the URL. `localhost` is refused, since a
+   only `http://127.0.0.1:<port>/callback` or `http://[::1]:<port>/callback`
+   with an explicit port and nothing else in the URL. `localhost` is refused, since a
    hosts file or resolver can point it elsewhere.
 2. The hub shows a confirmation page: the device's name and the port the
    sign-in goes to, with a warning not to continue if you did not just run

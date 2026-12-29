@@ -42,6 +42,7 @@ import (
 	"os"
 	"path/filepath"
 	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -56,6 +57,12 @@ const fileName = "sessions.json"
 // idle window measured in days is not meaningfully coarsened by rounding its
 // renewals to five minutes. Lookup itself never writes at all.
 const TouchInterval = 5 * time.Minute
+
+// maxUserAgent bounds the stored User-Agent, which the browser chooses.
+const maxUserAgent = 512
+
+// saveRetry is how often Renew retries a save that failed.
+const saveRetry = 30 * time.Second
 
 // errUnreadable / errCorrupt are the two fail-closed states. They are
 // deliberately path-free and carry no file content.
@@ -72,7 +79,7 @@ type Record struct {
 	ID      string `json:"id"`
 	Subject string `json:"sub"`
 	Email   string `json:"email,omitempty"`
-	// UserAgent is the browser's User-Agent string, recorded verbatim so the
+	// UserAgent is the browser's User-Agent string, cut at maxUserAgent, so the
 	// UI can derive a device label from it. It is the ONLY request-derived
 	// datum kept: no IP address is stored, ever.
 	UserAgent string    `json:"user_agent,omitempty"`
@@ -102,6 +109,11 @@ type Store struct {
 	// records is the authoritative in-memory view, keyed by session id, valid
 	// only while loadErr is nil.
 	records map[string]Record
+	// unsaved is set while the file is behind records because a save failed,
+	// and lastSave is when that was last tried: Renew tries again, so an ended
+	// session does not come back when the hub restarts.
+	unsaved  bool
+	lastSave time.Time
 	// loadErr is non-nil when the on-disk file exists but could not be read or
 	// parsed. Every operation then fails, and the gate treats that as "not
 	// authenticated" -- fail closed.
@@ -178,9 +190,15 @@ func (s *Store) Create(rec Record) error {
 	if limit, ok := s.hardExpiry(rec); ok && rec.ExpiresAt.After(limit) {
 		rec.ExpiresAt = limit
 	}
-	s.prune()
+	if len(rec.UserAgent) > maxUserAgent {
+		rec.UserAgent = strings.ToValidUTF8(rec.UserAgent[:maxUserAgent], "")
+	}
 	s.records[rec.ID] = rec
-	return s.save()
+	if err := s.save(); err != nil {
+		delete(s.records, rec.ID) // the login fails, so leave nothing behind
+		return err
+	}
+	return nil
 }
 
 // Lookup returns the live record for id. It is a pure read -- a map lookup and
@@ -205,7 +223,7 @@ func (s *Store) Lookup(id string) (Record, bool, error) {
 	if !ok {
 		return Record{}, false, nil
 	}
-	if !s.now().Before(rec.ExpiresAt) {
+	if !s.live(rec, s.now()) {
 		return Record{}, false, nil
 	}
 	return rec, true, nil
@@ -244,12 +262,15 @@ func (s *Store) Renew(id string) (Record, bool, error) {
 		return Record{}, false, s.loadErr
 	}
 
+	now := s.now()
+	if s.unsaved && now.Sub(s.lastSave) >= saveRetry {
+		_ = s.save()
+	}
 	rec, ok := s.records[id]
 	if !ok {
 		return Record{}, false, nil
 	}
-	now := s.now()
-	if !now.Before(rec.ExpiresAt) {
+	if !s.live(rec, now) {
 		return Record{}, false, nil
 	}
 	if now.Sub(rec.LastSeen) < TouchInterval {
@@ -271,6 +292,21 @@ func (s *Store) Renew(id string) (Record, bool, error) {
 	s.records[id] = rec
 	_ = s.save()
 	return rec, extended, nil
+}
+
+// live reports whether rec still authenticates at now: before its recorded
+// deadline, and inside the policy the hub runs with today, so shortening the
+// idle window or the cap also ends sessions recorded under the longer one.
+// Callers hold s.mu.
+func (s *Store) live(rec Record, now time.Time) bool {
+	if !now.Before(rec.ExpiresAt) {
+		return false
+	}
+	if s.idleTTL > 0 && !rec.LastSeen.IsZero() && !now.Before(rec.LastSeen.Add(s.idleTTL)) {
+		return false
+	}
+	limit, capped := s.hardExpiry(rec)
+	return !capped || now.Before(limit)
 }
 
 // hardExpiry returns the latest instant rec may ever expire at -- CreatedAt
@@ -301,7 +337,7 @@ func (s *Store) List(subject string) ([]Record, error) {
 	now := s.now()
 	var out []Record
 	for _, rec := range s.records {
-		if rec.Subject != subject || !now.Before(rec.ExpiresAt) {
+		if rec.Subject != subject || !s.live(rec, now) {
 			continue
 		}
 		out = append(out, rec)
@@ -314,6 +350,10 @@ func (s *Store) List(subject string) ([]Record, error) {
 // subject -- so a principal can end only its own sign-ins. It reports whether
 // a matching live session was found; a miss is not an error, so the caller can
 // answer 404 without revealing whether the id exists under another principal.
+//
+// The session ends at once even when saving fails. The error then says the file
+// still lists it, so a restart before the next successful save (Renew retries)
+// would bring it back.
 func (s *Store) Revoke(id, subject string) (bool, error) {
 	if id == "" || subject == "" {
 		return false, nil
@@ -326,7 +366,7 @@ func (s *Store) Revoke(id, subject string) (bool, error) {
 	}
 
 	rec, ok := s.records[id]
-	if !ok || rec.Subject != subject || !s.now().Before(rec.ExpiresAt) {
+	if !ok || rec.Subject != subject || !s.live(rec, s.now()) {
 		return false, nil
 	}
 	delete(s.records, id)
@@ -338,7 +378,8 @@ func (s *Store) Revoke(id, subject string) (bool, error) {
 
 // End deletes the session with the given id unconditionally -- the logout path,
 // where the caller has already presented that session's own valid cookie, so
-// there is no ownership left to check. A miss is a no-op.
+// there is no ownership left to check. A miss is a no-op, and a failed save is
+// as in Revoke.
 func (s *Store) End(id string) error {
 	if id == "" {
 		return nil
@@ -392,7 +433,7 @@ func (s *Store) prune() int {
 	now := s.now()
 	removed := 0
 	for id, rec := range s.records {
-		if !now.Before(rec.ExpiresAt) {
+		if !s.live(rec, now) {
 			delete(s.records, id)
 			removed++
 		}
@@ -406,6 +447,13 @@ func (s *Store) prune() int {
 // either the whole previous file or the whole new one, never a torn write that
 // would wedge the store. Callers hold s.mu.
 func (s *Store) save() error {
+	s.lastSave = s.now()
+	err := s.write()
+	s.unsaved = err != nil
+	return err
+}
+
+func (s *Store) write() error {
 	s.prune()
 
 	recs := make([]Record, 0, len(s.records))
@@ -432,6 +480,10 @@ func (s *Store) save() error {
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
 		return errors.New("session store: writing temp registry file failed")
+	}
+	if err := tmp.Sync(); err != nil {
+		_ = tmp.Close()
+		return errors.New("session store: syncing temp registry file failed")
 	}
 	if err := tmp.Close(); err != nil {
 		return errors.New("session store: closing temp registry file failed")

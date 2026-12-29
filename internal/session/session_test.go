@@ -681,3 +681,71 @@ func ids(recs []Record) []string {
 	}
 	return out
 }
+
+// TestEndedSessionsStayEnded: ending a session holds at once even when the file
+// cannot be written, says so, and reaches the disk as soon as it can.
+func TestEndedSessionsStayEnded(t *testing.T) {
+	now := time.Now()
+	s, dir := newStore(t, &now)
+	for _, id := range []string{"a", "b", "c"} {
+		if err := s.Create(rec(id, "alice", now)); err != nil {
+			t.Fatal(err)
+		}
+	}
+	file := s.path
+	s.path = filepath.Join(file, "not-a-dir", fileName) // under a file: cannot be written
+	if _, err := s.Revoke("a", "alice"); err == nil {
+		t.Error("Revoke reported success without saving")
+	}
+	if err := s.End("b"); err == nil {
+		t.Error("End reported success without saving")
+	}
+	for _, id := range []string{"a", "b"} {
+		if _, ok, _ := s.Lookup(id); ok {
+			t.Errorf("session %s still works", id)
+		}
+	}
+	if err := s.Create(rec("d", "alice", now)); err == nil {
+		t.Error("Create reported success without saving")
+	}
+	if _, ok, _ := s.Lookup("d"); ok {
+		t.Error("a login that failed left a session")
+	}
+
+	s.path = file
+	now = now.Add(saveRetry)
+	if got, _, err := s.Renew("c"); got.ID != "c" || err != nil {
+		t.Fatalf("Renew = %+v, %v", got, err)
+	}
+	again := reopen(t, dir, now)
+	for id, want := range map[string]bool{"a": false, "b": false, "c": true} {
+		if _, ok, _ := again.Lookup(id); ok != want {
+			t.Errorf("after a restart, session %s live = %v, want %v", id, ok, want)
+		}
+	}
+}
+
+// TestShorterPolicyEndsOldSessions: records keep the deadline they were made
+// with, so the policy the hub runs with today must be checked as well.
+func TestShorterPolicyEndsOldSessions(t *testing.T) {
+	for name, policy := range map[string][2]time.Duration{
+		"idle window": {time.Hour, testMaxLifetime},
+		"cap":         {testIdleTTL, time.Hour},
+	} {
+		t.Run(name, func(t *testing.T) {
+			now := time.Now()
+			s, _ := newStore(t, &now)
+			if err := s.Create(rec("a", "alice", now)); err != nil {
+				t.Fatal(err)
+			}
+			s.idleTTL, s.maxLifetime = policy[0], policy[1]
+			now = now.Add(2 * time.Hour)
+			if _, ok, _ := s.Lookup("a"); ok {
+				t.Error("Lookup accepted it")
+			}
+			if got, _, _ := s.Renew("a"); got.ID != "" {
+				t.Error("Renew extended it")
+			}
+		})
+	}
+}

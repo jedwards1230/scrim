@@ -2653,15 +2653,18 @@ paths:
 
 
         POST-only: a plain GET logout is CSRF-able, so the hub registers only POST and answers a
-        GET with 405. A POST carrying no valid session, or an issuer advertising no
-        `end_session_endpoint`, still clears cookies but redirects to the dashboard instead of
-        the IdP.
+        GET with 405. A POST the browser marks as coming from another site (`Sec-Fetch-Site`) is
+        refused. One carrying no valid session, or an issuer advertising no
+        `end_session_endpoint`, redirects to the dashboard instead of the IdP; only cookies the
+        request carried are cleared.
       security: []
       responses:
         '302':
           description: >-
             Session cleared; redirect to the IdP's end-session endpoint, or to the dashboard when
             there was no valid session or the issuer advertises no `end_session_endpoint`.
+        '403':
+          description: The browser says the request came from another site. Nothing changed.
         '405':
           description: Returned for any method other than POST (e.g. a GET), by the mux.
 
@@ -2673,8 +2676,8 @@ paths:
         schema:
           type: string
         description: >-
-          The CLI's loopback listener: `http://127.0.0.1:<port>/<path>` or
-          `http://[::1]:<port>/<path>` with an explicit port and no credentials, query or fragment
+          The CLI's loopback listener: `http://127.0.0.1:<port>/callback` or
+          `http://[::1]:<port>/callback` with an explicit port and no credentials, query or fragment
           (RFC 8252 §7.3). Anything else -- `localhost`, https, another host -- is `400`.
       - name: code_challenge
         in: query
@@ -2837,8 +2840,9 @@ components:
     sessionCookie:
       type: apiKey
       in: cookie
-      name: scrim_session
+      name: __Host-scrim_session
       description: >-
+        Named `scrim_session` on a hub run with `--oidc-secure-cookies=false`.
         The browser session cookie minted by the OIDC login flow (`HttpOnly`, `SameSite=Lax`), and
         therefore only ever present on a hub configured with OIDC. It authorizes machine-API READS,
         subject to the same per-canvas visibility filter a user token gets. Beyond that the session

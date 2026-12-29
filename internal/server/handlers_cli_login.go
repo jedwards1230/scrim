@@ -52,6 +52,10 @@ const (
 	// cliTokenPath is the CLI half: the code-for-token exchange.
 	cliTokenPath = "/cli/token" //nolint:gosec // G101: a route path, not a credential
 
+	// cliCallbackPath is the path the CLI's loopback listener serves
+	// (callbackPath in internal/loginclient).
+	cliCallbackPath = "/callback"
+
 	// cliCodeTTL is how long an authorization code may wait for its exchange.
 	// The CLI is already listening when the browser lands on the loopback, so
 	// the exchange follows within a second; a minute is generous.
@@ -119,8 +123,8 @@ func cliLoginRequestFrom(q url.Values) (cliLoginRequest, error) {
 }
 
 // loopbackRedirectPort validates a redirect URI as a loopback one and returns
-// its port. Only http://127.0.0.1:<port>/... and http://[::1]:<port>/... are
-// accepted (RFC 8252 §7.3): not "localhost", which a hosts file or resolver
+// its port. Only http://127.0.0.1:<port>/callback and http://[::1]:<port>/callback
+// are accepted (RFC 8252 §7.3): not "localhost", which a hosts file or resolver
 // can point elsewhere; not https, which no CLI listener can serve; no
 // credentials, query or fragment. The port must be explicit -- the CLI's
 // listener has one.
@@ -130,18 +134,20 @@ func loopbackRedirectPort(raw string) (int, error) {
 		return 0, errors.New("redirect_uri is not a URL")
 	}
 	if u.Scheme != "http" || u.User != nil || u.RawQuery != "" || u.Fragment != "" || u.Opaque != "" {
-		return 0, errors.New("redirect_uri must be http://127.0.0.1:<port>/<path> or http://[::1]:<port>/<path>")
+		return 0, errors.New("redirect_uri must be http://127.0.0.1:<port>/callback or http://[::1]:<port>/callback")
 	}
 	host, portStr, err := net.SplitHostPort(u.Host)
 	if err != nil || (host != "127.0.0.1" && host != "::1") {
-		return 0, errors.New("redirect_uri must be http://127.0.0.1:<port>/<path> or http://[::1]:<port>/<path>")
+		return 0, errors.New("redirect_uri must be http://127.0.0.1:<port>/callback or http://[::1]:<port>/callback")
 	}
 	port, err := strconv.Atoi(portStr)
 	if err != nil || port < 1 || port > 65535 || strconv.Itoa(port) != portStr {
 		return 0, errors.New("redirect_uri must carry an explicit port")
 	}
-	if u.Path == "" || u.Path[0] != '/' {
-		return 0, errors.New("redirect_uri must have an absolute path")
+	// The one path the CLI listens on. Anything else on a loopback port is some
+	// other program, which has no business getting a sign-in code.
+	if raw != "http://"+u.Host+cliCallbackPath {
+		return 0, errors.New("redirect_uri must be http://127.0.0.1:<port>/callback or http://[::1]:<port>/callback")
 	}
 	return port, nil
 }
@@ -349,10 +355,10 @@ func isBrowserRequest(r *http.Request) bool {
 // time), and the redirect URI must be the one the code was issued for.
 //
 // A browser request is refused outright. The CLI is a plain HTTP client and
-// sends neither Origin nor Fetch Metadata; a page's script always does. So
-// even a canvas that somehow saw a code (say a hub reachable at a loopback
-// address, redirected to a canvas URL there) and had made up its own verifier
-// cannot complete the exchange.
+// sends neither Origin nor Fetch Metadata; a page's script always does. This
+// stops a script in the browser only: a code handed to anything that can make
+// its own requests is protected by the redirect URI, which names nothing but
+// the CLI's own listener (loopbackRedirectPort), and by the verifier.
 func (s *Server) handleCLIToken(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if isBrowserRequest(r) {

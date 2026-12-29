@@ -77,7 +77,11 @@ func (s *Server) handleRevokeSession(w http.ResponseWriter, r *http.Request) {
 
 	revoked, err := s.sessions.Revoke(id, c.Subject)
 	if err != nil {
-		writeJSONError(w, http.StatusServiceUnavailable, "session registry unavailable")
+		msg := "session registry unavailable"
+		if s.sessions.Err() == nil {
+			msg = "the browser is signed out, but the hub could not save that; it will keep trying, and a restart before it succeeds would undo it"
+		}
+		writeJSONError(w, http.StatusServiceUnavailable, msg)
 		return
 	}
 	if !revoked {

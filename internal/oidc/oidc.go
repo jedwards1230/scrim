@@ -39,7 +39,15 @@ const (
 	// after a completed login. The hub read gate authenticates a request by
 	// verifying this cookie (see SessionFromRequest); the SSE endpoint, an
 	// ordinary GET, authenticates by the very same cookie.
+	//
+	// This and the other names here are the plain-HTTP ones. With SecureCookies
+	// every one of them gets hostCookiePrefix (see cookieName).
 	SessionCookieName = "scrim_session"
+	// hostCookiePrefix makes a browser accept the cookie only from this exact
+	// host, over HTTPS and for the whole site. Without it another site under the
+	// same parent domain could plant a cookie of that name here, and so sign the
+	// visitor in to an account of its choosing.
+	hostCookiePrefix = "__Host-"
 	// flowCookieName carries the signed per-attempt login state between
 	// /auth/login and /auth/callback. It is short-lived and cleared the moment
 	// the callback consumes it.
@@ -67,6 +75,10 @@ const (
 	// enough for a human to complete an IdP login (including MFA), short enough
 	// that a leaked flow cookie is useless soon after.
 	flowTTL = 10 * time.Minute
+
+	// maxCookieBytes caps the value of the session and flow cookies, for the
+	// reason below.
+	maxCookieBytes = 3500
 
 	// maxIDTokenCookieBytes caps the retained-ID-token cookie's value. RFC 6265
 	// only obliges a user agent to keep 4096 bytes per cookie counting name,
@@ -446,7 +458,7 @@ func withOpenID(scopes []string) []string {
 // plus the captured email/name/groups claims) when it does. It is the hub read
 // gate's authentication check and never mutates r or w.
 func (a *Authenticator) SessionFromRequest(r *http.Request) (Session, bool) {
-	cookie, err := r.Cookie(SessionCookieName)
+	cookie, err := r.Cookie(a.cookieName(SessionCookieName))
 	if err != nil {
 		return Session{}, false
 	}
@@ -477,7 +489,15 @@ func (a *Authenticator) HandleLogin(w http.ResponseWriter, r *http.Request) {
 	returnTo := sanitizeReturnTo(r.URL.Query().Get("return_to"))
 
 	fs := flowState{State: state, Nonce: nonce, Verifier: verifier, ReturnTo: returnTo}
-	a.setCookie(w, flowCookieName, a.flowSigner.encodeFlow(fs, a.now().Add(flowTTL)), flowTTL)
+	value := a.flowSigner.encodeFlow(fs, a.now().Add(flowTTL))
+	if len(value) > maxCookieBytes {
+		// The browser would drop the cookie and the callback would fail. Land on
+		// the gallery instead.
+		fs.ReturnTo = "/"
+		value = a.flowSigner.encodeFlow(fs, a.now().Add(flowTTL))
+	}
+	a.setCookie(w, flowCookieName, value, flowTTL)
+	a.clearOldNames(w, r)
 
 	authURL := a.oauth2.AuthCodeURL(state,
 		coreoidc.Nonce(nonce),
@@ -524,7 +544,7 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 	// succeeds or fails, its state/nonce/verifier must not be replayable.
 	a.clearCookie(w, flowCookieName)
 
-	cookie, err := r.Cookie(flowCookieName)
+	cookie, err := r.Cookie(a.cookieName(flowCookieName))
 	if err != nil {
 		a.fail(w, r, http.StatusBadRequest, "callback: missing flow cookie")
 		return
@@ -649,6 +669,16 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		expiry = now.Add(a.sessionMax)
 	}
 
+	value := a.sessionSigner.encodeSession(sess, expiry)
+	if len(value) > maxCookieBytes {
+		sess.Groups, sess.GroupsOmitted = nil, true
+		value = a.sessionSigner.encodeSession(sess, expiry)
+	}
+	if len(value) > maxCookieBytes {
+		a.fail(w, r, http.StatusInternalServerError, "callback: the profile is too large for a session cookie")
+		return
+	}
+
 	// Record the sign-in BEFORE handing out the cookie, and fail the login if
 	// that fails. A cookie whose id no registry knows about authenticates
 	// nothing (the gate rejects it), so issuing one anyway would look like a
@@ -661,7 +691,13 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 		}
 	}
 
-	a.setCookie(w, SessionCookieName, a.sessionSigner.encodeSession(sess, expiry), expiry.Sub(now))
+	a.setCookie(w, SessionCookieName, value, expiry.Sub(now))
+
+	// The new cookie replaces the one this browser had, so nobody could sign
+	// that session out by logging out any more. End it.
+	if old, ok := a.SessionFromRequest(r); ok && a.endSession != nil {
+		a.endSession(old.ID)
+	}
 
 	// Retain the raw ID token for logout's id_token_hint. Deliberately AFTER
 	// the session cookie and deliberately non-fatal: the user is authenticated
@@ -695,18 +731,31 @@ func (a *Authenticator) HandleCallback(w http.ResponseWriter, r *http.Request) {
 //   - No valid session, no hop. SameSite=Lax already withholds the session
 //     cookie from a cross-site POST, so a forged logout arrives session-less;
 //     answering it locally keeps scrim from being usable as an open "end this
-//     person's IdP session" redirector. The local cookie clear still runs, so
-//     a stale or malformed cookie is always cleaned up.
+//     person's IdP session" redirector. A stale or malformed cookie the
+//     browser did send is still cleared.
 //   - No discovered endpoint, no hop. An issuer advertising no
 //     end_session_endpoint cannot be logged out of remotely; scrim clears what
 //     it owns rather than guessing a provider-shaped URL.
 func (a *Authenticator) HandleLogout(w http.ResponseWriter, r *http.Request) {
+	// SameSite=Lax still sends the cookies with a POST from another host under
+	// the same parent domain. A browser says so; one that says nothing (plain
+	// HTTP, or an old one) is let through, since this is the way out.
+	if site := r.Header.Get("Sec-Fetch-Site"); site != "" && site != "same-origin" && site != "none" {
+		a.fail(w, r, http.StatusForbidden, "logout: request from another site")
+		return
+	}
+
 	// Read both cookies before clearing, so the hint survives the clear.
 	sess, hadSession := a.SessionFromRequest(r)
 	hint := a.idTokenHint(r)
 
-	a.clearCookie(w, SessionCookieName)
-	a.clearCookie(w, idTokenCookieName)
+	// Clear only what the browser sent. A POST from another site arrives
+	// without the cookies, and must not remove them.
+	for _, name := range []string{SessionCookieName, idTokenCookieName} {
+		if _, err := r.Cookie(a.cookieName(name)); err == nil {
+			a.clearCookie(w, name)
+		}
+	}
 
 	// Revoke server-side too. Clearing the cookie only ends the session in the
 	// browser that asked; dropping the registry entry ends it for a copy of
@@ -809,7 +858,7 @@ func (a *Authenticator) RenewSession(w http.ResponseWriter, r *http.Request, ses
 // is the same empty result: a missing hint is a degraded logout, never a
 // failed one.
 func (a *Authenticator) idTokenHint(r *http.Request) string {
-	cookie, err := r.Cookie(idTokenCookieName)
+	cookie, err := r.Cookie(a.cookieName(idTokenCookieName))
 	if err != nil {
 		return ""
 	}
@@ -847,13 +896,34 @@ func (a *Authenticator) fail(w http.ResponseWriter, _ *http.Request, status int,
 	http.Error(w, "authentication failed", status)
 }
 
+// cookieName is the name the cookie called base has on the wire.
+func (a *Authenticator) cookieName(base string) string {
+	if a.secure {
+		return hostCookiePrefix + base
+	}
+	return base
+}
+
+// clearOldNames expires the unprefixed cookies an older hub set, which this one
+// no longer reads.
+func (a *Authenticator) clearOldNames(w http.ResponseWriter, r *http.Request) {
+	if !a.secure {
+		return
+	}
+	for _, name := range []string{SessionCookieName, idTokenCookieName, flowCookieName, freshCookieName} {
+		if _, err := r.Cookie(name); err == nil {
+			a.expireCookie(w, name)
+		}
+	}
+}
+
 // setCookie writes a signed cookie scoped to the whole site, HttpOnly and
 // SameSite=Lax (so it survives the top-level GET redirect back from the IdP
 // yet is withheld from cross-site subrequests), with Secure per configuration.
 func (a *Authenticator) setCookie(w http.ResponseWriter, name, value string, maxAge time.Duration) {
 	//nolint:gosec // G124 false positive: HttpOnly/SameSite are set and Secure is a.secure, a runtime field gosec can't evaluate.
 	http.SetCookie(w, &http.Cookie{
-		Name:     name,
+		Name:     a.cookieName(name),
 		Value:    value,
 		Path:     "/",
 		MaxAge:   int(maxAge.Seconds()),
@@ -866,6 +936,11 @@ func (a *Authenticator) setCookie(w http.ResponseWriter, name, value string, max
 // clearCookie expires a cookie by name (MaxAge < 0), matching the attributes
 // used to set it so the browser reliably removes it.
 func (a *Authenticator) clearCookie(w http.ResponseWriter, name string) {
+	a.expireCookie(w, a.cookieName(name))
+}
+
+// expireCookie is clearCookie by the exact name on the wire.
+func (a *Authenticator) expireCookie(w http.ResponseWriter, name string) {
 	//nolint:gosec // G124 false positive: same attributes as setCookie -- Secure is a.secure, a runtime field gosec can't evaluate.
 	http.SetCookie(w, &http.Cookie{
 		Name:     name,
