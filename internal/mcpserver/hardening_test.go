@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -86,6 +87,58 @@ func TestWithdrawnKeyStopsWorking(t *testing.T) {
 	}
 	if err := verify(as.mint(t, mintOpts{aud: testAudience})); err != nil {
 		t.Errorf("the new key: %v", err)
+	}
+}
+
+// TestBadKeyAnswersKeepTheOldKeys: only an answer with usable keys may replace
+// the ones here, and an unanswered request must not hold up every token.
+func TestBadKeyAnswersKeepTheOldKeys(t *testing.T) {
+	as := newFakeAS(t)
+	var answer atomic.Pointer[http.HandlerFunc]
+	next := as.server.Config.Handler
+	var asked atomic.Int32
+	as.server.Config.Handler = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if h := answer.Load(); h != nil && r.URL.Path == "/jwks" {
+			asked.Add(1)
+			(*h)(w, r)
+			return
+		}
+		next.ServeHTTP(w, r)
+	})
+	verify, now := testKeySet(t, as)
+	good := as.mint(t, mintOpts{aud: testAudience})
+	if err := verify(good); err != nil {
+		t.Fatal(err)
+	}
+	*now = now.Add(keyMaxAge)
+	for _, body := range []string{"<html>", `{}`, `{"keys":[]}`, `{"keys":[{"kty":"RSA"}]}`} {
+		h := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = io.WriteString(w, body) })
+		answer.Store(&h)
+		before := asked.Load()
+		for range 2 {
+			if err := verify(good); err != nil {
+				t.Errorf("after the answer %s: %v", body, err)
+			}
+		}
+		if got := asked.Load() - before; got != 1 {
+			t.Errorf("answer %s: asked %d times for two tokens, want once", body, got)
+		}
+		*now = now.Add(keyFetchEvery)
+	}
+
+	hang := http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) { <-r.Context().Done() })
+	answer.Store(&hang)
+	if err := verify(good); err != nil {
+		t.Errorf("while the server hangs: %v", err)
+	}
+	start := time.Now()
+	for range 5 {
+		if err := verify(good); err != nil {
+			t.Errorf("while the server hangs: %v", err)
+		}
+	}
+	if took := time.Since(start); took >= keyRefreshWait {
+		t.Errorf("five more tokens took %s, want no further wait", took)
 	}
 }
 

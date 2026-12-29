@@ -485,8 +485,15 @@ func (b *localBackend) openCanvas(id string) (*os.Root, error) {
 		return nil, err
 	}
 	root, err := os.OpenRoot(canvas.Dir(b.cfg.CanvasesDir(), id))
-	if err != nil {
+	if errors.Is(err, fs.ErrNotExist) {
 		return nil, fmt.Errorf("canvas %q not found", id)
+	}
+	if err != nil {
+		// The cause without the path.
+		if pathErr := (*fs.PathError)(nil); errors.As(err, &pathErr) {
+			err = pathErr.Err
+		}
+		return nil, fmt.Errorf("opening canvas %q: %w", id, err)
 	}
 	return root, nil
 }

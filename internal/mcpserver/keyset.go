@@ -1,13 +1,18 @@
 package mcpserver
 
 import (
+	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
+	"slices"
 	"sync"
 	"time"
 
 	coreoidc "github.com/coreos/go-oidc/v3/oidc"
+	"github.com/go-jose/go-jose/v4"
 )
 
 const (
@@ -28,6 +33,9 @@ const (
 	// naming a key id nobody knows asks for a fetch, and anyone can send one.
 	keyFetchEvery = 10 * time.Second
 	keyFetchBurst = 3
+
+	// maxKeyBytes bounds the key set read into memory.
+	maxKeyBytes = 1 << 20
 )
 
 var errKeyFetchLimited = errors.New("signing keys were fetched too recently")
@@ -43,6 +51,7 @@ type keySet struct {
 	mu      sync.Mutex
 	current *fetchedKeys
 	next    *fetchedKeys // being fetched to replace current
+	retryAt time.Time    // after next gave no answer, when to wait for it again
 	tokens  float64      // fetches allowed right now
 	refill  time.Time    // when tokens was last brought up to date
 }
@@ -72,17 +81,46 @@ func (k *keySet) generation() *fetchedKeys {
 			return nil, errKeyFetchLimited
 		}
 		resp, err := base.RoundTrip(r)
-		if err == nil && resp.StatusCode == http.StatusOK {
-			k.mu.Lock()
-			if g.at.IsZero() {
-				g.at = k.now()
-			}
-			k.mu.Unlock()
+		if err != nil || resp.StatusCode != http.StatusOK {
+			return resp, err
 		}
-		return resp, err
+		body, err := io.ReadAll(io.LimitReader(resp.Body, maxKeyBytes))
+		_ = resp.Body.Close()
+		if err == nil {
+			body, err = usableKeys(body)
+		}
+		if err != nil {
+			return nil, err
+		}
+		resp.Body, resp.ContentLength = io.NopCloser(bytes.NewReader(body)), int64(len(body))
+		k.mu.Lock()
+		if g.at.IsZero() {
+			g.at = k.now()
+		}
+		k.mu.Unlock()
+		return resp, nil
 	})}
 	g.set = coreoidc.NewRemoteKeySet(coreoidc.ClientContext(context.Background(), client), k.url)
 	return g
+}
+
+// usableKeys returns the key set in body without the keys that don't parse. A
+// set with none left is an error, so an answer that is no key set (an error page
+// sent with a 200, say) can't take the place of keys that work.
+func usableKeys(body []byte) ([]byte, error) {
+	var set struct {
+		Keys []json.RawMessage `json:"keys"`
+	}
+	if err := json.Unmarshal(body, &set); err != nil {
+		return nil, errors.New("the signing keys are not a JSON key set")
+	}
+	set.Keys = slices.DeleteFunc(set.Keys, func(raw json.RawMessage) bool {
+		return json.Unmarshal(raw, new(jose.JSONWebKey)) != nil
+	})
+	if len(set.Keys) == 0 {
+		return nil, errors.New("no usable signing keys")
+	}
+	return json.Marshal(set)
 }
 
 type roundTripFunc func(*http.Request) (*http.Response, error)
@@ -110,7 +148,7 @@ func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error
 	k.mu.Lock()
 	current := k.current
 	var next *fetchedKeys
-	if !current.at.IsZero() && k.now().Sub(current.at) >= keyMaxAge {
+	if now := k.now(); !current.at.IsZero() && now.Sub(current.at) >= keyMaxAge && !now.Before(k.retryAt) {
 		if k.next == nil {
 			k.next = k.generation()
 		}
@@ -128,6 +166,10 @@ func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error
 	arrived := !next.at.IsZero()
 	if arrived && k.next == next {
 		k.current, k.next = next, nil
+	}
+	if !arrived {
+		// Don't make every request wait while the server hangs.
+		k.retryAt = k.now().Add(keyFetchEvery)
 	}
 	k.mu.Unlock()
 	if arrived {
