@@ -17,6 +17,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
+	"github.com/jedwards1230/scrim/internal/keylock"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/principal"
@@ -128,7 +129,7 @@ type hubConfig struct {
 	// pushLocks serializes every mutation of the same canvas id (see
 	// handlePush's swap sequence); different ids never contend. Handlers take
 	// it only through lockForWrite, which re-authorizes under it.
-	pushLocks keyedMutex
+	pushLocks keylock.Map
 	// beforeWriteLock, when non-nil, runs in lockForWrite after the gate has
 	// authorized the request and before the per-canvas locks are taken. Test
 	// seam only -- it lets a test change ownership inside the exact window the
@@ -139,35 +140,6 @@ type hubConfig struct {
 	storeLogEvery time.Duration
 	// readyz caches /readyz's store check (handlers_readyz.go).
 	readyz readyzCache
-}
-
-// keyedMutex hands out a distinct mutex per string key, so callers can
-// serialize work on the same key while letting different keys run in
-// parallel. Entries are created on demand and never reclaimed -- the key
-// space here is canvas ids, which is small and bounded, so the leak is
-// negligible and dropping an entry would reintroduce the very race the lock
-// exists to prevent.
-type keyedMutex struct {
-	mu sync.Mutex
-	m  map[string]*sync.Mutex
-}
-
-// lock acquires (creating if needed) the mutex for key and returns its
-// unlock func for the caller to defer.
-func (k *keyedMutex) lock(key string) func() {
-	k.mu.Lock()
-	if k.m == nil {
-		k.m = make(map[string]*sync.Mutex)
-	}
-	mu, ok := k.m[key]
-	if !ok {
-		mu = &sync.Mutex{}
-		k.m[key] = mu
-	}
-	k.mu.Unlock()
-
-	mu.Lock()
-	return mu.Unlock
 }
 
 // Default SSE connection caps applied by NewHub when the corresponding

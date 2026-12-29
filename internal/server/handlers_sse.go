@@ -63,7 +63,7 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// actually recorded it -- a real, if narrow, TOCTOU race between the
 	// two goroutines.
 	watchComments := s.HubMode() == HubModeAccounts && sessionIDFrom(r.Context()) != ""
-	events, state, unregister, ok := s.hub.register(id, watchComments)
+	events, state, unregister, ok := s.hub.register(id, s.streamViewer(r), watchComments)
 	if !ok {
 		// A configured SSE cap (hub-only; the local daemon leaves both caps
 		// at 0/unlimited) is at its ceiling. Reject before writing any 200
@@ -161,6 +161,23 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 			flusher.Flush()
 		}
 	}
+}
+
+// streamViewer names who r's stream counts against (see hub.register): a person's
+// sessions, devices and agents together. An Open hub and the local daemon know
+// no people, so they have no shares.
+func (s *Server) streamViewer(r *http.Request) string {
+	if s.HubMode() != HubModeAccounts {
+		return ""
+	}
+	g := frameGrant{claims: claimsFrom(r.Context()), sessionID: sessionIDFrom(r.Context())}
+	if tok := deviceFrom(r.Context()); tok != nil {
+		g.userTokenID = tok.ID
+	}
+	if !g.claims.Authenticated() && !g.claims.Admin && g.sessionID == "" && g.userTokenID == "" {
+		return anonymousViewers
+	}
+	return g.principal()
 }
 
 func (s *Server) canStreamComments(r *http.Request, id string) bool {

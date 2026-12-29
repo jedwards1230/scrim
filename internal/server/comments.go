@@ -79,6 +79,22 @@ func (d *discussion) thread(id string) *reviewThread {
 	return nil
 }
 
+// overShare reports whether author's messages take up more than half of a
+// canvas's feedback space, which would leave none for others. It goes by the
+// address shown, since each device and agent of a person is its own Principal.
+func (d *discussion) overShare(author string) bool {
+	size := 0
+	for _, t := range d.Threads {
+		for _, m := range t.Messages {
+			if m.Author == author {
+				b, _ := json.Marshal(m)
+				size += len(b)
+			}
+		}
+	}
+	return size > maxDiscussionBytes/2
+}
+
 // A root is also the thread handle. Deleting it must not let its author
 // delete somebody else's replies. Keep a timestamp/version tombstone until
 // the last reply goes away, then forget the whole thread and delivery.

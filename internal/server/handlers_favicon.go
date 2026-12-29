@@ -40,6 +40,7 @@ func (s *Server) handleCanvasFavicon(w http.ResponseWriter, r *http.Request) {
 			if fi, statErr := f.Stat(); statErr == nil && !fi.IsDir() {
 				// Declared, never sniffed: ServeContent keeps a preset type.
 				w.Header().Set("Content-Type", "image/x-icon")
+				w.Header().Set("Cache-Control", "no-store") // canvas content, as in serveFiles
 				http.ServeContent(w, r, target, fi.ModTime(), f)
 				return
 			}

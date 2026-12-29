@@ -17,6 +17,10 @@ import (
 	"github.com/jedwards1230/scrim/internal/principal"
 )
 
+// maxGrantTargetBytes bounds a grant's address or group name. An address can't be
+// longer than 254 bytes.
+const maxGrantTargetBytes = 256
+
 // grantsResponse is the secret-free view GET /api/canvases/{id}/grants returns:
 // the canvas's owner plus its grants, including each grant's role. A
 // share-link grant's secret hash is NEVER serialized here. IsOwner and CanShare
@@ -130,6 +134,11 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if len(body.Target) > maxGrantTargetBytes {
+		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("target is longer than %d bytes", maxGrantTargetBytes))
+		return
+	}
+
 	c := claimsFrom(r.Context())
 
 	// Re-check the gate's decision under the canvas's lock: a canvas that
@@ -177,7 +186,7 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("create grant: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return
-	} else if errors.Is(err, canvas.ErrTooManyLinks) {
+	} else if errors.Is(err, canvas.ErrTooManyLinks) || errors.Is(err, canvas.ErrTooManyGrants) {
 		writeJSONError(w, http.StatusConflict, err.Error())
 		return
 	} else if err != nil {

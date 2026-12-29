@@ -82,11 +82,11 @@ func TestHubRegisterGlobalCap(t *testing.T) {
 	h.maxGlobal = 2 // maxPerCanvas left 0 (unlimited) to isolate the global cap
 
 	// Two distinct canvases so the per-canvas cap can't be what rejects.
-	_, _, un1, ok := h.register("a", false)
+	_, _, un1, ok := h.register("a", "", false)
 	if !ok {
 		t.Fatal("register #1 ok = false, want true")
 	}
-	_, _, _, ok = h.register("b", false)
+	_, _, _, ok = h.register("b", "", false)
 	if !ok {
 		t.Fatal("register #2 ok = false, want true")
 	}
@@ -95,7 +95,7 @@ func TestHubRegisterGlobalCap(t *testing.T) {
 	}
 
 	// Third exceeds the global cap.
-	if events, _, un, ok := h.register("c", false); ok {
+	if events, _, un, ok := h.register("c", "", false); ok {
 		t.Fatalf("register #3 ok = true, want false (global cap 2); events=%v un=%v", events, un != nil)
 	}
 	if got := h.clientCount(); got != 2 {
@@ -107,7 +107,7 @@ func TestHubRegisterGlobalCap(t *testing.T) {
 	if got := h.clientCount(); got != 1 {
 		t.Fatalf("clientCount after unregister = %d, want 1", got)
 	}
-	if _, _, _, ok := h.register("c", false); !ok {
+	if _, _, _, ok := h.register("c", "", false); !ok {
 		t.Fatal("register after freeing a slot ok = false, want true")
 	}
 	if got := h.clientCount(); got != 2 {
@@ -123,16 +123,16 @@ func TestHubRegisterPerCanvasCap(t *testing.T) {
 	h := newHub()
 	h.maxPerCanvas = 1 // maxGlobal left 0 (unlimited) to isolate the per-canvas cap
 
-	_, _, un1, ok := h.register("a", false)
+	_, _, un1, ok := h.register("a", "", false)
 	if !ok {
 		t.Fatal("register a#1 ok = false, want true")
 	}
 	// Second connection to the SAME canvas exceeds the per-canvas cap.
-	if _, _, _, ok := h.register("a", false); ok {
+	if _, _, _, ok := h.register("a", "", false); ok {
 		t.Fatal("register a#2 ok = true, want false (per-canvas cap 1)")
 	}
 	// A different canvas is unaffected by a's per-canvas cap.
-	if _, _, _, ok := h.register("b", false); !ok {
+	if _, _, _, ok := h.register("b", "", false); !ok {
 		t.Fatal("register b#1 ok = false, want true (different canvas)")
 	}
 	if got := h.clientCount(); got != 2 {
@@ -144,11 +144,54 @@ func TestHubRegisterPerCanvasCap(t *testing.T) {
 	if got := h.canvasClientCount("a"); got != 0 {
 		t.Fatalf("canvasClientCount(a) after unregister = %d, want 0", got)
 	}
-	if _, _, _, ok := h.register("a", false); !ok {
+	if _, _, _, ok := h.register("a", "", false); !ok {
 		t.Fatal("register a after freeing its slot ok = false, want true")
 	}
 	if got := h.clientCount(); got != 2 {
 		t.Fatalf("clientCount = %d, want 2", got)
+	}
+}
+
+// TestHubRegisterShares: one viewer can't use up either cap alone.
+func TestHubRegisterShares(t *testing.T) {
+	h := newHub()
+	h.maxGlobal, h.maxPerCanvas = 12, 4
+	open := func(id, viewer string) (func(), bool) {
+		_, _, un, ok := h.register(id, viewer, false)
+		return un, ok
+	}
+	want := func(id, viewer string, want bool) func() {
+		t.Helper()
+		un, ok := open(id, viewer)
+		if ok != want {
+			t.Fatalf("%q opening %s = %v, want %v", viewer, id, ok, want)
+		}
+		return un
+	}
+	un := want("a", "alice", true)
+	want("a", "alice", true)
+	want("a", "alice", false) // half of the canvas's 4
+	want("a", "bob", true)
+	un()
+	want("a", "alice", true)
+	for _, id := range []string{"b", "b", "c", "c"} {
+		want(id, "alice", true)
+	}
+	want("d", "alice", false) // half of all 12
+	want("d", "bob", true)
+
+	h = newHub()
+	h.maxGlobal, h.maxPerCanvas = 12, 4
+	for _, id := range []string{"a", "a", "b", "b", "c", "c"} {
+		un = want(id, anonymousViewers, true)
+	}
+	want("a", anonymousViewers, false) // half of the canvas's 4
+	want("a", "alice", true)
+	want("d", anonymousViewers, false) // half of all 12
+	want("d", "alice", true)
+	un()
+	if h.viewers[anonymousViewers] != 5 {
+		t.Errorf("%d anonymous viewers counted, want 5", h.viewers[anonymousViewers])
 	}
 }
 
@@ -167,7 +210,7 @@ func TestHandleSSERejectsOverCap(t *testing.T) {
 
 	// Saturate the global cap with one pre-registered client.
 	s.hub.maxGlobal = 1
-	_, _, _, ok := s.hub.register("other", false)
+	_, _, _, ok := s.hub.register("other", "", false)
 	if !ok {
 		t.Fatal("priming register ok = false, want true")
 	}

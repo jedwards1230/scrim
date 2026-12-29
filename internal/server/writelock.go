@@ -59,7 +59,7 @@ func (s *Server) lockCanvas(ids ...string) func() {
 		}
 	}
 	for _, k := range keys {
-		unlocks = append(unlocks, s.hubCfg.pushLocks.lock(k))
+		unlocks = append(unlocks, s.hubCfg.pushLocks.Lock(k))
 	}
 
 	return release

@@ -222,6 +222,11 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 			t.Messages = append(t.Messages, m)
 			t.notify(a.principal)
 		}
+		// The canvas is its owner's, so everybody else has a share. An Editor too,
+		// though they can delete anything here.
+		if !a.claims.Can(identity.Manage, owner, grants) && d.overShare(a.author) {
+			return http.StatusRequestEntityTooLarge, nil
+		}
 		status, result = http.StatusCreated, map[string]string{"id": m.ID, "thread_id": in.ThreadID}
 	case "delete":
 		status = d.delete(r.PathValue("commentID"), a)
