@@ -1698,19 +1698,19 @@ fi
 # --- Principal autocomplete (#53) ---
 # The share dialog's grantee-autocomplete source. A shape check (a JSON array),
 # runnable here because it's a session-gated READ that a loopback caller reaches
-# through this non-OIDC hub's CIDR gate. Granting erin above observed her in the
-# display-only registry, so the unfiltered list is a non-empty array.
+# through this non-OIDC hub's CIDR gate.
 PRINCIPALS=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/api/principals" || true)
 case "$PRINCIPALS" in
   \[*\]) ok "principals scenario: GET /api/principals returns a JSON array" ;;
   *) bad "principals scenario: GET /api/principals returns a JSON array (got: $PRINCIPALS)" ;;
 esac
 
-# The q= prefix filter still returns an array, and finds the observed grantee.
+# Sharing with erin above only typed her address in; she never signed in, so it
+# is not suggested to anyone.
 PRINCIPALS_Q=$(curl -fsS "http://127.0.0.1:$HUB1_PORT/api/principals?q=erin" || true)
 case "$PRINCIPALS_Q" in
-  \[*erin@example.com*\]) ok "principals scenario: GET /api/principals?q= filters to the matching principal" ;;
-  \[*\]) bad "principals scenario: prefix filter should surface the observed grantee (got: $PRINCIPALS_Q)" ;;
+  *erin@example.com*) bad "principals scenario: an address that was only typed in is suggested (got: $PRINCIPALS_Q)" ;;
+  \[*\]) ok "principals scenario: an address that was only typed in is not suggested" ;;
   *) bad "principals scenario: prefix-filtered principals returns an array (got: $PRINCIPALS_Q)" ;;
 esac
 
