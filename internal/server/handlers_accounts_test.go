@@ -547,9 +547,9 @@ func TestStepUpMintRefusedWhenDisabledMidFlight(t *testing.T) {
 // TestDisabledAccountLosesItsFrame: the shell's sandboxed frame is served on a
 // frame token, not through the gate's account check, so disabling an account
 // must reach it through frameAccess's per-request re-check -- for every
-// credential a shell can be loaded with. A frame minted before the disable is
-// refused while disabled and served again once re-enabled; an unreadable
-// account store refuses it (fail closed).
+// credential a shell can be loaded with. A frame of the account's own canvas
+// ends with the disable (retireFrames), so re-enabling serves only a newly
+// loaded shell; an unreadable account store refuses that one too (fail closed).
 func TestDisabledAccountLosesItsFrame(t *testing.T) {
 	agentShellRec := func(s *Server, sub string) *httptest.ResponseRecorder {
 		withAttestor(t, s)
@@ -636,8 +636,12 @@ func TestDisabledAccountLosesItsFrame(t *testing.T) {
 				t.Errorf("frame while disabled = %d, want 404", code)
 			}
 			setDisabled(t, s, "sub-bob", false)
+			if code := frame(); code != http.StatusNotFound {
+				t.Errorf("old frame after re-enable = %d, want 404", code)
+			}
+			src = tc.shell(t, s, idp, session)
 			if code := frame(); code != http.StatusOK {
-				t.Errorf("frame after re-enable = %d, want 200", code)
+				t.Errorf("new frame after re-enable = %d, want 200", code)
 			}
 
 			if err := os.WriteFile(filepath.Join(s.metaDir, "accounts.json"), []byte("{ corrupt"), 0o600); err != nil {

@@ -99,28 +99,33 @@ type Session struct {
 	Email   string
 	Name    string
 	Groups  []string
-	Expiry  int64 // unix seconds
+	// GroupsOmitted says Groups were too long for a cookie and were left out.
+	// The account record, written by the same login, has them.
+	GroupsOmitted bool
+	Expiry        int64 // unix seconds
 }
 
 // session is the on-the-wire (JSON) form of a Session inside the signed cookie.
 type session struct {
-	ID      string   `json:"sid"`
-	Subject string   `json:"sub"`
-	Email   string   `json:"email,omitempty"`
-	Name    string   `json:"name,omitempty"`
-	Groups  []string `json:"groups,omitempty"`
-	Expiry  int64    `json:"exp"` // unix seconds
+	ID            string   `json:"sid"`
+	Subject       string   `json:"sub"`
+	Email         string   `json:"email,omitempty"`
+	Name          string   `json:"name,omitempty"`
+	Groups        []string `json:"groups,omitempty"`
+	GroupsOmitted bool     `json:"groups_omitted,omitempty"`
+	Expiry        int64    `json:"exp"` // unix seconds
 }
 
 // encodeSession signs sess valid until expiry, carrying every claim field.
 func (s signer) encodeSession(sess Session, expiry time.Time) string {
 	payload, _ := json.Marshal(session{
-		ID:      sess.ID,
-		Subject: sess.Subject,
-		Email:   sess.Email,
-		Name:    sess.Name,
-		Groups:  sess.Groups,
-		Expiry:  expiry.Unix(),
+		ID:            sess.ID,
+		Subject:       sess.Subject,
+		Email:         sess.Email,
+		Name:          sess.Name,
+		Groups:        sess.Groups,
+		GroupsOmitted: sess.GroupsOmitted,
+		Expiry:        expiry.Unix(),
 	})
 	return s.sign(payload)
 }

@@ -88,6 +88,12 @@ type IdP struct {
 	// place of the default (the moment the token is issued), so a test can
 	// model an IdP that reused an old session instead of re-authenticating.
 	AuthTime time.Time
+	// EditClaims and EditHeader, when set, change an ID token's claims or header
+	// just before it is signed, so a test can issue one a client must refuse.
+	EditClaims, EditHeader func(map[string]any)
+	// BreakSignature, when true, signs ID tokens with a key the IdP does not
+	// publish.
+	BreakSignature bool
 	// OmitAuthTime, when true, drops auth_time from issued ID tokens.
 	OmitAuthTime bool
 
@@ -177,6 +183,16 @@ func Start(addr string) (*IdP, error) {
 	i.server.Listener = ln
 	i.server.Start()
 	return i, nil
+}
+
+// RotateKey replaces the signing key and its id, as an IdP does now and then.
+func (i *IdP) RotateKey(t *testing.T) {
+	t.Helper()
+	key, err := rsa.GenerateKey(rand.Reader, 2048)
+	if err != nil {
+		t.Fatal(err)
+	}
+	i.key, i.kid = key, i.kid+"-next"
 }
 
 // Close shuts the IdP down.
@@ -338,11 +354,24 @@ func (i *IdP) signIDToken(nonce string) string {
 	if i.PadIDTokenClaim != "" {
 		claims["pad"] = i.PadIDTokenClaim
 	}
+	if i.EditHeader != nil {
+		i.EditHeader(header)
+	}
+	if i.EditClaims != nil {
+		i.EditClaims(claims)
+	}
+	key := i.key
+	if i.BreakSignature {
+		var err error
+		if key, err = rsa.GenerateKey(rand.Reader, 2048); err != nil {
+			panic("oidctest: generating a stray key: " + err.Error())
+		}
+	}
 	hb, _ := json.Marshal(header)
 	cb, _ := json.Marshal(claims)
 	signingInput := base64.RawURLEncoding.EncodeToString(hb) + "." + base64.RawURLEncoding.EncodeToString(cb)
 	digest := sha256.Sum256([]byte(signingInput))
-	sig, err := rsa.SignPKCS1v15(rand.Reader, i.key, crypto.SHA256, digest[:])
+	sig, err := rsa.SignPKCS1v15(rand.Reader, key, crypto.SHA256, digest[:])
 	if err != nil {
 		panic("oidctest: signing id_token: " + err.Error())
 	}

@@ -327,7 +327,8 @@ func TestSessionFromRequestNoCookie(t *testing.T) {
 
 func TestLogoutClearsSession(t *testing.T) {
 	auth, _ := newAuth(t)
-	req := httptest.NewRequest(http.MethodGet, oidc.LogoutPath, nil)
+	req := httptest.NewRequest(http.MethodPost, oidc.LogoutPath, nil)
+	req.AddCookie(&http.Cookie{Name: "scrim_session", Value: "stale"})
 	rec := httptest.NewRecorder()
 	auth.HandleLogout(rec, req)
 
@@ -433,7 +434,7 @@ func TestLogoutClearsBothCookies(t *testing.T) {
 // TestLogoutWithoutSessionStaysLocal pins the open-redirector guard: a
 // session-less logout (what a cross-site forged POST produces, since
 // SameSite=Lax withholds the cookie) must not drive the browser to the IdP's
-// end-session endpoint. It still clears cookies.
+// end-session endpoint, and must not sign out the browser that sent it.
 func TestLogoutWithoutSessionStaysLocal(t *testing.T) {
 	auth, _ := newAuth(t)
 
@@ -442,8 +443,8 @@ func TestLogoutWithoutSessionStaysLocal(t *testing.T) {
 	if loc.String() != "/" {
 		t.Errorf("session-less logout redirected to %q, want %q -- scrim must not be an open IdP-logout redirector", loc, "/")
 	}
-	if cleared := findCookie(rec.Result().Cookies(), "scrim_session"); cleared == nil || cleared.MaxAge >= 0 {
-		t.Error("session-less logout did not still clear the session cookie")
+	if got := rec.Result().Cookies(); len(got) != 0 {
+		t.Errorf("session-less logout set cookies %v, want none: it would sign the visitor out", got)
 	}
 }
 
@@ -576,7 +577,7 @@ func TestIDTokenCookieAttributes(t *testing.T) {
 		t.Fatalf("oidc.New error = %v", err)
 	}
 	_, all := idp.LoginCookies(t, auth, "")
-	idt := findCookie(all, "scrim_oidc_idt")
+	idt := findCookie(all, "__Host-scrim_oidc_idt")
 	if idt == nil {
 		t.Fatal("login retained no ID-token cookie")
 	}

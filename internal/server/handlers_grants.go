@@ -1,10 +1,12 @@
 package server
 
 import (
+	"cmp"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/account"
@@ -165,6 +167,8 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		resp.LinkID = linkID
 		resp.LinkSecret = secret
 	}
+	// Unreadable metadata fails SetGrant below, so the error is not lost.
+	_, before, _ := canvas.LoadOwnerGrants(s.metaDir, id)
 	role, created, err := canvas.SetGrant(s.metaDir, id, g, userKey)
 	if errors.Is(err, canvas.ErrInvalidGrantRole) {
 		writeJSONError(w, http.StatusBadRequest, err.Error())
@@ -182,6 +186,11 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.Role = role
+	if role != canvas.RoleEditor && slices.ContainsFunc(before, func(old canvas.Grant) bool {
+		return old.EffectiveRole() == canvas.RoleEditor && old.MatchesRef(body.Kind, cmp.Or(body.Target, body.Kind), userKey)
+	}) {
+		s.retireFrames(id)
+	}
 	if !created {
 		writeJSON(w, http.StatusOK, resp)
 		return
@@ -243,13 +252,19 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	userKey := s.grantUserKey()
+	lostEditor := false
 	removed, err := canvas.RemoveGrant(s.metaDir, id, func(g canvas.Grant) bool {
-		return g.MatchesRef(kind, ref, userKey)
+		match := g.MatchesRef(kind, ref, userKey)
+		lostEditor = lostEditor || match && g.EffectiveRole() == canvas.RoleEditor
+		return match
 	})
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, errors.New("delete grant: writing canvas metadata failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to remove grant")
 		return
+	}
+	if lostEditor {
+		s.retireFrames(id)
 	}
 	// Viewers the removal leaves unable to view the canvas lose what they
 	// stored in it (#200). Run on every request, a 404 included, so a retry

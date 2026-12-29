@@ -96,6 +96,7 @@ func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
 		s.serveCanvas(w, r, serveDirect)
 		return
 	}
+	allowFraming(w)
 	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
 	s.serveCanvas(w, r, serveHubDeep)
 }
@@ -355,10 +356,23 @@ func (s *Server) injectActiveScript(html []byte, mode canvasServeMode) []byte {
 	return injectBeforeBodyEnd(html, []byte("<script>\n"+frameActiveScriptLean+"</script>\n"))
 }
 
+// lowerASCII returns a copy of b with A-Z lowercased and every other byte as it
+// was, so an offset into the copy is the same place in b. bytes.ToLower gives
+// no such promise: it changes the length of invalid UTF-8 and of some letters.
+func lowerASCII(b []byte) []byte {
+	out := bytes.Clone(b)
+	for i, c := range out {
+		if 'A' <= c && c <= 'Z' {
+			out[i] = c + ('a' - 'A')
+		}
+	}
+	return out
+}
+
 // injectBeforeBodyEnd inserts snippet before the last </body>, or appends it
 // when the document has none.
 func injectBeforeBodyEnd(html, snippet []byte) []byte {
-	lower := bytes.ToLower(html)
+	lower := lowerASCII(html)
 	if idx := bytes.LastIndex(lower, []byte("</body>")); idx != -1 {
 		out := make([]byte, 0, len(html)+len(snippet))
 		out = append(out, html[:idx]...)
@@ -378,7 +392,7 @@ func injectBeforeBodyEnd(html, snippet []byte) []byte {
 // ahead of one would drop the page into quirks mode); and otherwise at the very
 // start.
 func injectAtHeadStart(html, snippet []byte) []byte {
-	lower := bytes.ToLower(html)
+	lower := lowerASCII(html)
 	at := -1
 	for _, tag := range [][]byte{[]byte("<head"), []byte("<html"), []byte("<!doctype")} {
 		if end := openTagEnd(lower, tag); end >= 0 {

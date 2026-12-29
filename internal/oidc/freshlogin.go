@@ -145,7 +145,7 @@ func (a *Authenticator) BeginFreshLogin(w http.ResponseWriter, r *http.Request, 
 // carries a validly signed fresh-login cookie whose state is the one the IdP
 // returned. Anything else is not a fresh-login callback.
 func (a *Authenticator) freshFlowFor(r *http.Request) (freshFlow, bool) {
-	cookie, err := r.Cookie(freshCookieName)
+	cookie, err := r.Cookie(a.cookieName(freshCookieName))
 	if err != nil {
 		return freshFlow{}, false
 	}
@@ -237,6 +237,7 @@ func (a *Authenticator) completeFreshLogin(w http.ResponseWriter, r *http.Reques
 		return
 	}
 
+	claims.Name, claims.Email = boundProfile(claims.Name, claims.Email)
 	profile := Profile{
 		Subject:       idToken.Subject,
 		Email:         claims.Email,
