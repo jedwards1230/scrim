@@ -86,7 +86,7 @@
   .menu-note a { color: inherit; }
   .frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--card-bg); }
 {{if .CanShare}}{{template "share-css" .}}{{end}}
-{{if .Comments}}{{template "comments-css" .}}{{end}}{{if .EditPath}}{{template "edit-css" .}}{{end}}
+{{if .Comments}}{{template "comments-css" .}}{{end}}{{if .EditPath}}{{template "edit-css" .}}{{end}}{{if .PageTools}}{{template "tools-css" .}}{{end}}
 {{if .OIDC}}
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
 {{end}}{{if .Hub}}
@@ -197,7 +197,8 @@
     {{if not .Hub}}<button id="theme-toggle" class="btn" type="button" aria-label="Toggle light/dark theme">&#9788;/&#9790;</button>{{else}}{{if .EditPath}}<span id="edit-status" role="status"></span>
     <button id="edit-toggle" class="btn" type="button" aria-pressed="false">Edit</button>
     {{end}}{{if .Comments}}<button id="comments-toggle" class="btn" type="button" aria-controls="comments-panel" aria-expanded="false">Comments</button>{{end}}
-    <div class="menu-wrap more-wrap">
+    {{if .PageTools}}<button id="tools-toggle" class="btn" type="button" aria-haspopup="dialog" hidden>Tools</button>
+    {{end}}<div class="menu-wrap more-wrap">
     <button id="more-btn" class="btn" type="button" data-menu aria-expanded="false" aria-controls="bar-more" aria-label="More" title="More">{{template "more-icon"}}</button>
     <div id="bar-more" class="menu bar-more" hidden>
     {{if .CanShare}}<button id="bar-share" class="btn btn-share" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share</button>{{end}}
@@ -229,11 +230,12 @@
 })();
 </script>
 
-{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="fullscreen; clipboard-write"{{if .Comments}} data-frame-root="{{.FrameRoot}}"{{end}}></iframe>
+{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="{{if not .Blocked}}fullscreen; clipboard-write{{end}}"{{if .Comments}} data-frame-root="{{.FrameRoot}}"{{end}}></iframe>
 {{if .Comments}}{{template "comments-panel" .}}{{end}}
-{{if .CanShare}}{{template "share-dialog" .}}{{end}}
+{{if .CanShare}}{{template "share-dialog" .}}{{end}}{{if .PageTools}}{{template "tools-dialog" .}}{{end}}
 <script>
-{{template "theme-js" .}}
+{{if .Blocked}}window.opener = null;
+{{end}}{{template "theme-js" .}}
 {{template "menu-js" .}}{{if .TelemetryURL}}{{template "telemetry-js" .}}{{end}}{{if .EditPath}}{{template "edit-js" .}}{{end}}
 (function () {
   // The canvas menu (#126). Its open/close/Escape/outside-click behavior is
@@ -337,7 +339,7 @@
   }
 
   function reloadFrame() {
-    {{if .Comments}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
+    {{if or .Comments .PageTools}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
     if (window.scrimEditing.changed()) return;{{end}}
     if (pendingReload !== null && !held) {
       reloadAgain = true;
@@ -349,7 +351,9 @@
     frame.contentWindow.postMessage({ scrim: "reload" }, "*");
   }
 
-{{if .EditPath}}  window.scrimEditing.reload = reloadFrame;
+{{if .PageTools}}  window.addEventListener("scrim-reload-frame", reloadFrame);
+
+{{end}}{{if .EditPath}}  window.scrimEditing.reload = reloadFrame;
 
 {{end}}  (function () {
     var url = document.body.getAttribute("data-events-url");
@@ -664,7 +668,7 @@
   }
 
   function perform(d) {
-    var init = { credentials: "same-origin", cache: "no-store" };
+    var init = { credentials: "same-origin", cache: "no-store"{{if .Blocked}}, headers: { "X-Scrim-Frame": {{.FrameToken}} }{{end}} };
     if (d.op === "capabilities") {
       // Only expose operations this frame can actually use. Review and
       // agent actions belong to the trusted shell, never canvas scripts.
@@ -682,7 +686,7 @@
     var url = base + d.scope + (d.op === "list" ? "" : "/" + encodeURIComponent(d.key)) + query;
     if (d.op === "set" || d.op === "replace") {
       init.method = "PUT";
-      init.headers = { "Content-Type": "application/json" };
+      init.headers = {{if .Blocked}}Object.assign(init.headers, {{end}}{ "Content-Type": "application/json" }{{if .Blocked}}){{end}};
       init.body = d.value;
     } else if (d.op === "delete" || d.op === "remove") {
       init.method = "DELETE";
@@ -789,7 +793,7 @@
     };
     fetch(base + "local" + query, {
       method: "POST", credentials: "same-origin", cache: "no-store", body: body,
-      headers: { "Content-Type": "application/x-ndjson" }, keepalive: body.length < KEEPALIVE_CHARS
+      headers: { "Content-Type": "application/x-ndjson"{{if .Blocked}}, "X-Scrim-Frame": {{.FrameToken}}{{end}} }, keepalive: body.length < KEEPALIVE_CHARS
     }).then(function (resp) {
       if (resp.status === 429 || resp.status >= 500) {
         retry(1000 * Number(resp.headers.get("Retry-After")));
@@ -835,7 +839,7 @@
     if (!isEmpty(waiting)) save();
   });
 })();
-{{end}}
+{{end}}{{if .PageTools}}{{template "tools-js" .}}{{end}}
 {{if .CanShare}}
 {{template "share-js" .}}
 {{end}}

@@ -169,6 +169,9 @@ func (m *Manager) Err() error {
 	return m.store.err
 }
 
+// Servers returns what the operator listed. It is not for changing.
+func (m *Manager) Servers() []Server { return m.servers }
+
 func (m *Manager) server(name string) (*Server, error) {
 	i := slices.IndexFunc(m.servers, func(s Server) bool { return s.Name == name })
 	if i < 0 {

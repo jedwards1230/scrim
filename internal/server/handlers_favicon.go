@@ -31,7 +31,7 @@ func (s *Server) handleCanvasFavicon(w http.ResponseWriter, r *http.Request) {
 	// Without this, a host with no ".ico" MIME mapping (the distroless image)
 	// would let ServeContent sniff HTML in a "favicon.ico" into text/html on
 	// scrim's origin.
-	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
+	w.Header().Set("Content-Security-Policy", s.unframedCSP(id))
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 
 	if target, err := resolveStaticPath(root, "favicon.ico"); err == nil {

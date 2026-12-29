@@ -337,6 +337,31 @@ and it ends with the session.
   server the login it holds for another. A server can still pass on its own: see the
   [threat model](threat-model.md#tool-connections-hold-other-systems-logins).
 
+### Pages that read tools
+
+A canvas can [read from those servers](hub.md#pages-that-read-tools) as the person
+looking at it. The hub decides each call when it is made, and again before its
+answer goes out. All of this has to hold:
+
+- The request is from a live browser session of a signed-in person, and from the
+  hub's own page. The admin push token, device tokens, forwarded agents and share
+  links are refused, for calls and for approvals.
+- That person can view the canvas themselves. Having opened its share link doesn't
+  count.
+- The canvas's `scrim.json` and the operator's list both name the tool, and its server
+  marks it read-only.
+- That person allowed this canvas to read, and since then its files, owner and tools
+  are the same but for their own edits.
+- The page that asks is one the hub served to this session, with
+  [the block](hub.md#the-block), from the files as they are now.
+
+An approval is by account, so it holds in all of a person's browsers; the login it
+uses is still each browser's own. It ends when they stop it, when the canvas is
+deleted, when their account is disabled, and when they lose access to it. If the IdP
+takes them out of a group, that is at their next sign-in, when the hub learns of it.
+Getting access back doesn't restore an approval.
+Approving gives nobody else anything: every viewer is asked, the owner too.
+
 ### Agent connections
 
 An **agent connection** is an MCP client a person authorized by OAuth. When it

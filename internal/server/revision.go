@@ -32,6 +32,8 @@ var undoBytes int64 = 250 << 20
 type canvasChange struct {
 	id, base, result string
 	undo             snapshot.Entry
+	// keeps is whose page tool approval lasts through this change, "" for nobody.
+	keeps string
 	// continues is the record of an earlier save whose snapshot this one
 	// shares (continueEdit); nil when undo is this change's own.
 	continues *snapshot.Revision
@@ -50,7 +52,7 @@ func (s *Server) startChange(w http.ResponseWriter, r *http.Request, id, base, o
 // the live files need an automatic snapshot. A write whose snapshot cannot be
 // saved is refused with the live files untouched.
 func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id, base, operation string, automatic bool) (canvasChange, bool) {
-	change := canvasChange{id: id, base: base, result: rand.Text()}
+	change := canvasChange{id: id, base: base, result: rand.Text(), keeps: s.keepsApproval(r, id, operation)}
 	if automatic || (base != "" && (operation == "copy" || operation == "revert")) {
 		label := "pre" + strings.TrimPrefix(operation, "file.")
 		create := snapshot.Create
@@ -74,6 +76,7 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 						versionFailed(w, err)
 						return canvasChange{}, false
 					}
+					continued.keeps = change.keeps
 					return continued, true
 				}
 			}
@@ -137,6 +140,9 @@ func dropUndo(entry snapshot.Entry) {
 // claiming the change landed. Even a failure publishing the record after the
 // swap must not put the old validator back onto the new bytes.
 func (s *Server) commitChange(w http.ResponseWriter, change canvasChange) bool {
+	if change.keeps != "" {
+		s.carryApproval(change.id, change.keeps)
+	}
 	if change.continues != nil {
 		if err := recordContinued(change); err != nil {
 			logging.Error(logging.CategoryHTTP, fmt.Errorf("extending revision: %w", fsCause(err)))

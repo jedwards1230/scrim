@@ -78,7 +78,10 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 	}
 	available := make(map[string]canvas.Access, 3)
 	if s.enabled(id, canvas.SharedStorage) {
-		available[canvas.SharedStorage] = canvas.Access{Write: c.Can(identity.WriteShared, owner, grants)}
+		available[canvas.SharedStorage] = canvas.Access{
+			// A page that reads tools can't: see serveStorageSessionWrite.
+			Write: c.Can(identity.WriteShared, owner, grants) && (sessionIDFrom(r.Context()) == "" || !s.blocks(id)),
+		}
 	}
 	if s.enabled(id, canvas.ViewerStorage) && sessionIDFrom(r.Context()) != "" && c.Subject != "" {
 		available[canvas.ViewerStorage] = canvas.Access{Write: true}

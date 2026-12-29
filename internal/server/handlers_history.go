@@ -60,6 +60,8 @@ type historyData struct {
 	// Version is the live version this page was rendered against. A restore
 	// sends it, so it never replaces files somebody published since.
 	Version string
+
+	frameToken string
 }
 
 // handleHistoryPage serves GET /c/{id}/__history/{name} (hub only): one saved
@@ -89,6 +91,9 @@ func (s *Server) handleHistoryPage(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("Content-Security-Policy", shellCSP)
+	if g, live := s.frames.lookup(data.frameToken, id); g.blocked || !live {
+		s.setBlockedShellPolicy(w, r, id, data.frameToken)
+	}
 	w.Header().Set("Cache-Control", "no-store")
 	_, _ = w.Write(buf.Bytes())
 }
@@ -179,6 +184,7 @@ func (s *Server) historyPage(r *http.Request, id, name string) (data historyData
 		SavedAgo:   relativeAge(time.Since(entry.Timestamp)),
 		RestoreURL: "/api/canvases/" + id + "/snapshots/" + name + "/revert",
 		Version:    version,
+		frameToken: frameTok,
 	}, true, nil
 }
 
@@ -186,7 +192,7 @@ func (s *Server) historyPage(r *http.Request, id, name string) (data historyData
 // has just checked the token, and that its holder may still edit the canvas.
 func (s *Server) serveHistoryFrame(w http.ResponseWriter, r *http.Request, name string) {
 	id := r.PathValue("id")
-	w.Header().Set("Content-Security-Policy", "sandbox "+historySandboxPolicy)
+	w.Header().Set("Content-Security-Policy", framedCSP(r, historySandboxPolicy))
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	entry, err := snapshot.Resolve(s.cfg.VersionsDir(), id, name)
 	if err != nil {

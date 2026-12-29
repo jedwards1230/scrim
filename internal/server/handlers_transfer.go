@@ -371,6 +371,7 @@ func (s *Server) handleTransferCanvas(w http.ResponseWriter, r *http.Request) {
 		})
 		if transferred {
 			s.retireFrames(id)
+			s.endPageTools(ofCanvas(id))
 			owner = newOwner.Address
 			if owner != current { // as TransferOwnerIf records it
 				previous = current

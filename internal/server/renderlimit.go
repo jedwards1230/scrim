@@ -26,7 +26,7 @@ const (
 	// what the kernel already buffers for the connection, up to a few MB, and
 	// the kernel asks for more only once a good part of that is gone.
 	renderStall = 2 * time.Minute
-	// renderedSlice is how much of a page is written under one deadline.
+	// renderedSlice is how much of a body is written under one deadline.
 	renderedSlice = 16 << 10
 	// renderBudget is how long one page's highlighting or markdown may take
 	// before the page falls back to plain text.

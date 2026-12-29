@@ -1,0 +1,531 @@
+package server
+
+import (
+	"cmp"
+	"context"
+	"crypto/hmac"
+	"crypto/sha256"
+	"encoding/base64"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"io/fs"
+	"maps"
+	"net/http"
+	"os"
+	"path/filepath"
+	"slices"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
+)
+
+// Page tools: a canvas that reads from the operator's tool servers as whoever is
+// looking at it. The page lists what it reads in its scrim.json, the person
+// allows it in the shell, and the hub makes each call with that person's own
+// login (toolconns.go). handlers_pagetools.go has the routes and
+// pagetools_block.go what keeps the page from passing on what it read.
+
+const (
+	// canvasConfigFile is where a canvas lists its tools:
+	// {"tools": {"server": ["tool"]}}.
+	canvasConfigFile = "scrim.json"
+	// maxCanvasConfig caps what is read of it.
+	maxCanvasConfig = 64 << 10
+	// pageToolsFile holds everybody's approvals, under the hub's meta directory.
+	pageToolsFile        = "page-tools.json"
+	pageToolsFileVersion = 1
+	pageToolsFlushEvery  = 30 * time.Second
+)
+
+// toolList is tools by server.
+type toolList map[string][]string
+
+func (l toolList) has(server, tool string) bool { return slices.Contains(l[server], tool) }
+
+// pageApproval is one person's leave for one canvas, as it was when they gave
+// it. Any part that no longer fits takes a new one.
+type pageApproval struct {
+	Subject string `json:"subject"`
+	Canvas  string `json:"canvas"`
+	// Content is the canvas's contentMark, Owner its ownerMark.
+	Content string    `json:"content"`
+	Owner   string    `json:"owner"`
+	Tools   toolList  `json:"tools"`
+	At      time.Time `json:"approved_at"`
+
+	rev uint64 // pageToolStore's when it was given
+}
+
+// pageToolStore keeps the approvals, and the canvases that anybody ever approved.
+// Those stay blocked for good: a page can leave what it read where a later
+// version of it finds it, so taking the tools out of scrim.json must not take
+// the block away. The mark belongs to the ID, so deleting the canvas doesn't end
+// it either.
+type pageToolStore struct {
+	path string
+	// writing is held through a save. mu never is, since every request for a
+	// frame's files takes it.
+	writing sync.Mutex
+
+	mu        sync.Mutex
+	blocked   map[string]bool
+	approvals map[[2]string]pageApproval // by subject and canvas
+	// rev counts the changes to those two, and saved is the last one on disk.
+	rev, saved uint64
+	// err is set when the file exists but can't be used. Every canvas is blocked
+	// then, nobody has approved anything, and nothing is written over it.
+	err error
+	// calls are the calls under way, for whoever ends an approval. One counts
+	// until its answer has gone out, because the hub holds the answer until then.
+	calls map[*pageCall]struct{}
+}
+
+// pageCall is one call under way.
+type pageCall struct {
+	subject, canvas string
+	cancel          func()
+}
+
+type pageToolFile struct {
+	Version   int            `json:"version"`
+	Blocked   []string       `json:"blocked"`
+	Approvals []pageApproval `json:"approvals"`
+}
+
+func openPageTools(metaDir string) *pageToolStore {
+	p := &pageToolStore{
+		path:    filepath.Join(metaDir, pageToolsFile),
+		blocked: map[string]bool{}, approvals: map[[2]string]pageApproval{}, calls: map[*pageCall]struct{}{},
+	}
+	data, err := os.ReadFile(p.path)
+	if errors.Is(err, fs.ErrNotExist) {
+		return p
+	}
+	if err != nil {
+		p.err = errors.New("page tools: the file cannot be read")
+		return p
+	}
+	var file pageToolFile
+	// Without its lists, the file has lost which canvases were blocked.
+	bad := json.Unmarshal(data, &file) != nil || file.Version != pageToolsFileVersion || file.Blocked == nil || file.Approvals == nil ||
+		slices.Contains(file.Blocked, "") || slices.ContainsFunc(file.Approvals, func(a pageApproval) bool { return a.Subject == "" || a.Canvas == "" })
+	if bad {
+		p.err = errors.New("page tools: the file is corrupt or from another version of scrim")
+		return p
+	}
+	for _, id := range file.Blocked {
+		p.blocked[id] = true
+	}
+	for _, a := range file.Approvals {
+		p.approvals[[2]string{a.Subject, a.Canvas}], p.blocked[a.Canvas] = a, true
+	}
+	return p
+}
+
+// Err is why the file can't be used, or nil.
+func (p *pageToolStore) Err() error { return p.err } // set once, at the start
+
+func (p *pageToolStore) isBlocked(id string) bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	return p.err != nil || p.blocked[id]
+}
+
+// approval is subject's approval of canvas id. One that isn't on disk yet, and
+// the canvas's block with it, is none.
+func (p *pageToolStore) approval(subject, id string) (pageApproval, bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	a, ok := p.approvals[[2]string{subject, id}]
+	return a, ok && a.rev <= p.saved
+}
+
+// approvedCanvases are the canvases subject has an approval of.
+func (p *pageToolStore) approvedCanvases(subject string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var ids []string
+	for key := range p.approvals {
+		if key[0] == subject {
+			ids = append(ids, key[1])
+		}
+	}
+	return ids
+}
+
+// approve saves a, and with it that the canvas stays blocked. Approving the same
+// again writes nothing.
+func (p *pageToolStore) approve(a pageApproval) error {
+	if p.err != nil {
+		return p.err
+	}
+	key := [2]string{a.Subject, a.Canvas}
+	p.mu.Lock()
+	if had, ok := p.approvals[key]; ok && had.Content == a.Content && had.Owner == a.Owner && sameTools(had.Tools, a.Tools) {
+		a = had
+	} else {
+		p.rev++
+		a.rev = p.rev
+		p.approvals[key], p.blocked[a.Canvas] = a, true
+	}
+	p.mu.Unlock()
+	err := p.save(a.rev)
+	if err != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		if p.approvals[key].rev == a.rev {
+			delete(p.approvals, key)
+			p.rev++
+		}
+		// The mark stays: the file may have changed all the same.
+	}
+	return err
+}
+
+// carry has an approval name other content, if there still is one. That isn't
+// worth a save of its own: without it, the person is asked again after a
+// restart.
+func (p *pageToolStore) carry(subject, id, content string) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	key := [2]string{subject, id}
+	if a, ok := p.approvals[key]; ok {
+		a.Content = content
+		p.approvals[key] = a
+		p.rev++
+	}
+}
+
+// end removes the approvals that match picks and stops the calls under them. It
+// counts at once. With an error it isn't on disk, where flush tries again.
+func (p *pageToolStore) end(match func(subject, canvas string) bool) error {
+	p.mu.Lock()
+	for c := range p.calls {
+		if match(c.subject, c.canvas) {
+			c.cancel()
+		}
+	}
+	for key := range p.approvals {
+		if match(key[0], key[1]) {
+			delete(p.approvals, key)
+			p.rev++
+		}
+	}
+	rev := p.rev
+	p.mu.Unlock()
+	if p.err != nil {
+		return p.err
+	}
+	return p.save(rev)
+}
+
+// flush saves what isn't yet.
+func (p *pageToolStore) flush() error {
+	p.mu.Lock()
+	rev := p.rev
+	p.mu.Unlock()
+	return p.save(rev)
+}
+
+// save returns once change rev is on disk. Whoever waited for another's save
+// often finds its own change in it.
+func (p *pageToolStore) save(rev uint64) error {
+	p.writing.Lock()
+	defer p.writing.Unlock()
+	p.mu.Lock()
+	if p.saved >= rev {
+		p.mu.Unlock()
+		return nil
+	}
+	rev = p.rev
+	file := pageToolFile{Version: pageToolsFileVersion, Blocked: []string{}, Approvals: []pageApproval{}}
+	for id := range p.blocked {
+		file.Blocked = append(file.Blocked, id)
+	}
+	for _, a := range p.approvals {
+		file.Approvals = append(file.Approvals, a)
+	}
+	p.mu.Unlock()
+
+	slices.Sort(file.Blocked)
+	slices.SortFunc(file.Approvals, func(a, b pageApproval) int {
+		return cmp.Or(strings.Compare(a.Canvas, b.Canvas), strings.Compare(a.Subject, b.Subject))
+	})
+	data, err := json.Marshal(file)
+	if err == nil {
+		err = writePrivateMetadata(p.path, data)
+	}
+	if err != nil {
+		return fmt.Errorf("saving page tool approvals: %w", fsCause(err))
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	p.saved = rev
+	return nil
+}
+
+// run saves what an earlier save couldn't, or left for later, until ctx ends and
+// once more then.
+func (p *pageToolStore) run(ctx context.Context) {
+	tick := time.NewTicker(pageToolsFlushEvery)
+	defer tick.Stop()
+	for done := false; !done; {
+		select {
+		case <-tick.C:
+		case <-ctx.Done():
+			done = true
+		}
+		if err := p.flush(); err != nil {
+			logging.Error(logging.CategoryConfig, err)
+		}
+	}
+}
+
+// begin lists a call under way, for end to stop, unless there are too many: from
+// this canvas for this person, for this person, or for everybody. The caller
+// checks that the call is allowed after this and not before, so end misses none.
+func (p *pageToolStore) begin(c *pageCall) (finish func(), ok bool) {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	page, person := 0, 0
+	for other := range p.calls {
+		if other.subject == c.subject {
+			person++
+			if other.canvas == c.canvas {
+				page++
+			}
+		}
+	}
+	if page >= maxPageToolCalls || person >= maxPersonToolCalls || len(p.calls) >= maxHubToolCalls {
+		return nil, false
+	}
+	p.calls[c] = struct{}{}
+	return func() {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		delete(p.calls, c)
+	}, true
+}
+
+// endPageTools ends the approvals that match picks.
+func (s *Server) endPageTools(match func(subject, canvas string) bool) {
+	if s.pageTools == nil || s.pageTools.Err() != nil { // nobody has any then
+		return
+	}
+	if err := s.pageTools.end(match); err != nil {
+		logging.Error(logging.CategoryConfig, err)
+	}
+}
+
+// ofCanvas picks everybody's approval of canvas id.
+func ofCanvas(id string) func(subject, canvas string) bool {
+	return func(_, canvas string) bool { return canvas == id }
+}
+
+// declaredTools is what canvas id's scrim.json lists. A file that isn't what it
+// should be lists nothing.
+func (s *Server) declaredTools(id string) toolList {
+	path := filepath.Join(canvas.Dir(s.canvasesDir, id), canvasConfigFile)
+	// Not through a link, which can lead out of the canvas, and not from a pipe.
+	if fi, err := os.Lstat(path); err != nil || !fi.Mode().IsRegular() {
+		return nil
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NONBLOCK, 0) //nolint:gosec // a fixed name in a validated canvas's directory
+	if err != nil {
+		return nil
+	}
+	defer f.Close() //nolint:errcheck // read-only handle, close error not actionable
+	data, err := io.ReadAll(io.LimitReader(f, maxCanvasConfig+1))
+	if err != nil || len(data) > maxCanvasConfig {
+		return nil
+	}
+	var config struct {
+		Tools toolList `json:"tools"`
+	}
+	if json.Unmarshal(data, &config) != nil {
+		return nil
+	}
+	for server, tools := range config.Tools {
+		if len(tools) == 0 {
+			delete(config.Tools, server)
+		}
+	}
+	return config.Tools
+}
+
+// offered is the part of a page's list that the operator listed too. Only this
+// can be asked for, approved and called, so an operator who lists more later
+// makes it another list, which takes a new approval.
+func (s *Server) offered(declared toolList) toolList {
+	out := toolList{}
+	for _, srv := range s.tools.Servers() {
+		tools := slices.DeleteFunc(slices.Clone(declared[srv.Name]), func(tool string) bool {
+			return !slices.Contains(srv.Tools, tool)
+		})
+		if slices.Sort(tools); len(tools) > 0 {
+			out[srv.Name] = slices.Compact(tools)
+		}
+	}
+	return out
+}
+
+// blocks reports whether canvas id gets the block (pagetools_block.go): its page
+// lists tools on a hub that has some, somebody once approved it, or that can't
+// be told.
+func (s *Server) blocks(id string) bool {
+	if s.pageTools == nil {
+		return false
+	}
+	return s.pageTools.isBlocked(id) || (s.tools != nil && len(s.declaredTools(id)) > 0)
+}
+
+// contentMark names canvas id's files as they are now: the version every change
+// through the hub gives them, and what the disk says about each, since a file
+// edited there changes no version. The caller holds the canvas's lock.
+func (s *Server) contentMark(id string) (string, error) {
+	version, err := s.canvasVersion(id)
+	if err != nil {
+		return "", err
+	}
+	h := sha256.New()
+	_, _ = fmt.Fprintf(h, "%q\n", version)
+	// A canvas may be a link to a directory elsewhere, and WalkDir follows none.
+	root, err := filepath.EvalSymlinks(canvas.Dir(s.canvasesDir, id))
+	if err != nil {
+		return "", err
+	}
+	err = filepath.WalkDir(root, func(path string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		fi, err := d.Info()
+		if err != nil {
+			return err
+		}
+		rel, err := filepath.Rel(root, path)
+		_, _ = fmt.Fprintf(h, "%q %d %d\n", rel, fi.Size(), fi.ModTime().UnixNano())
+		return err
+	})
+	if err != nil {
+		return "", err
+	}
+	return base64.RawURLEncoding.EncodeToString(h.Sum(nil)), nil
+}
+
+func ownerMark(owner canvas.Ref) string {
+	if owner.Subject != "" {
+		return "sub:" + owner.Subject
+	}
+	return "address:" + strings.ToLower(owner.Address)
+}
+
+// pageToolState is everything an approval is about, read at one moment.
+type pageToolState struct {
+	owner   canvas.Ref
+	grants  []canvas.Grant
+	tools   toolList
+	content string
+}
+
+// readPageTools reads canvas id's state. The caller holds its lock.
+func (s *Server) readPageTools(id string) (pageToolState, error) {
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	if err != nil {
+		return pageToolState{}, err
+	}
+	content, err := s.contentMark(id)
+	if err != nil {
+		return pageToolState{}, err
+	}
+	return pageToolState{owner: ownerOrAdmin(owner), grants: grants, tools: s.offered(s.declaredTools(id)), content: content}, nil
+}
+
+// approvedBy reports whether a is an approval of exactly this state.
+func (st pageToolState) approvedBy(a pageApproval) bool {
+	return len(st.tools) > 0 && a.Content == st.content && a.Owner == ownerMark(st.owner) && sameTools(a.Tools, st.tools)
+}
+
+func sameTools(a, b toolList) bool { return maps.EqualFunc(a, b, slices.Equal[[]string]) }
+
+// question names the state in one string, so that a person's answer counts for
+// what they were shown and nothing newer. It names the person too: a tab may be
+// left open when somebody else signs in.
+func (st pageToolState) question(subject string) string {
+	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools}) // strings only: can't fail
+	sum := sha256.Sum256(data)
+	return base64.RawURLEncoding.EncodeToString(sum[:])
+}
+
+// documentProof shows that the hub served a document under frame token tok, with
+// the block, when the canvas's content was this. A page's calls carry it, so a
+// document that is still open from before a change can't use an approval of what
+// came after.
+func (s *Server) documentProof(tok, content string) string {
+	mac := hmac.New(sha256.New, s.storageBridgeKey)
+	_, _ = fmt.Fprintf(mac, "page tools\n%s\n%s", tok, content)
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
+
+// keepsApproval is whose approval lasts through the change r is about to make to
+// canvas id: the person's own who makes it, if it holds now. Their device or
+// agent counts as them, since either acts on their account. The admin token has
+// no account, and a copy or a revert brings in files that may be anybody's.
+func (s *Server) keepsApproval(r *http.Request, id, operation string) string {
+	if s.pageTools == nil || s.tools == nil || operation == "copy" || operation == "revert" {
+		return ""
+	}
+	who, ok := s.reviewer(r)
+	if !ok {
+		return ""
+	}
+	a, ok := s.pageTools.approval(who.claims.Account, id)
+	if !ok {
+		return ""
+	}
+	if content, err := s.contentMark(id); err != nil || content != a.Content {
+		return ""
+	}
+	return a.Subject
+}
+
+// carryApproval has subject's approval name the content that their own change
+// just made. A change to the tools or the owner still shows against it.
+func (s *Server) carryApproval(id, subject string) {
+	content, err := s.contentMark(id)
+	if err != nil { // no content fits none, so they are asked again
+		logging.Error(logging.CategoryConfig, fmt.Errorf("keeping a page tool approval: %w", fsCause(err)))
+	}
+	s.pageTools.carry(subject, id, content)
+}
+
+// reconcilePageTools ends the approvals of everyone who can no longer view
+// canvas id. Unlike stored data, an approval ends too when that can't be told.
+func (s *Server) reconcilePageTools(id string) {
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	s.endPageTools(func(subject, canvas string) bool {
+		if canvas != id {
+			return false
+		}
+		rec, ok, lookupErr := s.accounts.Lookup(subject)
+		if err != nil || lookupErr != nil || !ok {
+			return true
+		}
+		c := s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject)
+		return !c.Can(identity.View, ownerOrAdmin(owner), grants)
+	})
+}
+
+// reconcileSignIn is for the groups and addresses that subject's sign-in just
+// brought: what they can no longer view with them loses their approval.
+func (s *Server) reconcileSignIn(subject string) {
+	for _, id := range s.pageTools.approvedCanvases(subject) {
+		s.reconcilePageTools(id)
+	}
+}

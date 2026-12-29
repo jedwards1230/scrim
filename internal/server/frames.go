@@ -126,6 +126,10 @@ type frameGrant struct {
 	// (nil otherwise). The gate re-runs agentconn admission for it, so revoking
 	// the agent from the devices page cuts its frame off too.
 	agent *agentActor
+	// blocked is whether the frame is served with the block (pagetools_block.go).
+	// The gate refuses the token once the canvas's answer is another one, so no
+	// document from before is ever taken for one that has it.
+	blocked bool
 
 	// ownerPrincipal is the principal an anonymous viewer of this canvas is
 	// charged to (see ownerPrincipal): the canvas owner's, on an Accounts
@@ -202,7 +206,7 @@ func (g frameGrant) reuseKey() string {
 	parts := []string{
 		g.canvasID, g.snapshot, g.sessionID, g.userTokenID, g.linkID,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
-		g.claims.Account, fmt.Sprint(g.claims.EmailMatch),
+		g.claims.Account, fmt.Sprint(g.claims.EmailMatch), fmt.Sprint(g.blocked),
 		fmt.Sprint(len(groups)),
 	}
 	parts = append(parts, groups...)
@@ -487,6 +491,7 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 }
 
 func (s *Server) mintFrame(g frameGrant, owner canvas.Ref) (string, error) {
+	g.blocked = s.blocks(g.canvasID)
 	// Only an Accounts hub has owners who are distinct people. On an Open
 	// hub every viewer is anonymous and most canvases are admin-owned, so
 	// charging owners would fold the whole hub into one budget.

@@ -1,0 +1,392 @@
+package server
+
+import (
+	"bytes"
+	"cmp"
+	"context"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/http"
+	"strconv"
+	"strings"
+	"time"
+
+	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/toolconn"
+)
+
+// The hub API behind the shell's scrim.use("tools") bridge (pagetools.go).
+//
+//	GET    /api/canvases/{id}/tools                   what the page asks for, and how far it got
+//	POST   /api/canvases/{id}/tools/approval          allow it
+//	DELETE /api/canvases/{id}/tools/approval          stop allowing it
+//	POST   /api/canvases/{id}/tools/{server}/{tool}   one call
+//
+// Like tool connections, all of it is for a person's own browser session and
+// nothing else (admitToolConn). The shell calls it, never the page.
+
+const (
+	pageToolsSegment = "tools"
+
+	// maxPageToolArgs caps a call's arguments. The rest of its body is small.
+	maxPageToolArgs = 64 << 10
+
+	// How many calls may be under way: a person's from one canvas, a person's
+	// from all of them, and everybody's. Each can hold an answer in memory.
+	maxPageToolCalls   = 6
+	maxPersonToolCalls = 12
+	maxHubToolCalls    = 64
+
+	// How many calls a person may start from one canvas and from all of them,
+	// and how often they may allow or withdraw.
+	pageToolBurst    = 120
+	pageToolPerSec   = 2
+	personToolBurst  = 240
+	personToolPerSec = 4
+	toolAnswerBurst  = 30
+	toolAnswerPerSec = 0.5
+)
+
+// pageToolLimits are the rates above.
+type pageToolLimits struct{ page, person, answers *rateLimiter }
+
+func newPageToolLimits() pageToolLimits {
+	return pageToolLimits{
+		page:    newRateLimiter(pageToolBurst, pageToolPerSec, storageLimiterKeys),
+		person:  newRateLimiter(personToolBurst, personToolPerSec, storageLimiterKeys),
+		answers: newRateLimiter(toolAnswerBurst, toolAnswerPerSec, storageLimiterKeys),
+	}
+}
+
+// overRate answers 429 with msg if key has used up its share of l.
+func overRate(w http.ResponseWriter, l *rateLimiter, key, msg string) bool {
+	wait, ok := l.allow(key)
+	if !ok {
+		w.Header().Set("Retry-After", strconv.Itoa(int(wait/time.Second)+1))
+		storageError(w, http.StatusTooManyRequests, "rate_limited", msg)
+	}
+	return !ok
+}
+
+func (s *Server) registerPageTools(mux *http.ServeMux) {
+	base := "/api/canvases/{id}/" + pageToolsSegment
+	for route, handle := range map[string]func(http.ResponseWriter, *http.Request, string, identity.Claims){
+		"GET " + base:                       s.handlePageTools,
+		"POST " + base + "/approval":        s.handleApprovePageTools,
+		"DELETE " + base + "/approval":      s.handleWithdrawPageTools,
+		"POST " + base + "/{server}/{tool}": s.handlePageToolCall,
+	} {
+		mux.HandleFunc(route, func(w http.ResponseWriter, r *http.Request) {
+			storageHeaders(w)
+			id := r.PathValue("id")
+			// First of all: locks and limiters remember the ids they are given.
+			if canvas.ValidateID(id) != nil {
+				writePageToolError(w, errPageGone)
+				return
+			}
+			handle(w, r, id, claimsFrom(r.Context()))
+		})
+	}
+}
+
+// isPageToolPath reports whether path is one of the routes above.
+func isPageToolPath(path string) bool {
+	rest, ok := strings.CutPrefix(path, "/api/canvases/")
+	if !ok {
+		return false
+	}
+	_, rest, ok = strings.Cut(rest, "/")
+	return ok && (rest == pageToolsSegment || strings.HasPrefix(rest, pageToolsSegment+"/"))
+}
+
+// pageToolRefusal is why a page doesn't get what it asked for. code is part of
+// the page API.
+type pageToolRefusal struct {
+	status    int
+	code, msg string
+}
+
+func (e *pageToolRefusal) Error() string { return e.msg }
+
+var (
+	errPageGone    = &pageToolRefusal{http.StatusNotFound, "not_found", "canvas not found"}
+	errPageChanged = &pageToolRefusal{http.StatusConflict, "changed", "the page changed: load it again"}
+	errPageApprove = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
+	errPageTool    = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
+	errPageStore   = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
+)
+
+// pageToolFailure turns what stopped a call into its refusal. A tool server's
+// failure is a 424 and not a 502 or 504, whose body a proxy may replace.
+func pageToolFailure(err error) *pageToolRefusal {
+	var known *pageToolRefusal
+	var failed *toolconn.ToolError
+	var fault *toolconn.Fault
+	refuse := func(status int, code string) *pageToolRefusal { return &pageToolRefusal{status, code, err.Error()} }
+	switch {
+	case errors.As(err, &known):
+		return known
+	case errors.As(err, &failed):
+		return &pageToolRefusal{http.StatusFailedDependency, "tool_error", cmp.Or(failed.Detail, failed.Error())}
+	case errors.Is(err, toolconn.ErrUnknown):
+		return errPageTool
+	case errors.Is(err, toolconn.ErrNoKey), errors.Is(err, toolconn.ErrNotConnected), errors.Is(err, toolconn.ErrReconnect):
+		return refuse(http.StatusConflict, "connect")
+	case errors.Is(err, toolconn.ErrEnded):
+		return refuse(http.StatusConflict, "ended")
+	case errors.Is(err, toolconn.ErrBusy):
+		return refuse(http.StatusTooManyRequests, "busy")
+	case errors.Is(err, toolconn.ErrNoAccess):
+		return refuse(http.StatusForbidden, "no_access")
+	case errors.Is(err, toolconn.ErrNotReadOnly):
+		return refuse(http.StatusForbidden, "not_read_only")
+	case toolconn.IsTooLarge(err):
+		return refuse(http.StatusFailedDependency, "result_too_large")
+	case toolconn.IsTimeout(err):
+		return refuse(http.StatusFailedDependency, "timeout")
+	case errors.As(err, &fault):
+		return refuse(http.StatusFailedDependency, "down")
+	default:
+		return errPageStore
+	}
+}
+
+func writePageToolError(w http.ResponseWriter, err error) {
+	e := pageToolFailure(err)
+	storageError(w, e.status, e.code, e.msg)
+}
+
+// pageToolsFor reads canvas id's state for the person behind c, who must be able
+// to view it themselves: opening a share link isn't enough. Someone who can't any
+// more loses their approval with it. The caller holds the canvas's lock.
+func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, error) {
+	if !canvas.Exists(s.canvasesDir, id) {
+		return pageToolState{}, errPageGone
+	}
+	st, err := s.readPageTools(id)
+	if err != nil {
+		logging.Error(logging.CategoryConfig, errors.New("page tools: reading a canvas failed"))
+		return pageToolState{}, errPageStore
+	}
+	if !c.Can(identity.View, st.owner, st.grants) {
+		s.endPageTools(func(subject, canvas string) bool { return subject == c.Subject && canvas == id })
+		return pageToolState{}, errPageGone
+	}
+	return st, nil
+}
+
+type pageToolServer struct {
+	Name  string         `json:"name"`
+	Host  string         `json:"host"`
+	State toolconn.State `json:"state"`
+	Tools []string       `json:"tools"`
+}
+
+type pageToolsResponse struct {
+	Servers  []pageToolServer `json:"servers"`
+	Approved bool             `json:"approved"`
+	// Asked is set when this person allowed the page before it changed.
+	Asked bool `json:"asked_before"`
+	// Question names what the person is shown. Their answer brings it back, so it
+	// can't count for something newer.
+	Question string `json:"question"`
+	Owner    string `json:"owner"`
+	Owned    bool   `json:"owned"`
+	// NeedsSignIn is as for tool connections.
+	NeedsSignIn bool `json:"needs_sign_in"`
+}
+
+// handlePageTools serves GET /api/canvases/{id}/tools. It contacts no server.
+func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id string, c identity.Claims) {
+	caller := s.toolCaller(r)
+	unlock := s.lockCanvas(id)
+	st, err := s.pageToolsFor(id, c)
+	unlock()
+	if err == nil && s.pageTools.Err() != nil {
+		err = errPageStore
+	}
+	if err != nil {
+		writePageToolError(w, err)
+		return
+	}
+	statuses, err := s.tools.List(caller)
+	if err != nil {
+		writePageToolError(w, err)
+		return
+	}
+	a, asked := s.pageTools.approval(c.Subject, id)
+	out := pageToolsResponse{
+		Servers: []pageToolServer{}, Approved: asked && st.approvedBy(a), Asked: asked, Question: st.question(c.Subject),
+		Owner: s.personLabel(st.owner), Owned: ownerMark(st.owner) == "sub:"+c.Subject, NeedsSignIn: !caller.Key.Valid(),
+	}
+	for _, srv := range statuses {
+		if tools := st.tools[srv.Server.Name]; len(tools) > 0 {
+			out.Servers = append(out.Servers, pageToolServer{
+				Name: srv.Server.Name, Host: srv.Server.Host(), State: srv.State, Tools: tools,
+			})
+		}
+	}
+	writeJSON(w, http.StatusOK, out)
+}
+
+// personLabel names an owner by address, with the name on their account if it
+// has one. The address comes along because a person picks their own name.
+func (s *Server) personLabel(owner canvas.Ref) string {
+	if owner.Subject != "" {
+		if rec, ok, err := s.accounts.Lookup(owner.Subject); err == nil && ok && rec.Name != "" && rec.Name != owner.Address {
+			return rec.Name + " (" + owner.Address + ")"
+		}
+	}
+	return owner.Address
+}
+
+// handleApprovePageTools serves POST /api/canvases/{id}/tools/approval.
+func (s *Server) handleApprovePageTools(w http.ResponseWriter, r *http.Request, id string, c identity.Claims) {
+	if overRate(w, s.pageToolLimits.answers, c.Subject, "you allowed or stopped pages too often") {
+		return
+	}
+	var body struct {
+		Question string `json:"question"`
+	}
+	if err := json.NewDecoder(io.LimitReader(r.Body, 1<<10)).Decode(&body); err != nil {
+		storageError(w, http.StatusBadRequest, "invalid_request", "the body must be JSON")
+		return
+	}
+	defer s.lockCanvas(id)()
+	st, err := s.pageToolsFor(id, c)
+	switch {
+	case err != nil:
+	case len(st.tools) == 0:
+		err = errPageTool
+	case body.Question != st.question(c.Subject):
+		err = errPageChanged
+	default:
+		err = s.pageTools.approve(pageApproval{
+			Subject: c.Subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, At: time.Now().UTC(),
+		})
+		if err != nil {
+			logging.Error(logging.CategoryConfig, err)
+		}
+	}
+	if err != nil {
+		writePageToolError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+// handleWithdrawPageTools serves DELETE /api/canvases/{id}/tools/approval. It
+// asks for no view access, and having allowed nothing is not an error.
+func (s *Server) handleWithdrawPageTools(w http.ResponseWriter, _ *http.Request, id string, c identity.Claims) {
+	if overRate(w, s.pageToolLimits.answers, c.Subject, "you allowed or stopped pages too often") {
+		return
+	}
+	err := s.pageTools.end(func(subject, canvas string) bool { return subject == c.Subject && canvas == id })
+	if err != nil {
+		logging.Error(logging.CategoryConfig, err)
+		writePageToolError(w, err)
+		return
+	}
+	w.WriteHeader(http.StatusNoContent)
+}
+
+type pageToolRequest struct {
+	// Frame and Proof name the document that asks (documentProof).
+	Frame     string          `json:"frame"`
+	Proof     string          `json:"proof"`
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// handlePageToolCall serves POST /api/canvases/{id}/tools/{server}/{tool}. The
+// answer is the tool's result itself.
+func (s *Server) handlePageToolCall(w http.ResponseWriter, r *http.Request, id string, c identity.Claims) {
+	if overRate(w, s.pageToolLimits.page, c.Subject+"|"+id, "this page calls tools too often") ||
+		overRate(w, s.pageToolLimits.person, c.Subject, "your pages call tools too often") {
+		return
+	}
+	var body pageToolRequest
+	data, err := io.ReadAll(io.LimitReader(r.Body, maxPageToolArgs+(1<<10)+1))
+	switch {
+	case err != nil:
+		return // the shell left
+	case len(data) > maxPageToolArgs+(1<<10):
+		err = errArgsTooLarge
+	case json.Unmarshal(data, &body) != nil:
+		err = &pageToolRefusal{http.StatusBadRequest, "invalid_request", "the body must be JSON"}
+	case len(body.Arguments) > maxPageToolArgs:
+		err = errArgsTooLarge
+	case !bytes.HasPrefix(body.Arguments, []byte("{")):
+		err = &pageToolRefusal{http.StatusBadRequest, "invalid_request", "a call's arguments must be an object"}
+	}
+	if err != nil {
+		writePageToolError(w, err)
+		return
+	}
+
+	ctx, cancel := context.WithCancelCause(r.Context())
+	defer cancel(nil)
+	finish, ok := s.pageTools.begin(&pageCall{subject: c.Subject, canvas: id, cancel: func() { cancel(toolconn.ErrEnded) }})
+	if !ok {
+		writePageToolError(w, toolconn.ErrBusy)
+		return
+	}
+	defer finish()
+	result, err := s.callPageTool(ctx, r, id, c, body)
+	if err != nil {
+		writePageToolError(w, err)
+		return
+	}
+	w.Header().Set("Content-Type", "application/json")
+	w.Header().Set("Content-Length", strconv.Itoa(len(result)))
+	s.writeInSlices(w, result)
+}
+
+var errArgsTooLarge = &pageToolRefusal{http.StatusRequestEntityTooLarge, "arguments_too_large", "a call's arguments may be at most 64 KiB"}
+
+// callPageTool makes one call for the page, if everything about it is still so:
+// once before the call and once more before its answer goes out. ctx ends with
+// the access.
+func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c identity.Claims, req pageToolRequest) (json.RawMessage, error) {
+	caller, server, tool := s.toolCaller(r), r.PathValue("server"), r.PathValue("tool")
+	if err := s.mayCallPageTool(id, c, caller.Session, server, tool, req); err != nil {
+		return nil, err
+	}
+	result, err := s.tools.Call(ctx, caller, server, tool, req.Arguments)
+	if context.Cause(ctx) == toolconn.ErrEnded {
+		return nil, toolconn.ErrEnded
+	}
+	if err != nil {
+		return nil, err
+	}
+	if _, live, err := s.toolSessionLive(caller.Session, caller.Subject); err != nil || !live {
+		return nil, toolconn.ErrEnded
+	}
+	return result, s.mayCallPageTool(id, c, caller.Session, server, tool, req)
+}
+
+// mayCallPageTool decides a call by the canvas as it is now. Whether the server
+// is the operator's and marks the tool as only reading is toolconn's to check.
+func (s *Server) mayCallPageTool(id string, c identity.Claims, session, server, tool string, req pageToolRequest) error {
+	defer s.lockCanvas(id)()
+	st, err := s.pageToolsFor(id, c)
+	if err != nil {
+		return err
+	}
+	// The document must be one that this session got, with the block, and that is
+	// what the canvas still is.
+	g, ok := s.frames.lookup(req.Frame, id)
+	if !ok || !g.blocked || g.snapshot != "" || g.sessionID != session || !s.blocks(id) ||
+		!constantTimeEqual(req.Proof, s.documentProof(req.Frame, st.content)) {
+		return errPageChanged
+	}
+	if !st.tools.has(server, tool) {
+		return errPageTool
+	}
+	if a, ok := s.pageTools.approval(c.Subject, id); !ok || !st.approvedBy(a) {
+		return errPageApprove
+	}
+	return nil
+}

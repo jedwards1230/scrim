@@ -228,7 +228,15 @@ func (s *Server) storagePrelude(w http.ResponseWriter, r *http.Request) (id stri
 		return "", canvasdata.Bucket{}, false
 	}
 	b, ok = s.storageBucket(w, r)
+	if ok && b.Scope == canvasdata.Viewer && !s.framesBlocked(r, id) {
+		refuseStale(w)
+		return "", canvasdata.Bucket{}, false
+	}
 	return id, b, ok
+}
+
+func refuseStale(w http.ResponseWriter) {
+	storageError(w, http.StatusConflict, errPageChanged.code, errPageChanged.msg)
 }
 
 // storageRateAllowed spends one request from the canvas's rate limits,
@@ -520,6 +528,11 @@ func (s *Server) serveStorageSessionWrite(w http.ResponseWriter, r *http.Request
 		storageError(w, http.StatusForbidden, "forbidden", "you may not write this canvas's shared data")
 		return
 	}
+	// What a page with tools read must not end up where its author reads it.
+	if scope == canvasdata.Shared && s.blocks(id) {
+		storageError(w, http.StatusForbidden, "forbidden", "a page that reads tools can't write shared data")
+		return
+	}
 	next.ServeHTTP(w, r)
 }
 
@@ -705,6 +718,7 @@ func (s *Server) clearForCreate(w http.ResponseWriter, id string) bool {
 		writeJSONError(w, http.StatusConflict, "the canvas was put back after a change to it was interrupted; retry")
 		return false
 	}
+	s.endPageTools(ofCanvas(id)) // of a canvas removed on disk
 	owner, _, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	if err != nil {
 		logging.Error(logging.CategoryConfig, fmt.Errorf("create canvas: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))

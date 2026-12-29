@@ -275,6 +275,7 @@ func (s *Server) handleDeleteGrant(w http.ResponseWriter, r *http.Request) {
 	if lostEditor {
 		s.retireFrames(id)
 	}
+	s.reconcilePageTools(id)
 	// Viewers the removal leaves unable to view the canvas lose what they
 	// stored in it (#200). Run on every request, a 404 included, so a retry
 	// after a failed cleanup finishes it.

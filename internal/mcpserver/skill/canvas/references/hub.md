@@ -76,6 +76,49 @@ edit or publish.
 - Set `offer_assignment: true` only when asked (Editor only).
 - Agents that need separate inboxes need separate credentials.
 
+## Pages that read tools
+
+A page can show data from MCP servers the hub's operator listed, as whoever is looking
+at it. Only on a hub with sign-in that has such servers, and only reading. You can't
+call these tools or allow a page yourself, and don't ask the user for a login: scrim
+asks each viewer in the browser.
+
+1. List what the page reads in `scrim.json`, beside `index.html`. Ask the user for the
+   server and tool names if you don't know them:
+
+   ```json
+   { "tools": { "notes": ["search_notes"] } }
+   ```
+
+2. Draw a placeholder for every status, since each viewer starts without data:
+
+   ```js
+   const tools = await scrim.use("tools"); // rejects where there are none
+   const say = {
+     connect: "Connect notes to see yours", approve: "Allow this page to see yours",
+     declined: "Use the Tools button above to see yours",
+     down: "Notes isn't answering", no_access: "You can't see this here",
+   };
+   tools.onStatus("notes", async (status) => {
+     box.className = status === "ready" ? "" : "scrim-placeholder"; // a dashed box
+     box.textContent = say[status] ?? "Loading…";
+     if (status !== "ready") return;
+     try { show(await tools.call("notes", "search_notes", { query: "beds" })); }
+     catch (e) { box.textContent = e.message; } // e.code says why
+   });
+   ```
+
+   `call` gives the tool's structured result, or `{content: [...]}` without one.
+
+3. Keep the results on the page. Never put them in shared storage (the hub refuses
+   it), in a file, a comment or a link. `localStorage` is fine: it is that viewer's.
+4. Put every library, font and image in the canvas's own files. **A page with tools
+   loads nothing from anywhere else**, and has no pop-ups, downloads, frames or forms
+   that submit. That stays so for the canvas's ID after the tools are taken out, so
+   try it on a new canvas, not one people use.
+
+Changing the page asks every other viewer to allow it again, so batch your edits.
+
 ## Stored data
 
 A canvas's script keeps one person's state in `localStorage` and shared state in

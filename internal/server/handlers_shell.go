@@ -31,7 +31,10 @@ var editTemplateSrc string
 //go:embed templates/telemetry.html.tmpl
 var telemetryTemplateSrc string
 
-var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc+telemetryTemplateSrc)
+//go:embed templates/pagetools.html.tmpl
+var pageToolsTemplateSrc string
+
+var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc+telemetryTemplateSrc+pageToolsTemplateSrc)
 
 // shellData is the canvas shell's render context. Everything identity-flavored
 // (the ownership line, the account menu, Share, Duplicate, Delete) is populated only
@@ -109,6 +112,15 @@ type shellData struct {
 	TelemetryURL string
 	Traceparent  string
 	EveryBrowser bool
+	// Blocked is whether the page is served with the block (pagetools_block.go).
+	// The shell then offers it nothing that reaches another person, and shows
+	// the hub with FrameToken that its own frame is one with the block. PageTools
+	// adds the tools bridge, and ToolsURL is its API: empty for a viewer who
+	// isn't signed in, who only ever gets placeholders.
+	Blocked    bool
+	FrameToken string
+	PageTools  bool
+	ToolsURL   string
 	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
@@ -243,6 +255,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
 	}
+	// The frame's own answer, since the canvas's may have changed meanwhile.
+	grant, live := s.frames.lookup(frameTok, id)
+	blocked := grant.blocked || !live
 	frameRoot := canvasFrameRoot(id, frameTok)
 	rawURL := frameRoot + escapePagePath(page)
 	if pageQuery != "" {
@@ -286,6 +301,13 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		UpdatedAt:     info.ModTime.UTC().Format(time.RFC3339),
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
 	}
+	if blocked {
+		data.Blocked, data.FrameToken = true, frameTok
+		data.Sandbox, data.LineView = blockedSandbox, false
+		if data.PageTools = s.tools != nil; data.PageTools && sessionIDFrom(r.Context()) != "" && !claims.Admin {
+			data.ToolsURL = "/api/canvases/" + id + "/" + pageToolsSegment
+		}
+	}
 	// Without a session of its own, as with a share link, a page has nobody's
 	// leave to send anything.
 	if s.telemetry.Browser() && (!data.OIDC || sessionIDFrom(r.Context()) != "") {
@@ -307,7 +329,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		data.Comments = can(identity.ReadComments) && sessionIDFrom(r.Context()) != "" && s.enabled(id, canvas.Comments)
 		data.CanHistory = can(identity.Edit)
 		data.VersionLabels = versionLabels
-		if page == "" && data.CanHistory && sessionIDFrom(r.Context()) != "" {
+		if page == "" && data.CanHistory && sessionIDFrom(r.Context()) != "" && !blocked {
 			if ed, err := editor(); err == nil {
 				data.EditPath = s.editablePath(id, sv)
 				data.EditBase = frameRoot + escapePagePath(data.EditPath)
@@ -336,6 +358,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	if s.isHub() {
 		w.Header().Set("Content-Security-Policy", shellCSP)
+	}
+	if blocked {
+		s.setBlockedShellPolicy(w, r, id, frameTok)
 	}
 	// Same reasoning as the canvas itself: the shell names a canvas and its
 	// owner, so it must not be retained by any cache.

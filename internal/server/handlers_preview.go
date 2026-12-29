@@ -1,6 +1,7 @@
 package server
 
 import (
+	"context"
 	"net/http"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -37,5 +38,7 @@ func (s *Server) serveCanvasPreview(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Security-Policy", previewCSP)
 	w.Header().Set("Referrer-Policy", "no-referrer")
 	w.Header().Set("X-DNS-Prefetch-Control", "off")
+	// This policy is stricter than a blocked page's, which would replace it.
+	r = r.WithContext(context.WithValue(r.Context(), blockedFrameKey{}, nil))
 	s.serveCanvas(w, r, servePreview)
 }

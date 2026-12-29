@@ -226,6 +226,7 @@ func (s *Server) finishDelete(w http.ResponseWriter, id string) {
 		writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 		return
 	}
+	s.endPageTools(ofCanvas(id))
 	// The mark guards what the delete leaves until it is finished, so it is
 	// written whenever the id has something of a canvas to guard: a record,
 	// or the canvas's files -- the directory just moved aside, or a tombstone

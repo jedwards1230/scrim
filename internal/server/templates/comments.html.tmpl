@@ -308,7 +308,7 @@
     var anchor = draft && draft.anchor;
     var picking = inspection && inspection.action === "pick";
     newThread.hidden = !target;
-    pickButton.hidden = !!target;
+    pickButton.hidden = !!target{{if .Blocked}} || true{{end}};
     pickButton.textContent = anchor ? "Change element" : "Pick element";
     pickButton.disabled = saving || needsRefresh || picking;
     locationRow.hidden = !anchor;
@@ -432,7 +432,7 @@
       description.title = thread.anchor.selector;
       location.append(description);
       var revision = thread.messages[0].version;
-      if (revision === data.version) {
+      if (revision === data.version{{if .Blocked}} && false{{end}}) {
         var show = action("show-" + thread.id, "Show element", function () {
           inspect("show", show.id, thread.anchor, revision);
         });
@@ -459,7 +459,7 @@
     var focus = list.contains(document.activeElement) && document.activeElement.id;
     var cards = data.threads.map(threadCard);
     if (!cards.length) cards.push(element("p", "comment-note", data.can_comment ?
-      "No comments yet. Pick an element or start a general thread below." : "No comments yet."));
+      "No comments yet. {{if .Blocked}}Start a thread below.{{else}}Pick an element or start a general thread below.{{end}}" : "No comments yet."));
     list.replaceChildren(...cards);
     if (focus) (document.getElementById(focus) || list).focus({ preventScroll: true });
     updateComposer();
