@@ -13,13 +13,13 @@ test("connecting, reloading, restarting the hub and disconnecting", async ({ hub
 
   await section.getByRole("button", { name: "Connect notes", exact: true }).click();
   await expect(section.getByRole("status")).toHaveText("Connected to notes.");
-  await expect(card("notes")).toContainText("2 of 2 tools usable");
+  await expect(card("notes")).toContainText("2 read-only tools");
   await expect(card("notes-more")).toContainText("Not connected");
   expect(new URL(page.url()).search).toBe("");
 
   // "write" is there, and not marked read-only.
   await section.getByRole("button", { name: "Connect notes-more", exact: true }).click();
-  await expect(card("notes-more")).toContainText("1 of 2 tools usable");
+  await expect(card("notes-more")).toContainText("1 read-only tool. 1 more can't be used");
 
   // Script never sees the browser's half of the key.
   const key = (await page.context().cookies()).find(({ name }) => name === "scrim_tools");
@@ -28,11 +28,11 @@ test("connecting, reloading, restarting the hub and disconnecting", async ({ hub
 
   await hub.restart();
   await page.reload();
-  await expect(card("notes")).toContainText("2 of 2 tools usable");
+  await expect(card("notes")).toContainText("2 read-only tools");
 
   await section.getByRole("button", { name: "Disconnect notes", exact: true }).click();
   await expect(card("notes")).toContainText("Not connected");
-  await expect(card("notes-more")).toContainText("1 of 2 tools usable");
+  await expect(card("notes-more")).toContainText("1 read-only tool. 1 more can't be used");
 });
 
 test("signing out ends the connection, and another browser never had it", async ({ hub, browser }) => {
@@ -43,7 +43,7 @@ test("signing out ends the connection, and another browser never had it", async 
   };
   const [one, two] = [await signIn(), await signIn()];
   await one.page.getByRole("button", { name: "Connect notes", exact: true }).click();
-  await expect(one.notes).toContainText("tools usable");
+  await expect(one.notes).toContainText("read-only tools");
   await two.page.reload();
   await expect(two.notes).toContainText("Not connected");
 
@@ -60,7 +60,7 @@ test("an answer that isn't the hub's own JSON reads as an error, not as a parser
   const card = page.locator('[data-tool="notes"]');
   await page.goto(`${hub.url}/tokens`);
   await page.getByRole("button", { name: "Connect notes", exact: true }).click();
-  await expect(card).toContainText("2 of 2 tools usable");
+  await expect(card).toContainText("2 read-only tools");
   await page.route("**/api/tool-connections/notes/check", (route) => route.fulfill({ status: 502, contentType: "text/plain", body: "Bad Gateway" }));
   await page.reload();
   await expect(card).toContainText("Couldn't check its tools: HTTP 502.");

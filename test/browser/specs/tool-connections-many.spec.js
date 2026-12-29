@@ -29,13 +29,13 @@ test("every connection is checked after a restart, a few at a time", async ({ hu
     if (isCheck(response.request())) statuses.push(response.status());
   });
   await page.reload();
-  await expect(cards.filter({ hasText: "1 of 1 tool usable" })).toHaveCount(names.length);
+  await expect(cards.filter({ hasText: "1 read-only tool" })).toHaveCount(names.length);
   expect(statuses).toEqual(names.map(() => 200));
   expect(most).toBeLessThanOrEqual(8); // six, and room for events that come late
 
   // Drawing the list again doesn't ask every server again.
   await page.getByRole("button", { name: "Disconnect server-1", exact: true }).click();
   await expect(cards.filter({ hasText: "Not connected" })).toHaveCount(1);
-  await expect(cards.filter({ hasText: "1 of 1 tool usable" })).toHaveCount(names.length - 1);
+  await expect(cards.filter({ hasText: "1 read-only tool" })).toHaveCount(names.length - 1);
   expect(statuses).toHaveLength(names.length);
 });

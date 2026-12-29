@@ -1248,7 +1248,10 @@ for more access when a call is refused. It asks for the scopes the server names 
 its challenge or its metadata. Give the client only what reading needs:
 `readOnlyHint` is the server's own word about a tool, and scrim can't check it.
 
-**What a person sees.** *Connect* goes to the server's sign-in and back. The
+**What a person sees.** The page calls the servers *services* and shows each one's
+`name`, host and how many of its tools the hub can use. *What connecting does* under
+the list explains whose login is used and how to undo it. *Connect* goes to the
+server's sign-in and back. The
 connection works only in that browser, and ends when they disconnect, sign out,
 end that browser from another one, or their session runs out, and when an
 operator disables the account. Calls under way stop at once. The hub also revokes

@@ -4,12 +4,27 @@ and uses its relative(), absolute() and card styles. */}}
 {{define "tool-connections"}}  <section id="tool-connections">
     <h2>Tool connections</h2>
     <p class="muted note">
-      Tool servers this hub's operator listed. You connect with your own login there. A connection is yours alone,
-      works only in this browser, and ends when you sign out of scrim here.
+      Other services this hub can reach as you. Whoever runs the hub picked them; you connect each one with your own
+      account there. A connection is yours alone, works only in this browser, and ends when you disconnect it or sign
+      out of scrim here.
     </p>
     <p id="tool-result" class="note" role="status" hidden></p>
     <div id="tool-list"><p class="muted">Loading&hellip;</p></div>
     <div id="tool-error" class="error" role="alert" hidden></div>
+    <details class="muted note">
+      <summary>What connecting does</summary>
+      <p>
+        <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
+        The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
+        searching your notes. The hub only uses tools that whoever runs it listed and that the service marks as
+        read-only.
+      </p>
+      <p>Canvases can't use a connection. For now you can only make, check and end one here.</p>
+      <p>
+        <strong>Disconnect</strong> deletes the sign-in from the hub at once and asks the service to end it too. Not
+        every service does. To be sure, remove scrim in your account there. You can connect again whenever you like.
+      </p>
+    </details>
   </section>
 {{end}}
 {{define "tool-connections-js"}}
@@ -38,10 +53,10 @@ and uses its relative(), absolute() and card styles. */}}
       var tool = q.get("tool");
       var text = {
         "connected": "Connected to " + tool + ".",
-        "denied": tool + " did not allow the sign-in. Nothing was connected.",
-        "expired": "That sign-in to " + tool + " is no longer valid. Connect again.",
-        "sign-in": "Sign out of scrim and in again, then connect " + tool + ".",
-        "failed": "Couldn't connect to " + tool + ". Try again later; the hub's log says why for its operator."
+        "denied": "The sign-in to " + tool + " was cancelled or refused. Nothing changed.",
+        "expired": "That sign-in to " + tool + " can't be finished any more. Connect again to start a new one.",
+        "sign-in": "Connecting " + tool + " needs a fresh sign-in to scrim first.",
+        "failed": "Couldn't connect to " + tool + ". Try again in a few minutes. If it keeps failing, tell whoever runs this hub: its log says why."
       };
       var result = q.get("result");
       // Only for a name that can be a server's: the address can be anybody's.
@@ -87,15 +102,19 @@ and uses its relative(), absolute() and card styles. */}}
         })
         .then(function (found) {
           if (!found) return;
-          el.textContent = found.usable + " of " + found.listed + (found.listed === 1 ? " tool" : " tools") + " usable";
-          if (found.usable < found.listed) {
-            el.textContent += ". The others are missing there or not marked read-only.";
-          }
+          el.textContent = toolsText(found.usable, found.listed - found.usable);
           usable[t.name] = el.textContent;
         })
         .catch(function (err) {
-          el.textContent = "Couldn't check its tools" + (err && err.message ? ": " + err.message + "." : ".");
+          el.textContent = "Couldn't check its tools" + (err && err.message ? ": " + err.message : "") + ". Reload the page to check again.";
         });
+    }
+
+    function toolsText(count, others) {
+      if (!count) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
+      var text = count + (count === 1 ? " read-only tool" : " read-only tools");
+      if (!others) return text;
+      return text + ". " + others + " more can't be used: missing there or not marked read-only.";
     }
 
     function toolCard(t, needsSignIn) {
@@ -111,7 +130,7 @@ and uses its relative(), absolute() and card styles. */}}
         lead.textContent = "Connected " + relative(t.connected_at);
         lead.title = absolute(t.connected_at);
       } else if (t.state === "reconnect") {
-        lead.textContent = "The login there ended. Connect again to use it.";
+        lead.textContent = "Your sign-in there ended. Connect again to use it.";
       } else if (t.state === "no_sign_in") {
         lead.textContent = "Ready. It needs no sign-in.";
       } else {
