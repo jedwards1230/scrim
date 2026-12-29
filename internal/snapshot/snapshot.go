@@ -522,6 +522,11 @@ func RevertWithSafety(canvasDir, versionsDir, id, name string) (Entry, error) {
 	if err != nil {
 		return Entry{}, err
 	}
+	// Reverting swaps the directory, which would replace the link and leave the
+	// linked folder as it was.
+	if fi, err := os.Lstat(canvasDir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		return Entry{}, fmt.Errorf("canvas %s is a symlink, so it can't be reverted; its snapshot is in %s", id, entry.Dir)
+	}
 
 	// Safety snapshot of the live contents, so the revert is itself undoable
 	// -- but only if the canvas dir actually exists (a revert onto a

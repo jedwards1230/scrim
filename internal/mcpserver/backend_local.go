@@ -384,6 +384,10 @@ func (b *localBackend) CopyCanvas(_ context.Context, from, to string, overwrite 
 	if targetExists && !overwrite {
 		return CopyInfo{}, fmt.Errorf("target canvas %q already exists (set overwrite to replace it)", to)
 	}
+	if fi, err := os.Lstat(targetDir); err == nil && fi.Mode()&os.ModeSymlink != 0 {
+		// The swap below would replace the link, not what the linked folder holds.
+		return CopyInfo{}, fmt.Errorf("target canvas %q is a symlink, so it can't be overwritten", to)
+	}
 
 	// Stage the copy under the data dir but OUTSIDE canvasesDir (so the
 	// daemon's watcher never fires on individual staged writes), then swap it

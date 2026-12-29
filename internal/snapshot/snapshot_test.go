@@ -867,3 +867,24 @@ func TestCreateFollowsASymlinkedCanvas(t *testing.T) {
 		}
 	}
 }
+
+func TestRevertRefusesASymlinkedCanvas(t *testing.T) {
+	dir := t.TempDir()
+	writeCanvasFile(t, dir, "index.html", "v1")
+	link, versionsDir := filepath.Join(t.TempDir(), "canvas"), t.TempDir()
+	if err := os.Symlink(dir, link); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Create(link, versionsDir, "report", ""); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := RevertWithSafety(link, versionsDir, "report", ""); err == nil {
+		t.Error("the revert was let through")
+	}
+	if fi, err := os.Lstat(link); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link is gone: %v", err)
+	}
+	if entries, err := List(versionsDir, "report"); err != nil || len(entries) != 1 {
+		t.Errorf("snapshots = %v, %v, want only the first", entries, err)
+	}
+}

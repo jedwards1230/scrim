@@ -263,9 +263,9 @@ func TestConcurrentPostFilesToOneCanvas(t *testing.T) {
 	})
 }
 
-// TestPostFileToASymlinkedCanvas: the daemon's list leaves such a canvas out,
+// TestSymlinkedCanvas: the daemon's list leaves such a canvas out,
 // but it exists and its files count.
-func TestPostFileToASymlinkedCanvas(t *testing.T) {
+func TestSymlinkedCanvas(t *testing.T) {
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}
 	ts := httptest.NewServer(scrimserver.New(cfg).Handler())
 	t.Cleanup(ts.Close)
@@ -292,5 +292,14 @@ func TestPostFileToASymlinkedCanvas(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(real, "notes.md")); err == nil {
 		t.Error("the refused file was written")
+	}
+	if err := os.Mkdir(filepath.Join(cfg.CanvasesDir(), "other"), 0o750); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := b.CopyCanvas(t.Context(), "other", "linked", true); err == nil {
+		t.Error("copy_canvas replaced the link, want it refused")
+	}
+	if fi, err := os.Lstat(filepath.Join(cfg.CanvasesDir(), "linked")); err != nil || fi.Mode()&os.ModeSymlink == 0 {
+		t.Errorf("the link is gone: %v", err)
 	}
 }
