@@ -485,7 +485,9 @@ func (s *Store) saveAgain() {
 }
 
 // Close stops retrying, after one last try to save what is not on disk yet. It
-// returns that try's error.
+// returns that try's error. It doesn't stop writes: a request that outlives the
+// shutdown grace period may still end a session, and saving that late is better
+// than refusing it. Such a save is only not tried again.
 func (s *Store) Close() error {
 	s.mu.Lock()
 	defer s.mu.Unlock()

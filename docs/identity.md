@@ -574,8 +574,8 @@ Logout is `POST`-only — a `GET` logout is CSRF-able via an `<img>` or a link, 
 the route answers `GET` with `405`. A `POST` the browser marks as coming from
 another site or another host of the same parent domain gets a `403` and changes
 nothing. A session-less `POST` (what any other forged request produces, since
-`SameSite=Lax` withholds the cookie) clears no cookie and does **not** redirect to
-the IdP, so scrim can't be used as an open "end this person's IdP session"
+`SameSite=Lax` withholds the cookie) clears only the scrim cookies it carried, and
+does **not** redirect to the IdP, so scrim can't be used as an open "end this person's IdP session"
 redirector.
 
 [rpl]: https://openid.net/specs/openid-connect-rpinitiated-1_0.html
