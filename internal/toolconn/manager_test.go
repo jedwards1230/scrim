@@ -127,7 +127,7 @@ func (h *hub) signOut(session string) {
 // with.
 func (h *hub) answer(c Caller, server string) url.Values {
 	h.t.Helper()
-	to, err := h.m.Connect(context.Background(), c, server)
+	to, err := h.m.Connect(context.Background(), c, server, "")
 	if err != nil {
 		h.t.Fatalf("Connect: %v", err)
 	}
@@ -143,9 +143,14 @@ func (h *hub) answer(c Caller, server string) url.Values {
 
 func (h *hub) connect(c Caller, server string) {
 	h.t.Helper()
-	if err := h.m.Callback(context.Background(), c, server, h.answer(c, server)); err != nil {
+	if err := h.finish(c, server, h.answer(c, server)); err != nil {
 		h.t.Fatalf("Callback: %v", err)
 	}
+}
+
+func (h *hub) finish(c Caller, server string, q url.Values) error {
+	_, err := h.m.Callback(context.Background(), c, server, q)
+	return err
 }
 
 func (h *hub) call(c Caller, server string) error {
@@ -670,19 +675,25 @@ func hold(site *toolconntest.Site) (inside, release chan struct{}) {
 // A person who leaves the page while a server takes its time is no news about
 // that server, so nothing calls it a fault.
 func TestLeavingIsNotTheServersFault(t *testing.T) {
-	for _, what := range []string{"sign-in", "callback", "refresh", "check"} {
+	for _, what := range []string{"sign-in", "callback", "refresh", "check", "call"} {
 		t.Run(what, func(t *testing.T) {
 			h, site, alice := oneSite(t)
 			var work func(context.Context) error
 			switch what {
 			case "sign-in":
 				work = func(ctx context.Context) error {
-					_, err := h.m.Connect(ctx, alice, "notes")
+					_, err := h.m.Connect(ctx, alice, "notes", "")
 					return err
 				}
 			case "callback":
 				q := h.answer(alice, "notes")
-				work = func(ctx context.Context) error { return h.m.Callback(ctx, alice, "notes", q) }
+				work = func(ctx context.Context) error { _, err := h.m.Callback(ctx, alice, "notes", q); return err }
+			case "call":
+				h.connect(alice, "notes")
+				work = func(ctx context.Context) error {
+					_, err := h.m.Call(ctx, alice, "notes", "search", nil)
+					return err
+				}
 			default:
 				h.connect(alice, "notes")
 				work = func(ctx context.Context) error {
@@ -735,7 +746,7 @@ func TestLateAnswersBringNothingBack(t *testing.T) {
 				var work func() error
 				if what == "callback" {
 					q := h.answer(alice, "notes")
-					work = func() error { return h.m.Callback(context.Background(), alice, "notes", q) }
+					work = func() error { return h.finish(alice, "notes", q) }
 				} else {
 					h.connect(alice, "notes")
 					h.start()
@@ -777,7 +788,7 @@ func TestEndingJustBeforeTheSave(t *testing.T) {
 				}
 				return time.Now()
 			}
-			wantErr(t, h.m.Callback(context.Background(), alice, "notes", q), ErrEnded)
+			wantErr(t, h.finish(alice, "notes", q), ErrEnded)
 			h.m.work.Wait()
 			if h.sealed() != 0 {
 				t.Fatal("the login was saved")
@@ -870,7 +881,7 @@ func TestLoginThatCannotBeSaved(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Cleanup(func() { _ = os.Chmod(h.dir, 0o700) }) //nolint:gosec // as above
-		wantErr(t, h.m.Callback(context.Background(), alice, "notes", q), ErrStore)
+		wantErr(t, h.finish(alice, "notes", q), ErrStore)
 		h.m.work.Wait()
 		if got := len(site.Requests("/revoke")); (got == 0) != older {
 			t.Errorf("with an older login %v: %d revocations", older, got)
@@ -943,7 +954,7 @@ func TestEndedSignInCannotBeFinished(t *testing.T) {
 			if err := end(h, alice); err != nil {
 				t.Fatal(err)
 			}
-			wantErr(t, h.m.Callback(context.Background(), alice, "notes", q), ErrFlow)
+			wantErr(t, h.finish(alice, "notes", q), ErrFlow)
 		})
 	}
 }
@@ -1039,7 +1050,7 @@ func TestStore(t *testing.T) {
 			if _, err := h.m.List(alice); !errors.Is(err, ErrStore) {
 				t.Errorf("List = %v", err)
 			}
-			if _, err := h.m.Connect(context.Background(), alice, "notes"); !errors.Is(err, ErrStore) {
+			if _, err := h.m.Connect(context.Background(), alice, "notes", ""); !errors.Is(err, ErrStore) {
 				t.Errorf("Connect = %v", err)
 			}
 			_ = h.m.EndSession(alice.Session, Key{})

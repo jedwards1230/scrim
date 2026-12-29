@@ -75,6 +75,8 @@ type Manager struct {
 	now       func() time.Time
 	// work is refreshes and revocations that outlive the request that began them.
 	work sync.WaitGroup
+	// callLimits bound each tool call.
+	callLimits limits
 
 	// mu guards everything below, the store and the fields of every op, flow and
 	// opened.
@@ -108,6 +110,7 @@ type flow struct {
 	verifier string
 	redirect string
 	resource string
+	back     string
 	issuer   issuer
 	started  time.Time
 }
@@ -149,6 +152,8 @@ func New(o Options) *Manager {
 		opened:    map[place]*opened{},
 		ops:       map[*op]struct{}{},
 		current:   map[string]bool{},
+
+		callLimits: limits{callTimeout, maxResultBytes},
 	}
 	if m.report == nil {
 		m.report = func(string, string, time.Duration, error) {}
@@ -288,8 +293,8 @@ func (m *Manager) isOver(o *op) bool {
 func CallbackPath(server string) string { return "/tool-connections/" + server + "/callback" }
 
 // Connect starts a sign-in and returns the address to send the person's browser
-// to.
-func (m *Manager) Connect(ctx context.Context, c Caller, name string) (_ string, err error) {
+// to. back is for the hub: the callback that ends this sign-in returns it.
+func (m *Manager) Connect(ctx context.Context, c Caller, name, back string) (_ string, err error) {
 	srv, err := m.server(name)
 	if err != nil {
 		return "", err
@@ -320,7 +325,7 @@ func (m *Manager) Connect(ctx context.Context, c Caller, name string) (_ string,
 	state := oauth2.GenerateVerifier() // 32 random bytes, which is all a state is
 	f := &flow{
 		place: o.place, subject: c.Subject, verifier: oauth2.GenerateVerifier(),
-		redirect: m.origin + CallbackPath(name), resource: resource, issuer: is, started: m.now(),
+		redirect: m.origin + CallbackPath(name), resource: resource, issuer: is, started: m.now(), back: back,
 	}
 	to, err := authorizeURL(srv, is, f, state, scopes)
 	if err != nil {
@@ -356,11 +361,13 @@ func (m *Manager) makeRoom(session string) {
 	oldest(func(*flow) bool { return true }, maxFlows)
 }
 
-// Callback finishes the sign-in that q, the callback's query, answers.
-func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Values) (err error) {
+// Callback finishes the sign-in that q, the callback's query, answers. It returns
+// what Connect was given as back, also with an error, once q is an answer to a
+// sign-in this caller started.
+func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Values) (back string, err error) {
 	srv, err := m.server(name)
 	if err != nil {
-		return err
+		return "", err
 	}
 	// Whatever happens next, this state is used up.
 	m.mu.Lock()
@@ -368,12 +375,16 @@ func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Val
 	delete(m.flows, q.Get("state"))
 	m.mu.Unlock()
 	if f == nil || m.now().Sub(f.started) > flowTTL || f.place != (place{c.Session, name}) || f.subject != c.Subject {
-		return ErrFlow
+		return "", ErrFlow
 	}
+	return f.back, m.finishFlow(ctx, c, srv, f, q)
+}
+
+func (m *Manager) finishFlow(ctx context.Context, c Caller, srv *Server, f *flow, q url.Values) (err error) {
 	if !c.Key.ok {
 		return ErrNoKey
 	}
-	defer m.timed(ctx, name, "finishing a sign-in", &err)()
+	defer m.timed(ctx, srv.Name, "finishing a sign-in", &err)()
 	if err := checkCallback(q, srv, f.issuer); err != nil {
 		return err
 	}
@@ -383,7 +394,7 @@ func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Val
 	if q.Get("code") == "" {
 		return ErrFlow
 	}
-	o, err := m.begin(ctx, c.Session, c.Subject, name, connectTimeout)
+	o, err := m.begin(ctx, c.Session, c.Subject, srv.Name, connectTimeout)
 	if err != nil {
 		return err
 	}

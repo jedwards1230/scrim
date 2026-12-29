@@ -13,9 +13,12 @@ import (
 const (
 	maxRedirects = 3
 	// maxAnswerBytes caps one answer of an authorization server, and
-	// maxToolBytes one of a tool server, after decompression.
+	// maxListBytes and maxResultBytes one of a tool server that is asked for its
+	// tools or runs one. They count after decompression and before anything is
+	// decoded.
 	maxAnswerBytes = 1 << 20
-	maxToolBytes   = 4 << 20
+	maxListBytes   = 4 << 20
+	maxResultBytes = 8 << 20
 )
 
 func newTransport() *http.Transport {
@@ -25,7 +28,7 @@ func newTransport() *http.Transport {
 	// logging.CaptureStd is there for what this alone doesn't stop.
 	t.DisableKeepAlives = true
 	t.TLSHandshakeTimeout = 5 * time.Second
-	t.ResponseHeaderTimeout = 30 * time.Second
+	t.ResponseHeaderTimeout = callTimeout
 	t.MaxResponseHeaderBytes = 64 << 10
 	return t
 }
@@ -101,8 +104,11 @@ type bearer struct {
 	m      *Manager
 	op     *op
 	srv    *Server
+	limit  int64
 	access string       // empty for a server with no sign-in
 	status atomic.Int32 // the last refusal: 401, 403 or 0
+	// tooLarge is set once an answer went over limit.
+	tooLarge atomic.Bool
 }
 
 func (b *bearer) client() *http.Client {
@@ -125,7 +131,7 @@ func (b *bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	if b.access != "" {
 		r.Header.Set("Authorization", "Bearer "+b.access)
 	}
-	resp, err := pinned{b.m.transport, []string{b.srv.origin}, maxToolBytes}.RoundTrip(r)
+	resp, err := pinned{b.m.transport, []string{b.srv.origin}, b.limit}.RoundTrip(r)
 	if err != nil {
 		stop()
 		cancel()
@@ -134,14 +140,23 @@ func (b *bearer) RoundTrip(r *http.Request) (*http.Response, error) {
 	if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
 		b.status.Store(int32(resp.StatusCode)) //nolint:gosec // one of the two above
 	}
-	resp.Body = &ending{ReadCloser: resp.Body, end: func() { stop(); cancel() }}
+	resp.Body = &ending{ReadCloser: resp.Body, tooLarge: &b.tooLarge, end: func() { stop(); cancel() }}
 	return resp, nil
 }
 
-// ending runs end when the body is closed.
+// ending runs end when the body is closed, and notes that it was too large.
 type ending struct {
 	io.ReadCloser
-	end func()
+	tooLarge *atomic.Bool
+	end      func()
+}
+
+func (e *ending) Read(b []byte) (int, error) {
+	n, err := e.ReadCloser.Read(b)
+	if errors.Is(err, errTooLarge) {
+		e.tooLarge.Store(true)
+	}
+	return n, err
 }
 
 func (e *ending) Close() error {

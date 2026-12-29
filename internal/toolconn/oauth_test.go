@@ -28,7 +28,7 @@ func TestCallbackIsForOneSignIn(t *testing.T) {
 		return h, alice, h.answer(alice, "notes")
 	}
 	callback := func(h *hub, c Caller, server string, q url.Values) error {
-		return h.m.Callback(context.Background(), c, server, q)
+		return h.finish(c, server, q)
 	}
 	t.Run("used twice", func(t *testing.T) {
 		h, alice, q := setup(t)
@@ -115,7 +115,7 @@ func TestCallbackFromAnotherIssuer(t *testing.T) {
 					}
 				}
 			})
-			err := h.m.Callback(context.Background(), alice, "notes", h.answer(alice, "notes"))
+			err := h.finish(alice, "notes", h.answer(alice, "notes"))
 			if c.ok {
 				if err != nil {
 					t.Fatal(err)
@@ -252,7 +252,7 @@ func TestNothingLeavesTheListedHosts(t *testing.T) {
 		t.Run("connect: "+name, func(t *testing.T) {
 			h, site, alice := oneSite(t)
 			site.Set(c.knob(startTrap(t)))
-			_, err := h.m.Connect(context.Background(), alice, "notes")
+			_, err := h.m.Connect(context.Background(), alice, "notes", "")
 			wantFault(t, err, c.fault)
 		})
 	}
@@ -260,7 +260,7 @@ func TestNothingLeavesTheListedHosts(t *testing.T) {
 		h, site, alice := oneSite(t)
 		q := h.answer(alice, "notes")
 		site.Set(redirect("/token", startTrap(t), http.StatusTemporaryRedirect))
-		wantFault(t, h.m.Callback(context.Background(), alice, "notes", q), "redirected")
+		wantFault(t, h.finish(alice, "notes", q), "redirected")
 	})
 	t.Run("a refresh", func(t *testing.T) {
 		h, site, alice := oneSite(t)
@@ -346,11 +346,11 @@ func TestOversizedAnswersAreRefused(t *testing.T) {
 			var err error
 			switch suffix {
 			case "/token":
-				err = h.m.Callback(context.Background(), alice, "notes", q)
+				err = h.finish(alice, "notes", q)
 			case "/mcp":
 				err = h.call(alice, "notes")
 			default:
-				_, err = h.m.Connect(context.Background(), alice, "notes")
+				_, err = h.m.Connect(context.Background(), alice, "notes", "")
 			}
 			wantFault(t, err, "")
 			if took := time.Since(started); took > 5*time.Second {
@@ -422,7 +422,7 @@ func TestLoginMeantForSomethingElse(t *testing.T) {
 		sites["notes"].Set(func(k *toolconntest.Knobs) {
 			k.AccessToken = func(string) string { return jwt(`{"aud":` + audience + `}`) }
 		})
-		wantFault(t, h.m.Callback(context.Background(), alice, "notes", h.answer(alice, "notes")), text)
+		wantFault(t, h.finish(alice, "notes", h.answer(alice, "notes")), text)
 		if h.sealed() != 0 {
 			t.Fatal("it was saved")
 		}
@@ -531,12 +531,12 @@ func TestCanaryNeverShows(t *testing.T) {
 		site.Set(func(k *toolconntest.Knobs) { k.Serve = nil })
 		q := h.answer(alice, "notes")
 		site.Set(leaky(status))
-		note(h.m.Callback(context.Background(), alice, "notes", q))
-		_, err := h.m.Connect(context.Background(), alice, "notes")
+		note(h.finish(alice, "notes", q))
+		_, err := h.m.Connect(context.Background(), alice, "notes", "")
 		note(err)
 		q.Set("state", toolconntest.Canary)
 		q.Set("error", toolconntest.Canary)
-		note(h.m.Callback(context.Background(), alice, "notes", q))
+		note(h.finish(alice, "notes", q))
 		site.Set(func(k *toolconntest.Knobs) { k.Serve = nil })
 		h.connect(alice, "notes")
 		disks += h.disk()
@@ -575,7 +575,7 @@ func TestFlowsAreCapped(t *testing.T) {
 	if got := len(h.m.flows); got != maxSessionFlows+1 {
 		t.Fatalf("%d sign-ins under way", got)
 	}
-	if err := h.m.Callback(context.Background(), bob, "notes", first); err != nil {
+	if err := h.finish(bob, "notes", first); err != nil {
 		t.Fatalf("somebody else's sign-in was pushed out: %v", err)
 	}
 
@@ -640,7 +640,7 @@ func TestForbiddenCallKeepsTheLogin(t *testing.T) {
 			return true
 		}
 	})
-	wantFault(t, h.call(alice, "notes"), "does not allow this login")
+	wantErr(t, h.call(alice, "notes"), ErrNoAccess)
 	if n := len(site.Requests("/token")); n != 1 {
 		t.Errorf("%d token requests, want only the sign-in's", n)
 	}
@@ -669,7 +669,7 @@ func TestIssuerMetadata(t *testing.T) {
 						delete(doc, "revocation_endpoint")
 					}
 				})
-				_, err := h.m.Connect(context.Background(), alice, "notes")
+				_, err := h.m.Connect(context.Background(), alice, "notes", "")
 				wantFault(t, err, "lacks an authorization or token endpoint")
 			})
 		}
@@ -683,7 +683,7 @@ func TestIssuerMetadata(t *testing.T) {
 		h, site, alice := oneSite(t)
 		h.connect(alice, "notes")
 		issuerDoc(site, func(doc map[string]any) { doc["authorization_endpoint"] = site.Issuer() + "/moved" })
-		to, err := h.m.Connect(context.Background(), alice, "notes")
+		to, err := h.m.Connect(context.Background(), alice, "notes", "")
 		if err != nil || !strings.HasPrefix(to, site.Issuer()+"/moved?") {
 			t.Errorf("Connect = %q, %v", to, err)
 		}
@@ -759,7 +759,7 @@ func TestServerWithNoSignIn(t *testing.T) {
 	if err != nil || strings.Join(found.Usable, ",") != "search" {
 		t.Fatalf("CheckTools = %v, %v", found, err)
 	}
-	if _, err := h.m.Connect(context.Background(), alice, "notes"); err != ErrUnknown { //nolint:errorlint // exactly this
+	if _, err := h.m.Connect(context.Background(), alice, "notes", ""); err != ErrUnknown { //nolint:errorlint // exactly this
 		t.Errorf("Connect = %v", err)
 	}
 	for _, r := range site.Requests("/mcp") {

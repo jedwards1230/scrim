@@ -89,7 +89,7 @@ func (s *Server) handleConnectTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("server")
-	to, err := s.tools.Connect(r.Context(), s.toolCaller(r), name)
+	to, err := s.tools.Connect(r.Context(), s.toolCaller(r), name, "")
 	if err != nil {
 		backToTools(w, r, name, err)
 		return
@@ -106,7 +106,8 @@ func (s *Server) handleToolCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("server")
-	backToTools(w, r, name, s.tools.Callback(r.Context(), s.toolCaller(r), name, r.URL.Query()))
+	_, err := s.tools.Callback(r.Context(), s.toolCaller(r), name, r.URL.Query())
+	backToTools(w, r, name, err)
 }
 
 // backToTools returns the browser to Devices & access with how a sign-in went,

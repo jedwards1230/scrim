@@ -31,7 +31,21 @@ var (
 	ErrFlow = errors.New("this sign-in is no longer valid")
 	// ErrDenied is a person who didn't allow the login, or a server that didn't.
 	ErrDenied = errors.New("the server did not allow the login")
+	// ErrNoAccess is a login the server doesn't allow to use the tool, or that it
+	// doesn't show it to.
+	ErrNoAccess = errors.New("it does not allow this login to do that")
+	// ErrNotReadOnly is a tool its server doesn't mark as only reading.
+	ErrNotReadOnly = errors.New("the server does not mark this tool as read-only")
 )
+
+// ToolError is a tool that ran and said it failed.
+type ToolError struct {
+	// Detail is the tool's own text, if it gave any. It isn't in Error, because
+	// it can hold what the tool read.
+	Detail string
+}
+
+func (*ToolError) Error() string { return "the tool reported an error" }
 
 // Fault is a tool server, or its authorization server, that did something the
 // hub can't work with or didn't answer. Its text is always one written here.
@@ -47,19 +61,31 @@ var (
 	errOffHost  = fault("it pointed to another host")
 	errRedirect = fault("it redirected: list its final address")
 	errTooLarge = fault("its answer was too large")
+	errTimeout  = fault("it did not answer in time")
 )
+
+// IsTooLarge and IsTimeout tell two Faults apart from the others.
+func IsTooLarge(err error) bool { return errors.Is(err, errTooLarge) }
+
+// IsTimeout is documented with IsTooLarge.
+func IsTimeout(err error) bool { return errors.Is(err, errTimeout) }
 
 // reach says why a request failed, without its address or any text a server
 // sent.
 func reach(err error) error {
 	var known *Fault
+	var failed *ToolError
 	var timeout net.Error
 	var cert *tls.CertificateVerificationError
 	switch {
 	case errors.As(err, &known):
 		return known
+	case errors.Is(err, ErrNoAccess), errors.Is(err, ErrNotReadOnly):
+		return err
+	case errors.As(err, &failed):
+		return failed
 	case errors.Is(err, context.DeadlineExceeded), errors.As(err, &timeout) && timeout.Timeout():
-		return fault("it did not answer in time")
+		return errTimeout
 	case errors.As(err, &cert):
 		return fault("its certificate is not valid")
 	default:
