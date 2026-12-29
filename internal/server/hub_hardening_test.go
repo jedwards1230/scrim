@@ -182,13 +182,13 @@ func TestHubRegisterShares(t *testing.T) {
 
 	h = newHub()
 	h.maxGlobal, h.maxPerCanvas = 12, 4
-	for range 4 {
-		un = want("a", anonymousViewers, true) // many people, so a canvas's whole cap
+	for _, id := range []string{"a", "a", "b", "b", "c", "c"} {
+		un = want(id, anonymousViewers, true)
 	}
-	want("b", anonymousViewers, true)
-	want("b", anonymousViewers, true)
-	want("c", anonymousViewers, false) // half of all 12
-	want("c", "alice", true)
+	want("a", anonymousViewers, false) // half of the canvas's 4
+	want("a", "alice", true)
+	want("d", anonymousViewers, false) // half of all 12
+	want("d", "alice", true)
 	un()
 	if h.viewers[anonymousViewers] != 5 {
 		t.Errorf("%d anonymous viewers counted, want 5", h.viewers[anonymousViewers])

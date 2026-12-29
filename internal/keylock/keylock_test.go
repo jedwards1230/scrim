@@ -33,3 +33,14 @@ func TestOtherKeysAreFree(t *testing.T) {
 	defer l.Lock("a")()
 	l.Lock("b")() // deadlocks if keys share a lock
 }
+
+func TestSecondUnlockDoesNothing(t *testing.T) {
+	var l Map
+	unlock := l.Lock("a")
+	unlock()
+	defer l.Lock("a")()
+	unlock()
+	if e := l.m["a"]; e == nil || e.users != 1 || e.TryLock() {
+		t.Error("the next holder lost the lock")
+	}
+}

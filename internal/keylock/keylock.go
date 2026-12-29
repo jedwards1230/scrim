@@ -17,7 +17,8 @@ type entry struct {
 	users int // holding or waiting, guarded by Map.mu
 }
 
-// Lock locks key and returns the func that unlocks it, to be called once.
+// Lock locks key and returns the func that unlocks it. Calling that again does
+// nothing, so it can't let go of somebody else's lock.
 func (l *Map) Lock(key string) func() {
 	l.mu.Lock()
 	e := l.m[key]
@@ -32,12 +33,12 @@ func (l *Map) Lock(key string) func() {
 	l.mu.Unlock()
 
 	e.Lock()
-	return func() {
+	return sync.OnceFunc(func() {
 		e.Unlock()
 		l.mu.Lock()
 		defer l.mu.Unlock()
 		if e.users--; e.users == 0 {
 			delete(l.m, key)
 		}
-	}
+	})
 }

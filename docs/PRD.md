@@ -466,8 +466,8 @@ and on the gallery's own render context.
   and at most every 30s. A server that sends no `state` gets a reload on every reconnect.
 - **Caps (hub only):** 256 connections global, 32 per canvas; over-cap returns `503` before any
   200 header is written. On an Accounts hub each person may hold half of either cap, over all
-  their sessions, devices and agents, and all viewers who aren't signed in may together hold half
-  of the global one. The local daemon is uncapped.
+  their sessions, devices and agents, and all viewers who aren't signed in count as one person.
+  The local daemon is uncapped.
 - The connection is registered with the hub *before* response headers are written, so a
   connection count is never observably behind the socket.
 

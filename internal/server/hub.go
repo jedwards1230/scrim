@@ -70,8 +70,8 @@ func newHub() *hub {
 // are checked under the same lock as the insert.
 //
 // viewer names who connects. One viewer gets at most half of each cap, so
-// nobody can keep everybody else from live reload. anonymousViewers are many
-// people, so they share only half of the global cap, and "" has no share.
+// nobody can keep everybody else from live reload. anonymousViewers count as one
+// viewer, since one share link opens as many as it likes. "" has no share.
 func (h *hub) register(id, viewer string, watchComments bool) (events canvasEvents, state string, unregister func(), ok bool) {
 	h.mu.Lock()
 	if h.maxGlobal > 0 && h.total >= h.maxGlobal {
@@ -129,7 +129,7 @@ func (h *hub) overShareLocked(id, viewer string) bool {
 	if h.maxGlobal > 0 && h.viewers[viewer] >= max(h.maxGlobal/2, 1) {
 		return true
 	}
-	if h.maxPerCanvas == 0 || viewer == anonymousViewers {
+	if h.maxPerCanvas == 0 {
 		return false
 	}
 	here := 0

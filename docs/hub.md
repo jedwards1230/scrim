@@ -172,8 +172,8 @@ admin token's alone, through a transfer or the one-time
   connection forever — SSE responses stay unbounded, `WriteTimeout` is 0) and a
   concurrent SSE (live-reload) connection cap (256 total, 32 per canvas;
   `/c/<id>/__events` returns 503 past the ceiling). On an Accounts hub one
-  person can hold at most half of either cap, and everyone who isn't signed in
-  at most half of the total, so nobody can use up live reload for the rest.
+  person can hold at most half of either cap, and so can everyone who isn't
+  signed in together, so nobody can use up live reload for the rest.
   Both guards are hub-only, so the
   local daemon is byte-identical.
 - `--mode open|accounts` (env `SCRIM_HUB_MODE`) is optional and pins the
