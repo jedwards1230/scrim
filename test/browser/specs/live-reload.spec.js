@@ -18,6 +18,7 @@ test.use({
     "live-idle-502": { "index.html": html("before") },
     "live-hold": { "index.html": html("before") },
     "live-lost": { "index.html": html("before") },
+    "live-draft": { "index.html": html("before") },
   },
 });
 
@@ -220,6 +221,42 @@ test("reloading the page waits for an open dialog and an unsent comment", async 
 
   await page.unroute("**/c/live-hold/__raw/**", frame);
   await draft.fill("");
+  await expect(canvasHeading(page)).toHaveText("after");
+  expect(await marked(page), "the page reloaded").toBe(false);
+});
+
+test("a reload held by an unsent comment says so", async ({ hubPage: page, hub }) => {
+  test.slow();
+  await page.goto(hub.canvasURL("live-draft"));
+  await expect(canvasHeading(page)).toHaveText("before");
+  await waitForLiveStream(page);
+  await mark(page);
+  const toggle = page.locator("#comments-toggle");
+  const panel = page.locator("#comments-panel");
+  await toggle.click();
+  await panel.getByRole("textbox").fill("unsent");
+  await toggle.click();
+  await expect(panel).toBeHidden();
+  await expect(toggle).toBeFocused();
+
+  const frame = (route) => route.fulfill({ status: 404, body: "not found" });
+  await page.route("**/c/live-draft/__raw/**", frame);
+  hub.writeFile("live-draft", "index.html", html("after"));
+  await expect(panel.getByText("This page needs to reload.")).toBeVisible({ timeout: 15_000 });
+  await expect(toggle, "the focus did not move").toBeFocused();
+
+  // It is said once; Refresh brings it back.
+  await toggle.click();
+  await page.waitForTimeout(2_500);
+  await expect(panel).toBeHidden();
+  await page.locator("#menu-btn").click();
+  await page.locator("#menu-refresh").click();
+  await expect(panel.getByRole("textbox")).toBeFocused();
+  await expect(panel.getByRole("textbox")).toHaveValue("unsent");
+  expect(await marked(page), "the page waited").toBe(true);
+
+  await page.unroute("**/c/live-draft/__raw/**", frame);
+  await panel.getByRole("textbox").fill("");
   await expect(canvasHeading(page)).toHaveText("after");
   expect(await marked(page), "the page reloaded").toBe(false);
 });

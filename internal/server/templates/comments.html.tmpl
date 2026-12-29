@@ -288,14 +288,14 @@
     updateComposer();
     body.focus();
   });
-  function compose(id) {
+  function compose(id, keepFocus) {
     if (saving) return;
     endInspection("", false);
     target = id;
     var draft = drafts.get(id);
     body.value = draft ? draft.body : "";
     updateComposer();
-    body.focus();
+    if (!keepFocus) body.focus();
   }
 
   function updateComposer() {
@@ -473,7 +473,7 @@
 
   // Coalesce changes during an in-flight read into one more read. A change
   // may have missed that response's snapshot even if it hasn't arrived yet.
-  // With an unsent draft it runs behind a closed panel too, because holdsReload
+  // With an unsent draft it runs behind a closed panel too, because heldDraft
   // needs to know whether the draft can still be posted.
   async function refresh() {
     if (panel.hidden && !drafts.size) return;
@@ -575,12 +575,12 @@
     }
   }
 
-  function setOpen(open) {
+  function setOpen(open, keepFocus) {
     panel.hidden = !open;
     document.body.classList.toggle("comments-open", open);
     toggle.setAttribute("aria-expanded", String(open));
     if (open) {
-      close.focus();
+      if (!keepFocus) close.focus();
       refresh();
       // Grants and eligible agent connections can change without a comment
       // write. Recheck them, and recover from transient read errors.
@@ -606,15 +606,36 @@
   // An unsent comment holds a reload only while its author can still get to it
   // and post it: not once they may no longer comment, nor for a reply to a
   // thread that was since resolved or deleted, unless it is the one on screen.
-  function holdsReload() {
-    if (saving) return true;
-    if (!data || !data.can_comment) return false;
-    return Array.from(drafts.keys()).some(function (id) {
-      return id === target || !id || data.threads.some(function (t) { return t.id === id && !t.resolved; });
+  function heldDraft() {
+    if (!data || !data.can_comment) return undefined;
+    return Array.from(drafts.keys()).find(function (id) {
+      return (id === target && !panel.hidden) || !id || data.threads.some(function (t) { return t.id === id && !t.resolved; });
     });
   }
+  // The canvas may be showing an error by then, so say what it is waiting for.
+  // Once, without taking the focus: they may close the panel and read on.
+  var RELOAD_NOTE = "This page needs to reload. Post your comment or clear it first.";
+  var reloadNoted = false;
+  function showHeldDraft(keepFocus) {
+    var id = heldDraft();
+    if (saving || id === undefined) return;
+    var onScreen = !panel.hidden && drafts.has(target);
+    if (panel.hidden) setOpen(true, keepFocus);
+    if (!onScreen) compose(id, keepFocus);
+    else if (!keepFocus) body.focus();
+    error.textContent = RELOAD_NOTE;
+    reloadNoted = true;
+  }
   window.addEventListener("scrim-page-reload", function (e) {
-    if (holdsReload()) e.preventDefault();
+    if (!saving && heldDraft() === undefined) return;
+    e.preventDefault();
+    if (!reloadNoted) showHeldDraft(true);
+  });
+  // Somebody chose Refresh in the meantime.
+  window.addEventListener("scrim-page-reload-asked", function () { showHeldDraft(false); });
+  window.addEventListener("scrim-page-reload-over", function () {
+    reloadNoted = false;
+    if (error.textContent === RELOAD_NOTE) error.textContent = "";
   });
   window.addEventListener("scrim-content-change", function () {
     endInspection("The canvas reloaded. Try again on the current page.");
