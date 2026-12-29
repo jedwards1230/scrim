@@ -21,6 +21,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/oidc/oidctest"
 )
@@ -1552,7 +1553,7 @@ func TestSessionPlaneWritesNeedSameOrigin(t *testing.T) {
 		t.Fatal(err)
 	}
 	mustStatus(t, "bob stores", f.grantee.do(t, f.s, http.MethodPut, "/api/canvases/notes/data/viewer/v", `1`), 204)
-	devs, err := f.s.devices.List("alice@example.com")
+	devs, err := f.s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "alice@example.com" })
 	if err != nil || len(devs) == 0 {
 		t.Fatalf("alice's devices = %v, %v", devs, err)
 	}
@@ -1585,7 +1586,10 @@ func TestSessionPlaneWritesNeedSameOrigin(t *testing.T) {
 		{"canvas delete", f.owner, http.MethodDelete, "/api/canvases/other", "", nil, 204,
 			func() bool { return canvas.Exists(f.s.canvasesDir, "other") }},
 		{"token revoke", f.owner, http.MethodDelete, "/api/tokens/" + devs[0].ID, "", nil, 204,
-			func() bool { d, _ := f.s.devices.List("alice@example.com"); return len(d) > 0 && !d[0].Revoked }},
+			func() bool {
+				d, _ := f.s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "alice@example.com" })
+				return len(d) > 0 && !d[0].Revoked
+			}},
 		{"token mint step-up", f.owner, http.MethodPost, tokenMintPath, "name=x", navigation, http.StatusSeeOther, nil},
 		{"session sign-out", f.owner, http.MethodDelete, "/api/sessions/no-such-session", "", nil, 404, nil},
 		{"agent connection revoke", f.owner, http.MethodDelete, agentConnsPath + "/no-such-connection", "", nil, 404, nil},

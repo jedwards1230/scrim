@@ -72,7 +72,7 @@ func cmdMcp(args []string, _, stderr io.Writer) int {
 	local := fs.Bool("local", false, "use the local daemon, whatever scrim config says; exclusive with --hub")
 	hubPublicURL := fs.String("hub-public-url", "", "browser-reachable base URL used to build the canvas links returned to callers, when --hub is not itself reachable from a browser (e.g. an in-cluster address); only meaningful with --hub (or set "+hubPublicURLEnv+")")
 	hubTokenFile := fs.String("hub-token-file", "", "read the hub bearer token from this file (overrides SCRIM_PUSH_TOKEN); only meaningful with --hub, and refused with --http plus OAuth (use --hub-attestor-file there). "+
-		"The token decides who owns the canvases this server creates: a user token minted on the hub's Devices & access page (<hub>/tokens) makes them that person's; "+
+		"The token decides who owns the canvases this server creates: a device token minted on the hub's Devices & access page (<hub>/tokens) makes them that person's; "+
 		"the hub's admin push token makes them owned by \"admin\", which on a hub with sign-in no signed-in person can see")
 	hubAttestorFile := fs.String("hub-attestor-file", "", "read the hub's ATTESTOR credential from this file (overrides "+attestorTokenEnv+"); only meaningful with --hub, and exclusive with --hub-token-file. "+
 		"The attestor can only act for the OAuth-authenticated user of each call, never as admin, so it needs --http with OAuth, and that combination needs it")

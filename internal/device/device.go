@@ -117,8 +117,8 @@ type Device struct {
 	OwnerSubject string `json:"owner_subject,omitempty"`
 	// PinnedSubject is the account the identity migration resolved OwnerEmail
 	// to (Pin, #208), for a device with no OwnerSubject. It is kept apart from
-	// OwnerSubject on purpose: no access decision reads it yet, and a binary
-	// that predates it drops it (with PinnedAt) on its next write, returning
+	// OwnerSubject on purpose (Subject returns either): a binary that predates
+	// it drops it (with PinnedAt) on its next write, returning
 	// the device to exactly its pre-migration state rather than leaving a pin
 	// that looks minted.
 	PinnedSubject string `json:"pinned_subject,omitempty"`
@@ -296,19 +296,9 @@ func (s *Store) Get(id string) (Device, bool, error) {
 	return d, ok, nil
 }
 
-// List returns ownerEmail's devices, revoked and expired ones included so the
-// Devices page can show them as history, newest first. Each still carries its
-// Hash; callers serializing to an API response must strip it. An empty
-// ownerEmail matches nothing.
-func (s *Store) List(ownerEmail string) ([]Device, error) {
-	if ownerEmail == "" {
-		return nil, s.loadedErr()
-	}
-	return s.ListFunc(func(d Device) bool { return d.OwnerEmail == ownerEmail })
-}
-
-// ListFunc is List for the devices match selects -- on an Accounts hub, the
-// ones that act as one account (#208).
+// ListFunc returns the devices match selects, revoked and expired ones included
+// so the Devices page can show them as history, newest first. Each still carries
+// its Hash; callers serializing to an API response must strip it.
 func (s *Store) ListFunc(match func(Device) bool) ([]Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -325,15 +315,8 @@ func (s *Store) ListFunc(match func(Device) bool) ([]Device, error) {
 	return out, nil
 }
 
-// loadedErr reports the store's fail-closed state, loading it if needed.
-func (s *Store) loadedErr() error {
-	s.mu.Lock()
-	defer s.mu.Unlock()
-	return s.ensureLoaded()
-}
-
 // All returns every device, revoked and expired ones included, newest first.
-// Each still carries its Hash (see List).
+// Each still carries its Hash (see ListFunc).
 func (s *Store) All() ([]Device, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()

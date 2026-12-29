@@ -605,8 +605,8 @@ the root write credential.
   `pending` while it is bound to nobody), `group`,
   `everyone` (any authenticated viewer), `link` (an unguessable secret, shown
   once at creation, redeemed as `?k=<secret>`). The browser's share dialog drives
-  these natively for a session that owns the canvas — safe against CSRF because
-  the session cookie is HttpOnly + SameSite=Lax. The
+  these natively for a session that owns the canvas. Like every browser write, it
+  must come from the hub's own pages (`Sec-Fetch-Site` or `Origin`). The
   `share_canvas`/`list_grants`/`unshare_canvas` MCP tools and the
   [`scrim share`/`grants`/`unshare`](hub.md#sharing-from-the-terminal) verbs do
   the same over the machine API. See [The share dialog](#the-share-dialog)
@@ -617,8 +617,8 @@ the root write credential.
   address.
 - **Duplicate & delete from the canvas shell** — `POST /api/canvases/{id}/copy`
   and `DELETE /api/canvases/{id}`. Both accept a browser session that may
-  *own* the canvas named in the path (CSRF-safe for the same reason sharing
-  is: HttpOnly + SameSite=Lax), and the shell renders each menu item only for a
+  *own* the canvas named in the path (from the hub's own pages, like
+  sharing), and the shell renders each menu item only for a
   viewer that same decision admits — so even an Editor is offered neither
   and would be `403` if they forged the call anyway. Delete always confirms in
   the browser first, naming the canvas.
@@ -955,12 +955,10 @@ the person starts again.
   plus the CSP sandbox on every other deep-path response. Canvases still share
   the hub's origin; a separate content origin is tracked under
   jedwards1230/scrim#184.
-- **A canvas can still trigger the prompt.** By navigating a window to the
-  mint flow, a canvas can make the IdP ask the person to sign in again. If they
-  do, a token is minted, but it is shown only to them, on the shielded page
-  above. That page names the token, says it acts as you, and links to revoke
-  it. A canvas that then asks the person to paste the token somewhere is
-  social engineering this change cannot stop.
+- **A canvas can't trigger the prompt.** The mint form is accepted only from the
+  hub's own pages, and a canvas's origin is opaque. A canvas can still ask the
+  person to mint a token and paste it somewhere: that is social engineering this
+  can't stop.
 - **The shield relies on current browser features.** Fetch Metadata and COOP
   are supported by every current browser. On a browser too old to send Fetch
   Metadata the callback is refused outright rather than left unprotected, so

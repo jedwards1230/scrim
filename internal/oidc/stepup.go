@@ -73,13 +73,11 @@ var ErrStepUpPayloadTooLarge = errors.New("oidc: step-up payload too large")
 var ErrStepUpBusy = errors.New("oidc: too many step-ups in progress")
 
 // StepUp is what a completed step-up hands Config.OnStepUp: the browser
-// session that started AND finished it (the same one, checked), the instant
-// the person re-authenticated at the IdP, and the payload BeginStepUp was
-// given, byte for byte.
+// session that started AND finished it (the same one, checked), and the
+// payload BeginStepUp was given, byte for byte.
 type StepUp struct {
-	Session  Session
-	AuthTime time.Time
-	Payload  []byte
+	Session Session
+	Payload []byte
 }
 
 // pendingStepUp is one started-but-not-completed step-up. It lives only in
@@ -306,7 +304,7 @@ func (a *Authenticator) completeStepUp(w http.ResponseWriter, r *http.Request, p
 		return
 	}
 
-	a.onStepUp(w, r, StepUp{Session: sess, AuthTime: authTime, Payload: p.payload})
+	a.onStepUp(w, r, StepUp{Session: sess, Payload: p.payload})
 }
 
 // stepUpFail logs a coarse reason and answers with a plain error that tells

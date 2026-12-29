@@ -389,12 +389,11 @@ test("closing the page just after a save still saves what came during it", async
     await route.continue();
   });
   const saving = page.waitForRequest((req) => req.method() === "PUT");
-  const saved = page.waitForResponse((resp) => resp.request().method() === "PUT");
+  const reading = page.waitForRequest((req) => req.method() === "GET" && req.url().includes("/files/plan.md"));
   await append(page, "First part.", " One.");
   await saving;
   await page.keyboard.type(" Two.");
-  await saved;
-  await page.waitForTimeout(300);
+  await reading; // unanswered, so nothing more is saved until the page closes
   expect(onDisk(hub, "midsave")).not.toContain("Two.");
   page.on("dialog", (dialog) => dialog.accept());
   await page.goto(hub.url);

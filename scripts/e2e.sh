@@ -1541,8 +1541,8 @@ else
 fi
 
 # --- User-minted tokens acting as their owner (#50) ---
-# The admin push token mints per-principal user tokens (owner_email); a canvas
-# created with a user token is owned by that principal, and another principal's
+# The admin push token mints per-principal device tokens (owner_email); a canvas
+# created with a device token is owned by that principal, and another principal's
 # token can't WRITE it. (The "can't SEE it" half is private-by-default, an
 # OIDC-only read feature, covered as a Go integration test.) All against the
 # already-running non-OIDC hub1.
@@ -1553,9 +1553,9 @@ BOB_TOK=$(curl -fsS -X POST -H "Authorization: Bearer $HUB_PUSH_TOKEN" -H "Conte
   -d '{"name":"bob-laptop","owner_email":"bob@example.com"}' \
   "http://127.0.0.1:$HUB1_PORT/api/tokens" | grep -o '"token":"[^"]*"' | cut -d'"' -f4)
 if [ -n "$ALICE_TOK" ] && [ -n "$BOB_TOK" ]; then
-  ok "token scenario: admin minted user tokens for alice + bob"
+  ok "token scenario: admin minted device tokens for alice + bob"
 else
-  bad "token scenario: admin minted user tokens for alice + bob"
+  bad "token scenario: admin minted device tokens for alice + bob"
 fi
 
 # Alice's token creates a canvas -> owned by alice (owner echoed in the response).
@@ -1797,7 +1797,7 @@ fi
 # scrim mcp --http can be an RFC 9728 OAuth 2.0 protected resource. Two contract
 # points are assertable without a real IdP: the protected-resource metadata is
 # served UNAUTHENTICATED (200), and any /mcp request without a valid bearer is
-# refused 401 with a WWW-Authenticate challenge. Minting a real Authentik JWT in
+# refused 401 with a WWW-Authenticate challenge. Minting a real IdP's JWT in
 # shell is impractical, so the ACCEPT + per-tool-scope paths live in Go tests
 # (internal/mcpserver/oauth_test.go); the reject + discovery paths need only the
 # AS's discovery document reachable at startup (JWKS is fetched lazily and never

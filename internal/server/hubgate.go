@@ -922,10 +922,9 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	if isTokenPath(r.URL.Path) {
 		if s.personKey(c) != "" && tok == nil && !machineActor {
 			// A session may list and revoke its tokens, but not mint one here.
-			// Canvas script runs on this origin with the viewer's session, so a
-			// session-authorized mint was a credential handed to any canvas the
-			// viewer opened. Minting goes through the step-up at tokenMintPath;
-			// POST /api/tokens stays the admin push token's.
+			// A session alone must not turn into a credential that outlives it, so
+			// minting goes through the step-up at tokenMintPath; POST /api/tokens
+			// stays the admin push token's.
 			if r.Method == http.MethodPost {
 				http.Error(w, "forbidden: minting a token requires signing in again -- use the Devices & access page (/tokens)", http.StatusForbidden)
 				return
@@ -964,10 +963,8 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// read-only (writes need a machine credential), but adding/removing a
 	// canvas's OWN sharing grants is a legitimate owner action the share dialog
 	// must perform natively in the browser -- so a session that OWNS the target
-	// canvas may POST/DELETE its grants. This is CSRF-safe for exactly the reason
-	// POST /api/tokens already is: the session cookie is HttpOnly +
-	// SameSite=Lax, so a cross-site POST/DELETE can never carry it -- only a
-	// same-site request the owner actually initiated reaches here.
+	// canvas may POST/DELETE its grants. The sameOrigin check above has already
+	// refused requests that other pages make with the session's cookie.
 	//
 	// Ownership is the whole gate: a session owner is unrestricted over its own
 	// canvas, exactly as its devices are. The admin (served earlier), device,
@@ -994,9 +991,8 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	}
 
 	// Canvas duplication, deletion (#126) and restore by a browser session.
-	// Modelled exactly on the grant-mutation branch above, and CSRF-safe for
-	// the same reason: the session cookie is HttpOnly + SameSite=Lax, so no
-	// cross-site POST/DELETE can carry it. A session that owns the canvas
+	// Modelled exactly on the grant-mutation branch above, sameOrigin check
+	// included. A session that owns the canvas
 	// named in the path may copy it or delete it -- the shell's Duplicate and
 	// Delete menu items are the only callers.
 	//
@@ -1006,11 +1002,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// admits (shellData.CanDelete), so the control and the gate agree.
 	//
 	// This checks the SOURCE (the id in the path) and nothing else. The copy's
-	// TARGET comes from the JSON body and is authorized by neither auth plane
-	// -- a pre-existing hole userTokenMayWrite has too (it derives its id from
-	// the path as well), tracked in jedwards1230/scrim#135. This branch does
-	// not widen it: any logged-in principal can already mint a user token and
-	// take the existing path, and the shell never sends "overwrite".
+	// target is in the JSON body, so its handler authorizes it, under the lock.
 	//
 	// Restoring a saved version puts back files the canvas already had. It
 	// takes Edit, like any other write to its files.

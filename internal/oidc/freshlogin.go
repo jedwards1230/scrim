@@ -56,12 +56,11 @@ var ErrFreshLoginPayloadTooLarge = errors.New("oidc: fresh login payload too lar
 
 // FreshLogin is what a completed fresh login hands Config.OnFreshLogin: the
 // identity the verified ID token asserts (already recorded through
-// Config.UpsertAccount, and not disabled), the instant the person
-// authenticated, and the payload BeginFreshLogin was given, byte for byte.
+// Config.UpsertAccount, and not disabled), and the payload
+// BeginFreshLogin was given, byte for byte.
 type FreshLogin struct {
-	Profile  Profile
-	AuthTime time.Time
-	Payload  []byte
+	Profile Profile
+	Payload []byte
 }
 
 // freshFlow is the signed cookie payload of one fresh login in flight.
@@ -259,7 +258,7 @@ func (a *Authenticator) completeFreshLogin(w http.ResponseWriter, r *http.Reques
 		}
 	}
 
-	a.onFreshLogin(w, r, FreshLogin{Profile: profile, AuthTime: authTime, Payload: ff.Payload})
+	a.onFreshLogin(w, r, FreshLogin{Profile: profile, Payload: ff.Payload})
 }
 
 // freshFail logs a coarse reason and answers with a plain error that tells

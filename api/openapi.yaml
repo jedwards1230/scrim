@@ -31,9 +31,9 @@ info:
     — except on the session plane: `/api/tokens*`, `/api/sessions*`,
     `/api/agent-connections*`, and mutating a
     canvas's own `grants*` also accept a browser session cookie. `POST /api/tokens` is the one
-    exception inside that list: it is admin-only, refusing a session and a *user token* with `403`
+    exception inside that list: it is admin-only, refusing a session and a *device token* with `403`
     (a person mints through the browser-only `POST /tokens/mint` step-up, which is not part of
-    this API). All of `/api/sessions*` and `/api/agent-connections*` refuse a user token too, as
+    this API). All of `/api/sessions*` and `/api/agent-connections*` refuse a device token too, as
     session-only planes. Reads (GET/HEAD) without a bearer fall to the browser gate: when the hub is
     configured with OIDC, an unauthenticated read is `401` (or a `302` into the login flow for a
     browser navigation) and the CIDR/read-token path is NOT consulted at all; otherwise the client
@@ -41,7 +41,7 @@ info:
     configured, present it. A machine client holding the ADMIN PUSH TOKEN never touches that
     browser gate — it is authorized before the read/write split. A USER TOKEN is only exempt on an
     OIDC hub: with no OIDC configured, EVERY non-admin read is decided by the CIDR allowlist plus
-    the optional read token and the bearer is not consulted at all, so a user token buys no read
+    the optional read token and the bearer is not consulted at all, so a device token buys no read
     privilege there.
 
     **Canvas roles.** Viewer reads; Commenter participates in feedback; Editor also writes files,
@@ -316,7 +316,7 @@ paths:
       description: >-
         Registers a new, empty canvas directory. The client typically calls this before writing
         files into it (PUT/PATCH return 404 for a canvas that does not exist). The bearer decides the
-        owner: a user token's principal, or `admin` for the admin push token. On a hub the response
+        owner: a device token's principal, or `admin` for the admin push token. On a hub the response
         carries `owner` and a `visibility` summary so the caller can see at once who the new canvas
         is visible to. A create naming an id that already exists is a write to that canvas: a
         caller who may not write it gets the same `403` as any other forbidden write, and a create
@@ -409,8 +409,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: >-
-            A valid user token (or forwarded actor) presented on an admin-only operation. Always
-            `403` for a user token, whatever it owns. Plain-text body (gate-level denial).
+            A valid device token (or forwarded actor) presented on an admin-only operation. Always
+            `403` for a device token, whatever it owns. Plain-text body (gate-level denial).
           content:
             text/plain:
               schema:
@@ -1301,11 +1301,11 @@ paths:
         Adds a grant or updates the role for a matching kind and target. Accounts hubs trim and
         lowercase user addresses, updating every matching grant. Group names and Open hub user
         labels match exactly. Only the canvas owner, the admin push token, or a
-        forwarded actor that owns the canvas may add a grant; a user token (device) shares exactly
+        forwarded actor that owns the canvas may add a grant; a device token shares exactly
         as its owner could, with no allowance of its own. For a `link`
         grant the hub mints a fresh link id + secret and returns the raw secret ONCE — append it to
         the canvas URL as `?k=<secret>`. Repeating an existing grant without a role keeps its role (`200`). A browser session that OWNS the canvas may call this directly (the share
-        dialog does), unrestricted over its own canvas; `SameSite=Lax` is what makes that CSRF-safe.
+        dialog does), unrestricted over its own canvas; it must come from the hub's own pages (`403` otherwise).
       security:
         - pushToken: []
         - sessionCookie: []
@@ -1356,7 +1356,7 @@ paths:
         hub. `grantRef` addresses a link grant by its public `link_id`, a
         user/group grant by its `target`, and the everyone grant by the literal `everyone`. Owner or
         admin only. No matching grant is `404`. A browser session that OWNS the canvas may call this
-        directly (the share dialog does); `SameSite=Lax` is what makes that CSRF-safe.
+        directly (the share dialog does); it must come from the hub's own pages (`403` otherwise).
       security:
         - pushToken: []
         - sessionCookie: []
@@ -1877,7 +1877,7 @@ paths:
         next request is no longer authenticated. Revoking the session making the request signs the
         caller out immediately. A session that does not exist, has expired, or belongs to another
         principal is `404` — never revealing that a session the caller can't touch exists (the same
-        semantics `DELETE /api/tokens/{id}` has). Session-authenticated only: a user token or the
+        semantics `DELETE /api/tokens/{id}` has). Session-authenticated only: a device token or the
         machine plane is rejected, and the admin push token has no sessions of its own (`404`).
       security:
         - sessionCookie: []
@@ -1953,7 +1953,7 @@ paths:
         connection, listed and revocable in turn; disabling the account cuts the person off. It does **not** delete anything at the identity
         provider — the client keeps its refresh token; scrim refuses what it presents. A connection that does not exist, is already revoked, or belongs to
         another principal is `404` — never revealing that one the caller can't touch exists (the
-        same semantics `DELETE /api/sessions/{id}` has). Session-authenticated only: a user token or
+        same semantics `DELETE /api/sessions/{id}` has). Session-authenticated only: a device token or
         the machine plane is rejected, and the admin push token has no agent connections of its own
         (`404`).
       security:
@@ -1991,7 +1991,7 @@ paths:
         client is admitted again on its next request. This is the only way a revocation ends. A
         connection that does not exist, is not revoked, or belongs to another principal is `404`.
         Session-authenticated only, and like every session-plane write it must come from the hub's
-        own origin: a user token, the machine plane (including the agent itself) and a cross-origin
+        own origin: a device token, the machine plane (including the agent itself) and a cross-origin
         request are refused, and the admin push token has no agent connections of its own (`404`).
         A restore that cannot be saved is `503` and admits nothing.
       security:
@@ -2027,7 +2027,7 @@ paths:
       description: >-
         Lists every person's account record, sorted by email. A record is created at a person's
         first OIDC login and refreshed from the verified ID token at every later one; its key is the
-        IdP `sub`. Accepts the bare admin push token only: a session, a user token, or a forwarded
+        IdP `sub`. Accepts the bare admin push token only: a session, a device token, or a forwarded
         agent is `403`, so no person can enumerate everyone who has signed in. `503` when the
         registry cannot be read: the hub fails closed rather than reporting an empty list.
       security:
@@ -2059,7 +2059,7 @@ paths:
       summary: Disable or re-enable an account (admin only).
       description: >-
         The hub-side off switch, independent of the identity provider. While an account is
-        disabled, its browser sessions, user tokens, and agent connections are refused at the gate
+        disabled, its browser sessions, device tokens, and agent connections are refused at the gate
         with `403` on their next request, and its logins are refused. Disabling deletes nothing, so
         `{"disabled": false}` restores every one of them. Setting the state an account already has
         is a successful no-op. An unknown `sub` is `404`: accounts are created by a login, never by
@@ -2418,7 +2418,7 @@ paths:
         precondition is supplied. A failed precondition leaves the value untouched. Combining
         headers, malformed validators and unsupported conditions are `400 invalid_precondition`.
         `shared` needs WRITE access to the canvas (its owner, the admin push
-        token, or a user token / browser session acting as the owner); `viewer` needs a signed-in
+        token, or a device token / browser session acting as the owner); `viewer` needs a signed-in
         browser session with VIEW access. A browser-session write must come from the hub's own
         origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin` when no Fetch Metadata is
         sent) and is otherwise `403` `cross_origin`. Caps: 256 keys per scope; `shared` 512 KiB;
@@ -2829,7 +2829,7 @@ components:
         for no person: with any `X-Scrim-Actor-*` header it is `403` on every hub. A USER
         TOKEN, minted by a logged-in principal, authorizes the same machine API bounded to canvases
         its owner may write (`403` otherwise) and, under OIDC, may read only what its owner may
-        view. A user token grants NO read privilege on a hub without OIDC: that read is decided by
+        view. A device token grants NO read privilege on a hub without OIDC: that read is decided by
         the CIDR allowlist + optional read token like any other, and the bearer is ignored. Absent
         any valid bearer, a machine-API write is `401`; a read falls to the browser
         gate (OIDC session, or CIDR allowlist + optional read token) and may instead be `403`
@@ -2841,7 +2841,7 @@ components:
       description: >-
         The browser session cookie minted by the OIDC login flow (`HttpOnly`, `SameSite=Lax`), and
         therefore only ever present on a hub configured with OIDC. It authorizes machine-API READS,
-        subject to the same per-canvas visibility filter a user token gets. Beyond that the session
+        subject to the same per-canvas visibility filter a device token gets. Beyond that the session
         plane is read-only, with deliberate exceptions that accept it as a WRITE credential:
         `/api/tokens*`, `/api/sessions*`, `/api/agent-connections*`, mutating a
         canvas's own grants, duplicating or deleting a canvas it may write, and canvas storage
@@ -2855,7 +2855,7 @@ components:
         origin and so holds the session too. A person mints through the `POST /tokens/mint` OIDC
         step-up instead. `/api/sessions*` goes
         further and is session-ONLY: a browser's own sign-ins are not the machine plane's business,
-        so a user token is `403` and the admin push token, having no sessions of its own, is `404`.
+        so a device token is `403` and the admin push token, having no sessions of its own, is `404`.
         `/api/agent-connections*` sits on that same session-only plane, for the same reason.
 
   parameters:
@@ -2980,7 +2980,7 @@ components:
             type: string
     Forbidden:
       description: >-
-        The credential is valid but not permitted: a user token writing a canvas it does not own, a
+        The credential is valid but not permitted: a device token writing a canvas it does not own, a
         session minting a token it may not, or a read from outside the hub's CIDR allowlist
         (non-OIDC hub, no valid bearer). Gate-level denials are `text/plain`; the handler-level ones
         (transfer, migration, grant allowance, token ownership) are `application/json`.
@@ -3521,7 +3521,7 @@ components:
           enum: [open, accounts]
           description: >-
             The hub's mode. `open`: no accounts; browser reads are gated by the CIDR allowlist and
-            optional read token; the admin push token is the root write credential, and any user token is
+            optional read token; the admin push token is the root write credential, and any device token is
             minted with it. `accounts`:
             OIDC sign-in with per-person ownership. Absent on the local daemon, which is not a hub.
       required:
@@ -3872,7 +3872,7 @@ components:
             type: string
           description: >-
             Every address any login of this account has asserted, verified or not, normalized. It
-            grants nothing; the disable switch uses it to reach a user token minted under an
+            grants nothing; the disable switch uses it to reach a device token minted under an
             address the account has since left, when no account is bound to that address (a bound
             address is decided by its own account alone).
         disabled:

@@ -20,8 +20,7 @@ import (
 
 // OAuth 2.0 protected-resource support for the streamable-HTTP transport
 // (scrim#33). A remote MCP host (claude.ai, another agent runtime) presents an
-// OAuth bearer JWT minted by an OIDC/OAuth authorization server (Authentik is
-// the reference AS); scrim validates its signature/issuer/audience/expiry
+// OAuth bearer JWT minted by an OIDC/OAuth authorization server; scrim validates its signature/issuer/audience/expiry
 // against the AS's JWKS, enforces per-tool read/write scopes, and acts on the
 // hub as the token's person (actor.go). This is the only way scrim mcp learns
 // who a caller is: without OAuth there is no metadata endpoint, no bearer
@@ -410,9 +409,9 @@ func (o *oauthValidator) authenticate(next http.Handler) http.Handler {
 			o.challenge(w, http.StatusUnauthorized, metaURL, "invalid_token", connectScope, "bearer token has no email claim; scrim requires one to attribute the call")
 			return
 		}
-		// The hub still matches owners and grants on the email string (#208),
-		// so an address the identity provider has not verified is not one this
-		// endpoint will act as: it may be someone else's. 403, not 401: the
+		// An address the identity provider has not verified is not one this
+		// endpoint will act as: it may be someone else's, and an Open hub knows
+		// people by address alone. 403, not 401: the
 		// token is valid, and authorizing again yields the same claim until the
 		// address is verified at the IdP, so a re-auth challenge would only loop.
 		if !tokenEmailVerified(idt) {

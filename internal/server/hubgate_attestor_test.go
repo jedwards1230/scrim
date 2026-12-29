@@ -214,7 +214,7 @@ func TestAttestorWithoutCompleteActorIsRefused(t *testing.T) {
 	if canvas.Exists(s.canvasesDir, "sneaky") {
 		t.Error("a refused attestor request created a canvas")
 	}
-	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
+	if devs, err := s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "alice@example.com" }); err != nil || len(devs) != 0 {
 		t.Errorf("a refused attestor request minted %d device(s) (%v)", len(devs), err)
 	}
 }
@@ -266,7 +266,7 @@ func TestAttestorIsNeverAdmin(t *testing.T) {
 	if d, ok, err := s.devices.Get(bobTok.ID); err != nil || !ok || d.Revoked {
 		t.Error("the attestor revoked another person's device")
 	}
-	if devs, err := s.devices.List("alice@example.com"); err != nil || len(devs) != 0 {
+	if devs, err := s.devices.ListFunc(func(d device.Device) bool { return d.OwnerEmail == "alice@example.com" }); err != nil || len(devs) != 0 {
 		t.Errorf("the attestor minted %d device(s) (%v)", len(devs), err)
 	}
 	if owner, _, _ := canvas.GetOwnerGrants(s.metaDir, "admins"); ownerOrAdmin(owner).Address != "admin" {
