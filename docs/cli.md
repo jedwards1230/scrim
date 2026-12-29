@@ -245,7 +245,8 @@ Requests with neither a valid token nor a valid cookie get 401. `SCRIM_NO_AUTH=1
 does the same as `--no-auth`.
 
 With `--no-auth` the daemon answers only to hostnames it knows: IP addresses,
-`localhost`, `scrim.local` and this machine's own name (also as `NAME.local`).
+`localhost`, `scrim.local`, this machine's own name (also as `NAME.local`) and
+the name given to `--host`.
 Any other name gets a 403, because a web page could otherwise point its own
 hostname at the daemon and read your canvases through your browser. If you reach
 it by another name, pass `--allow-host NAME`. A daemon that is already running

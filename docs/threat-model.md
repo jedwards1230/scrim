@@ -23,8 +23,11 @@ can send requests there.
   and a canvas, whose origin is opaque.
 - **`--no-auth` checks the hostname.** Otherwise a web page could point its own
   hostname at the daemon and read it as part of its own site. Only IP addresses,
-  the machine's own names and `--allow-host` are answered. With a token this isn't
-  needed: such a page has neither the token nor the cookie.
+  the machine's own names, `--host` and `--allow-host` are answered. With a token
+  this isn't needed: such a page has neither the token nor the cookie.
+- **Canvas frames need their token even with `--no-auth`.** Any origin may read
+  those routes, so without it every page you open could read a canvas whose id it
+  knows.
 
 ## Push token is admin (read+write)
 

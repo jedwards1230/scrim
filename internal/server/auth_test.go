@@ -338,14 +338,36 @@ func TestNoAuthChecksTheHostname(t *testing.T) {
 	if got := get("evil.example"); got != http.StatusUnauthorized {
 		t.Errorf("with a token: %d, want 401 as for anybody without it", got)
 	}
-	s.cfg.NoAuth, s.cfg.AllowHost = true, "a.example, b.example"
+	s.cfg.NoAuth, s.cfg.AllowHost, s.cfg.Host = true, "a.example, b.example", "bind.example"
 	for host, want := range map[string]int{
 		"evil.example": http.StatusForbidden, "evil.example:7777": http.StatusForbidden, "": http.StatusForbidden,
 		"127.0.0.1:7777": http.StatusOK, "localhost:7777": http.StatusOK, "scrim.local:7777": http.StatusOK,
 		"192.168.1.5": http.StatusOK, "a.example": http.StatusOK, "b.example:7777": http.StatusOK,
+		"bind.example:7777": http.StatusOK,
 	} {
 		if got := get(host); got != want {
 			t.Errorf("--no-auth, Host %q: %d, want %d", host, got, want)
 		}
+	}
+}
+
+// TestNoAuthFramesNeedTheirToken: any origin may read a frame route's answer, so
+// it asks for its token even when nothing else does.
+func TestNoAuthFramesNeedTheirToken(t *testing.T) {
+	s, _ := newAuthTestServer(t)
+	s.cfg.NoAuth = true
+	get := func(path string) *httptest.ResponseRecorder {
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Host = "127.0.0.1:7777"
+		rec := httptest.NewRecorder()
+		s.routes().ServeHTTP(rec, req)
+		return rec
+	}
+	if got := get("/c/report/__raw/x/").Code; got != http.StatusNotFound {
+		t.Errorf("a made-up frame token = %d, want 404", got)
+	}
+	src := iframeSrc(t, get("/c/report/").Body.String())
+	if got := get(src).Code; got != http.StatusOK {
+		t.Errorf("the shell's own frame = %d, want 200", got)
 	}
 }

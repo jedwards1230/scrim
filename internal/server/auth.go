@@ -60,34 +60,38 @@ const apiRoutePrefix = "/api/"
 //     (see hostcheck), or a web page could point its own hostname here and read
 //     everything. With a token there is nothing to check: such a page has none.
 func (s *Server) withAuth(next http.Handler) http.Handler {
-	next = refuseCrossOriginWrites(next)
-	if s.cfg.NoAuth {
-		hosts := hostcheck.New(strings.Split(s.cfg.AllowHost, ","))
-		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-			if !hosts.Allows(r.Host) {
-				hostcheck.Refused(w, "--allow-host")
-				return
-			}
-			next.ServeHTTP(w, r)
-		})
-	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		// The shell's sandboxed canvas frame runs on an opaque origin, so its
-		// requests carry no cookie; its frame token (in the path) is the whole
-		// credential there. Token-only on purpose: a frame path never falls
-		// back to the cookie, so canvas content under __raw is never served on
-		// any other basis.
-		if id, tok, ok := framePathParts(r.URL.Path); ok {
-			s.serveFrameRead(w, r, next, id, tok)
-			return
-		}
+	gate := func(w http.ResponseWriter, r *http.Request) {
 		// secure=false: the default daemon serves plain HTTP on localhost (or
 		// the LAN) and never terminates TLS, so a Secure cookie would simply
 		// never be sent back -- auth would break outright rather than harden.
 		// The hub's caller passes true (see hubgate.go); that asymmetry is the
 		// whole reason this is a parameter and not a constant.
 		checkToken(w, r, next, s.token, false)
-	})
+	}
+	if s.cfg.NoAuth {
+		// The CLI and the printed URLs use the name the daemon binds to.
+		hosts := hostcheck.New(append(strings.Split(s.cfg.AllowHost, ","), s.cfg.Host))
+		gate = func(w http.ResponseWriter, r *http.Request) {
+			if !hosts.Allows(r.Host) {
+				hostcheck.Refused(w, "--allow-host")
+				return
+			}
+			next.ServeHTTP(w, r)
+		}
+	}
+	return refuseCrossOriginWrites(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		// The shell's sandboxed canvas frame runs on an opaque origin, so its
+		// requests carry no cookie; its frame token (in the path) is the whole
+		// credential there. Token-only on purpose: a frame path never falls
+		// back to the cookie, so canvas content under __raw is never served on
+		// any other basis. --no-auth needs the token too: these routes let any
+		// origin read the answer.
+		if id, tok, ok := framePathParts(r.URL.Path); ok {
+			s.serveFrameRead(w, r, next, id, tok)
+			return
+		}
+		gate(w, r)
+	}))
 }
 
 // refuseCrossOriginWrites answers 403 to an unsafe method a browser sends on
