@@ -165,6 +165,7 @@ func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error
 
 	waitCtx, cancel := context.WithTimeout(ctx, keyRefreshWait)
 	payload, err := next.set.VerifySignature(waitCtx, jwt)
+	gaveUp := waitCtx.Err() != nil
 	cancel()
 	k.mu.Lock()
 	arrived := !next.at.IsZero()
@@ -174,6 +175,11 @@ func (k *keySet) VerifySignature(ctx context.Context, jwt string) ([]byte, error
 	if !arrived {
 		// Don't make every request wait while the server hangs.
 		k.retryAt = k.now().Add(keyFetchEvery)
+		if !gaveUp && k.next == next {
+			// That fetch is over. The set may still hand its failure to the
+			// next caller, so the retry starts with a new one.
+			k.next = nil
+		}
 	}
 	k.mu.Unlock()
 	if arrived {
