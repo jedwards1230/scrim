@@ -35,11 +35,10 @@ func ReserveFiles(metaDir string, names ...string) {
 
 // CheckReserved returns an error wrapping ErrReservedID when id is reserved in
 // metaDir (ReserveFiles). Case does not matter: on a case-insensitive
-// filesystem "Tokens" and "tokens" have the same metadata file, and a data
-// directory can move to one.
+// filesystem meta/Tokens.json and meta/tokens.json are one file.
 func CheckReserved(metaDir, id string) error {
-	ids, ok := reserved.Load(filepath.Clean(metaDir))
-	if ok && ids.(map[string]bool)[strings.ToLower(id)] {
+	v, _ := reserved.Load(filepath.Clean(metaDir))
+	if ids, ok := v.(map[string]bool); ok && ids[strings.ToLower(id)] {
 		return fmt.Errorf("%w: %q", ErrReservedID, id)
 	}
 	return nil

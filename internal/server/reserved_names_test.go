@@ -2,6 +2,7 @@ package server
 
 import (
 	"bytes"
+	"encoding/json"
 	"go/ast"
 	"go/parser"
 	"go/token"
@@ -18,6 +19,7 @@ import (
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
 )
 
@@ -56,6 +58,25 @@ func writeStores(t *testing.T, metaDir string) {
 			t.Fatal(err)
 		}
 	}
+}
+
+// dropLastUse removes from a metaFiles snapshot when each device was last used,
+// the one thing in a store that a refused request may change.
+func dropLastUse(t *testing.T, files map[string]string) {
+	t.Helper()
+	raw, ok := files[device.FileName]
+	if !ok {
+		return
+	}
+	var devices []map[string]any
+	if err := json.Unmarshal([]byte(raw), &devices); err != nil {
+		t.Errorf("%s is no longer a list of devices: %v\n%s", device.FileName, err, raw)
+		return
+	}
+	for _, d := range devices {
+		delete(d, "last_used")
+	}
+	files[device.FileName] = mustJSON(t, devices)
 }
 
 // TestHubRefusesReservedNames: no way of making a canvas on a hub accepts the
@@ -119,8 +140,8 @@ func TestHubRefusesReservedNames(t *testing.T) {
 				}
 			}
 			after := metaFiles(t, s)
-			delete(before, "tokens.json") // a device's last use is recorded in it
-			delete(after, "tokens.json")
+			dropLastUse(t, before)
+			dropLastUse(t, after)
 			assertSameFiles(t, name, after, before)
 		}
 	}
@@ -128,8 +149,8 @@ func TestHubRefusesReservedNames(t *testing.T) {
 
 // TestHubKeepsStoresFromCanvasDirectories: a directory that already has the
 // name of one of the hub's files, however it got there, never costs the hub
-// that file. Starting, both migrations and every write leave all of them byte
-// for byte as they were, and write no record for the directory.
+// that file. Starting, both migrations and every write leave all of them as
+// they were, and write no record for the directory.
 func TestHubKeepsStoresFromCanvasDirectories(t *testing.T) {
 	s, _, _ := operatorHub(t)
 	raw, _, err := s.devices.Mint("laptop", "op@example.com", "sub-op")
@@ -151,11 +172,12 @@ func TestHubKeepsStoresFromCanvasDirectories(t *testing.T) {
 		}
 	}
 	before := metaFiles(t, s)
+	dropLastUse(t, before)
 	check := func(what string) {
 		t.Helper()
 		after := metaFiles(t, s)
+		dropLastUse(t, after)
 		if what == "writes" {
-			after["tokens.json"] = before["tokens.json"] // the device's last use
 			for name := range after {
 				if strings.Contains(name, string(filepath.Separator)) {
 					delete(after, name) // per-canvas state in its own directory
