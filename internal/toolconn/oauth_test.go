@@ -138,6 +138,7 @@ func TestOfflineAccessIsNeverAskedFor(t *testing.T) {
 	}{
 		"in the challenge":     {"", []string{"tools.read"}, "tools.read"},
 		"in the metadata":      {"-", []string{"offline_access", "tools.read", "offline_access"}, "tools.read"},
+		"inside one entry":     {"-", []string{"tools.read offline_access"}, "tools.read"},
 		"nothing else":         {"-", []string{"offline_access"}, ""},
 		"nothing asked at all": {"-", nil, ""},
 	} {

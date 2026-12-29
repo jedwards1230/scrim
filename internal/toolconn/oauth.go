@@ -68,7 +68,8 @@ func (m *Manager) resourceOf(ctx context.Context, srv *Server) (resource string,
 	} else {
 		scopes = prm.ScopesSupported
 	}
-	scopes = slices.DeleteFunc(slices.Clone(scopes), func(s string) bool { return s == "" || s == offlineAccess })
+	// Split them again: one entry of the metadata can hold several.
+	scopes = slices.DeleteFunc(strings.Fields(strings.Join(scopes, " ")), func(s string) bool { return s == offlineAccess })
 	return prm.Resource, scopes, nil
 }
 
