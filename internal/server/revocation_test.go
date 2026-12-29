@@ -173,6 +173,45 @@ func TestWriteStopsWithItsCredential(t *testing.T) {
 	}
 }
 
+// Comments take the canvas lock without lockForWrite, and check the credential
+// again on their own.
+func TestCommentStopsWithItsCredential(t *testing.T) {
+	f := newStorageFixture(t)
+	s := f.s
+	root := startReview(t, s, f.owner, notesComments, "first")
+	version := reviewGet[commentPage](t, s, f.owner, notesComments).Version
+	for name, tc := range map[string]struct{ method, path, body string }{
+		"post":    {"POST", notesComments, `{"body":"late","version":"` + version + `"}`},
+		"reply":   {"POST", notesComments, `{"body":"late","version":"` + version + `","thread_id":"` + root + `"}`},
+		"resolve": {"POST", notesComments + "/" + root + "/resolve", ""},
+		"delete":  {"DELETE", notesComments + "/" + root, ""},
+	} {
+		t.Run(name, func(t *testing.T) {
+			raw, dev, err := s.devices.Mint(name, "alice@example.com", "")
+			if err != nil {
+				t.Fatal(err)
+			}
+			s.hubCfg.beforeWriteLock = func([]string) {
+				s.hubCfg.beforeWriteLock = nil
+				if ok, err := s.devices.Revoke(dev.ID, "alice@example.com"); err != nil || !ok {
+					t.Errorf("revoke = %v, %v", ok, err)
+				}
+			}
+			rec := storageCaller{bearer: raw}.do(t, s, tc.method, tc.path, tc.body)
+			if rec.Code != http.StatusForbidden {
+				t.Errorf("%s = %d (%s), want 403", name, rec.Code, rec.Body)
+			}
+			if s.hubCfg.beforeWriteLock != nil {
+				t.Error("the request never reached the lock")
+			}
+		})
+	}
+	page := reviewGet[commentPage](t, s, f.owner, notesComments)
+	if len(page.Threads) != 1 || page.Threads[0].Resolved || len(page.Threads[0].Messages) != 1 || page.Threads[0].Messages[0].Body != "first" {
+		t.Errorf("a revoked device changed the comments: %+v", page.Threads)
+	}
+}
+
 func TestSameOwnerGoesByAccount(t *testing.T) {
 	for _, tc := range []struct {
 		a, b canvas.Ref
