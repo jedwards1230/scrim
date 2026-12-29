@@ -1,12 +1,18 @@
 package session
 
 import (
+	"bytes"
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
+	"syscall"
 	"testing"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // testIdleTTL / testMaxLifetime are the renewal policy the shared helpers use.
@@ -737,8 +743,11 @@ func TestFailedSaveIsRetried(t *testing.T) {
 	file := s.path
 	s.path = filepath.Join(file, "not-a-dir", fileName)
 	s.mu.Unlock()
-	if err := s.End("a"); err == nil {
-		t.Fatal("End reported success without saving")
+	var log syncBuffer
+	logging.SetOutput(&log)
+	t.Cleanup(func() { logging.SetOutput(os.Stderr) })
+	if err := s.End("a"); !errors.Is(err, syscall.ENOTDIR) || strings.Contains(err.Error(), dir) {
+		t.Fatalf("End = %v, want the cause without the path", err)
 	}
 	time.Sleep(20 * time.Millisecond) // several failed tries
 	if _, ok, _ := reopen(t, dir, now).Lookup("a"); !ok {
@@ -760,6 +769,9 @@ func TestFailedSaveIsRetried(t *testing.T) {
 	defer s.mu.Unlock()
 	if s.unsaved || s.retry != nil {
 		t.Errorf("still retrying after a save: unsaved = %v, retry = %v", s.unsaved, s.retry)
+	}
+	if got := log.String(); strings.Count(got, "still retrying") != 1 || strings.Count(got, "saved again") != 1 || strings.Contains(got, dir) {
+		t.Errorf("log = %q, want one line for the failure and one for the recovery", got)
 	}
 }
 
@@ -786,4 +798,22 @@ func TestShorterPolicyEndsOldSessions(t *testing.T) {
 			}
 		})
 	}
+}
+
+// syncBuffer is a bytes.Buffer the retry timer can write to while a test reads.
+type syncBuffer struct {
+	mu sync.Mutex
+	b  bytes.Buffer
+}
+
+func (b *syncBuffer) Write(p []byte) (int, error) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.Write(p)
+}
+
+func (b *syncBuffer) String() string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	return b.b.String()
 }

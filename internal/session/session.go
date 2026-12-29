@@ -45,6 +45,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // fileName is the sessions document under the meta directory.
@@ -116,7 +118,9 @@ type Store struct {
 	unsaved    bool
 	retry      *time.Timer
 	retryEvery time.Duration
-	closed     bool
+	// retryLogged is set once a failing retry has been logged.
+	retryLogged bool
+	closed      bool
 	// loadErr is non-nil when the on-disk file exists but could not be read or
 	// parsed. Every operation then fails, and the gate treats that as "not
 	// authenticated" -- fail closed.
@@ -462,12 +466,21 @@ func (s *Store) save() error {
 }
 
 // saveAgain is the retry of a failed save, unless another save has succeeded
-// in the meantime.
+// in the meantime. It logs the first failure and the recovery, not every try.
 func (s *Store) saveAgain() {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	if s.unsaved && !s.closed {
-		_ = s.save()
+	if !s.unsaved || s.closed {
+		return
+	}
+	err := s.save()
+	switch {
+	case err != nil && !s.retryLogged:
+		s.retryLogged = true
+		logging.Error(logging.CategoryAuth, fmt.Errorf("%w; ended sessions could come back after a restart, still retrying", err))
+	case err == nil && s.retryLogged:
+		s.retryLogged = false
+		logging.Error(logging.CategoryAuth, errors.New("session store: saved again after failed tries"))
 	}
 }
 
@@ -498,34 +511,52 @@ func (s *Store) write() error {
 	}
 	dir := filepath.Dir(s.path)
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // meta dir is user-owned working state
-		return errors.New("session store: creating meta dir failed")
+		return fmt.Errorf("session store: creating meta dir failed: %w", cause(err))
 	}
 	tmp, err := os.CreateTemp(dir, ".sessions-*.json.tmp")
 	if err != nil {
-		return errors.New("session store: creating temp registry file failed")
+		return fmt.Errorf("session store: creating temp registry file failed: %w", cause(err))
 	}
 	tmpPath := tmp.Name()
 	defer func() { _ = os.Remove(tmpPath) }() // no-op once renamed; cleans up on any early return
 
 	if _, err := tmp.Write(data); err != nil {
 		_ = tmp.Close()
-		return errors.New("session store: writing temp registry file failed")
+		return fmt.Errorf("session store: writing temp registry file failed: %w", cause(err))
 	}
 	if err := tmp.Sync(); err != nil {
 		_ = tmp.Close()
-		return errors.New("session store: syncing temp registry file failed")
+		return fmt.Errorf("session store: syncing temp registry file failed: %w", cause(err))
 	}
 	if err := tmp.Close(); err != nil {
-		return errors.New("session store: closing temp registry file failed")
+		return fmt.Errorf("session store: closing temp registry file failed: %w", cause(err))
 	}
 	// Session ids are not credentials on their own, but the registry still
 	// names every principal signed in -- keep it owner-only like the token
 	// store, not world-readable like the canvas sidecars.
 	if err := os.Chmod(tmpPath, 0o600); err != nil {
-		return errors.New("session store: setting registry file permissions failed")
+		return fmt.Errorf("session store: setting registry file permissions failed: %w", cause(err))
 	}
 	if err := os.Rename(tmpPath, s.path); err != nil {
-		return errors.New("session store: renaming registry file into place failed")
+		return fmt.Errorf("session store: renaming registry file into place failed: %w", cause(err))
+	}
+	// Best effort: without this a power loss can undo the rename.
+	if d, err := os.Open(dir); err == nil { //nolint:gosec // the hub's own meta dir
+		_ = d.Sync()
+		_ = d.Close()
 	}
 	return nil
+}
+
+// cause is err without the path that os errors carry.
+func cause(err error) error {
+	var pe *fs.PathError
+	if errors.As(err, &pe) {
+		return pe.Err
+	}
+	var le *os.LinkError
+	if errors.As(err, &le) {
+		return le.Err
+	}
+	return err
 }
