@@ -13,6 +13,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
 	"github.com/jedwards1230/scrim/internal/toolconn"
@@ -259,11 +260,14 @@ func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id stri
 }
 
 // personLabel names an owner by address, with the name on their account if it
-// has one. The address comes along because a person picks their own name.
+// has one. The address comes along because a person picks their own name, and a
+// name that could change how the address reads is left out.
 func (s *Server) personLabel(owner canvas.Ref) string {
 	if owner.Subject != "" {
-		if rec, ok, err := s.accounts.Lookup(owner.Subject); err == nil && ok && rec.Name != "" && rec.Name != owner.Address {
-			return rec.Name + " (" + owner.Address + ")"
+		if rec, ok, err := s.accounts.Lookup(owner.Subject); err == nil && ok {
+			if name, err := device.CleanName(rec.Name); err == nil && name != "" && name != owner.Address {
+				return name + " (" + owner.Address + ")"
+			}
 		}
 	}
 	return owner.Address

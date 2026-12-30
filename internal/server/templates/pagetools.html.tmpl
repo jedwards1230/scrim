@@ -150,7 +150,8 @@ canvas of a hub with tool servers. */}}
     parts.forEach(function (part) { p.append(part); });
     return p;
   }
-  function bold(text) { var b = el("strong"); b.append(el("bdi", "", text)); return b; }
+  function strong(parts) { var b = el("strong"); b.append.apply(b, parts); return b; }
+  function bold(text) { return strong([el("bdi", "", text)]); }
   function button(text, main, handler) {
     var b = el("button", main ? "btn btn-main" : "btn", text);
     b.type = "button";
@@ -160,7 +161,8 @@ canvas of a hub with tool servers. */}}
   function and(names) {
     return names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
   }
-  function whose() { return state.owned ? "your page" : "a page by " + state.owner; }
+  function owner() { return el("bdi", "", state.owner); }
+  function whose() { return state.owned ? ["your page"] : ["a page by ", owner()]; }
 
   // What is still to be asked: the first server to connect to, then the page.
   function next() {
@@ -241,7 +243,7 @@ canvas of a hub with tool servers. */}}
   function drawConnect(s) {
     titleEl.textContent = "Connect " + s.name + "?";
     textEl.append(
-      paragraph("", ["“", el("bdi", "", pageTitle), "”, " + whose() + ", shows things from ", bold(s.name), ". Connect with your own login there to see yours."]),
+      paragraph("", ["“", el("bdi", "", pageTitle), "”, "].concat(whose(), ", shows things from ", bold(s.name), ". Connect with your own login there to see yours.")),
       paragraph("small", ["You sign in at " + s.host + ". The page never gets your login, and scrim asks you again before the page may read anything."])
     );
     actionsEl.append(button("Not now", false, notNow));
@@ -269,11 +271,11 @@ canvas of a hub with tool servers. */}}
     var names = state.servers.map(function (s) { return s.name; });
     titleEl.textContent = "Let this page read from " + and(names) + "?";
     textEl.append(
-      paragraph("", [state.asked_before ? "Something about this page changed since you allowed it. " : "", "“", el("bdi", "", pageTitle), "” is " + whose() + ". It wants to read, as you:"]),
+      paragraph("", [state.asked_before ? "Something about this page changed since you allowed it. " : "", "“", el("bdi", "", pageTitle), "” is "].concat(whose(), ". It wants to read, as you:")),
       toolList(false),
       paragraph("", ["It can’t change anything there. But its code will see what these tools return, and could try to send it elsewhere."]),
       paragraph("", [state.owned ? bold("Allow it only if you trust everyone who can edit it.") :
-        bold("Allow it only if you trust " + state.owner + " and everyone who can edit it.")])
+        strong(["Allow it only if you trust ", owner(), " and everyone who can edit it."])])
     );
     actionsEl.append(button("Not now", false, notNow), button("Allow", true, function (b) {
       actionsEl.querySelectorAll("button").forEach(function (other) { other.disabled = true; });
@@ -298,7 +300,7 @@ canvas of a hub with tool servers. */}}
       textEl.append(
         paragraph("", [state.approved ? "You allowed this page to read, as you:" : "This page wants to read, as you:"]),
         toolList(true),
-        paragraph("small", ["It is " + whose() + ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), "."])
+        paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), "."))
       );
     }
     actionsEl.append(button("Close", false, close));

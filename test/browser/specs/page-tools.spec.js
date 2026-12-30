@@ -125,6 +125,7 @@ test("each person sees their own data on a shared page, and a link shows none", 
   const ana = await hub.signIn(browser, "ana");
   await ana.goto(hub.canvasURL("shared"));
   await expect(prompt(ana)).toContainText("a page by person@browser.example");
+  await expect(prompt(ana).locator("bdi", { hasText: "person@browser.example" })).toBeVisible();
   await allowTools(ana, hub, "shared");
   await expect(notes(ana)).toHaveText("ana");
   await expect(notes(page)).toHaveText("browser-person");

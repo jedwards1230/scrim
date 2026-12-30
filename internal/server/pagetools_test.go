@@ -20,6 +20,7 @@ import (
 
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
+	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/toolconn/toolconntest"
 )
@@ -250,6 +251,14 @@ func TestPageReadsAsWhoeverLooks(t *testing.T) {
 	other := h.carol.open("/c/board/")
 	if st := other.state(); st.Approved || st.Owned || st.Owner != "alice@example.com" {
 		t.Errorf("carol's state = %+v", st)
+	}
+	for name, want := range map[string]string{"Al": "Al (alice@example.com)", "Al\u202e": "alice@example.com"} {
+		if _, _, err := h.s.accounts.Upsert(account.Profile{Subject: "alice", Email: "alice@example.com", EmailVerified: true, Name: name}); err != nil {
+			t.Fatal(err)
+		}
+		if st := other.state(); st.Owner != want {
+			t.Errorf("the owner %q is shown as %q", name, st.Owner)
+		}
 	}
 	h.carol.mustConnect("notes", "carol")
 	other.wants("approve") // nobody allows it for somebody else
