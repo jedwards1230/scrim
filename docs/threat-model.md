@@ -531,11 +531,11 @@ allowed:
   downloads. The frame gets no clipboard, fullscreen or other browser feature.
 - **A guard that runs first.** A script that the hub puts ahead of everything in each
   HTML page removes WebRTC and WebTransport, nested frames wherever they appear,
-  `document.write`, and clicks that would open a link in a tab of its own, with
-  any click through a closed shadow root taken for one. Of the methods that parse HTML it leaves only those known to make no
-  shadow root, so one that a browser adds later is gone until someone has looked at it.
-  `javascript:` addresses are refused through Trusted Types; scrim's page doesn't use
-  tools in a browser without those.
+  `document.write`, and clicks that would open a link in a tab of its own, with any
+  such click through a closed shadow root taken for one. Of the methods that parse HTML
+  it leaves only those known to make no shadow root, so one that a browser adds later is
+  gone until someone has looked at it. `javascript:` addresses are refused through
+  Trusted Types. A browser without those gets a note in place of the page.
 - **Script only where the guard is.** Any other file, SVG and XHTML among them, is
   served with a policy that runs none, and as plain text where the browser says that the
   frame goes there, since a link in it would have no guard. The gallery's preview runs no

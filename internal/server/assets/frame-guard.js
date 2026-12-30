@@ -4,6 +4,18 @@
   // that no response header closes in every browser. It runs before any code of
   // the page.
   //
+  // Without Trusted Types nothing stops a javascript: address (below), so such a
+  // browser doesn't get to run the page. It may have kept what it read elsewhere.
+  if (!window.trustedTypes) {
+    document.documentElement.remove();
+    window.stop();
+    var note = document.createElement("p");
+    note.textContent = "This page needs a newer browser.";
+    note.style.cssText = "font: 1rem system-ui, sans-serif; text-align: center; padding: 2rem";
+    document.append(note);
+    return;
+  }
+
   // Everything it uses later is taken here, since the page can replace any
   // built-in: no method call, regexp test, .length of a DOM list or plain options
   // object below the first lines, all of which look something up.
@@ -49,11 +61,11 @@
   // the attribute that has the parser make one; these are the other makers. A clone
   // of a host would bring a root that nobody watches.
   var attach = Element.prototype.attachShadow;
-  var hosts = new WeakSet(), note = WeakSet.prototype.add, noted = WeakSet.prototype.has; // of closed ones, for onClick
+  var hosts = new WeakSet(), remember = WeakSet.prototype.add, noted = WeakSet.prototype.has; // of closed ones, for onClick
   define(Element.prototype, "attachShadow", { value: function attachShadow(init) {
     var options = { __proto__: null, ...init, clonable: false };
     var root = call(attach, this, [options]);
-    if (options.mode !== "open") call(note, hosts, [this]);
+    if (options.mode !== "open") call(remember, hosts, [this]);
     watch(root);
     return root;
   }, writable: false, configurable: false });
@@ -76,13 +88,11 @@
   // So would a javascript: address that returns a page. The page's policy sends
   // every script made from text through here, and this refuses only those that
   // come from an address.
-  if (window.trustedTypes) {
-    trustedTypes.createPolicy("default", {
-      createHTML: function (s) { return s; },
-      createScriptURL: function (s) { return s; },
-      createScript: function (s, kind, sink) { return has(/^Location|^Navigat|href/i, sink) ? null : s; }
-    });
-  }
+  trustedTypes.createPolicy("default", {
+    createHTML: function (s) { return s; },
+    createScriptURL: function (s) { return s; },
+    createScript: function (s, kind, sink) { return has(/^Location|^Navigat|href/i, sink) ? null : s; }
+  });
 
   // A click with a key held, or the middle button, opens a link in a tab of its
   // own, where none of this holds: the address would carry the data. The window hears
@@ -102,7 +112,7 @@
   function onClick(e) {
     if (!isHeld(e)) return;
     var nodes = call(path, e, []);
-    var link = call(some, nodes, [function (node) { return is(node, "a, area"); }]);
+    var link = call(some, nodes, [function (node) { return is(node, "a, area, [*|href]"); }]);
     var hidden = call(some, nodes, [function (node) { return call(noted, hosts, [node]); }]);
     if (link || hidden || !is(nodes[0], "input, select, textarea, button, label")) call(prevent, e, []);
   }
@@ -117,13 +127,14 @@
   }, writable: false, configurable: false });
 
   // Only the shell and this window may talk to the page: another window that got
-  // hold of this one could otherwise ask for the data, and be answered.
+  // hold of this one could otherwise ask for the data, and be answered. One that is
+  // gone by the time its message arrives has no source.
   var stop = Event.prototype.stopImmediatePropagation;
   var source = Object.getOwnPropertyDescriptor(MessageEvent.prototype, "source").get;
   var shell = window.parent;
   window.addEventListener("message", function (e) {
     var from = call(source, e, []);
-    if (from !== null && from !== shell && from !== window) call(stop, e, []);
+    if (from !== shell && from !== window) call(stop, e, []);
   }, true);
 
   // Out of the shell there is nothing to hold the page where it is, and nothing

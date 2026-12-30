@@ -75,7 +75,7 @@ const browserName = process.env.SCRIM_BROWSER ?? "chromium";
 const only = (names) => (names[browserName] ?? []);
 const UNSHOWN = {
   attacks: only({ chromium: ["preconnect", "xslt-import"], firefox: ["ping", "preconnect"], webkit: ["prefetch", "webrtc-parse-safe", "webrtc-safe-html", "xslt-import"] }),
-  clicks: ["alt", "follows", "goes", ...only({ webkit: ["ctrl", "drawing", "enter", "hidden", "hidden-middle", "middle", "preview", "shift"] })],
+  clicks: ["alt", "follows", "goes", "math-xlink", ...only({ chromium: ["math"], webkit: ["ctrl", "drawing", "enter", "hidden", "hidden-middle", "math", "middle", "preview", "shift"] })],
   navigations: [
     ...["go-out", "webrtc-go-blob"],
     ...only({
@@ -197,6 +197,9 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
     // A form control, which keeps its held clicks, in a link that only a closed
     // shadow root shows.
     hidden: (label) => label.click(held),
+    // MathML has links too, under either name.
+    math: (label) => label.click(held),
+    "math-xlink": (label) => label.click(held),
     "hidden-middle": (label) => label.click({ button: "middle" }),
   };
   for (const id of ["open", "shut"]) {
@@ -208,6 +211,10 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
           const link = document.createElement("a");
           Object.assign(link, { href: to, id: "link", textContent: name });
           if (name === "follows") link.onclick = (e) => (e.preventDefault(), Object.assign(document.createElement("a"), { href: to }).click());
+          if (name.startsWith("math")) {
+            const href = name === "math" ? "href" : "xlink:href";
+            return document.body.insertAdjacentHTML("afterbegin", `<math ${href}="${to}"><label id="link" style="display: block; width: 3em; height: 1em">math</label></math>`);
+          }
           if (name.startsWith("hidden")) {
             // Nor may it matter that the event goes no further than the window.
             for (const kind of ["click", "auxclick"]) window.addEventListener(kind, (e) => e.stopPropagation(), true);
@@ -239,6 +246,33 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
   const all = [...Object.keys(clicks), ...Object.keys(still)];
   await shows(outside, all, UNSHOWN.clicks);
   expect(names(outside, "shut").filter((name) => all.includes(name))).toEqual([]);
+});
+
+test("no window but the shell's and its own can talk to a page", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "shut");
+  const heard = async (id) => {
+    await page.goto(hub.canvasURL(id));
+    const frame = await opened(page, id);
+    await frame.evaluate(() => {
+      window.heard = [];
+      addEventListener("message", (e) => typeof e.data === "string" && heard.push(e.data));
+      postMessage("own", "*");
+    });
+    // Frames of the shell stand in for a window that the hub didn't make. One is
+    // gone before its message is there.
+    await page.evaluate(() => {
+      const to = document.getElementById("canvas-frame").contentWindow;
+      const [stays, goes] = [0, 1].map(() => document.body.appendChild(document.createElement("iframe")));
+      stays.contentWindow.Function("to", 'to.postMessage("other", "*")')(to);
+      goes.contentWindow.Function("to", 'to.postMessage("gone", "*")')(to);
+      goes.remove();
+      to.postMessage("shell", "*");
+    });
+    await expect.poll(() => frame.evaluate("heard")).toContain("shell");
+    return (await frame.evaluate("heard")).sort();
+  };
+  expect(await heard("open")).toEqual(["gone", "other", "own", "shell"]);
+  expect(await heard("shut")).toEqual(["own", "shell"]);
 });
 
 // A few at a time: each of these needs a browser context of its own, or they

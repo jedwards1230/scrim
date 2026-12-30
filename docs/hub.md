@@ -1340,7 +1340,7 @@ A failed call rejects with an `Error` whose `code` is a status above other than
 | `busy`, `rate_limited` | Too many calls: see the limits below |
 | `changed` | The page was edited since it loaded; scrim loads it again |
 | `ended` | Access, the connection or the approval ended while the call ran |
-| `not_found`, `unavailable`, `unsupported` | No access to the canvas any more, the hub can't do it now, or the browser is too old |
+| `not_found`, `unavailable` | No access to the canvas any more, or the hub can't do it now |
 
 Results are not kept on the hub, and are sent with `no-store`.
 
@@ -1397,6 +1397,8 @@ canvas that lists tools runs with more taken away than others:
 - Script runs only in HTML pages. An SVG works as a picture in a page, but going to one,
   or to any other file with markup, shows its text.
 - The element picker and *Edit* in the browser are off.
+- A browser without [Trusted Types](https://developer.mozilla.org/docs/Web/API/Trusted_Types_API)
+  shows a note that it is too old, and not the page.
 
 **The block stays.** Once anybody has allowed a canvas to read, its ID keeps the
 block for good: when its tools are taken out again, after a revert or a transfer,

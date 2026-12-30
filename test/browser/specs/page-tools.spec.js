@@ -4,6 +4,7 @@ import { expect, test, canvasFrame, mark, marked } from "../lib/fixtures.js";
 import { allowTools, prompt } from "../lib/page-tools.js";
 
 const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><script>
+  var PAGE_RAN = true;
   const seen = [];
   const ready = scrim.use("tools").then((tools) => {
     tools.onStatus("notes", async (status) => {
@@ -230,6 +231,15 @@ test("what a page read can't be kept where its author finds it", async ({ hub, h
   expect(await inFrame(page, "[typeof RTCPeerConnection, window.name]")).toEqual(["undefined", ""]);
   expect(await inFrame(page, `fetch("/c/other/?secret").then(() => "sent", () => "stopped")`)).toBe("stopped");
   expect(await inFrame(page, 'scrim.use("storage.viewer").then((s) => s.get("note"))')).toBe("secret");
+});
+
+test("a browser without Trusted Types doesn't run the page", async ({ hub, hubPage: page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, "trustedTypes", { value: undefined }));
+  await page.goto(hub.canvasURL("later"));
+  await expect(page.frameLocator("#canvas-frame").getByText("This page needs a newer browser.")).toBeVisible();
+  const frame = await (await page.locator("#canvas-frame").elementHandle()).contentFrame();
+  expect(await frame.evaluate("[typeof scrim, typeof PAGE_RAN, document.querySelectorAll('h1, script').length]")).toEqual(["undefined", "undefined", 0]);
+  await expect(prompt(page)).toBeHidden();
 });
 
 test("a tab from before the block is cut off, and loads again with it", async ({ hub, hubPage: page, browser }) => {
