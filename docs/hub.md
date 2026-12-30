@@ -1334,7 +1334,7 @@ A failed call rejects with an `Error` whose `code` is a status above other than
 |---|---|
 | `login_required` | Not signed in to the hub |
 | `not_listed`, `not_read_only` | The page or the operator doesn't list the tool, or its server doesn't mark it read-only |
-| `tool_error` | The tool itself failed; `message` has its text |
+| `tool_error` | The tool itself failed; `message` has up to 4 KiB of its text |
 | `invalid_request`, `arguments_too_large` | The arguments aren't an object, or are over 64 KiB |
 | `result_too_large`, `timeout` | Over 8 MiB, or over 60 seconds |
 | `busy`, `rate_limited` | Too many calls: see the limits below |

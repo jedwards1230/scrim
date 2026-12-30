@@ -7,6 +7,7 @@ import (
 	"errors"
 	"net/http"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/modelcontextprotocol/go-sdk/jsonrpc"
@@ -23,6 +24,9 @@ const (
 	// maxListedTools caps what a server can make the hub read through, page
 	// after page.
 	maxListedTools = 5000
+	// maxErrorDetail caps the text of a tool's error, which is for a person to
+	// read and is written in one go.
+	maxErrorDetail = 4 << 10
 	// codeRejected is on the errors that the MCP client makes itself when a
 	// request didn't get through, an HTTP 503 among them. Any other code is the
 	// server's own answer.
@@ -127,7 +131,7 @@ func answerOf(result *mcp.CallToolResult) (json.RawMessage, error) {
 		failed := &ToolError{}
 		for _, c := range result.Content {
 			if text, ok := c.(*mcp.TextContent); ok {
-				failed.Detail = text.Text
+				failed.Detail = strings.ToValidUTF8(text.Text[:min(len(text.Text), maxErrorDetail)], "")
 				break
 			}
 		}

@@ -100,6 +100,10 @@ func TestCallErrors(t *testing.T) {
 	if !errors.As(err, &failed) || failed.Detail != private || strings.Contains(err.Error(), private) {
 		t.Errorf("a tool's own error: %#v", err)
 	}
+	answer(&mcp.CallToolResult{IsError: true, Content: text("x" + strings.Repeat("é", maxErrorDetail))}, nil)
+	if _, err = h.run(alice, "search", `{}`); !errors.As(err, &failed) || failed.Detail != "x"+strings.Repeat("é", maxErrorDetail/2-1) {
+		t.Errorf("a long error: %d bytes, %v", len(failed.Detail), err)
+	}
 	answer(nil, errors.New(private))
 	if _, err = h.run(alice, "search", `{}`); !errors.As(err, &failed) || strings.Contains(err.Error(), private) {
 		t.Errorf("a protocol error: %#v", err)
