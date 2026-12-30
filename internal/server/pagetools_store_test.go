@@ -491,6 +491,12 @@ func TestCallsAtOnce(t *testing.T) {
 		for _, end := range finish {
 			end()
 		}
+		// The handler ends its own only after the answer has gone out.
+		for busy := true; busy; time.Sleep(time.Millisecond) {
+			h.s.pageTools.mu.Lock()
+			busy = len(h.s.pageTools.calls) > 0
+			h.s.pageTools.mu.Unlock()
+		}
 	}
 	v.wants(`"person"`)
 }
