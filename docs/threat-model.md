@@ -531,12 +531,17 @@ allowed:
   downloads. The frame gets no clipboard, fullscreen or other browser feature.
 - **A guard that runs first.** A script that the hub puts ahead of everything in each
   HTML page removes WebRTC and WebTransport, nested frames wherever they appear,
-  `document.write`, and clicks that would open a link in a tab of its own.
+  `document.write`, and clicks that would open a link in a tab of its own, in shadow
+  roots too. Of the methods that parse HTML it leaves only those known to make no
+  shadow root, so one that a browser adds later is gone until someone has looked at it.
   `javascript:` addresses are refused through Trusted Types; scrim's page doesn't use
   tools in a browser without those.
 - **Script only where the guard is.** Any other file, SVG and XHTML among them, is
-  served with a policy that runs none. A page can't start another document without
-  the guard, and one opened outside scrim's page goes back into it.
+  served with a policy that runs none, and as plain text where the browser says that the
+  frame goes there, since a link in it would have no guard. The gallery's preview runs no
+  script either, loads only the canvas's own files, and has an address of its own that the
+  page doesn't get. A page can't start another document without the guard, and one opened
+  outside scrim's page goes back into it.
 - **No way through scrim.** The shell takes no shared data, line links, picked
   elements or activity from the page, and cuts off the window that opened it.
 - **For good.** The first approval marks the canvas's ID in `meta/page.tools.json`.
@@ -544,8 +549,9 @@ allowed:
   what an earlier version left in `localStorage`, viewer storage or `window.name`. If
   the mark can't be read, every canvas is blocked.
 - **No old tabs.** A page that was served without the block can't call a tool or reach
-  viewer storage once its canvas has it, and a call from a page whose files have
-  changed since is refused.
+  viewer storage once its canvas has it. A frame address reads tools only for the content
+  it was made for: after an edit the shell gets another one, and whatever the old one
+  loads, its calls are refused.
 
 The browser suite has a hostile page try the ways out we know how to run, beside an
 ordinary canvas with the same code. In each browser, some of them don't get out of the

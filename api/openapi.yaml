@@ -2044,7 +2044,7 @@ paths:
         server. Every route of this tag is registered only on a hub with tool servers, takes only the
         browser session of someone who may view the canvas themselves, and answers `404` to anyone
         else, a visitor with a share link included. The admin push token, a user token and a forwarded
-        agent are `403`.
+        agent are `403`. A person may ask this 120 times at once, and 2 times a second after that.
       security:
         - sessionCookie: []
       parameters:
@@ -2062,6 +2062,8 @@ paths:
           $ref: '#/components/responses/Forbidden'
         '404':
           $ref: '#/components/responses/PageToolError'
+        '429':
+          $ref: '#/components/responses/PageToolError'
         '503':
           $ref: '#/components/responses/PageToolError'
 
@@ -2071,8 +2073,8 @@ paths:
       operationId: allowPageTools
       summary: Let a canvas read tools as the caller.
       description: >-
-        Counts for the canvas's files, owner and tools as `question` names them, until any of them
-        changes other than by the caller's own edit. This and `DELETE` share a limit per person: 30 at
+        Counts for the canvas's files, owner and tools and their servers' addresses as `question` names
+        them, until any of them changes other than by the caller's own edit. This and `DELETE` share a limit per person: 30 at
         once, and one every 2 seconds after that.
       security:
         - sessionCookie: []
@@ -2102,8 +2104,8 @@ paths:
           $ref: '#/components/responses/PageToolError'
         '409':
           description: >-
-            The canvas changed since, or somebody else was asked that `question` (`changed`). Nothing was
-            allowed.
+            The canvas changed since, or somebody else was asked that `question` (`changed`), or the
+            session or account ended meanwhile (`ended`). Nothing was allowed.
           content:
             application/json:
               schema:
@@ -2149,12 +2151,12 @@ paths:
       operationId: callPageTool
       summary: Call one tool for a page.
       description: >-
-        For the canvas shell, on behalf of the page in its frame: `frame` and `proof` name a document
-        the hub served to this session, and a call for any other is `409` `changed`. The hub checks
+        For the canvas shell, on behalf of the page in its frame: `frame` is the frame token that this
+        session's shell got for the canvas as it is now. A call with any other is `409` `changed`. The hub checks
         everything again for each call, before it and before the answer goes out. A call ends after 60
         seconds, when the request ends, and when the person's approval or access does. Under way at once
         may be 6 calls of a person from one canvas, 12 of a person from all canvases, and 64 on the whole
-        hub; a call counts until its answer has been read. A person may start 120 at once from one canvas
+        hub; a call counts until its answer has been read, which may take 5 minutes. A person may start 120 at once from one canvas
         and 2 a second after that, and 240 and 4 a second from all of them. Nothing of a result is stored.
       security:
         - sessionCookie: []
@@ -2182,13 +2184,10 @@ paths:
                 frame:
                   type: string
                   description: The frame token of the page that asks.
-                proof:
-                  type: string
-                  description: What the hub put in that page to tell its version.
                 arguments:
                   type: object
                   description: The tool's arguments, at most 64 KiB.
-              required: [frame, proof, arguments]
+              required: [frame, arguments]
       responses:
         '200':
           description: >-

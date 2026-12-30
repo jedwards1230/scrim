@@ -1338,7 +1338,7 @@ A failed call rejects with an `Error` whose `code` is a status above other than
 | `invalid_request`, `arguments_too_large` | The arguments aren't an object, or are over 64 KiB |
 | `result_too_large`, `timeout` | Over 8 MiB, or over 60 seconds |
 | `busy`, `rate_limited` | Too many calls: see the limits below |
-| `changed` | The page was edited; it loads again by itself |
+| `changed` | The page was edited since it loaded; scrim loads it again |
 | `ended` | Access, the connection or the approval ended while the call ran |
 | `not_found`, `unavailable`, `unsupported` | No access to the canvas any more, the hub can't do it now, or the browser is too old |
 
@@ -1349,9 +1349,10 @@ Results are not kept on the hub, and are sent with `no-store`.
 | Calls under way | 6; the shell queues 200 more | 12 | 64 |
 | Calls started | 120 at once, then 2 a second | 240 at once, then 4 a second | |
 | Allowing and stopping | | 30 at once, then one every 2 seconds | |
+| Opening a page, and other looks at where one stands | | 120 at once, then 2 a second | |
 
 A call is under way until its answer has reached the browser. One that stops reading
-is cut off after two minutes.
+is cut off after two minutes, and no answer takes longer than five.
 
 ### Who sees what
 
@@ -1362,8 +1363,8 @@ button in the canvas's bar opens both again, and *Stop allowing* there ends an
 approval at once.
 
 An approval is one person's, for one canvas as it is. scrim asks again when someone
-else changed the files, or it can't tell who did; when the page's tools or its owner
-change; and after a revert. A person's own edits, from any of their devices or
+else changed the files, or it can't tell who did; when the page's tools, a server's
+address or its owner change; and after a revert. A person's own edits, from any of their devices or
 agents, don't ask that person again. A copy starts without approvals. Losing
 access to the canvas ends them, also through a group (once the person signs in
 again), and so does disabling the account. They last through a restart.
@@ -1371,6 +1372,9 @@ again), and so does disabling the account. They last through a restart.
 If the hub can't save that somebody stopped a page, it says so, and keeps trying
 until it can. The approval has ended meanwhile, but a restart before then would
 bring it back.
+
+After an edit, scrim loads the whole tab again and not only the page in it, and the
+page from before can't call a tool any more.
 
 The hub notices edits made straight on its disk by each file's size and time. One
 that keeps both, as `rsync` or a restored backup can, asks nobody again.
@@ -1390,7 +1394,8 @@ canvas that lists tools runs with more taken away than others:
   fullscreen, and a link opens nothing outside the page.
 - It can't write [shared storage](#canvas-storage), only read it. Viewer storage and
   `localStorage` work as before, and stay with that viewer.
-- Script runs only in HTML pages. An SVG opened by itself, say, is just a picture.
+- Script runs only in HTML pages. An SVG works as a picture in a page, but going to one,
+  or to any other file with markup, shows its text.
 - The element picker and *Edit* in the browser are off.
 
 **The block stays.** Once anybody has allowed a canvas to read, its ID keeps the
