@@ -12,6 +12,9 @@ test.use({
     [LONG]: files("Long"),
     one: files("One"),
     two: files("Two"),
+    apple: files("Apple"),
+    birch: files("Birch"),
+    cedar: files("Cedar"),
   },
 });
 
@@ -123,6 +126,41 @@ test("only a confirmed delete is for good, and a failed one says so", async ({ h
   await expect(message(page)).toHaveText("2 canvases deleted for good.");
   await page.reload();
   await expect(page.getByText("Nothing here.")).toBeVisible();
+});
+
+test("deleting all and restoring one don't get in each other's way", async ({ hubPage: page, hub }) => {
+  for (const id of ["apple", "birch", "cedar"]) await remove(page, hub, id);
+  await page.goto(`${hub.url}/deleted`);
+  const all = page.getByRole("button", { name: "Delete all forever…" });
+  const restore = (id) => item(page, id).getByRole("button", { name: "Restore", exact: true });
+  // held keeps the next request waiting, until its result is called.
+  const held = async (url) => {
+    let release;
+    const until = new Promise((resolve) => (release = resolve));
+    await page.route(url, async (route) => { await until; await route.continue(); }, { times: 1 });
+    return release;
+  };
+
+  let release = await held("**/restore");
+  await restore("apple").click();
+  await expect(all).toBeDisabled();
+  await expect(restore("birch")).toBeEnabled();
+  release();
+  await expect(message(page)).toContainText("“apple” is back.");
+  await expect(all).toBeEnabled();
+
+  // The first one goes, and the second fails.
+  release = await held("**/api/deleted-canvases/*");
+  let question = answer(page, true);
+  await all.click();
+  await question;
+  for (const id of ["birch", "cedar"]) await expect(restore(id)).toBeDisabled();
+  await expect(all).toBeDisabled();
+  await page.route("**/api/deleted-canvases/*", (route) => route.fulfill({ status: 500 }));
+  release();
+  await expect(message(page)).toContainText("Stopped with 1 canvas left.");
+  await expect(page.getByRole("listitem").getByRole("button", { name: "Restore" })).toBeEnabled();
+  await expect(all).toBeEnabled();
 });
 
 for (const width of [320, 390, 1280]) {

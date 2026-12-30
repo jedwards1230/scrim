@@ -527,6 +527,21 @@ func TestTrashPurge(t *testing.T) {
 			t.Fatal("still there")
 		}
 	})
+	t.Run("the clock is ahead for a while", func(t *testing.T) {
+		f, pass, kept := setup(t)
+		due := f.s.trash.all()[0].PurgeAt
+		pass(365*24*time.Hour, time.Hour)
+		pass(time.Hour-365*24*time.Hour, time.Hour)
+		if got := f.s.trash.all()[0].PurgeAt; !got.Equal(due) {
+			t.Errorf("due %v, want %v", got, due)
+		}
+		if got := openTrashAt(f.s.trash.dir, testRetention, time.Now, f.s.trash.uptime).all()[0].PurgeAt; !got.Equal(due) {
+			t.Errorf("after a restart due %v, want %v", got, due)
+		}
+		if pass(testRetention, testRetention); kept() {
+			t.Fatal("still there")
+		}
+	})
 	t.Run("the clock goes back", func(t *testing.T) {
 		_, pass, kept := setup(t)
 		if pass(-24*time.Hour, testRetention); !kept() {
@@ -890,6 +905,90 @@ func TestTrashForeverAfterFailedRestore(t *testing.T) {
 				t.Errorf("step %d: the trash has %v", n, entries)
 			}
 		}
+	}
+}
+
+// TestIdentityMigrationCoversDeleted: a canvas in Recently deleted is pinned to
+// the account behind its owner's address, so that it doesn't go to whoever has
+// that address next, and a live canvas under the same ID is told apart from it.
+func TestIdentityMigrationCoversDeleted(t *testing.T) {
+	fx := newIdentityFixture(t)
+	s := fx.s
+	s.trash.retention = testRetention
+	remove := func(id string) string {
+		it, deleted, err := s.moveToTrash(id)
+		if err != nil || !deleted {
+			t.Fatalf("deleting %s: %v", id, err)
+		}
+		return it.id
+	}
+	item, orphan := remove("shared"), remove("orphan")
+	ownedCanvas(t, s, "shared", "bob@example.com")
+	record := func() string {
+		b, err := os.ReadFile(filepath.Join(s.trash.dir, item, "meta", "shared.json"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(b)
+	}
+	before := record()
+	deleted := func(changes []subjectChange) []subjectChange {
+		return slices.DeleteFunc(slices.Clone(changes), func(c subjectChange) bool { return c.Kind != kindDeleted })
+	}
+	want := []subjectChange{
+		{Kind: kindDeleted, ID: item, Field: fieldOwner, Address: "alice@example.com", Subject: "sub-alice"},
+		{Kind: kindDeleted, ID: item, Field: fieldPreviousOwner, Address: "bob@example.com", Subject: "sub-bob"},
+		{Kind: kindDeleted, ID: item, Field: fieldGrantTarget, Address: "bob@example.com", Subject: "sub-bob"},
+	}
+
+	resp := runIdentityMigration(t, s, "?mode=dry_run")
+	if got := deleted(resp.Changes); !slices.Equal(got, want) {
+		t.Errorf("a dry run would change %v, want %v", got, want)
+	}
+	if !slices.Contains(resp.Unresolved.Owners, unresolvedAddress{Canvas: "orphan", DeletedID: orphan, Address: "nobody@example.com"}) {
+		t.Errorf("unresolved: %v", resp.Unresolved.Owners)
+	}
+	if record() != before {
+		t.Error("a dry run wrote")
+	}
+
+	resp = runIdentityMigration(t, s, "?mode=apply")
+	if got := deleted(resp.Changes); !slices.Equal(got, want) {
+		t.Errorf("an apply changed %v, want %v", got, want)
+	}
+	if !slices.Contains(resp.Changes, subjectChange{Kind: kindCanvas, ID: "shared", Field: fieldOwner, Address: "bob@example.com", Subject: "sub-bob"}) {
+		t.Errorf("the live canvas isn't among %v", resp.Changes)
+	}
+	info, err := canvas.ReadRecord(filepath.Join(s.trash.dir, item, "meta"), "shared")
+	if err != nil || info.Owner.Subject != "sub-alice" {
+		t.Errorf("the record says %+v, %v", info.Owner, err)
+	}
+	if got := runIdentityMigration(t, s, "?mode=apply").Changes; len(got) != 0 {
+		t.Errorf("a second apply changed %v", got)
+	}
+
+	if got := deleted(runIdentityMigration(t, s, "?mode=revert").Changes); !slices.Equal(got, want) {
+		t.Errorf("a revert changed %v, want %v", got, want)
+	}
+	if record() != before {
+		t.Error("a revert didn't bring the record back")
+	}
+
+	// One that is neither here nor there is reported, not skipped.
+	s.trash.beforeStep = func(step string) error {
+		if step == "part" {
+			return errors.New("no")
+		}
+		return nil
+	}
+	stuck, _, err := s.moveToTrash("legacy")
+	if err == nil {
+		t.Fatal("the delete finished")
+	}
+	rec := apiRequest(t, s, http.MethodPost, identityMigrationPath+"?mode=apply", adminCreds, "")
+	mustStatus(t, "with a delete under way", rec, 500)
+	if body := rec.Body.String(); !strings.Contains(body, stuck.id) || !strings.Contains(body, "re-run") {
+		t.Errorf("it says %s", body)
 	}
 }
 

@@ -150,6 +150,7 @@
     total.textContent = count(items.length) + " · " + size(bytes);
     bar.hidden = items.length === 0;
     none.hidden = items.length !== 0;
+    lock();
     none.textContent = "Nothing here. A canvas you delete shows up on this page.";
   }
 
@@ -165,7 +166,15 @@
   }
 
   function busy(item, on) {
+    item.busy = on;
     item.card.querySelectorAll("button, input").forEach(function (el) { el.disabled = on; });
+    lock();
+  }
+
+  // Deleting all waits for whatever is under way, so that it can't get ahead of a
+  // restore.
+  function lock() {
+    empty.disabled = items.some(function (item) { return item.busy; });
   }
 
   function restore(item, id) {
@@ -230,13 +239,16 @@
     var all = items.slice();
     if (!window.confirm("Delete " + (all.length === 1 ? "the canvas" : "all " + all.length + " canvases") + " on this page forever? Files, versions, comments and data can't be recovered.")) return;
     var deleted = 0;
-    empty.disabled = true;
+    // Nor can one it hasn't reached be restored meanwhile.
+    all.forEach(function (item) { clear(item); busy(item, true); });
     all.reduce(function (before, item) {
       return before.then(function () { return remove(item); }).then(function (gone) { if (gone) deleted++; });
     }, Promise.resolve())
       .then(function () { say(count(deleted) + " deleted for good."); })
-      .catch(function (e) { say("Stopped with " + count(items.length) + " left. " + e.message); })
-      .then(function () { empty.disabled = false; });
+      .catch(function (e) {
+        items.forEach(function (item) { busy(item, false); });
+        say("Stopped with " + count(items.length) + " left. " + e.message);
+      });
   });
 
   function show(item) {

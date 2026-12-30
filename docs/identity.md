@@ -893,7 +893,8 @@ own owner included), and both only on an Accounts hub (`409` on an Open one):
   an account, and a user grant to a bound address. **Access is decided by
   these fields**: a recorded `sub` matches that account alone, whatever
   the address beside it, so run the migration before an address can change
-  hands. An apply also writes `identity-migration.pins.json` under the meta dir,
+  hands. It covers the canvases in [Recently deleted](hub.md#recently-deleted) as well,
+  which their owners can restore. An apply also writes `identity-migration.pins.json` under the meta dir,
   the pins it made. If an older scrim later drops a pin and the address has
   since been bound to another account, a re-run reports the record as
   ambiguous (`pinned_to_another_account_before`) and leaves it for a transfer,

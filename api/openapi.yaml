@@ -1706,7 +1706,8 @@ paths:
         response is `500`, so re-running finishes the job. A canvas whose metadata has a field
         this version does not know is also listed under `failed`, in every mode, and is never
         rewritten, so no run drops that field; so is a canvas directory with a reserved name (see
-        `CreateCanvasRequest`). An apply records the pins it made in
+        `CreateCanvasRequest`). Canvases in Recently deleted are migrated as well, listed as
+        `deleted_canvas` by their `deleted_id`. An apply records the pins it made in
         `identity-migration.pins.json` under the meta dir (and adopts any account already recorded
         that it would pin); a later run lists a record it pinned
         to a different account than the address resolves to now (an older scrim dropped the pin)
@@ -3832,10 +3833,10 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device]
+                enum: [canvas, deleted_canvas, device]
               id:
                 type: string
-                description: The canvas id or device id.
+                description: The canvas id, the `deleted_id` of a deleted canvas, or the device id.
               field:
                 type: string
                 enum: [owner, previous_owner, grant_target, device]
@@ -3857,6 +3858,9 @@ components:
                 properties:
                   canvas:
                     type: string
+                  deleted_id:
+                    type: string
+                    description: Set for a canvas in Recently deleted.
                   address:
                     type: string
                 required: [canvas, address]
@@ -3867,6 +3871,9 @@ components:
                 properties:
                   canvas:
                     type: string
+                  deleted_id:
+                    type: string
+                    description: Set for a canvas in Recently deleted.
                   address:
                     type: string
                 required: [canvas, address]
@@ -3893,7 +3900,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device]
+                enum: [canvas, deleted_canvas, device]
               id:
                 type: string
               field:
@@ -3919,7 +3926,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device, ledger]
+                enum: [canvas, deleted_canvas, device, ledger]
                 description: '`ledger`: the pin ledger could not be saved after an apply (no `id`).'
               id:
                 type: string

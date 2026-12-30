@@ -84,7 +84,8 @@ type trashItem struct {
 	// it has been gone.
 	notBefore time.Duration
 	fresh     bool
-	size      int64 // -1 until somebody asks
+	scheduled time.Time // PurgeAt as the delete set it, if fresh
+	size      int64     // -1 until somebody asks
 }
 
 func (it *trashItem) metaDir() string { return filepath.Join(it.dir, "meta") }
@@ -389,7 +390,7 @@ func (s *Server) newTrashItem(id string) (*trashItem, error) {
 	it := &trashItem{
 		Version: trashItemVersion, Canvas: id, State: trashDeleting,
 		DeletedAt: now, PurgeAt: now.Add(t.retention),
-		id: rand.Text(), size: -1, notBefore: t.uptime() + t.retention, fresh: true,
+		id: rand.Text(), size: -1, notBefore: t.uptime() + t.retention, fresh: true, scheduled: now.Add(t.retention),
 	}
 	it.dir = filepath.Join(t.dir, trashNewPrefix+it.id)
 	err := t.step("item")
@@ -664,9 +665,13 @@ func (t *trashStore) takeDue(id string) string {
 		return ""
 	}
 	now, left := t.now(), it.notBefore-t.uptime()
-	if due := now.Add(left); it.fresh && left > 0 && due.Sub(it.PurgeAt) > trashClockSlack {
-		// The clock was behind when it was deleted. Written down, so that it
-		// holds after a restart too.
+	due := now.Add(left)
+	if due.Before(it.scheduled) {
+		due = it.scheduled // never earlier than people were told
+	}
+	if it.fresh && left > 0 && due.Sub(it.PurgeAt).Abs() > trashClockSlack {
+		// The clock was behind when it was deleted, or it is ahead now, or was
+		// when this last ran. Written down, so that it holds after a restart too.
 		next := *it
 		next.PurgeAt = due.UTC()
 		if err := next.save(); err != nil {

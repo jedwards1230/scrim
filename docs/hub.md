@@ -544,8 +544,10 @@ seen, restored or removed until you upgrade again, takes space meanwhile, and is
 listed as before, or removed an hour after the start if its time is up. Canvases deleted
 under the older version are gone at once.
 
-An operator can remove `trash/<item>/` by hand while the hub is stopped. The migrations and
-transfers act on live canvases only, so a restored one comes back with the owner it had.
+An operator can remove `trash/<item>/` by hand while the hub is stopped. The
+[identity migration](#identity-migration) covers deleted canvases too. The operator
+migration and transfers act on live ones only, so a restored one comes back with the owner
+it had.
 
 ### Sharing from the terminal
 
@@ -727,7 +729,8 @@ a time; a second concurrent call gets `409`. It is safe to run more than once:
      'https://scrim.example/api/identity-migration?mode=dry_run'
    ```
 
-   - `changes` lists each record the apply would pin: canvas or device id, the
+   - `changes` lists each record the apply would pin: canvas or device id (for a
+     canvas in [Recently deleted](#recently-deleted), `deleted_canvas` and its deleted id), the
      field (`owner`, `previous_owner`, `grant_target` or `device`), the address
      and the account it resolves to. `pinned` counts them.
    - `unresolved` lists the owners, grant targets and devices whose address is
@@ -747,7 +750,8 @@ a time; a second concurrent call gets `409`. It is safe to run more than once:
 4. **Deal with what is left.**
    - Unresolved: ask the person to sign in once with that address, then run
      the migration again, or revoke the grant or device, or transfer the
-     canvas to someone with an account.
+     canvas to someone with an account. An owner or grant with a `deleted_id` is on a
+     canvas in Recently deleted: restore it first, or delete it for good.
    - Ambiguous: the migration does not guess. Revoke each ambiguous device and
      have its person mint a new one from a sign-in (`scrim login`, or the
      Devices & access page), which records their account. Settle an ambiguous
