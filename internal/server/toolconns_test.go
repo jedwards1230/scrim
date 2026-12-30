@@ -258,6 +258,13 @@ func TestToolConnectAndDisconnect(t *testing.T) {
 	if status, _ := alice.fetch(http.MethodPost, "/api/tool-connections/tasks/check"); status != http.StatusConflict {
 		t.Errorf("checking a server that isn't connected = %d", status)
 	}
+	h.notes.Set(func(k *toolconntest.Knobs) {
+		k.Serve = func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusForbidden); return true }
+	})
+	if status, body := alice.fetch(http.MethodPost, "/api/tool-connections/notes/check"); status != http.StatusBadGateway || !strings.Contains(body, toolconn.ErrNoAccess.Error()) {
+		t.Errorf("checking a server that refuses = %d %s", status, body)
+	}
+	h.notes.Set(func(k *toolconntest.Knobs) { k.Serve = nil })
 	// The other browser of the same person has none of it.
 	if got := h.signIn("alice").state("notes"); got != toolconn.StateDisconnected {
 		t.Errorf("another browser's state = %q", got)

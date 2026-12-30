@@ -157,7 +157,7 @@ func writeToolError(w http.ResponseWriter, err error) {
 		status = http.StatusTooManyRequests
 	case errors.Is(err, toolconn.ErrStore):
 		status = http.StatusServiceUnavailable
-	case errors.As(err, &fault):
+	case errors.As(err, &fault), errors.Is(err, toolconn.ErrNoAccess):
 		status = http.StatusBadGateway
 	default:
 		err = errors.New("internal error")
