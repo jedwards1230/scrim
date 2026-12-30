@@ -37,11 +37,15 @@
     }
     each(call(kind === 1 ? inElement : inFragment, node, [nested]), function (n) { call(remove, n, []); });
   }
+  var listen = EventTarget.prototype.addEventListener;
   function watch(root) {
     var observer = new Observer(function (records) {
       for (var i = 0; i < records.length; i++) each(call(added, records[i], []), clean);
     });
     call(observe, observer, [root, { __proto__: null, childList: true, subtree: true }]);
+    // The window doesn't see what is in a closed shadow root (onClick).
+    call(listen, root, ["click", onClick, true]);
+    call(listen, root, ["auxclick", onClick, true]);
   }
   watch(document);
 
@@ -54,9 +58,15 @@
     watch(root);
     return root;
   }, writable: false, configurable: false });
-  [Element.prototype, ShadowRoot.prototype, Document].forEach(function (on) {
-    Object.getOwnPropertyNames(on).forEach(function (name) {
-      if (/Unsafe$/.test(name)) define(on, name, { value: undefined, writable: false, configurable: false });
+  // Browsers keep getting new methods that parse HTML and make shadow roots on the
+  // way (setHTML, parseHTML, streamHTML), so only those known not to stay.
+  [Node, Element, CharacterData, DocumentFragment, ShadowRoot, Document, Range].forEach(function (iface) {
+    [iface, iface.prototype].forEach(function (on) {
+      Object.getOwnPropertyNames(on).forEach(function (name) {
+        if (/HTML|Unsafe/.test(name) && !/^(innerHTML|outerHTML|insertAdjacentHTML|getHTML)$/.test(name)) {
+          define(on, name, { value: undefined, writable: false, configurable: false });
+        }
+      });
     });
   });
 
@@ -76,8 +86,9 @@
   }
 
   // A click with a key held, or the middle button, opens a link in a tab of its
-  // own, where none of this holds: the address would carry the data. A link in a
-  // closed shadow root can't be seen from here, so only form controls keep theirs.
+  // own, where none of this holds: the address would carry the data. Every shadow
+  // root listens too, since only there can a link in a closed one be seen. One
+  // that the browser made can't be asked, so only form controls keep theirs.
   var path = Event.prototype.composedPath, prevent = Event.prototype.preventDefault;
   var some = Array.prototype.some, mouse = MouseEvent.prototype;
   var held = ["ctrlKey", "metaKey", "shiftKey", "altKey", "button"].map(function (name) {
