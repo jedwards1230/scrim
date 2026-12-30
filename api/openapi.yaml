@@ -2761,8 +2761,8 @@ paths:
         one viewer's scope 64 KiB; every `viewer` scope of the canvas together 4 MiB. Exceeding
         one is `413` with code `quota_exceeded`. On a canvas that reads tools, or ever has
         (docs/hub.md, "Pages that read tools"), a browser session can't write or delete `shared` values,
-        and every `viewer` request has to name a frame of the canvas in `X-Scrim-Frame`, else `409`
-        `changed`.
+        and every `viewer` request has to carry the mark that the canvas's own shell is given for that
+        session, in `X-Scrim-Blocked-Shell`, else `409` `changed`.
       security:
         - pushToken: []
         - sessionCookie: []
