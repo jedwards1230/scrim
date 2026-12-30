@@ -23,6 +23,10 @@ const (
 	// maxListedTools caps what a server can make the hub read through, page
 	// after page.
 	maxListedTools = 5000
+	// codeRejected is on the errors that the MCP client makes itself when a
+	// request didn't get through, an HTTP 503 among them. Any other code is the
+	// server's own answer.
+	codeRejected = -32005
 )
 
 // ToolCheck compares the tools the operator listed with what the server has.
@@ -81,7 +85,7 @@ func (m *Manager) Call(ctx context.Context, c Caller, name, tool string, argumen
 			return err
 		}
 		result, err := session.CallTool(o.ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
-		if refused := (*jsonrpc.Error)(nil); errors.As(err, &refused) {
+		if refused := (*jsonrpc.Error)(nil); errors.As(err, &refused) && refused.Code != codeRejected {
 			return &ToolError{}
 		}
 		if err != nil {

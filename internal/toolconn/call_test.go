@@ -1,9 +1,12 @@
 package toolconn
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
+	"net/http"
 	"strings"
 	"testing"
 	"time"
@@ -110,6 +113,24 @@ func TestCallErrors(t *testing.T) {
 	if _, err := h.run(alice, "search", `{}`); !IsTooLarge(err) || IsTimeout(err) {
 		t.Errorf("an answer over the limit: %v", err)
 	}
+
+	// The server lists its tools, and only the call itself fails.
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Serve = func(w http.ResponseWriter, r *http.Request) bool {
+			body, _ := io.ReadAll(r.Body)
+			r.Body = io.NopCloser(bytes.NewReader(body))
+			if !bytes.Contains(body, []byte(`"tools/call"`)) {
+				return false
+			}
+			w.WriteHeader(http.StatusServiceUnavailable)
+			return true
+		}
+	})
+	var fault *Fault
+	if _, err := h.run(alice, "search", `{}`); !errors.As(err, &fault) {
+		t.Errorf("a server that is down for the call: %#v", err)
+	}
+	site.Set(func(k *toolconntest.Knobs) { k.Serve = nil })
 
 	if h.m.callLimits != (limits{60 * time.Second, 8 << 20}) {
 		t.Errorf("limits = %v", h.m.callLimits)
