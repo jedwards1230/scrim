@@ -442,10 +442,10 @@ canvas of a hub with tool servers. */}}
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(false); });
   window.addEventListener("pageshow", function (e) { if (e.persisted) refresh(false); });
 
-  // How the sign-in this page was sent back from went.
-  (function () {
+  // How the sign-in this page was sent back from went, or "".
+  var outcome = (function () {
     var q = new URLSearchParams(location.search), tool = q.get("tool"), result = q.get("result");
-    if (!tool || !result) return;
+    if (!tool || !result) return "";
     q.delete("tool");
     q.delete("result");
     var rest = q.toString();
@@ -456,9 +456,8 @@ canvas of a hub with tool servers. */}}
       "sign-in": ": sign out of scrim in this browser and in again, then connect.",
       "failed": ": couldn’t connect. Try again later."
     };
-    if (!Object.hasOwn(text, result) || !/^[a-z0-9-]{1,40}$/.test(tool)) return;
-    refresh(true).then(function () { if (dialog.open) complain(tool + text[result]); });
+    return Object.hasOwn(text, result) && /^[a-z0-9-]{1,40}$/.test(tool) ? tool + text[result] : "";
   })();
-  refresh(true);
+  refresh(true).then(function () { if (outcome && dialog.open) complain(outcome); });
 })();
 {{end -}}

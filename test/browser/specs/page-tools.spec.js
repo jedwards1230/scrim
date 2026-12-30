@@ -20,7 +20,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "again", "stays"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "again", "stays"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -241,6 +241,12 @@ test("what a page saves while the hub restarts is kept", async ({ hub, hubPage: 
   expect((await saved).status()).toBe(204);
   await page.goto(hub.canvasURL("saves"));
   expect(await inFrame(page, 'localStorage.getItem("note")')).toBe("kept");
+});
+
+test("a sign-in that went wrong is explained in the prompt", async ({ hub, hubPage: page }) => {
+  await page.goto(`${hub.canvasURL("denied")}?result=denied&tool=notes`);
+  await expect(prompt(page)).toContainText("notes did not allow the sign-in. Nothing was connected.");
+  expect(new URL(page.url()).search).toBe("");
 });
 
 test("a browser without Trusted Types doesn't run the page", async ({ hub, hubPage: page }) => {
