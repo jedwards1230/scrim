@@ -371,11 +371,36 @@ test("typing while the hub is away is saved when it is back", async ({ hubPage: 
   }
 });
 
+// watchDrafts keeps what the editor last gave the page to send when it is
+// closed. How soon that comes depends on how fast the machine is.
+async function watchDrafts(page) {
+  await page.addInitScript(() => {
+    if (window !== top) return;
+    const { set } = Object.getOwnPropertyDescriptor(MessagePort.prototype, "onmessage");
+    Object.defineProperty(MessagePort.prototype, "onmessage", {
+      set(listener) {
+        set.call(this, (event) => {
+          listener(event);
+          const { op, draft } = event.data;
+          if (op === "draft") window.lastDraft = draft ? new TextDecoder().decode(draft.bytes) : "";
+        });
+      },
+    });
+  });
+  return () => page.evaluate(() => window.lastDraft);
+}
+
 test("closing the page right after typing still saves", async ({ hubPage: page, hub }) => {
+  const lastDraft = await watchDrafts(page);
   await openEditor(page, hub.canvasURL("leaving"));
+  // The editor's own save gets no answer, so only closing the page can save.
+  let closing = false;
+  await page.route("**/files/plan.md", (route) => (closing || route.request().method() !== "PUT" ? route.continue() : undefined));
   await append(page, "First part.", " Quick.");
-  await page.waitForTimeout(300); // less than the pause before a save
+  await expect.poll(lastDraft).toContain("First part. Quick.");
+  expect(onDisk(hub, "leaving")).toBe(PLAN);
   page.on("dialog", (dialog) => dialog.accept()); // "Leave site?"
+  closing = true;
   await page.goto(hub.url);
   await expect.poll(() => onDisk(hub, "leaving")).toContain("First part. Quick.");
 });
@@ -392,16 +417,19 @@ test("closing the page just after a save still saves what came during it", async
       else post.call(this, message, ...rest);
     };
   });
+  const lastDraft = await watchDrafts(page);
   await openEditor(page, hub.canvasURL("midsave"));
-  let saves = 0;
+  const typed = Promise.withResolvers();
   await page.route("**/files/plan.md", async (route) => {
-    if (!saves++) await new Promise((resolve) => setTimeout(resolve, 600));
+    await typed.promise;
     await route.continue();
   });
   const saving = page.waitForRequest((req) => req.method() === "PUT");
   await append(page, "First part.", " One.");
   await saving;
   await page.keyboard.type(" Two.");
+  await expect.poll(lastDraft).toContain("First part. One. Two.");
+  typed.resolve();
   await page.waitForFunction(() => window.saveAnswered);
   expect(onDisk(hub, "midsave")).not.toContain("Two.");
   page.on("dialog", (dialog) => dialog.accept());

@@ -70,7 +70,8 @@ test("a version fits a phone, and Cancel changes nothing", async ({ hubPage: pag
   await page.setViewportSize(VIEWPORTS.phone);
   await page.goto(hub.canvasURL("phone"));
   await openVersions(page);
-  await expect(versions(page)).toBeInViewport({ ratio: 1 });
+  // It fills the list that would cut it off, and WebKit rounds that to half pixels.
+  await expect(versions(page)).toBeInViewport({ ratio: 0.99 });
   await versions(page).click();
   await expect(oldHeading(page)).toHaveText("first");
   await expect(page.getByRole("link", { name: "Current version" })).toBeInViewport({ ratio: 1 });

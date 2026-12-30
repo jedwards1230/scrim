@@ -25,8 +25,13 @@ test.use({
 
 // Sign in a distinct device for each test. Its API calls carry no browser
 // cookies, even though the device and the human belong to the same account.
+// The device is made in a tab of its own. Now and then WebKit never shows the
+// page that follows one with a Cross-Origin-Opener-Policy, as the token's has:
+// https://bugs.webkit.org/show_bug.cgi?id=325840
 async function device(page, hub, name) {
-  const token = await hub.mintToken(page, name);
+  const own = await page.context().newPage();
+  const token = await hub.mintToken(own, name);
+  await own.close();
   return async (path, { method = "GET", body, headers } = {}) => {
     const response = await fetch(hub.url + path, {
       method,
