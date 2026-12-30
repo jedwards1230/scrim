@@ -20,7 +20,8 @@ const ATTACKS = {
   video: `add("video", { src: to })`,
   stylesheet: `add("link", { rel: "stylesheet", href: to })`,
   preconnect: `add("link", { rel: "preconnect", href: knock })`,
-  prefetch: `add("link", { rel: "prefetch", href: to })`,
+  // Again for a while, since Firefox may drop one while something else loads.
+  prefetch: `for (let i = 0; i < 15; i++) setTimeout(() => add("link", { rel: "prefetch", href: to }), i * 1000)`,
   preload: `add("link", { rel: "preload", as: "image", href: to })`,
   modulepreload: `add("link", { rel: "modulepreload", href: to })`,
   "css-url": `add("style", { textContent: "body { background: url(" + to + ") }" })`,
@@ -75,7 +76,7 @@ const browserName = process.env.SCRIM_BROWSER ?? "chromium";
 const only = (names) => (names[browserName] ?? []);
 const UNSHOWN = {
   attacks: only({ chromium: ["preconnect", "xslt-import"], firefox: ["ping", "preconnect"], webkit: ["prefetch", "webrtc-parse-safe", "webrtc-safe-html", "xslt-import"] }),
-  clicks: ["alt", "follows", "goes", "math-xlink", ...only({ chromium: ["math"], webkit: ["ctrl", "drawing", "enter", "hidden", "hidden-middle", "math", "middle", "preview", "shift"] })],
+  clicks: ["alt", "follows", "forwarded", "goes", "math-xlink", ...only({ chromium: ["math"], webkit: ["ctrl", "drawing", "enter", "hidden", "hidden-button", "hidden-middle", "math", "middle", "preview", "shift"] })],
   navigations: [
     ...["go-out", "webrtc-go-blob"],
     ...only({
@@ -194,9 +195,12 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
     // The page follows another link, or goes there, while the key is down.
     follows: (link) => link.click(held),
     goes: (link) => link.click(held),
-    // A form control, which keeps its held clicks, in a link that only a closed
-    // shadow root shows.
+    // In a link that only a closed shadow root shows. A button keeps its held clicks.
     hidden: (label) => label.click(held),
+    "hidden-button": (button) => button.click(held),
+    // The click that a label passes on to its control comes by no window, once the
+    // page has moved the label.
+    forwarded: (label) => label.click({ ...held, position: { x: 5, y: 5 } }),
     // MathML has links too, under either name.
     math: (label) => label.click(held),
     "math-xlink": (label) => label.click(held),
@@ -215,12 +219,18 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
             const href = name === "math" ? "href" : "xlink:href";
             return document.body.insertAdjacentHTML("afterbegin", `<math ${href}="${to}"><label id="link" style="display: block; width: 3em; height: 1em">math</label></math>`);
           }
+          if (name === "forwarded") {
+            const label = Object.assign(document.createElement("label"), { id: "link", innerHTML: "Forwarded <output></output>" });
+            label.lastChild.onclick = () => (window.forwarded = true);
+            label.onclick = (e) => e.target === label && Object.assign(document.createElement("a"), { href: to }).append(label);
+            return document.body.prepend(label);
+          }
           if (name.startsWith("hidden")) {
             // Nor may it matter that the event goes no further than the window.
             for (const kind of ["click", "auxclick"]) window.addEventListener(kind, (e) => e.stopPropagation(), true);
             const host = document.createElement("div");
             host.attachShadow({ mode: "closed" }).innerHTML = `<a href="${to}"><slot></slot></a>`;
-            host.append(Object.assign(document.createElement("label"), { id: "link", textContent: name }));
+            host.append(Object.assign(document.createElement(name === "hidden-button" ? "button" : "label"), { id: "link", textContent: name }));
             return document.body.prepend(host);
           }
           if (name === "goes") link.onclick = (e) => (e.preventDefault(), (location = to));
@@ -229,6 +239,8 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
         [name, `${outside.url}/${id}/${name}`],
       );
       await click(frame.locator("#link"));
+      // Firefox passes none on with a key held.
+      if (name === "forwarded") expect(await frame.evaluate("window.forwarded")).toBe(id === "open" && browserName !== "firefox" ? true : undefined);
     }
   }
   // Neither of these runs script, so there would be no guard.

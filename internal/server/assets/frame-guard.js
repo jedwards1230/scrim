@@ -99,7 +99,8 @@
   // of it first, and the page can stop it after that, so all is decided there. What
   // is in a closed shadow root can't be seen, so a click that comes through the host
   // of one counts as on a link. Roots that the browser makes can't be seen into
-  // either, so otherwise only form controls keep theirs.
+  // either, so otherwise only form controls keep theirs. A label doesn't: the click
+  // that it passes on to its control may come by no window.
   var path = Event.prototype.composedPath, prevent = Event.prototype.preventDefault;
   var some = Array.prototype.some, mouse = MouseEvent.prototype;
   var held = ["ctrlKey", "metaKey", "shiftKey", "altKey", "button"].map(function (name) {
@@ -114,7 +115,7 @@
     var nodes = call(path, e, []);
     var link = call(some, nodes, [function (node) { return is(node, "a, area, [*|href]"); }]);
     var hidden = call(some, nodes, [function (node) { return call(noted, hosts, [node]); }]);
-    if (link || hidden || !is(nodes[0], "input, select, textarea, button, label")) call(prevent, e, []);
+    if (link || hidden || !is(nodes[0], "input, select, textarea, button")) call(prevent, e, []);
   }
   window.addEventListener("click", onClick, true);
   window.addEventListener("auxclick", onClick, true);
