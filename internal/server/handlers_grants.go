@@ -195,6 +195,7 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	resp.Role = role
+	s.reconcilePageTools(id) // whoever may edit it now may be nobody to trust
 	if role != canvas.RoleEditor && slices.ContainsFunc(before, func(old canvas.Grant) bool {
 		return old.EffectiveRole() == canvas.RoleEditor && old.MatchesRef(body.Kind, cmp.Or(body.Target, body.Kind), userKey)
 	}) {

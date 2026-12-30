@@ -26,7 +26,8 @@ import (
 )
 
 // pageHub is a tool hub with alice's page "board", which reads search from notes
-// and is shared with bob, who may edit it, and carol, who may view it.
+// and is shared with bob, who may edit it, and carol, who may view it. All three
+// are trusted page authors: pageauthors_test.go is about those who aren't.
 type pageHub struct {
 	*toolHub
 	alice, bob, carol *browser
@@ -40,12 +41,34 @@ func newPageHub(t *testing.T) *pageHub {
 	t.Helper()
 	h := &pageHub{toolHub: newToolHubWith(t, "search", "missing", "write", "other"), devices: map[string]string{}}
 	h.alice, h.bob, h.carol = h.signIn("alice"), h.signIn("bob"), h.signIn("carol")
+	h.trust("alice", "bob", "carol")
 	h.create("alice", "board")
 	h.put("alice", "board", "index.html", "<!doctype html><title>Board</title><p>v1</p>")
 	h.put("alice", "board", "scrim.json", boardTools)
 	h.share("board", "bob", "editor")
 	h.share("board", "carol", "viewer")
 	return h
+}
+
+// trust makes these people the operator's list of page authors.
+func (h *pageHub) trust(people ...string) {
+	h.s.hubCfg.pageAuthors = nil
+	for _, name := range people {
+		h.s.hubCfg.pageAuthors = append(h.s.hubCfg.pageAuthors, name+"@example.com")
+	}
+}
+
+// writers are who the hub says wrote canvas id.
+func (h *pageHub) writers(id string) writers {
+	defer h.s.lockCanvas(id)()
+	return h.s.writersOf(id)
+}
+
+// push replaces every file of the canvas with a page that says body.
+func (h *pageHub) push(subject, id, body string) {
+	h.t.Helper()
+	archive := buildTar(h.t, []tarEntry{regFile("index.html", "<!doctype html><title>Board</title><p>"+body), regFile("scrim.json", boardTools)})
+	h.must(subject, http.MethodPost, "/api/push/"+id, string(archive))
 }
 
 // as sends a request of subject's laptop, or the admin token's for "admin".
@@ -65,7 +88,8 @@ func (h *pageHub) as(subject, method, path, body string) *httptest.ResponseRecor
 	req := httptest.NewRequest(method, path, strings.NewReader(body))
 	req.Header.Set("Authorization", "Bearer "+token)
 	// A canvas with editors takes no change that doesn't say what it is based on.
-	if parts := strings.Split(path, "/"); method != http.MethodGet && len(parts) > 4 && slices.Contains([]string{"files", "snapshots", "copy"}, parts[4]) {
+	parts := append(strings.Split(path, "/"), "", "")
+	if push := parts[2] == "push"; method != http.MethodGet && (push || slices.Contains([]string{"files", "snapshots", "copy"}, parts[4])) {
 		target := parts[3]
 		if parts[4] == "copy" { // the version of what is overwritten
 			var to struct{ To string }
@@ -433,7 +457,8 @@ func TestApprovalLasts(t *testing.T) {
 		{"her own next one", edit("carol"), keeps},
 		{"the owner's write", edit("alice"), asks},
 		{"another editor's write", edit("bob"), asks},
-		{"the admin token's write", edit("admin"), asks},
+		{"the admin token's write", edit("admin"), "not_trusted"}, // whoever held it
+		{"a push of hers", func() { h.push("carol", "board", "pushed") }, keeps},
 		{"her write on top of another's", func() { edit("bob")(); edit("carol")() }, asks},
 		{"her own change of tools", func() { h.put("carol", "board", "scrim.json", `{"tools":{"notes":["search","other"]}}`) }, asks},
 		{"her own change back", func() { h.put("carol", "board", "scrim.json", boardTools) }, asks},
@@ -457,9 +482,12 @@ func TestApprovalLasts(t *testing.T) {
 			h.put("carol", "board", "note.txt", "three")
 		}, asks},
 		{"another title", func() { h.create("alice", "board") }, keeps},
-		{"more people", func() { h.share("board", "dave", "editor") }, keeps},
+		{"more people", func() { h.share("board", "dave", "viewer") }, keeps},
 		{"a new owner", func() { h.must("admin", http.MethodPost, "/api/canvases/board/transfer", `{"to":"bob@example.com"}`) }, asks},
 	} {
+		if h.writers("board") == nil {
+			h.push("alice", "board", "whole again")
+		}
 		h.allowed(h.carol, "carol", "board")
 		step.change()
 		t.Run(step.name, func(t *testing.T) {

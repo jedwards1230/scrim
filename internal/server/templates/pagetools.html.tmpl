@@ -130,7 +130,7 @@ canvas of a hub with tool servers. */}}
     }).then(function (answer) {
       if (n !== asking) return;
       state = answer[0];
-      off = answer[1];
+      off = answer[1] || (state.not_trusted ? { status: "not_trusted", code: "not_trusted", message: "this page may hold code from someone who isn’t a trusted author" } : null);
       clearTimeout(retry);
       if (off && off.status === "down") {
         retry = setTimeout(function () { refresh(true); }, retryMs);
@@ -299,7 +299,8 @@ canvas of a hub with tool servers. */}}
   }
   function drawManage() {
     titleEl.textContent = "Tools on this page";
-    if (off) {
+    if (off && off.status === "not_trusted") drawNotTrusted(state.not_trusted);
+    else if (off) {
       textEl.append(paragraph("", [off.message.charAt(0).toUpperCase() + off.message.slice(1) + "."]));
     } else {
       textEl.append(
@@ -307,6 +308,9 @@ canvas of a hub with tool servers. */}}
         toolList(true),
         paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), "."))
       );
+      if (state.own_only) {
+        textEl.append(paragraph("", ["It works for you only. Others you share it with see none of their data, because the hub’s operator hasn’t listed you as a trusted author."]));
+      }
     }
     actionsEl.append(button("Close", false, close));
     if (off) return;
@@ -330,6 +334,33 @@ canvas of a hub with tool servers. */}}
         show(next());
       }));
     }
+  }
+  // Only the owner is told whose code it could be, and what to do about it.
+  function drawNotTrusted(why) {
+    textEl.append(paragraph("", ["This page can’t read your tools, so it shows none of your data."]));
+    if (!state.owned) {
+      textEl.append(
+        paragraph("", ["It is a page by ", owner(), ", and it may hold code from someone the hub’s operator hasn’t listed as a trusted author."]),
+        paragraph("small", ["You can’t allow it yourself. Its owner can see here what to do."])
+      );
+      return;
+    }
+    textEl.append(paragraph("", ["It can only do that when all of its code is from you, or from trusted authors the hub’s operator listed."]));
+    var ul = el("ul");
+    if (why.can_edit) {
+      var li = el("li");
+      li.append(strong(["Others can edit it: "]));
+      why.can_edit.forEach(function (name, i) { li.append(i ? ", " : "", el("bdi", "", name)); });
+      li.append(el("span", "small", "Under Share, make them viewers or commenters. Or ask the operator to list them: people only, not a group or everyone."));
+      ul.append(li);
+    }
+    if (why.written_by_others) {
+      var wrote = el("li");
+      wrote.append(strong(["Someone else may have written part of it, or scrim doesn’t know who did."]),
+        el("span", "small", "Check its files, then push all of them again yourself with scrim push. That makes you its author."));
+      ul.append(wrote);
+    }
+    textEl.append(ul);
   }
   function link(to, text) { var a = el("a", "", text); a.href = to; return a; }
   toggle.addEventListener("click", function (e) {
@@ -402,7 +433,7 @@ canvas of a hub with tool servers. */}}
         var code = body.code || (resp.status === 401 ? "login_required" : resp.status === 403 ? "forbidden" : "unavailable");
         if (code === "down" || code === "timeout") note(call.server, "down");
         if (code === "no_access") note(call.server, "no_access");
-        if (["connect", "approve", "login_required", "not_found", "ended"].indexOf(code) >= 0) refresh(true);
+        if (["connect", "approve", "login_required", "not_found", "not_trusted", "ended"].indexOf(code) >= 0) refresh(true);
         answer(call, { code: code, message: body.error || "HTTP " + resp.status });
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.

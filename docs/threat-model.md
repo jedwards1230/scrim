@@ -510,14 +510,39 @@ set of reasons; never a token, code, cookie, person or any text a server sent. G
 HTTP client can log a server's text by itself, so the hub gives each request a
 connection of its own and leaves out what a library quotes in its log lines.
 
-## Pages that read tools may not pass it on
+## Only trusted authors' pages get a viewer's data
 
 A [page that reads tools](hub.md#pages-that-read-tools) gets what a tool returns to
-whoever is looking. Its author wrote that page, and may be someone else. So there are
-two lines of defense: the person is asked whether they trust the author, and the page
-runs in a block meant to keep what it read from leaving the viewer's browser. The
-second is there for a trusted author's mistakes, a library gone bad and an editor
-nobody thought of. **It is not a reason to allow a page from someone you don't
+whoever is looking, and its author may be someone else. So the hub decides first whose
+code it is: everyone who can edit the page and everyone who wrote what it holds has to be
+the viewer or a [trusted author](hub.md#trusted-authors) that the operator listed. What it
+can't tell counts as someone who isn't.
+
+**What this gives:** whatever browser the viewer has, and whatever they click, code by
+someone the operator didn't list never gets their data. The hub refuses the call, so there
+is nothing in the browser to get around.
+
+**What it can't do:**
+
+- **A trusted author's page can still go wrong**: by a mistake, by a library they put in, or by
+  what their agent wrote for them. All of it counts as theirs. The same goes for a stolen
+  device token or session of theirs.
+- **Text that others put into a page.** People who write none of its files can still have
+  written its shared storage. A page that shows such text as HTML may run it as its own code.
+  Pages that list tools can't write shared storage themselves, but what is there from before
+  stays, and devices and agents that may write it still can. Comments don't reach the page:
+  scrim shows them outside it.
+- **Whoever has the hub's disk** can change files, the list and the record of writers.
+- **The identity provider** says who somebody is. A provider that lets a person take over
+  another's verified account gives them that person's trust.
+
+For those, the person is still asked before a page reads anything, and the page runs in the
+block below. Neither replaces the list: they depend on the person and on their browser.
+
+## Pages that read tools may not pass it on
+
+The block is meant to keep what a page read from leaving the viewer's browser, for a trusted
+author's mistakes and a library gone bad. **It is not a reason to list an author you don't
 trust**: see what it can't stop below.
 
 What the block does, on every document of a canvas that lists tools or ever had them

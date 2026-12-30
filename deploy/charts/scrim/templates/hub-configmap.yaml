@@ -30,6 +30,9 @@ data:
   {{- if .Values.hub.toolServers }}
   SCRIM_TOOL_SERVERS_FILE: /etc/scrim/tools/servers.json
   SCRIM_TOOL_SECRET_FILE: {{ printf "/etc/scrim/tool-secrets/%s" .Values.secrets.keys.toolSecret | quote }}
+  {{- with .Values.hub.toolPageAuthors }}
+  SCRIM_TOOL_PAGE_AUTHORS: {{ join "," . | quote }}
+  {{- end }}
   {{- end }}
   {{- range $k, $v := .Values.hub.extraEnv }}
   {{ $k }}: {{ $v | quote }}

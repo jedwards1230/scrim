@@ -20,10 +20,11 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
+  hubAuthors: ["cleo", "dee", "eve"],
 });
 
 const notes = (page) => page.frameLocator("#canvas-frame").locator("#notes");
@@ -51,8 +52,9 @@ const edit = async (hub, token, id, name, body) => {
 };
 // editor returns the device token of someone who may edit this canvas.
 const editor = async (hub, browser, page, id, name) => {
-  await grant(page, id, person(name, "editor"));
+  // First of all, or nobody is known by that address yet, which ends approvals.
   const theirs = await hub.signIn(browser, name);
+  await grant(page, id, person(name, "editor"));
   const token = await hub.mintToken(theirs, "CLI");
   await theirs.context().close();
   await hub.toolServer();
@@ -302,4 +304,63 @@ test("a tab from before the block is cut off, and loads again with it", async ({
   await expect(notes(page)).toHaveText("declined");
   // The edit's own reload may still replace the frame.
   await expect.poll(() => inFrame(page, "typeof RTCPeerConnection").catch(() => "")).toBe("undefined");
+});
+
+const tools = (page) => page.getByRole("button", { name: "Tools", exact: true });
+
+test("a page that somebody else may have written asks nobody, and tells its owner why", async ({ postingHub: hub, hubPage: page, browser }) => {
+  await page.goto(hub.url);
+  await grant(page, "doubted", person("fay", "viewer"));
+  const gil = await editor(hub, browser, page, "doubted", "gil"); // not a trusted author
+  const fay = await hub.signIn(browser, "fay");
+  await hub.toolServer();
+
+  // Neither a viewer nor the owner is asked for anything.
+  for (const viewer of [fay, page]) {
+    await viewer.goto(hub.canvasURL("doubted"));
+    await expect(notes(viewer)).toHaveText("not_trusted");
+    await expect(notes(viewer)).toHaveCSS("border-top-style", "dashed");
+    await expect(prompt(viewer)).toBeHidden();
+    expect(await inFrame(viewer, 'call("notes", "search")')).toBe("not_trusted");
+    await tools(viewer).click();
+    await expect(prompt(viewer)).toContainText("This page can’t read your tools");
+    await expect(prompt(viewer).getByRole("button")).toHaveText(["Close"]);
+  }
+  await expect(prompt(fay)).toContainText("a page by person@browser.example");
+  await expect(prompt(fay)).toContainText("hasn’t listed as a trusted author");
+  await expect(prompt(fay)).not.toContainText("gil");
+  await expect(prompt(page)).toContainText("Others can edit it: gil@browser.example");
+  await expect(prompt(page)).not.toContainText("Someone else may have written part of it");
+
+  // What gil wrote stays after gil has gone, until the owner replaces it all.
+  await edit(hub, gil, "doubted", "extra.js", "// gil's");
+  expect(
+    await page.evaluate(() => fetch("/api/canvases/doubted/grants/gil%40browser.example", { method: "DELETE" }).then((r) => r.status)),
+  ).toBe(204);
+  await page.reload();
+  await tools(page).click();
+  await expect(prompt(page)).toContainText("Someone else may have written part of it");
+  await expect(prompt(page)).not.toContainText("Others can edit it");
+  await hub.push("doubted", files);
+  await allowTools(page, hub, "doubted");
+  await expect(notes(page)).toHaveText("browser-person");
+  await hub.toolServer({ name: "fay" });
+  await allowTools(fay, hub, "doubted");
+  await expect(notes(fay)).toHaveText("fay");
+  await hub.toolServer();
+  await fay.context().close();
+});
+
+test("a page that stops being trusted loses its data", async ({ hub, hubPage: page, browser }) => {
+  await page.goto(hub.url);
+  await grant(page, "lost", person("hal", "viewer"));
+  const hal = await hub.signIn(browser, "hal");
+  await allowTools(hal, hub, "lost");
+  await expect(notes(hal)).toHaveText("hal");
+  await hub.toolServer();
+  await grant(page, "lost", person("ida", "editor"));
+  expect(await inFrame(hal, 'call("notes", "search")')).toBe("not_trusted");
+  await expect(notes(hal)).toHaveText("not_trusted");
+  await expect(prompt(hal)).toBeHidden();
+  await hal.context().close();
 });

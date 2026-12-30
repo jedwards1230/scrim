@@ -2046,7 +2046,9 @@ paths:
         server. Every route of this tag is registered only on a hub with tool servers, takes only the
         browser session of someone who may view the canvas themselves, and answers `404` to anyone
         else, a visitor with a share link included. The admin push token, a user token and a forwarded
-        agent are `403`. A person may ask this 120 times at once, and 2 times a second after that.
+        agent are `403`. `not_trusted` is set if the page may hold code from somebody other than the
+        caller and the authors the operator trusts. It can't be allowed then, and calls are refused.
+        A person may ask this 120 times at once, and 2 times a second after that.
       security:
         - sessionCookie: []
       parameters:
@@ -2205,7 +2207,8 @@ paths:
         '403':
           description: >-
             Not allowed by the person (`approve`), not listed by the page or the operator
-            (`not_listed`), not marked as only reading (`not_read_only`), or refused to this person's
+            (`not_listed`), not marked as only reading (`not_read_only`), on a page that may hold code from
+            somebody who isn't a trusted author (`not_trusted`), or refused to this person's
             login by the server (`no_access`). Without a `code`, no browser session.
           content:
             application/json:
@@ -4213,6 +4216,26 @@ components:
         needs_sign_in:
           type: boolean
           description: As in `ToolConnections`.
+        not_trusted:
+          type: object
+          description: >-
+            Present if the page may not read tools as the caller, because of whose code it may hold.
+            `servers` is empty then. Only the owner gets its properties.
+          properties:
+            can_edit:
+              type: array
+              items:
+                type: string
+              description: Who else can edit the canvas and isn't a trusted author.
+              example: [ben@example.com, the group gardeners]
+            written_by_others:
+              type: boolean
+              description: Somebody else wrote part of it, or the hub doesn't know who did.
+        own_only:
+          type: boolean
+          description: >-
+            For the owner only: the page may read as them, but not as the others it is shared with,
+            since they aren't a trusted author.
       required: [servers, approved, asked_before, question, owner, owned, needs_sign_in]
     PageToolError:
       type: object
@@ -4227,6 +4250,7 @@ components:
             - changed
             - approve
             - not_listed
+            - not_trusted
             - not_read_only
             - no_access
             - connect
