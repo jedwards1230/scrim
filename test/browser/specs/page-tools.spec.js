@@ -20,7 +20,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "again", "stays"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "again", "stays"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -232,6 +232,15 @@ test("what a page read can't be kept where its author finds it", async ({ hub, h
   expect(await inFrame(page, "[typeof RTCPeerConnection, window.name]")).toEqual(["undefined", ""]);
   expect(await inFrame(page, `fetch("/c/other/?secret").then(() => "sent", () => "stopped")`)).toBe("stopped");
   expect(await inFrame(page, 'scrim.use("storage.viewer").then((s) => s.get("note"))')).toBe("secret");
+});
+
+test("what a page saves while the hub restarts is kept", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "saves");
+  const saved = page.waitForResponse((r) => r.url().endsWith("/data/local"));
+  await hub.restart(() => inFrame(page, 'localStorage.setItem("note", "kept")'));
+  expect((await saved).status()).toBe(204);
+  await page.goto(hub.canvasURL("saves"));
+  expect(await inFrame(page, 'localStorage.getItem("note")')).toBe("kept");
 });
 
 test("a browser without Trusted Types doesn't run the page", async ({ hub, hubPage: page }) => {

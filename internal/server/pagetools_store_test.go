@@ -718,18 +718,11 @@ func TestOldVersionIsNoLivePage(t *testing.T) {
 	h.put("alice", "board", "index.html", "<p>v2")
 	var saved []struct{ Name string }
 	_ = json.Unmarshal([]byte(h.must("alice", http.MethodGet, "/api/canvases/board/snapshots", "")), &saved)
-	now := h.allowed(h.alice, "alice", "board")
+	h.allowed(h.alice, "alice", "board")
 	old := h.alice.open("/c/board/__history/" + saved[0].Name)
 	old.wants("changed")
-	put := func(frame string) int {
-		status, _ := h.alice.send(http.MethodPut, "/api/canvases/board/data/viewer/k", `1`, http.Header{frameHeader: {frame}, "Content-Type": {"application/json"}})
-		return status
-	}
-	if got := put(old.frame); got != http.StatusConflict {
-		t.Errorf("her data from an old version = %d, want 409", got)
-	}
-	if got := put(now.frame); got != http.StatusNoContent {
-		t.Errorf("her data from the page = %d", got)
+	if old.mark != "" || strings.Contains(old.shell, `"storage"`) {
+		t.Error("an old version gets her data")
 	}
 }
 

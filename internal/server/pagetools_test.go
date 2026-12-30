@@ -139,12 +139,13 @@ func (b *browser) send(method, path, body string, more http.Header) (int, string
 // view is a page as a browser has it open: scrim's shell and the document in it.
 type view struct {
 	b                  *browser
-	id, frame          string
+	id, frame, mark    string
 	shell, page        string
 	shellHead, docHead http.Header
 }
 
 var frameTokenIn = regexp.MustCompile(`/__raw/([A-Za-z0-9_-]{43})/`)
+var blockedMarkIn = regexp.MustCompile(`"X-Scrim-Blocked-Shell": "([A-Za-z0-9_-]{43})"`)
 
 func (b *browser) open(path string) *view {
 	b.h.t.Helper()
@@ -156,6 +157,9 @@ func (b *browser) open(path string) *view {
 		b.h.t.Fatalf("opening %s = %d", path, resp.StatusCode)
 	}
 	v.shell, v.shellHead, v.frame = string(body), resp.Header, m[1]
+	if m := blockedMarkIn.FindStringSubmatch(v.shell); m != nil {
+		v.mark = m[1]
+	}
 	resp = v.file("")
 	body, _ = io.ReadAll(resp.Body)
 	if resp.StatusCode != http.StatusOK {
@@ -960,8 +964,8 @@ func TestBlockedPageReachesNobodyElse(t *testing.T) {
 	h.must("alice", http.MethodPut, "/api/canvases/board/data/shared/seed", `"by its owner's agent"`)
 	h.put("alice", "board", "scrim.json", `{}`)
 	before := h.alice.open("/c/board/")
-	put := func(b *browser, frame, scope string) int {
-		status, _ := b.send(http.MethodPut, "/api/canvases/board/data/"+scope+"/k", `1`, http.Header{"X-Scrim-Frame": {frame}, "Content-Type": {"application/json"}})
+	put := func(b *browser, mark, scope string) int {
+		status, _ := b.send(http.MethodPut, "/api/canvases/board/data/"+scope+"/k", `1`, http.Header{blockedShellHeader: {mark}, "Content-Type": {"application/json"}})
 		return status
 	}
 	if got := put(h.alice, "", "shared"); got != http.StatusNoContent {
@@ -972,10 +976,10 @@ func TestBlockedPageReachesNobodyElse(t *testing.T) {
 	}
 	h.put("alice", "board", "scrim.json", boardTools)
 	v := h.alice.open("/c/board/")
-	if got := put(h.alice, v.frame, "shared"); got != http.StatusForbidden {
+	if got := put(h.alice, v.mark, "shared"); got != http.StatusForbidden {
 		t.Errorf("writing shared data = %d, want 403", got)
 	}
-	if status, _ := h.alice.send(http.MethodDelete, "/api/canvases/board/data/shared/k", "", http.Header{"X-Scrim-Frame": {v.frame}}); status != http.StatusForbidden {
+	if status, _ := h.alice.send(http.MethodDelete, "/api/canvases/board/data/shared/k", "", http.Header{blockedShellHeader: {v.mark}}); status != http.StatusForbidden {
 		t.Errorf("deleting shared data = %d, want 403", status)
 	}
 	if status, body := h.alice.fetch(http.MethodGet, "/api/canvases/board/data/shared/seed"); status != http.StatusOK {
@@ -987,23 +991,33 @@ func TestBlockedPageReachesNobodyElse(t *testing.T) {
 	if rec := h.as("alice", http.MethodPut, "/api/canvases/board/data/shared/seed", `2`); rec.Code != http.StatusNoContent {
 		t.Errorf("her agent's shared data = %d", rec.Code)
 	}
-	// Her own data takes a frame with the block, and hers.
-	bobs := h.bob.open("/c/board/")
-	for name, frame := range map[string]string{"no frame": "", "from before": before.frame, "bob's": bobs.frame} {
-		if got := put(h.alice, frame, "viewer"); got != http.StatusConflict {
+	// Her own data takes a shell with the block, and hers of this canvas.
+	h.create("alice", "other")
+	h.put("alice", "other", "index.html", "<p>hi")
+	h.put("alice", "other", "scrim.json", boardTools)
+	if before.mark != "" {
+		t.Errorf("a shell without the block has the mark %s", before.mark)
+	}
+	for name, mark := range map[string]string{"none": "", "a frame token": v.frame, "bob's": h.bob.open("/c/board/").mark, "another page's": h.alice.open("/c/other/").mark} {
+		if got := put(h.alice, mark, "viewer"); got != http.StatusConflict {
 			t.Errorf("%s: writing her data = %d, want 409", name, got)
 		}
-		header := http.Header{"X-Scrim-Frame": {frame}}
+		header := http.Header{blockedShellHeader: {mark}}
 		for path, method := range map[string]string{"viewer": http.MethodGet, "viewer/k": http.MethodGet, "viewer/k?": http.MethodDelete, "local": http.MethodPost} {
 			if status, body := h.alice.send(method, "/api/canvases/board/data/"+path, "", header); status != http.StatusConflict {
 				t.Errorf("%s: %s %s = %d %s, want 409", name, method, path, status, body)
 			}
 		}
 	}
-	if got := put(h.alice, v.frame, "viewer"); got != http.StatusNoContent {
+	if got := put(h.alice, v.mark, "viewer"); got != http.StatusNoContent {
 		t.Errorf("her data from her frame = %d", got)
 	}
-	if status, body := h.alice.send(http.MethodPost, "/api/canvases/board/data/local", `["a","b"]`+"\n", http.Header{"X-Scrim-Frame": {v.frame}}); status != http.StatusNoContent {
+	// Also when the hub restarted or the tab was idle, and every frame token ended.
+	h.s.frames.dropCanvas("board")
+	if got := put(h.alice, v.mark, "viewer"); got != http.StatusNoContent {
+		t.Errorf("her data after the frame token ended = %d", got)
+	}
+	if status, body := h.alice.send(http.MethodPost, "/api/canvases/board/data/local", `["a","b"]`+"\n", http.Header{blockedShellHeader: {v.mark}}); status != http.StatusNoContent {
 		t.Errorf("localStorage from her frame = %d %s", status, body)
 	}
 	for _, gone := range []string{"fullscreen; clipboard-write", "edit-toggle", `"line"`} {

@@ -675,7 +675,7 @@
   }
 
   function perform(d) {
-    var init = { credentials: "same-origin", cache: "no-store"{{if .Blocked}}, headers: { "X-Scrim-Frame": {{.FrameToken}} }{{end}} };
+    var init = { credentials: "same-origin", cache: "no-store"{{if .Blocked}}, headers: { "X-Scrim-Blocked-Shell": {{.BlockedMark}} }{{end}} };
     if (d.op === "capabilities") {
       // Only expose operations this frame can actually use. Review and
       // agent actions belong to the trusted shell, never canvas scripts.
@@ -800,7 +800,7 @@
     };
     fetch(base + "local" + query, {
       method: "POST", credentials: "same-origin", cache: "no-store", body: body,
-      headers: { "Content-Type": "application/x-ndjson"{{if .Blocked}}, "X-Scrim-Frame": {{.FrameToken}}{{end}} }, keepalive: body.length < KEEPALIVE_CHARS
+      headers: { "Content-Type": "application/x-ndjson"{{if .Blocked}}, "X-Scrim-Blocked-Shell": {{.BlockedMark}}{{end}} }, keepalive: body.length < KEEPALIVE_CHARS
     }).then(function (resp) {
       if (resp.status === 429 || resp.status >= 500) {
         retry(1000 * Number(resp.headers.get("Retry-After")));

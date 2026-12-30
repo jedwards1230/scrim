@@ -2,7 +2,10 @@ package server
 
 import (
 	"bytes"
+	"crypto/hmac"
+	"crypto/sha256"
 	_ "embed"
+	"encoding/base64"
 	"mime"
 	"net/http"
 	"path"
@@ -74,15 +77,21 @@ func (s *Server) setBlockedShellPolicy(w http.ResponseWriter, r *http.Request, i
 // from a shell whose frame has the block, or canvas id needs none. A tab from
 // before the block may still hold a page that can pass on what it reads.
 func (s *Server) framesBlocked(r *http.Request, id string) bool {
-	if !s.blocks(id) {
-		return true
-	}
-	g, ok := s.frames.lookup(r.Header.Get(frameHeader), id)
-	return ok && g.blocked && g.snapshot == "" && g.sessionID == sessionIDFrom(r.Context())
+	return !s.blocks(id) || hmac.Equal([]byte(r.Header.Get(blockedShellHeader)), []byte(blockedShellMark(r, id)))
 }
 
-// frameHeader carries the shell's frame token to the storage API.
-const frameHeader = "X-Scrim-Frame"
+// blockedShellHeader carries blockedShellMark to the storage API.
+const blockedShellHeader = "X-Scrim-Blocked-Shell"
+
+// blockedShellMark is what only a shell with the block is given, for the session
+// and the canvas it is for. No page can send a header there, so it needn't be a
+// secret. It isn't the frame token, which ends when the hub restarts or the tab
+// is idle: what the page saves after that would be lost.
+func blockedShellMark(r *http.Request, id string) string {
+	mac := hmac.New(sha256.New, []byte(sessionIDFrom(r.Context())))
+	mac.Write([]byte("blocked shell\n" + id))
+	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
+}
 
 // frameAddress is canvasFrameRoot with the hub's origin, for a policy to name.
 func (s *Server) frameAddress(r *http.Request, id, tok string) string {

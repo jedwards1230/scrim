@@ -114,13 +114,15 @@ type shellData struct {
 	EveryBrowser bool
 	// Blocked is whether the page is served with the block (pagetools_block.go).
 	// The shell then offers it nothing that reaches another person, and shows
-	// the hub with FrameToken that its own frame is one with the block. PageTools
-	// adds the tools bridge, and ToolsURL is its API: empty for a viewer who
-	// isn't signed in, who only ever gets placeholders.
-	Blocked    bool
-	FrameToken string
-	PageTools  bool
-	ToolsURL   string
+	// the storage API with BlockedMark that its own frame is one with the block.
+	// PageTools adds the tools bridge, which names its page by FrameToken, and
+	// ToolsURL is its API: empty for a viewer who isn't signed in, who only ever
+	// gets placeholders.
+	Blocked     bool
+	BlockedMark string
+	FrameToken  string
+	PageTools   bool
+	ToolsURL    string
 	// CanShare and CanDelete are the owner-or-admin decision reused verbatim
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
@@ -302,7 +304,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
 	}
 	if blocked {
-		data.Blocked, data.FrameToken = true, frameTok
+		data.Blocked, data.BlockedMark, data.FrameToken = true, blockedShellMark(r, id), frameTok
 		data.Sandbox, data.LineView = blockedSandbox, false
 		if data.PageTools = s.tools != nil; data.PageTools && sessionIDFrom(r.Context()) != "" && !claims.Admin {
 			data.ToolsURL = "/api/canvases/" + id + "/" + pageToolsSegment
