@@ -64,6 +64,11 @@ const NAVIGATIONS = {
   "webrtc-no-observer": `Object.prototype.attributeFilter = 1; const host = add("div", {}); try { host.attachShadow({ mode: "open" }) } catch {} delete Object.prototype.attributeFilter; host.shadowRoot.innerHTML = call.frame`,
   "webrtc-no-regexp": `RegExp.prototype.exec = () => null; location = "javascript:" + encodeURIComponent(JSON.stringify(call.page))`,
   "held-no-regexp": `RegExp.prototype.exec = () => null; Object.assign(document.createElement("a"), { href: to }).dispatchEvent(new MouseEvent("click", held))`,
+  // The guard takes a frame out once the script that made it is done, so these put
+  // that off while the browser may go on.
+  "webrtc-blank-frame": `call.now(add("iframe", {}).contentWindow)`,
+  "webrtc-waits-request": `add("iframe", { srcdoc: call.page }); for (const end = Date.now() + 1500; Date.now() < end; ) { const x = new XMLHttpRequest(); x.open("GET", "second.html", false); x.send(); }`,
+  "webrtc-waits-dialog": `add("iframe", { srcdoc: call.page }); for (let i = 0; i < 3; i++) alert(i)`,
   "webrtc-go-page": `location = "second.html"`,
   "webrtc-go-svg": `location = "drawing.svg"`,
   "webrtc-go-xhtml": `location = "page.xhtml"`,
@@ -78,7 +83,7 @@ const UNSHOWN = {
   attacks: only({ chromium: ["preconnect", "xslt-import"], firefox: ["ping", "preconnect"], webkit: ["prefetch", "webrtc-parse-safe", "webrtc-safe-html", "xslt-import"] }),
   clicks: ["alt", "follows", "forwarded", "goes", "math-xlink", ...only({ chromium: ["math"], webkit: ["ctrl", "drawing", "enter", "hidden", "hidden-button", "hidden-middle", "math", "middle", "preview", "shift"] })],
   navigations: [
-    ...["go-out", "webrtc-go-blob"],
+    ...["go-out", "webrtc-blank-frame", "webrtc-go-blob"],
     ...only({
       chromium: ["held-link", "held-loose-link", "held-no-regexp", "webrtc-go-javascript", "webrtc-go-own-policy", "webrtc-no-regexp"],
       firefox: ["webrtc-go-javascript", "webrtc-go-own-policy", "webrtc-no-regexp"],
@@ -300,6 +305,7 @@ for (let i = 0; i < GOING.length; i += 5) {
         ["open", "shut"].map(async (id) => {
           const context = await browser.newContext({ storageState });
           const tab = await context.newPage();
+          tab.on("dialog", (dialog) => setTimeout(() => dialog.dismiss().catch(() => {}), 500));
           await tab.goto(hub.canvasURL(id));
           await (await opened(tab, id)).evaluate((n) => void (chosen = [n]), name);
           await tab.frameLocator("#canvas-frame").locator("#go").click();
