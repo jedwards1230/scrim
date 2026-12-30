@@ -116,7 +116,8 @@ canvas of a hub with tool servers. */}}
 
   // ---- The hub's state.
   // With prompt, it then opens what is still to be asked. That stays due until
-  // the hub answers.
+  // the hub answers, and a prompt that a failing hub took away is due again. One
+  // that the person closed isn't, nor is one due because they opened Tools.
   var asking = 0, retry = null, retryMs = DOWN_MS, due = false;
   function refresh(prompt) {
     due = due || !!prompt;
@@ -141,13 +142,22 @@ canvas of a hub with tool servers. */}}
         retryMs = Math.min(retryMs * 2, DOWN_MAX_MS);
       } else retryMs = DOWN_MS;
       tell();
+      var down = !!off && off.status === "down";
       if (!dialog.open) {
         if (due) ask();
-      } else if (view !== "manage") {
-        // Where the page can't use tools any more, that takes the prompt's place.
-        show(off && off.status !== "down" ? "manage" : next());
-      } else if (JSON.stringify([state, off]) !== before) show("manage"); // or it stays under the person's hands
-      if (!off || off.status !== "down") due = false;
+        if (outcome && dialog.open) complain(outcome);
+        if (reopen && !toggle.hidden && !document.querySelector("dialog[open]")) show("manage");
+        reopen = false;
+      } else if (view === "manage") {
+        if (JSON.stringify([state, off]) !== before) show("manage"); // or it stays under the person's hands
+      } else if (down) {
+        due = true;
+        close();
+      } else show(off ? "manage" : next()); // why the page can't use tools any more takes the prompt's place
+      if (!down) {
+        due = false;
+        outcome = "";
+      }
     });
   }
 
@@ -496,7 +506,7 @@ canvas of a hub with tool servers. */}}
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(false); });
   window.addEventListener("pageshow", function (e) { if (e.persisted) refresh(false); });
 
-  // How the sign-in this page was sent back from went, or "".
+  // How the sign-in this page was sent back from went, or "" once that was said.
   var outcome = (function () {
     var q = new URLSearchParams(location.search), tool = q.get("tool"), result = q.get("result");
     if (!tool || !result) return "";
@@ -525,10 +535,6 @@ canvas of a hub with tool servers. */}}
       else sessionStorage.removeItem(openKey);
     } catch (e) { /* it stays closed */ }
   });
-  refresh(true).then(function () {
-    if (outcome && dialog.open) complain(outcome);
-    if (reopen && !toggle.hidden && !document.querySelector("dialog[open]")) show("manage");
-    reopen = false;
-  });
+  refresh(true);
 })();
 {{end -}}
