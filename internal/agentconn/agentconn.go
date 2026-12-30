@@ -50,8 +50,8 @@ import (
 	"time"
 )
 
-// fileName is the agent-connection document under the meta directory.
-const fileName = "agent-connections.json"
+// FileName is the agent-connection document under the meta directory.
+const FileName = "agent-connections.json"
 
 // TouchInterval is how stale a record's LastSeen must be before Admit persists
 // a fresh one -- the same five-minute floor internal/session uses, for the same
@@ -126,7 +126,7 @@ type Store struct {
 // is not created until the first connection is recorded.
 func New(metaDir string) *Store {
 	s := &Store{
-		path: filepath.Join(metaDir, fileName),
+		path: filepath.Join(metaDir, FileName),
 		now:  time.Now,
 	}
 	s.mu.Lock()

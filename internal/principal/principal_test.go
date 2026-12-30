@@ -73,7 +73,7 @@ func TestRegistryPersistsAcrossInstances(t *testing.T) {
 func TestForwardedSourceKeepsItsPersistedValue(t *testing.T) {
 	dir := t.TempDir()
 	old := `[{"email":"alice@example.com","groups_seen":["eng"],"first_seen":"2026-07-01T00:00:00Z","last_seen":"2026-07-01T00:00:00Z","source":"cf-header"}]`
-	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(old), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	r := New(dir)
@@ -83,7 +83,7 @@ func TestForwardedSourceKeepsItsPersistedValue(t *testing.T) {
 	if err := r.Observe("bob@example.com", "", nil, SourceForwardedHeader); err != nil {
 		t.Fatal(err)
 	}
-	b, err := os.ReadFile(filepath.Join(dir, fileName))
+	b, err := os.ReadFile(filepath.Join(dir, FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +94,7 @@ func TestForwardedSourceKeepsItsPersistedValue(t *testing.T) {
 
 func TestCorruptFileToleratedAsEmpty(t *testing.T) {
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, fileName), []byte("{not json"), 0o644); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte("{not json"), 0o644); err != nil {
 		t.Fatal(err)
 	}
 	r := New(dir)

@@ -74,8 +74,8 @@ import (
 	"time"
 )
 
-// fileName is the account document under the meta directory.
-const fileName = "accounts.json"
+// FileName is the account document under the meta directory.
+const FileName = "accounts.json"
 
 // errUnreadable / errCorrupt / errConflict are the fail-closed load states.
 // They are deliberately path-free and carry no file content.
@@ -180,7 +180,7 @@ type Store struct {
 // created until the first account is recorded.
 func New(metaDir string) *Store {
 	s := &Store{
-		path: filepath.Join(metaDir, fileName),
+		path: filepath.Join(metaDir, FileName),
 		now:  time.Now,
 	}
 	s.mu.Lock()

@@ -64,10 +64,10 @@ func TestMissingFileIsEmptyStore(t *testing.T) {
 	if !strings.HasPrefix(raw, TokenPrefix) {
 		t.Errorf("raw token %q lacks the %q prefix secret scanners match", raw, TokenPrefix)
 	}
-	if d.Hash == "" || strings.Contains(string(readFile(t, filepath.Join(dir, fileName))), raw) {
+	if d.Hash == "" || strings.Contains(string(readFile(t, filepath.Join(dir, FileName))), raw) {
 		t.Error("the raw token must never be stored, only its hash")
 	}
-	info, err := os.Stat(filepath.Join(dir, fileName))
+	info, err := os.Stat(filepath.Join(dir, FileName))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -140,7 +140,7 @@ func TestFailsClosed(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			path := filepath.Join(dir, fileName)
+			path := filepath.Join(dir, FileName)
 			tt.setup(t, path)
 			var before []byte
 			if info, err := os.Stat(path); err == nil && !info.IsDir() {
@@ -214,7 +214,7 @@ func TestFailClosedRecoversWhenRepaired(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			path := filepath.Join(dir, fileName)
+			path := filepath.Join(dir, FileName)
 			tt.breakIt(t, path)
 			clock := &fakeClock{t: time.Date(2026, 12, 20, 0, 0, 0, 0, time.UTC)}
 			s := newTestStore(t, dir, clock)
@@ -245,7 +245,7 @@ func TestFailClosedRecoversWhenRepaired(t *testing.T) {
 // load and gone after the next write.
 func TestLegacyUserTokensBecomeDevices(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	if err := os.WriteFile(path, readFile(t, filepath.Join("testdata", "usertoken-v0.json")), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -324,7 +324,7 @@ func TestLegacyIdleTokensExpireOnUpgrade(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, fileName), readFile(t, filepath.Join("testdata", "usertoken-v0.json")), 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, FileName), readFile(t, filepath.Join("testdata", "usertoken-v0.json")), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			s := newTestStore(t, dir, &fakeClock{t: tt.now})
@@ -414,7 +414,7 @@ func TestExpiresAt(t *testing.T) {
 // written at most once per TouchInterval.
 func TestAuthenticateDoesNotTouchDisk(t *testing.T) {
 	dir := t.TempDir()
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	clock := &fakeClock{t: time.Date(2027, 1, 1, 0, 0, 0, 0, time.UTC)}
 	s := newTestStore(t, dir, clock)
 	raw, _, err := s.Mint("laptop", "alice@example.com", "")
@@ -557,7 +557,7 @@ func TestPin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	before := readFile(t, path)
 
 	if _, err := s.Pin(unpinned.ID, ""); err == nil {
@@ -616,7 +616,7 @@ func TestPinFailsClosed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	if err := os.WriteFile(path, []byte(`[{`), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -641,7 +641,7 @@ func TestUnpin(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	before := readFile(t, path)
 	if _, err := s.Pin(pinLater.ID, "sub-alice"); err != nil {
 		t.Fatal(err)
@@ -694,7 +694,7 @@ func TestPinDoesNotSurviveARollback(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	path := filepath.Join(dir, fileName)
+	path := filepath.Join(dir, FileName)
 	var old []preMigrationDevice
 	if err := json.Unmarshal(readFile(t, path), &old); err != nil {
 		t.Fatal(err)

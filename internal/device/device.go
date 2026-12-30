@@ -63,10 +63,10 @@ import (
 	"time"
 )
 
-// fileName is the device document under the meta directory. It keeps the old
+// FileName is the device document under the meta directory. It keeps the old
 // user-token store's name on purpose: that file IS the device store's first
 // version (see the package doc).
-const fileName = "tokens.json"
+const FileName = "tokens.json"
 
 // TokenPrefix starts every device token minted by this package, so a leaked
 // one is recognisable to a secret scanner (and to a person reading a config
@@ -157,7 +157,7 @@ type Store struct {
 // policy (DefaultIdleTTL and DefaultMaxLifetime in the hub).
 func New(metaDir string, idleTTL, maxLifetime time.Duration) *Store {
 	s := &Store{
-		path:        filepath.Join(metaDir, fileName),
+		path:        filepath.Join(metaDir, FileName),
 		now:         time.Now,
 		idleTTL:     idleTTL,
 		maxLifetime: maxLifetime,

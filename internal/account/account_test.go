@@ -44,13 +44,13 @@ func TestMissingFileIsEmptyStore(t *testing.T) {
 	if err != nil || len(recs) != 0 {
 		t.Fatalf("List() = %v, %v; want empty, nil", recs, err)
 	}
-	if _, err := os.Stat(filepath.Join(dir, fileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(dir, FileName)); !os.IsNotExist(err) {
 		t.Fatalf("accounts.json exists before any account was recorded (stat err %v)", err)
 	}
 	if _, created, err := s.Upsert(Profile{Subject: "sub-a", Email: "a@example.com"}); err != nil || !created {
 		t.Fatalf("Upsert on a fresh store = created %v, err %v; want true, nil", created, err)
 	}
-	info, err := os.Stat(filepath.Join(dir, fileName))
+	info, err := os.Stat(filepath.Join(dir, FileName))
 	if err != nil {
 		t.Fatalf("accounts.json not written: %v", err)
 	}
@@ -78,7 +78,7 @@ func TestCorruptFileFailsClosed(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			path := filepath.Join(dir, fileName)
+			path := filepath.Join(dir, FileName)
 			if tc.asDir {
 				if err := os.Mkdir(path, 0o700); err != nil {
 					t.Fatal(err)

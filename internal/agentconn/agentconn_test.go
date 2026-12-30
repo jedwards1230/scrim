@@ -336,7 +336,7 @@ func TestRevocationFromAnEarlierReleaseStaysRevoked(t *testing.T) {
 	id := RecordID("sub-alice", "claude-desktop")
 	old := `[{"id":"` + id + `","sub":"sub-alice","client_id":"claude-desktop","email":"alice@example.com",` +
 		`"first_seen":"2026-08-01T10:00:00Z","last_seen":"2026-08-01T10:00:00Z","revoked_at":"2026-08-02T10:00:00Z"}]`
-	if err := os.WriteFile(filepath.Join(dir, fileName), []byte(old), 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte(old), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	s := New(dir)
@@ -433,7 +433,7 @@ func TestAdmitWithoutSubjectRecordsNothing(t *testing.T) {
 	if err != nil || !ok {
 		t.Fatalf("Admit with no subject = (%v, %v), want (true, nil)", ok, err)
 	}
-	if _, err := os.Stat(filepath.Join(filepath.Dir(s.path), fileName)); !os.IsNotExist(err) {
+	if _, err := os.Stat(filepath.Join(filepath.Dir(s.path), FileName)); !os.IsNotExist(err) {
 		t.Errorf("a subject-less Admit wrote the registry (stat err = %v), want nothing recorded", err)
 	}
 }
@@ -506,7 +506,7 @@ func TestCorruptFileFailsClosed(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			dir := t.TempDir()
-			if err := os.WriteFile(filepath.Join(dir, fileName), tc.data, 0o600); err != nil {
+			if err := os.WriteFile(filepath.Join(dir, FileName), tc.data, 0o600); err != nil {
 				t.Fatal(err)
 			}
 			s := New(dir)
@@ -533,7 +533,7 @@ func TestUnreadableFileFailsClosed(t *testing.T) {
 		t.Skip("running as root: permission bits do not deny reads")
 	}
 	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, fileName), []byte("[]"), 0o000); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), []byte("[]"), 0o000); err != nil {
 		t.Fatal(err)
 	}
 	if err := New(dir).Err(); err == nil {
@@ -589,7 +589,7 @@ func TestPruneKeepsRevocations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := os.WriteFile(filepath.Join(dir, fileName), data, 0o600); err != nil {
+	if err := os.WriteFile(filepath.Join(dir, FileName), data, 0o600); err != nil {
 		t.Fatal(err)
 	}
 

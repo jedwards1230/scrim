@@ -41,8 +41,8 @@ const (
 	SourceForwardedHeader = "cf-header"
 )
 
-// fileName is the registry's single JSON document under the meta directory.
-const fileName = "principals.json"
+// FileName is the registry's single JSON document under the meta directory.
+const FileName = "principals.json"
 
 // lastSeenStep is how stale LastSeen may get before a sighting that changes
 // nothing else is written. An agent is seen on each of its requests, and each
@@ -61,7 +61,7 @@ type Registry struct {
 // created until the first Observe that has something to persist.
 func New(metaDir string) *Registry {
 	return &Registry{
-		path: filepath.Join(metaDir, fileName),
+		path: filepath.Join(metaDir, FileName),
 		now:  time.Now,
 	}
 }

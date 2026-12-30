@@ -1526,7 +1526,8 @@ paths:
         already the author of every one of these canvases. It is idempotent: a re-run moves
         nothing. Each canvas moves under its own write lock; a canvas whose metadata cannot be read
         or written is listed under `failed`, the rest still move, and the response is `500`, so
-        re-running finishes the job.
+        re-running finishes the job. A canvas directory with a reserved name (see
+        `CreateCanvasRequest`) is listed there too, dry run included, and is never changed.
       security:
         - pushToken: []
       parameters:
@@ -1598,7 +1599,8 @@ paths:
         cannot be read or written is listed under `failed`, the rest still migrate, and the
         response is `500`, so re-running finishes the job. A canvas whose metadata has a field
         this version does not know is also listed under `failed`, in every mode, and is never
-        rewritten, so no run drops that field. An apply records the pins it made in
+        rewritten, so no run drops that field; so is a canvas directory with a reserved name (see
+        `CreateCanvasRequest`). An apply records the pins it made in
         `identity-migration.pins.json` under the meta dir (and adopts any account already recorded
         that it would pin); a later run lists a record it pinned
         to a different account than the address resolves to now (an older scrim dropped the pin)
@@ -3018,7 +3020,9 @@ components:
       name: id
       in: path
       required: true
-      description: Canvas id. Must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`.
+      description: >-
+        Canvas id. Must match `^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$`. A write that would create or
+        change a canvas with a reserved name (see `CreateCanvasRequest`) is refused.
       schema:
         type: string
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
@@ -3094,7 +3098,7 @@ components:
               path: {type: string}
     BadRequest:
       description: >-
-        Invalid request (bad canvas id, malformed body, invalid file path, or bad tar entry).
+        Invalid request (bad or reserved canvas id, malformed body, invalid file path, or bad tar entry).
         Handler-level: `application/json`. The gate emits one plain-text `400` of its own, for a
         write whose path names an unparseable canvas id.
       content:
@@ -4167,7 +4171,10 @@ components:
         id:
           type: string
           pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
-          description: The new canvas's id.
+          description: >-
+            The new canvas's id. Names the hub uses for its own files (`accounts`,
+            `agent-connections`, `principals`, `sessions`, `tokens`, `tool-connections`, in any
+            case) are reserved and answer `400`.
         title:
           type: string
         description:
@@ -4230,7 +4237,9 @@ components:
         to:
           type: string
           pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
-          description: The target canvas id (must differ from the source).
+          description: >-
+            The target canvas id (must differ from the source). Reserved names answer `400`, as
+            for a create.
         overwrite:
           type: boolean
           default: false
