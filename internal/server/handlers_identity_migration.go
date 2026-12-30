@@ -237,8 +237,11 @@ func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request)
 	for _, info := range infos {
 		if err := m.canvas(info.ID); err != nil {
 			msg := "the canvas's metadata could not be read or written"
-			if errors.Is(err, canvas.ErrMetaUnknownFields) {
+			switch {
+			case errors.Is(err, canvas.ErrMetaUnknownFields):
 				msg = "the canvas's metadata has fields this version of scrim does not know; left unchanged"
+			case errors.Is(err, canvas.ErrReservedID):
+				msg = reservedNameFailure
 			}
 			m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "canvas", ID: info.ID, Error: msg})
 		}

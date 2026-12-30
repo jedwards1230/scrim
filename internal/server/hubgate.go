@@ -1120,6 +1120,9 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 		if !ok {
 			return false
 		}
+		if canvas.CheckReserved(s.metaDir, id) != nil {
+			return true // the handler answers 400 and says why (lockForWrite)
+		}
 		allowed, err := s.canIfExists(id, identity.Manage, c)
 		return err == nil && allowed
 	}
@@ -1127,6 +1130,9 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 	if !ok {
 		// An unrecognized write target -- fail closed.
 		return false
+	}
+	if strings.HasPrefix(r.URL.Path, "/api/push/") && canvas.CheckReserved(s.metaDir, id) != nil {
+		return true // as for a create
 	}
 	// An owner that cannot be read refuses the write. Handlers re-run the same
 	// decision under the canvas's lock (lockForWrite), since ownership can

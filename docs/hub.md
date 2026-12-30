@@ -1432,6 +1432,28 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `push-staging/` | Pushes and copies in progress | Nothing; temporary |
 | `daemon.json` | Running process state | Rewritten at start |
 
+### Reserved canvas names
+
+A canvas's record is `meta/<id>.json`, next to the hub's own files. So on a hub
+these names can't be canvas names, in upper or lower case:
+
+`accounts`, `agent-connections`, `principals`, `sessions`, `tokens`, `tool-connections`
+
+Creating, pushing, posting or copying to one answers `400` with "that name is
+reserved". The list is the same on every hub, whether or not it uses that
+file yet. The local daemon keeps none of these files and reserves nothing, so a
+local canvas with such a name needs another one on the hub.
+
+A directory with a reserved name can still be under `canvases/`, from an older
+version or copied there by hand. The hub never writes a record for it and never
+deletes the file its name matches: it can't be changed, shared, copied or
+deleted through the hub, the startup sweep skips it and says so in the log, and
+the two migrations list it under `failed`. To use it again, stop the hub, rename
+the directory to a free id and start the hub. The canvas then belongs to `admin`
+until its ownership is [moved](#operator-migration). If an
+older version already wrote a canvas record over one of the files, the hub
+reports that file as unreadable: restore or reset it, as below.
+
 ### What failing closed means
 
 The store files fail closed. If one exists but can't be read or parsed,

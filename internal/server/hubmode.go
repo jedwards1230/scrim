@@ -210,6 +210,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		return nil, err
 	}
 	s := New(cfg)
+	canvas.ReserveFiles(s.metaDir, hubFiles...)
 	s.hubCfg = &hubConfig{
 		disabled:      disabled,
 		mode:          mode,
@@ -430,7 +431,8 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 
 // migrateLegacyOwners assigns owner="admin" to every canvas that has no owner
 // recorded yet, creating an admin-owned meta file for a legacy canvas that has
-// none. One whose metadata cannot be read is skipped. Idempotent and
+// none. One whose metadata cannot be read is skipped, and so is one with a
+// reserved name (hubFiles). Idempotent and
 // best-effort (see NewHub).
 func (s *Server) migrateLegacyOwners() {
 	infos, err := canvas.List(s.canvasesDir, s.metaDir)
@@ -439,6 +441,11 @@ func (s *Server) migrateLegacyOwners() {
 		return
 	}
 	for _, info := range infos {
+		if canvas.CheckReserved(s.metaDir, info.ID) != nil {
+			// Its metadata file is one of the hub's own (hubFiles).
+			logging.Error(logging.CategoryConfig, errors.New("legacy owner sweep: a canvas directory has a name the hub uses for its own files; left as it is (see docs/hub.md, Reserved canvas names)"))
+			continue
+		}
 		if info.MetaErr != nil {
 			// Not ownerless: its owner cannot be read, so it is not the
 			// admin's to stamp (and SetOwner would refuse).

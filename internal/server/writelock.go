@@ -27,6 +27,9 @@ func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, a identity
 		}
 	}
 	switch {
+	case errors.Is(err, canvas.ErrReservedID):
+		writeJSONError(w, http.StatusBadRequest, err.Error())
+		return nil, false
 	case errors.Is(err, errWriteDenied):
 		s.denyWrite(w, r, c, deviceFrom(r.Context()))
 		return nil, false
@@ -65,7 +68,15 @@ func (s *Server) lockCanvas(ids ...string) func() {
 	return release
 }
 
+// lockAuthorized locks the canvases and checks that c may do a to each. Every
+// write to a canvas on a hub, new or not, goes through it, so it is also where
+// a reserved name is refused, to the admin too (canvas.CheckReserved).
 func (s *Server) lockAuthorized(c identity.Claims, a identity.Action, ids ...string) (func(), error) {
+	for _, id := range ids {
+		if err := canvas.CheckReserved(s.metaDir, id); err != nil {
+			return nil, err
+		}
+	}
 	release := s.lockCanvas(ids...)
 	for _, id := range ids {
 		allowed, err := s.canIfExists(id, a, c)

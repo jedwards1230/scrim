@@ -49,8 +49,8 @@ import (
 	"github.com/jedwards1230/scrim/internal/logging"
 )
 
-// fileName is the sessions document under the meta directory.
-const fileName = "sessions.json"
+// FileName is the sessions document under the meta directory.
+const FileName = "sessions.json"
 
 // TouchInterval is how stale a record's LastSeen must be before Renew
 // persists a fresh one -- and, with it, the slid expiry. Doing either on every
@@ -138,7 +138,7 @@ type Store struct {
 // never cross.
 func New(metaDir string, idleTTL, maxLifetime time.Duration) *Store {
 	s := &Store{
-		path:        filepath.Join(metaDir, fileName),
+		path:        filepath.Join(metaDir, FileName),
 		now:         time.Now,
 		idleTTL:     idleTTL,
 		maxLifetime: maxLifetime,

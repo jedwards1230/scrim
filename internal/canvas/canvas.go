@@ -280,6 +280,9 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 	if err := ValidateID(id); err != nil {
 		return "", err
 	}
+	if err := CheckReserved(metaDir, id); err != nil {
+		return "", err
+	}
 	// Serialize the metadata read->mutate->write against every other writer of
 	// this id, so a concurrent grant op (or another Create) can't clobber it.
 	defer metaLocks.Lock(id)()
@@ -620,6 +623,9 @@ func Delete(canvasesDir, metaDir, id string) error {
 	if err := ValidateID(id); err != nil {
 		return err
 	}
+	if err := CheckReserved(metaDir, id); err != nil {
+		return err
+	}
 	dir := Dir(canvasesDir, id)
 	if err := os.RemoveAll(dir); err != nil {
 		return fmt.Errorf("removing canvas %s: %w", id, err)
@@ -875,6 +881,9 @@ func CopyMeta(metaDir, from, to string) error {
 	if err := ValidateID(to); err != nil {
 		return err
 	}
+	if err := errors.Join(CheckReserved(metaDir, from), CheckReserved(metaDir, to)); err != nil {
+		return err
+	}
 	data, err := os.ReadFile(metaPath(metaDir, from))
 	if err != nil {
 		if errors.Is(err, os.ErrNotExist) {
@@ -925,6 +934,9 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 		return err
 	}
 	if err := ValidateID(to); err != nil {
+		return err
+	}
+	if err := errors.Join(CheckReserved(metaDir, from), CheckReserved(metaDir, to)); err != nil {
 		return err
 	}
 	var m meta
@@ -1080,7 +1092,12 @@ func writeMeta(metaDir, id string, m meta) error {
 
 // writeMetaFile replaces id's metadata file with data, atomically. Writing a new
 // file each time also makes one an older build left readable by others private.
+// Every metadata write ends here, so this is where a reserved id is refused
+// (CheckReserved) for the callers that did not check sooner.
 func writeMetaFile(metaDir, id string, data []byte) error {
+	if err := CheckReserved(metaDir, id); err != nil {
+		return err
+	}
 	if err := os.MkdirAll(metaDir, 0o755); err != nil { //nolint:gosec // metadata dir is user-owned working state, not sensitive
 		return fmt.Errorf("creating metadata dir: %w", err)
 	}
