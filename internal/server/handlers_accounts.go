@@ -134,6 +134,7 @@ func (s *Server) handlePatchAccount(w http.ResponseWriter, r *http.Request) {
 		s.retireFramesEditableBy(s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject))
 		s.endToolSubject(rec.Subject)
 		s.endPageTools(func(subject, _ string) bool { return subject == rec.Subject })
+		s.reconcileAllPageTools() // they may be a trusted page author
 	}
 	writeJSON(w, http.StatusOK, toAccountResponse(rec))
 }

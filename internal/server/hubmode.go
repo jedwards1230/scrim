@@ -107,6 +107,10 @@ type HubOptions struct {
 	// Tools, when non-nil, lists the remote MCP servers people may connect with a
 	// login of their own (toolconns.go). Accounts hubs only.
 	Tools *toolconn.Config
+	// PageAuthors are the email addresses of the people whose code may read tools
+	// as whoever looks at it (pageauthors.go). Without them, a page reads only as
+	// a viewer who is its one author. Needs Tools.
+	PageAuthors []string
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
@@ -121,6 +125,7 @@ type hubConfig struct {
 	attestorToken string
 	readToken     string
 	operatorEmail string
+	pageAuthors   []string // normalized
 	// oidcIssuer is the hub's own OIDC issuer, empty on an Open hub: a
 	// forwarded actor is taken for an account only when its token came from
 	// it (attestedAccount).
@@ -200,6 +205,10 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	if err := opts.checkTools(mode); err != nil {
 		return nil, err
 	}
+	pageAuthors, err := parsePageAuthors(opts.PageAuthors, opts.Tools != nil)
+	if err != nil {
+		return nil, err
+	}
 	nets, err := parseCIDRs(opts.AllowCIDRs)
 	if err != nil {
 		return nil, err
@@ -218,6 +227,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		attestorToken: opts.AttestorToken,
 		readToken:     opts.ReadToken,
 		operatorEmail: strings.TrimSpace(opts.OperatorEmail),
+		pageAuthors:   pageAuthors,
 		oidcIssuer:    oidcIssuer(opts.OIDC),
 		secureCookies: opts.SecureCookies,
 		allowedNets:   nets,
@@ -425,6 +435,8 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// (scrubbed) but never blocks the hub from serving, since enforcement already
 	// treats an empty owner as admin-owned (ownerOrAdmin).
 	s.migrateLegacyOwners()
+	s.checkPageAuthors()
+	s.reconcileAllPageTools()
 
 	return s, nil
 }

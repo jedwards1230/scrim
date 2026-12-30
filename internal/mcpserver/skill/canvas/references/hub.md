@@ -98,6 +98,7 @@ asks each viewer in the browser.
      connect: "Connect notes to see yours", approve: "Allow this page to see yours",
      declined: "Use the Tools button above to see yours",
      down: "Notes isn't answering", no_access: "You can't see this here",
+     not_trusted: "This page can't show yours. The Tools button above says why.",
    };
    tools.onStatus("notes", async (status) => {
      box.className = status === "ready" ? "" : "scrim-placeholder"; // a dashed box
@@ -116,6 +117,12 @@ asks each viewer in the browser.
    loads nothing from anywhere else**, and has no pop-ups, downloads, frames or forms
    that submit. That stays so for the canvas's ID after the tools are taken out, so
    try it on a new canvas, not one people use.
+
+**Who may write it matters.** A page reads as a viewer only if everyone who can edit it, and
+everyone who wrote part of it, is that viewer or a trusted author the operator listed. Otherwise
+its status is `not_trusted` for them. So share such a page to view or comment, not to edit. If
+someone else wrote part of it, review its files and `push` all of them for the user, or make
+a new canvas if you have no `push`.
 
 Changing the page asks every other viewer to allow it again, so batch your edits.
 

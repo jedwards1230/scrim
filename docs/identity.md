@@ -350,6 +350,9 @@ answer goes out. All of this has to hold:
   count.
 - The canvas's `scrim.json` and the operator's list both name the tool, and its server
   marks it read-only.
+- Everyone who can edit the canvas, and everyone who wrote what is in it, is that person or
+  a [trusted author](hub.md#trusted-authors). A device or an agent counts as its person. The
+  admin push token is no person, so what it wrote fails.
 - That person allowed this canvas to read, and since then its files, owner and tools
   are the same but for their own edits.
 - The page that asks is one the hub served to this session, with

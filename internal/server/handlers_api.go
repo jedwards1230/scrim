@@ -91,6 +91,7 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		defer unlock()
 		owner = s.ownerRef(claimsFrom(r.Context()))
 	}
+	created := false
 	if !canvas.Exists(s.canvasesDir, body.ID) {
 		// The admin token creates nothing on an Accounts hub, decided here
 		// under the lock as well as at the gate; and a new canvas must not
@@ -101,6 +102,7 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		if s.isHub() && !s.advanceCanvasVersion(w, body.ID) {
 			return
 		}
+		created = true
 	} else if s.isHub() && !s.setCanvasETag(w, body.ID) {
 		return
 	}
@@ -115,6 +117,9 @@ func (s *Server) handleCreateCanvas(w http.ResponseWriter, r *http.Request) {
 		logging.Error(logging.CategoryHTTP, errors.New("create canvas: writing canvas failed"))
 		writeJSONError(w, http.StatusInternalServerError, "failed to create canvas")
 		return
+	}
+	if s.isHub() && created {
+		s.recordCreator(body.ID, claimsFrom(r.Context()).Account)
 	}
 	// Lenient on both: canvasResponse claims no owner or visibility for
 	// metadata it could not read.

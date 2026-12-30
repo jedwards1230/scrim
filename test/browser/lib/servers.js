@@ -218,8 +218,8 @@ export class Hub extends Server {
   // tools lists the remote MCP servers people can connect to here, as
   // {name: [tools]}. They are all the fake provider's one server, which has the
   // read-only tools of the first. With proxied, hub.proxy stands in front and
-  // knows every request.
-  async start(browser, roles = {}, tools = {}, proxied = false) {
+  // knows every request. authors are the trusted page authors besides the person.
+  async start(browser, roles = {}, tools = {}, proxied = false, authors = []) {
     const idpPort = await freePort();
     const [readOnly] = Object.values(tools);
     this.idp = new Process(
@@ -248,7 +248,7 @@ export class Hub extends Server {
       ...["--oidc-redirect-url", `${this.url}/auth/callback`, "--oidc-secure-cookies=false"],
       // Fixed, so a sign-in survives a restart as it does on a real hub.
       ...["--oidc-session-secret", "browser-test-session-secret-0123456789"],
-      ...(readOnly ? await this.toolArgs(tools) : []),
+      ...(readOnly ? await this.toolArgs(tools, ["person", ...authors]) : []),
     ];
     await this.run();
 
@@ -263,9 +263,14 @@ export class Hub extends Server {
       if (Object.hasOwn(roles, id)) await this.grantPerson(id, roles[id]);
       else await this.giveToPerson(id);
     }
+    // Nobody is known to have written a file put on the hub's disk. With tools
+    // that matters, so the person pushes theirs again.
+    const pushed = readOnly ? Object.keys(this.canvases).filter((id) => !Object.hasOwn(roles, id)) : [];
+    if (pushed.length) await this.login(browser);
+    await Promise.all(pushed.map((id) => this.push(id, this.canvases[id])));
   }
 
-  async toolArgs(tools) {
+  async toolArgs(tools, authors) {
     const [, url, issuer, control] = await this.idp.waitUntil(() => this.idp.output.match(/^tools (\S+) (\S+) (\S+)$/m));
     this.control = control;
     const write = (name, content) => {
@@ -277,6 +282,7 @@ export class Hub extends Server {
     return [
       ...["--tool-servers-file", write("tool-servers.json", JSON.stringify({ servers }))],
       ...["--tool-secret-file", write("tool-secret", "browser-test-tool-secret-0123456789")],
+      ...["--tool-page-authors", authors.map((name) => `${name}@browser.example`).join()],
     ];
   }
 

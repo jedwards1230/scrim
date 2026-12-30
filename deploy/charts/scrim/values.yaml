@@ -86,6 +86,12 @@ hub:
   #     tools: [search_notes, read_note]
   toolServers: []
 
+  # The email addresses of the people whose pages may show each viewer their own
+  # data from hub.toolServers (SCRIM_TOOL_PAGE_AUTHORS; docs/hub.md, "Trusted
+  # authors"). Empty is the safe default: a page then reads only for a viewer who
+  # is its one author. Each must have signed in once with the address verified.
+  toolPageAuthors: []
+
   # Extra environment for the hub, as a NAME: value map (rendered into the
   # hub ConfigMap). Use envFrom for values that must come from a Secret.
   extraEnv: {}

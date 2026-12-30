@@ -192,6 +192,9 @@ admin token's alone, through a transfer or the one-time
   [connect their own logins](#tool-connections) to remote MCP servers you list, and
   [pages read from them](#pages-that-read-tools). Off
   by default; both or neither, and Accounts hubs only.
+- `--tool-page-authors EMAIL,…` (env `SCRIM_TOOL_PAGE_AUTHORS`) lists the
+  [trusted authors](#trusted-authors): whose pages may read as whoever looks at them.
+  Without it, a page reads only for a viewer who is its one author.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 
@@ -1301,7 +1304,9 @@ A page lists what it reads in a file `scrim.json` beside its `index.html`:
 ```
 
 Only tools that the operator lists too, and that their server marks read-only, can
-be called. A canvas without that list is served exactly as before.
+be called. A canvas without that list is served exactly as before. The hub also
+has to know that all of the page's code is from the viewer or from
+[trusted authors](#trusted-authors).
 
 ```js
 const tools = await scrim.use("tools");
@@ -1325,6 +1330,7 @@ CSS overrides it.
 | `declined` | They said *Not now*, or stopped allowing it |
 | `ready` | Calls can work |
 | `down` | The server didn't answer. It turns `ready` again after a while, so the page can try |
+| `not_trusted` | The page may hold code from somebody who isn't a [trusted author](#trusted-authors). Nothing the viewer does changes that |
 | `no_access` | It can't work for them: they are not signed in, opened the page with a share link, the server refuses their login, or the page or operator doesn't list it |
 
 A failed call rejects with an `Error` whose `code` is a status above other than
@@ -1353,6 +1359,67 @@ Results are not kept on the hub, and are sent with `no-store`.
 
 A call is under way until its answer has reached the browser. One that stops reading
 is cut off after two minutes, and no answer takes longer than five.
+
+### Trusted authors
+
+A page's code sees what it reads, so the hub first decides whose code that is. A page
+gets a viewer's data only if everybody whose code may be in it is **that viewer or a
+trusted author**. The hub checks this by itself, when it says what the page may do,
+when somebody allows it, and before and after each call. It doesn't matter which
+browser the viewer has. It counts:
+
+- **Whoever can change the page now**: its owner and everyone who may edit it. A group
+  or *everyone* with editing always fails, since the hub can't list who that is, and so
+  does an address that nobody has signed in with yet. Viewers and commenters don't count.
+- **Whoever wrote what is in it**, also if they can't edit it any more, or did so before
+  it was copied, transferred or taken back to an older version.
+
+List the trusted authors by email in `--tool-page-authors`. An entry means the account
+that holds the address, like `--operator-email`: its person has to have signed in once,
+with the provider reporting the address verified. Entries that name nobody, or a disabled
+account, trust nobody, and the hub logs an error for each at the start. A malformed or
+repeated entry, or a list without tool servers, stops the start. By default the list is
+empty, and a page then reads only for a viewer who is its one author.
+
+**List only people you would trust with every viewer's data.** A person's devices and
+agents count as that person, so that goes for what their agents write too.
+
+A page that fails asks its viewers for nothing and shows its placeholders. The **Tools**
+button says so. Its owner also reads there who else can edit it, or that others may have
+written part of it. An owner who isn't on the list reads that the page works for them only.
+When a page stops passing (a new editor, a new owner, an entry gone at the next start),
+the approvals of it end and the calls under way stop.
+
+#### Who wrote a page
+
+The hub keeps the accounts that wrote each canvas's files in `meta/content-writers/<id>`, and
+beside each saved version. It holds nothing else, and no answer gives the names out.
+
+| Change | Who counts as its writers then |
+|---|---|
+| `scrim push`, `scrim post`: every file replaced | Whoever pushed, alone |
+| One file written or edited, by API, MCP or in the browser | Those from before, and whoever wrote |
+| A copy, or a return to a saved version | Those of the copied canvas or that version, and whoever did it |
+| A transfer, a new title, the migrations | No change |
+| Anything with the **admin push token** | Unknown |
+| Edits straight on the hub's disk | No change |
+
+Unknown writers fail for everybody. That is so for **canvases and saved versions from before
+the hub kept this record**, for one that can't be read, and for a change that the hub's end
+cut short. The admin push token is a shared secret that names nobody, so what it wrote
+could be anybody's. For the same reason, a canvas that the admin still owns always fails:
+[transfer](#operator-migration) it to a person first.
+
+**To get a canvas out of that**, a trusted author reads through its files and pushes all of them
+again: `scrim push <id>`, or the `push` tool of a local `scrim mcp`. They are then its only
+writer. Someone who isn't on the list can do the same for a page that only they look at. Agents on the hosted MCP server can write single files only, so they make a new canvas.
+
+A change on the hub's disk is the operator's own doing, and the hub can't see who made it.
+It leaves the record as it is, and still makes the hub ask for a new approval
+([below](#who-sees-what)).
+
+What this doesn't cover is in the
+[threat model](threat-model.md#only-trusted-authors-pages-get-a-viewers-data).
 
 ### Who sees what
 
@@ -1421,6 +1488,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `canvases/<id>/` | Canvas files | That canvas only |
 | `versions/<id>/` | Snapshots | That canvas's snapshots only |
 | `meta/content-versions/<id>` | Live content revision, not a backup | Versioned reads and writes fail for that canvas |
+| `meta/content-writers/<id>`, `versions/<id>/*.writers` | [Which accounts wrote](#who-wrote-a-page) the files | That page reads no tools until someone pushes all its files |
 | `meta/<id>.json` | A canvas's title, icon, owner and grants | That canvas is refused (`500` or a denial), never read as unowned |
 | `meta/accounts.json` | Accounts: disable flags, email bindings | **Store failure**, see below |
 | `meta/tokens.json` | Devices | **Store failure** |

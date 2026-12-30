@@ -42,6 +42,8 @@ hub:
       url: https://weather.example.com/mcp
       auth: none
       tools: [forecast]
+  # Whose pages may read from them as whoever looks.
+  toolPageAuthors: [operator@example.com, author@example.com]
   ingress:
     enabled: true
     className: nginx

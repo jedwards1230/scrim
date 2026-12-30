@@ -143,6 +143,7 @@ func (s *Server) handleCopyCanvas(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	change.brings(s.writersOf(from))
 	var metaErr error
 	if targetExists {
 		ok = s.overwriteCopy(w, from, to, staging, stagingRoot, &stagingOwned, &metaErr)

@@ -183,6 +183,7 @@ func (s *Server) handleCreateSnapshot(w http.ResponseWriter, r *http.Request) {
 		}
 		return
 	}
+	saveWriters(snapshotWritersPath(entry), "", s.writersOf(id))
 	// Snapshotting the files does not change the live content.
 	setVersionHeader(w, current)
 	writeJSON(w, http.StatusCreated, map[string]string{"name": entry.Name, "dir": entry.Dir, "version": current})
@@ -227,7 +228,8 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	versions := s.cfg.VersionsDir()
-	if _, err := snapshot.Resolve(versions, id, name); err != nil {
+	entry, err := snapshot.Resolve(versions, id, name)
+	if err != nil {
 		revertFailed(w, err)
 		return
 	}
@@ -235,6 +237,7 @@ func (s *Server) handleRevertSnapshot(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
+	change.brings(readWriters(snapshotWritersPath(entry), ""))
 	if _, err := snapshot.Revert(canvas.Dir(s.canvasesDir, id), versions, id, name); err != nil {
 		if errors.Is(err, snapshot.ErrNotPutBack) {
 			s.restoreCanvasVersion(id, current) // keep every recovery copy

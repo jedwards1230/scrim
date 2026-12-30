@@ -8,6 +8,7 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -125,11 +126,12 @@ type pageToolRefusal struct {
 func (e *pageToolRefusal) Error() string { return e.msg }
 
 var (
-	errPageGone    = &pageToolRefusal{http.StatusNotFound, "not_found", "canvas not found"}
-	errPageChanged = &pageToolRefusal{http.StatusConflict, "changed", "the page changed: load it again"}
-	errPageApprove = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
-	errPageTool    = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
-	errPageStore   = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
+	errPageGone     = &pageToolRefusal{http.StatusNotFound, "not_found", "canvas not found"}
+	errPageChanged  = &pageToolRefusal{http.StatusConflict, "changed", "the page changed: load it again"}
+	errPageApprove  = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
+	errPageTool     = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
+	errPageDistrust = &pageToolRefusal{http.StatusForbidden, "not_trusted", "this page may hold code from someone the hub's operator hasn't listed as a trusted author"}
+	errPageStore    = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
 )
 
 // pageToolFailure turns what stopped a call into its refusal. A tool server's
@@ -178,7 +180,8 @@ func writePageToolError(w http.ResponseWriter, err error) {
 //
 // Access is decided before anything of the canvas is read. Without it the answer
 // is the same as for a canvas that isn't there, also when its record can't be
-// read, since nobody's access can be told then.
+// read, since nobody's access can be told then. A page that this person has to
+// trust somebody else's code in is errPageDistrust, with the state.
 func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, error) {
 	failed := func() { logging.Error(logging.CategoryConfig, errors.New("page tools: reading a canvas failed")) }
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
@@ -199,6 +202,12 @@ func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, erro
 		return pageToolState{}, errPageStore
 	}
 	st.tools, st.servers = s.offered(s.declaredTools(id))
+	if st.distrust = s.distrustOf(id, c.Account, st.owner, grants); st.distrust != nil && len(st.tools) > 0 {
+		s.endPageTools(func(subject, canvas string) bool { return subject == c.Subject && canvas == id })
+		return st, errPageDistrust
+	}
+	shared := slices.ContainsFunc(grants, func(g canvas.Grant) bool { return g.Kind != canvas.GrantLink })
+	st.ownOnly = shared && s.distrustOf(id, "", st.owner, grants) != nil
 	return st, nil
 }
 
@@ -221,6 +230,11 @@ type pageToolsResponse struct {
 	Owned    bool   `json:"owned"`
 	// NeedsSignIn is as for tool connections.
 	NeedsSignIn bool `json:"needs_sign_in"`
+	// NotTrusted is set when the page may not read tools as this person, whatever
+	// they allow. Only the owner is told why.
+	NotTrusted *pageDistrust `json:"not_trusted,omitempty"`
+	// OwnOnly tells the owner that it would be, for everyone they share it with.
+	OwnOnly bool `json:"own_only,omitempty"`
 }
 
 // handlePageTools serves GET /api/canvases/{id}/tools. It contacts no server.
@@ -235,6 +249,15 @@ func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id stri
 	if err == nil && s.pageTools.Err() != nil {
 		err = errPageStore
 	}
+	owned := ownerMark(st.owner) == "sub:"+c.Subject
+	if errors.Is(err, errPageDistrust) {
+		out := pageToolsResponse{Servers: []pageToolServer{}, Owner: s.personLabel(st.owner), Owned: owned, NotTrusted: &pageDistrust{}}
+		if owned {
+			out.NotTrusted = st.distrust
+		}
+		writeJSON(w, http.StatusOK, out)
+		return
+	}
 	if err != nil {
 		writePageToolError(w, err)
 		return
@@ -247,7 +270,8 @@ func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id stri
 	a, asked := s.pageTools.approval(c.Subject, id)
 	out := pageToolsResponse{
 		Servers: []pageToolServer{}, Approved: asked && st.approvedBy(a), Asked: asked, Question: st.question(c.Subject),
-		Owner: s.personLabel(st.owner), Owned: ownerMark(st.owner) == "sub:"+c.Subject, NeedsSignIn: !caller.Key.Valid(),
+		Owner: s.personLabel(st.owner), Owned: owned, NeedsSignIn: !caller.Key.Valid(),
+		OwnOnly: owned && st.ownOnly,
 	}
 	for _, srv := range statuses {
 		if tools := st.tools[srv.Server.Name]; len(tools) > 0 {

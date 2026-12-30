@@ -267,7 +267,9 @@ Everything that depends on another controller is off or empty by default:
   to them; it takes the same fields as the hub's JSON file. The chart mounts the
   keys of `secrets.toolsSecret` as files in `/etc/scrim/tool-secrets`, so a
   server's `client_secret_file` is `/etc/scrim/tool-secrets/<key>`. Rendering
-  fails without `hub.oidc.issuer`.
+  fails without `hub.oidc.issuer`. `hub.toolPageAuthors` lists the emails of the
+  [people whose pages](../../../docs/hub.md#trusted-authors) may read them for every
+  viewer. Empty, a page reads only for a viewer who is its one author.
 - **Telemetry** — off. To send [metrics and traces](../../../docs/hub.md#telemetry)
   to an OpenTelemetry collector, set `hub.extraEnv`:
 

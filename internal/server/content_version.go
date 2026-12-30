@@ -86,12 +86,14 @@ func syncMetadataDir(dir string) {
 	}
 }
 
+// removeCanvasVersion removes who wrote that version too.
 func (s *Server) removeCanvasVersion(id string) error {
-	err := os.Remove(s.canvasVersionPath(id))
-	if errors.Is(err, os.ErrNotExist) {
-		return nil
+	for _, path := range []string{s.canvasVersionPath(id), s.writersPath(id)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			return err
+		}
 	}
-	return err
+	return nil
 }
 
 func setVersionHeader(w http.ResponseWriter, version string) {

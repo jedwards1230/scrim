@@ -7,6 +7,9 @@
 {{- if and .Values.hub.toolServers (not .Values.hub.oidc.issuer) }}
 {{- fail "hub.toolServers needs hub.oidc.issuer: people connect their own logins, so they have to sign in to the hub first" }}
 {{- end }}
+{{- if and .Values.hub.toolPageAuthors (not .Values.hub.toolServers) }}
+{{- fail "hub.toolPageAuthors needs hub.toolServers: it says whose pages may read from them" }}
+{{- end }}
 apiVersion: apps/v1
 kind: Deployment
 metadata:

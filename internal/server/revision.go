@@ -34,6 +34,10 @@ type canvasChange struct {
 	undo             snapshot.Entry
 	// keeps is whose page tool approval lasts through this change, "" for nobody.
 	keeps string
+	// writer is the account that makes the change, "" if it is no person's, and
+	// writers who wrote the canvas once it is made (pageauthors.go).
+	writer  string
+	writers writers
 	// continues is the record of an earlier save whose snapshot this one
 	// shares (continueEdit); nil when undo is this change's own.
 	continues *snapshot.Revision
@@ -52,7 +56,12 @@ func (s *Server) startChange(w http.ResponseWriter, r *http.Request, id, base, o
 // the live files need an automatic snapshot. A write whose snapshot cannot be
 // saved is refused with the live files untouched.
 func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id, base, operation string, automatic bool) (canvasChange, bool) {
-	change := canvasChange{id: id, base: base, result: rand.Text(), keeps: s.keepsApproval(r, id, operation)}
+	var before writers
+	if base != "" {
+		before = readWriters(s.writersPath(id), base)
+	}
+	change := canvasChange{id: id, base: base, result: rand.Text(), keeps: s.keepsApproval(r, id, operation), writer: claimsFrom(r.Context()).Account}
+	change.writers = writersAfter(operation, before, change.writer)
 	if automatic || (base != "" && (operation == "copy" || operation == "revert")) {
 		label := "pre" + strings.TrimPrefix(operation, "file.")
 		create := snapshot.Create
@@ -76,7 +85,7 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 						versionFailed(w, err)
 						return canvasChange{}, false
 					}
-					continued.keeps = change.keeps
+					continued.keeps, continued.writer, continued.writers = change.keeps, change.writer, change.writers
 					return continued, true
 				}
 			}
@@ -98,6 +107,7 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 			return canvasChange{}, false
 		}
 		change.undo = entry
+		saveWriters(snapshotWritersPath(entry), "", before)
 	}
 	// Durably invalidate the old validator BEFORE publishing new bytes. A
 	// crash may leave unchanged files under a fresh token, never the reverse.
@@ -126,11 +136,9 @@ func dropUndo(entry snapshot.Entry) {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("removing recovery snapshot: %w", fsCause(err)))
 		return
 	}
-	if entry.Automatic() {
-		for _, suffix := range []string{".pending", ".json"} {
-			if err := os.Remove(entry.Dir + suffix); err != nil && !errors.Is(err, os.ErrNotExist) {
-				logging.Error(logging.CategoryHTTP, fmt.Errorf("removing revision: %w", fsCause(err)))
-			}
+	for _, path := range []string{entry.Dir + ".pending", entry.Dir + ".json", snapshotWritersPath(entry)} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("removing revision: %w", fsCause(err)))
 		}
 	}
 }
@@ -140,9 +148,11 @@ func dropUndo(entry snapshot.Entry) {
 // claiming the change landed. Even a failure publishing the record after the
 // swap must not put the old validator back onto the new bytes.
 func (s *Server) commitChange(w http.ResponseWriter, change canvasChange) bool {
+	saveWriters(s.writersPath(change.id), change.result, change.writers)
 	if change.keeps != "" {
 		s.carryApproval(change.id, change.keeps)
 	}
+	s.reconcilePageTools(change.id)
 	if change.continues != nil {
 		if err := recordContinued(change); err != nil {
 			logging.Error(logging.CategoryHTTP, fmt.Errorf("extending revision: %w", fsCause(err)))

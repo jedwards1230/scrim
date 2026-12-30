@@ -90,6 +90,8 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	toolServersFile := fs.String("tool-servers-file", os.Getenv("SCRIM_TOOL_SERVERS_FILE"), "off unless set: JSON list of the remote MCP servers people may connect to with their own login, see docs/hub.md; needs --tool-secret-file and OIDC (env SCRIM_TOOL_SERVERS_FILE)")
 	toolSecretFile := fs.String("tool-secret-file", os.Getenv("SCRIM_TOOL_SECRET_FILE"), "file with the hub's half of the key those logins are encrypted under: at least 32 random characters, used for nothing else (env SCRIM_TOOL_SECRET_FILE)")
 
+	toolPageAuthors := fs.String("tool-page-authors", os.Getenv("SCRIM_TOOL_PAGE_AUTHORS"), "comma-separated account emails of the people whose pages may read tools as whoever looks at them; without it, a page reads only as a viewer who is its one author; needs --tool-servers-file (env SCRIM_TOOL_PAGE_AUTHORS)")
+
 	if err := parseArgs(fs, args); err != nil {
 		return exitForParseErr(err)
 	}
@@ -147,6 +149,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		ReadToken:           *readToken,
 		AllowCIDRs:          splitCSV(*allow),
 		OperatorEmail:       *operatorEmail,
+		PageAuthors:         splitCSV(*toolPageAuthors),
 		// One flag governs every cookie the hub sets -- the read-token cookie
 		// here and the OIDC cookies below both read *secureCookies -- so the
 		// two can never drift into a state where one credential rides HTTPS-only
@@ -211,6 +214,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	}
 	if opts.Tools != nil {
 		_, _ = fmt.Fprintln(stderr, "scrim hub:", opts.Tools.Summary())
+		_, _ = fmt.Fprintf(stderr, "scrim hub: Pages that read tools: %d trusted authors.\n", len(opts.PageAuthors))
 	}
 
 	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)

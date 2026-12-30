@@ -31,6 +31,9 @@ func TestHubToolServersFlags(t *testing.T) {
 		"missing file":    {[]string{"--tool-servers-file", dir + "/none", "--tool-secret-file", secret}, nil, "tool servers file"},
 		"open hub":        {[]string{"--tool-servers-file", servers, "--tool-secret-file", secret}, nil, "need people to sign in"},
 		"open hub by env": {nil, map[string]string{"SCRIM_TOOL_SERVERS_FILE": servers, "SCRIM_TOOL_SECRET_FILE": secret}, "need people to sign in"},
+		"authors alone":   {[]string{"--tool-page-authors", "a@example.com"}, nil, "no list of tool servers"},
+		"authors by env":  {nil, map[string]string{"SCRIM_TOOL_PAGE_AUTHORS": "a@example.com"}, "no list of tool servers"},
+		"a bad author":    {[]string{"--tool-page-authors", "a@example.com,team"}, nil, "trusted page author 2 is not"},
 	} {
 		t.Run(name, func(t *testing.T) {
 			for k, v := range c.env {

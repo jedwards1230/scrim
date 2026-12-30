@@ -348,7 +348,8 @@ Common to every local verb:
 `--idle-timeout` (disabled), `--no-mdns` (on), the `--oidc-*` family (`issuer`, `client-id`,
 `client-secret`, `redirect-url`, `post-logout-redirect-url`, `scopes`, `session-secret`,
 `session-ttl`, `session-max-lifetime`, `secure-cookies`), and `--tool-servers-file`/
-`SCRIM_TOOL_SERVERS_FILE` with `--tool-secret-file`/`SCRIM_TOOL_SECRET_FILE` (off).
+`SCRIM_TOOL_SERVERS_FILE` with `--tool-secret-file`/`SCRIM_TOOL_SECRET_FILE` and
+`--tool-page-authors`/`SCRIM_TOOL_PAGE_AUTHORS` (off).
 
 `--oidc-session-ttl` (default `168h`) is an **idle** window, not an absolute lifetime: using a
 session slides its deadline forward, so an active user is never signed out mid-use.
@@ -569,7 +570,7 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   `meta/tool-connections.json` (0600), `meta/page.tools.json` (0600), `meta/accounts.json`
   (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/canvas-data/local/<id>/`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,
-  `meta/comments/<id>.json` (§7.9). On a hub, a canvas id can't be the name of one of the hub's own
+  `meta/content-writers/<id>`, `meta/comments/<id>.json` (§7.9). On a hub, a canvas id can't be the name of one of the hub's own
   files in `meta/` ([hub.md](hub.md#reserved-canvas-names)).
 
 **Collaboration end state.** Sharing is finished when a canvas can be handed to another person

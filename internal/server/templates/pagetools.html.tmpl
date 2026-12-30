@@ -115,8 +115,12 @@ canvas of a hub with tool servers. */}}
   }
 
   // ---- The hub's state.
-  var asking = 0, retry = null, retryMs = DOWN_MS;
+  // With prompt, it then opens what is still to be asked. That stays due until
+  // the hub answers, and a prompt that a failing hub took away is due again. One
+  // that the person closed isn't, nor is one due because they opened Tools.
+  var asking = 0, retry = null, retryMs = DOWN_MS, due = false;
   function refresh(prompt) {
+    due = due || !!prompt;
     if (!base || off && off.code === "unsupported") { tell(); return Promise.resolve(); }
     var n = ++asking;
     return fetch(base, { credentials: "same-origin", cache: "no-store" }).then(function (resp) {
@@ -129,16 +133,31 @@ canvas of a hub with tool servers. */}}
       return [null, { status: "down", code: "unavailable", message: "the hub can’t be reached" }];
     }).then(function (answer) {
       if (n !== asking) return;
+      var before = JSON.stringify([state, off]);
       state = answer[0];
-      off = answer[1];
+      off = answer[1] || (state.not_trusted ? { status: "not_trusted", code: "not_trusted", message: "this page may hold code from someone who isn’t a trusted author" } : null);
       clearTimeout(retry);
       if (off && off.status === "down") {
-        retry = setTimeout(function () { refresh(true); }, retryMs);
+        retry = setTimeout(function () { refresh(false); }, retryMs);
         retryMs = Math.min(retryMs * 2, DOWN_MAX_MS);
       } else retryMs = DOWN_MS;
       tell();
-      if (dialog.open) show(view === "manage" ? "manage" : next());
-      else if (prompt) ask();
+      var down = !!off && off.status === "down";
+      if (!dialog.open) {
+        if (due) ask();
+        if (outcome && dialog.open) complain(outcome);
+        if (reopen && !toggle.hidden && !document.querySelector("dialog[open]")) show("manage");
+        reopen = false;
+      } else if (view === "manage") {
+        if (JSON.stringify([state, off]) !== before) show("manage"); // or it stays under the person's hands
+      } else if (down) {
+        due = true;
+        close();
+      } else show(off ? "manage" : next()); // why the page can't use tools any more takes the prompt's place
+      if (!down) {
+        due = false;
+        outcome = "";
+      }
     });
   }
 
@@ -289,17 +308,21 @@ canvas of a hub with tool servers. */}}
         body: JSON.stringify({ question: state.question })
       }).then(function (resp) {
         if (resp.ok) return refresh();
-        if (resp.status === 409) {
-          about = null; // drawn anew, even if it asks the same
-          return refresh().then(function () { complain("The page changed just now. Look again before you allow it."); });
-        }
-        fail("Couldn’t save that (HTTP " + resp.status + "). Nothing was allowed.");
-      }, function () { fail("Couldn’t reach the hub. Nothing was allowed."); });
+        var failed = "Couldn’t save that (HTTP " + resp.status + "). Nothing was allowed.";
+        if ([401, 403, 404, 409].indexOf(resp.status) < 0) return still(fail, failed);
+        if (view === "allow") about = null; // drawn anew, even if it asks the same
+        return refresh().then(function () {
+          still(complain, resp.status === 409 ? "The page changed just now. Look again before you allow it." : failed);
+        });
+      }, function () { still(fail, "Couldn’t reach the hub. Nothing was allowed."); });
+      // The prompt may be gone by now, or be another one.
+      function still(say, message) { if (dialog.open && view === "allow") say(message); }
     }));
   }
   function drawManage() {
     titleEl.textContent = "Tools on this page";
-    if (off) {
+    if (off && off.status === "not_trusted") drawNotTrusted(state.not_trusted);
+    else if (off) {
       textEl.append(paragraph("", [off.message.charAt(0).toUpperCase() + off.message.slice(1) + "."]));
     } else {
       textEl.append(
@@ -307,6 +330,9 @@ canvas of a hub with tool servers. */}}
         toolList(true),
         paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), "."))
       );
+      if (state.own_only) {
+        textEl.append(paragraph("", ["It works for you only. Others you share it with see none of their data, because the hub’s operator hasn’t listed you as a trusted author."]));
+      }
     }
     actionsEl.append(button("Close", false, close));
     if (off) return;
@@ -331,11 +357,38 @@ canvas of a hub with tool servers. */}}
       }));
     }
   }
+  // Only the owner is told whose code it could be, and what to do about it.
+  function drawNotTrusted(why) {
+    textEl.append(paragraph("", ["This page can’t read your tools, so it shows none of your data."]));
+    if (!state.owned) {
+      textEl.append(
+        paragraph("", ["It is a page by ", owner(), ", and it may hold code from someone the hub’s operator hasn’t listed as a trusted author."]),
+        paragraph("small", ["You can’t allow it yourself. Its owner can see here what to do."])
+      );
+      return;
+    }
+    textEl.append(paragraph("", ["It can only do that when all of its code is from you, or from trusted authors the hub’s operator listed."]));
+    var ul = el("ul");
+    if (why.can_edit) {
+      var li = el("li");
+      li.append(strong(["Others can edit it: "]));
+      why.can_edit.forEach(function (name, i) { li.append(i ? ", " : "", el("bdi", "", name)); });
+      li.append(el("span", "small", "Under Share, make them viewers or commenters. Or ask the operator to list them: people only, not a group or everyone."));
+      ul.append(li);
+    }
+    if (why.written_by_others) {
+      var wrote = el("li");
+      wrote.append(strong(["Someone else may have written part of it, or scrim doesn’t know who did."]),
+        el("span", "small", "Check its files, then push all of them again yourself with scrim push. That makes you its author."));
+      ul.append(wrote);
+    }
+    textEl.append(ul);
+  }
   function link(to, text) { var a = el("a", "", text); a.href = to; return a; }
   toggle.addEventListener("click", function (e) {
     if (!e.isTrusted) return;
     show("manage");
-    if (off && off.status === "down") refresh(false);
+    refresh(false); // who may edit the page can have changed, and nothing tells
   });
 
   // ---- Calls.
@@ -402,7 +455,7 @@ canvas of a hub with tool servers. */}}
         var code = body.code || (resp.status === 401 ? "login_required" : resp.status === 403 ? "forbidden" : "unavailable");
         if (code === "down" || code === "timeout") note(call.server, "down");
         if (code === "no_access") note(call.server, "no_access");
-        if (["connect", "approve", "login_required", "not_found", "ended"].indexOf(code) >= 0) refresh(true);
+        if (["connect", "approve", "login_required", "not_found", "not_trusted", "ended"].indexOf(code) >= 0) refresh(true);
         answer(call, { code: code, message: body.error || "HTTP " + resp.status });
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.
@@ -453,7 +506,7 @@ canvas of a hub with tool servers. */}}
   document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(false); });
   window.addEventListener("pageshow", function (e) { if (e.persisted) refresh(false); });
 
-  // How the sign-in this page was sent back from went, or "".
+  // How the sign-in this page was sent back from went, or "" once that was said.
   var outcome = (function () {
     var q = new URLSearchParams(location.search), tool = q.get("tool"), result = q.get("result");
     if (!tool || !result) return "";
@@ -469,6 +522,19 @@ canvas of a hub with tool servers. */}}
     };
     return Object.hasOwn(text, result) && /^[a-z0-9-]{1,40}$/.test(tool) ? tool + text[result] : "";
   })();
-  refresh(true).then(function () { if (outcome && dialog.open) complain(outcome); });
+
+  // An open dialog holds an edit's reload back (reloadPage), but one that had
+  // begun already takes it along. Open it again then.
+  var openKey = "scrim-tools-open:" + id, reopen = false;
+  try {
+    reopen = !!sessionStorage.getItem(openKey) && performance.getEntriesByType("navigation")[0].type === "reload";
+  } catch (e) { /* it stays closed */ }
+  window.addEventListener("pagehide", function () {
+    try {
+      if (reopen || dialog.open && view === "manage") sessionStorage.setItem(openKey, "1");
+      else sessionStorage.removeItem(openKey);
+    } catch (e) { /* it stays closed */ }
+  });
+  refresh(true);
 })();
 {{end -}}

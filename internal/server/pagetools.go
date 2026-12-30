@@ -168,6 +168,18 @@ func (p *pageToolStore) approvedCanvases(subject string) []string {
 	return ids
 }
 
+// canvases are those that anybody has an approval of.
+func (p *pageToolStore) canvases() []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var ids []string
+	for key := range p.approvals {
+		ids = append(ids, key[1])
+	}
+	slices.Sort(ids)
+	return slices.Compact(ids)
+}
+
 // subjects are those with an approval of canvas id or a call from it.
 func (p *pageToolStore) subjects(id string) map[string]bool {
 	p.mu.Lock()
@@ -459,6 +471,11 @@ type pageToolState struct {
 	tools   toolList
 	servers map[string]string // by name, the address of each in tools
 	content string
+	// distrust is why the page may not read these tools as this person, or nil.
+	distrust *pageDistrust
+	// ownOnly is set when it may as its owner, but as nobody else it is shared
+	// with: they are its author, and not a trusted one.
+	ownOnly bool
 }
 
 // approval is what subject allows by saying yes to canvas id in this state.
@@ -512,9 +529,13 @@ func (s *Server) carryApproval(id, subject string) {
 	s.pageTools.carry(subject, id, content)
 }
 
-// reconcilePageTools ends the approvals of everyone who can no longer view
-// canvas id. Unlike stored data, an approval ends too when that can't be told.
+// reconcilePageTools ends the approvals and calls of everyone as whom canvas id's
+// page may no longer read tools (mayReadTools). Unlike stored data, an approval
+// ends too when that can't be told. The caller holds the canvas's lock.
 func (s *Server) reconcilePageTools(id string) {
+	if s.pageTools == nil || len(s.pageTools.subjects(id)) == 0 {
+		return
+	}
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
 	s.endLostAccess(id, func(subject string) bool {
 		rec, ok, lookupErr := s.accounts.Lookup(subject)
@@ -522,13 +543,13 @@ func (s *Server) reconcilePageTools(id string) {
 			return true
 		}
 		c := s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject)
-		return !c.Can(identity.View, ownerOrAdmin(owner), grants)
+		return !s.mayReadTools(id, c, ownerOrAdmin(owner), grants)
 	})
 }
 
 // endLostAccess ends canvas id's approvals and calls of those who lost their
-// access. It asks that with nothing locked, since the account store may be
-// writing to disk and every request for a frame's files takes the lock here.
+// access. It asks that without the lock on the approvals, since the account store
+// may be writing to disk and every request for a frame's files takes that lock.
 // Whoever comes in between is checked by itself: a call after begin, and an
 // approval under the canvas's lock.
 func (s *Server) endLostAccess(id string, lost func(subject string) bool) {
@@ -543,6 +564,9 @@ func (s *Server) endLostAccess(id string, lost func(subject string) bool) {
 // brought: what they can no longer view with them loses their approval.
 func (s *Server) reconcileSignIn(subject string) {
 	for _, id := range s.pageTools.approvedCanvases(subject) {
-		s.reconcilePageTools(id)
+		func() {
+			defer s.lockCanvas(id)()
+			s.reconcilePageTools(id)
+		}()
 	}
 }
