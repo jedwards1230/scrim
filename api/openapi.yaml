@@ -137,6 +137,10 @@ tags:
     description: >-
       The caller's own logins at the remote MCP servers the operator listed (list, check,
       disconnect). Browser-session-only, and only on a hub with tool servers.
+  - name: page-tools
+    description: >-
+      What a canvas may read from those servers as the caller. For the canvas shell, which is where a
+      person allows it. Browser-session-only, and only on a hub with tool servers.
   - name: accounts
     description: >-
       The hub's authoritative per-person account records (keyed on the IdP `sub`) and the hub-side
@@ -216,7 +220,7 @@ paths:
       summary: Readiness probe.
       description: >-
         `200` when every state store the hub fails closed on can be read, else `503` naming the
-        unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, and
+        unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, `page.tools.json`, and
         on an OIDC hub `sessions.json`, and with tool servers `tool-connections.json`). While a store is unreadable the hub answers `503` to every
         request that needs it; the bare admin push token, which needs none, keeps working. The body
         never carries error text or file contents. It checks only that the store files can be read,
@@ -2031,6 +2035,211 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/canvases/{id}/tools:
+    get:
+      tags: [page-tools]
+      operationId: getPageTools
+      summary: What a canvas wants to read from tool servers, and how far the caller got.
+      description: >-
+        The tools a canvas's `scrim.json` lists and the operator does too, with the caller's connection
+        to each server and whether they allowed this page, as it is now, to use them. It contacts no
+        server. Every route of this tag is registered only on a hub with tool servers, takes only the
+        browser session of someone who may view the canvas themselves, and answers `404` to anyone
+        else, a visitor with a share link included. The admin push token, a user token and a forwarded
+        agent are `403`. A person may ask this 120 times at once, and 2 times a second after that.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+      responses:
+        '200':
+          description: The canvas's tools. `servers` is empty if it lists none.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageTools'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PageToolError'
+        '429':
+          $ref: '#/components/responses/PageToolError'
+        '503':
+          $ref: '#/components/responses/PageToolError'
+
+  /api/canvases/{id}/tools/approval:
+    post:
+      tags: [page-tools]
+      operationId: allowPageTools
+      summary: Let a canvas read tools as the caller.
+      description: >-
+        Counts for the canvas's files, owner and tools and their servers' addresses as `question` names
+        them, until any of them changes other than by the caller's own edit. This and `DELETE` share a limit per person: 30 at
+        once, and one every 2 seconds after that.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                question:
+                  type: string
+                  description: The `question` of the answer to `GET /api/canvases/{id}/tools` that the person saw.
+              required: [question]
+      responses:
+        '204':
+          description: Allowed. No body.
+        '400':
+          $ref: '#/components/responses/PageToolError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/PageToolError'
+        '404':
+          $ref: '#/components/responses/PageToolError'
+        '409':
+          description: >-
+            The canvas changed since, or somebody else was asked that `question` (`changed`), or the
+            session or account ended meanwhile (`ended`). Nothing was allowed.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageToolError'
+        '429':
+          $ref: '#/components/responses/PageToolError'
+        '503':
+          $ref: '#/components/responses/PageToolError'
+    delete:
+      tags: [page-tools]
+      operationId: stopPageTools
+      summary: Stop letting a canvas read tools as the caller.
+      description: >-
+        Also stops the calls under way. Not having allowed it is not an error, and neither is having
+        lost access to the canvas.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+      responses:
+        '204':
+          description: Not allowed any more. No body.
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/PageToolError'
+        '429':
+          $ref: '#/components/responses/PageToolError'
+        '503':
+          description: >-
+            The hub couldn't save it. Unless the store of approvals is unreadable, the approval has ended
+            all the same, and the hub keeps trying to save that.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageToolError'
+
+  /api/canvases/{id}/tools/{server}/{tool}:
+    post:
+      tags: [page-tools]
+      operationId: callPageTool
+      summary: Call one tool for a page.
+      description: >-
+        For the canvas shell, on behalf of the page in its frame: `frame` is the frame token that this
+        session's shell got for the canvas as it is now. A call with any other is `409` `changed`. The hub checks
+        everything again for each call, before it and before the answer goes out. A call ends after 60
+        seconds, when the request ends, and when the person's approval or access does. Under way at once
+        may be 6 calls of a person from one canvas, 12 of a person from all canvases, and 64 on the whole
+        hub; a call counts until its answer has been read, which may take 5 minutes. A person may start 120 at once from one canvas
+        and 2 a second after that, and 240 and 4 a second from all of them. Nothing of a result is stored.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+        - name: server
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The server's name, as in `scrim.json`.
+        - name: tool
+          in: path
+          required: true
+          schema:
+            type: string
+          description: The tool's name there.
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                frame:
+                  type: string
+                  description: The frame token of the page that asks.
+                arguments:
+                  type: object
+                  description: The tool's arguments, at most 64 KiB.
+              required: [frame, arguments]
+      responses:
+        '200':
+          description: >-
+            The tool's structured result if it has one, else `{"content": [...]}` with its MCP content.
+            At most 8 MiB.
+          content:
+            application/json:
+              schema: {}
+        '400':
+          $ref: '#/components/responses/PageToolError'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          description: >-
+            Not allowed by the person (`approve`), not listed by the page or the operator
+            (`not_listed`), not marked as only reading (`not_read_only`), or refused to this person's
+            login by the server (`no_access`). Without a `code`, no browser session.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageToolError'
+        '404':
+          $ref: '#/components/responses/PageToolError'
+        '409':
+          description: >-
+            Not connected (`connect`), another version of the page (`changed`), or stopped while it ran
+            (`ended`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageToolError'
+        '413':
+          $ref: '#/components/responses/PageToolError'
+        '424':
+          description: >-
+            The tool or its server failed: `tool_error`, `result_too_large`, `timeout` or `down`.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageToolError'
+        '429':
+          description: >-
+            Too many calls at once (`busy`) or in a short time (`rate_limited`, with `Retry-After`).
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/PageToolError'
+        '503':
+          $ref: '#/components/responses/PageToolError'
+
   /api/agent-connections:
     get:
       tags: [agent-connections]
@@ -2550,7 +2759,10 @@ paths:
         origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin` when no Fetch Metadata is
         sent) and is otherwise `403` `cross_origin`. Caps: 256 keys per scope; `shared` 512 KiB;
         one viewer's scope 64 KiB; every `viewer` scope of the canvas together 4 MiB. Exceeding
-        one is `413` with code `quota_exceeded`.
+        one is `413` with code `quota_exceeded`. On a canvas that reads tools, or ever has
+        (docs/hub.md, "Pages that read tools"), a browser session can't write or delete `shared` values,
+        and every `viewer` request has to carry the mark that the canvas's own shell is given for that
+        session, in `X-Scrim-Blocked-Shell`, else `409` `changed`.
       security:
         - pushToken: []
         - sessionCookie: []
@@ -3179,6 +3391,12 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    PageToolError:
+      description: A refused request of the page-tools routes, with a stable `code`.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/PageToolError'
     StorageError:
       description: >-
         A refused storage request. The storage handlers answer JSON with a stable `code`
@@ -3360,7 +3578,7 @@ components:
           description: The unreadable state stores, by file name under the hub's `meta/` directory. Present only when `status` is `unavailable`.
           items:
             type: string
-            enum: [accounts.json, tokens.json, agent-connections.json, sessions.json, tool-connections.json]
+            enum: [accounts.json, tokens.json, agent-connections.json, page.tools.json, sessions.json, tool-connections.json]
           example: [accounts.json]
     Error:
       type: object
@@ -3953,6 +4171,76 @@ components:
           description: How many of them the server has and marks read-only.
           example: 2
       required: [listed, usable]
+    PageTools:
+      type: object
+      properties:
+        servers:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+                example: notes
+              host:
+                type: string
+                example: notes.example.com
+              state:
+                type: string
+                enum: [no_sign_in, connected, disconnected, reconnect]
+                description: As in `ToolConnection`.
+              tools:
+                type: array
+                items:
+                  type: string
+                example: [search]
+            required: [name, host, state, tools]
+        approved:
+          type: boolean
+          description: The caller allowed the page as it is now.
+        asked_before:
+          type: boolean
+          description: The caller allowed the page before it changed, or as it is now.
+        question:
+          type: string
+          description: Names what the caller would allow. Send it back to do so.
+        owner:
+          type: string
+          description: The owner's address, with the name on their account if there is one.
+          example: Ana (ana@example.com)
+        owned:
+          type: boolean
+        needs_sign_in:
+          type: boolean
+          description: As in `ToolConnections`.
+      required: [servers, approved, asked_before, question, owner, owned, needs_sign_in]
+    PageToolError:
+      type: object
+      properties:
+        error:
+          type: string
+          description: What went wrong, for a person.
+        code:
+          type: string
+          enum:
+            - not_found
+            - changed
+            - approve
+            - not_listed
+            - not_read_only
+            - no_access
+            - connect
+            - ended
+            - busy
+            - rate_limited
+            - invalid_request
+            - arguments_too_large
+            - result_too_large
+            - timeout
+            - down
+            - tool_error
+            - unavailable
+      required: [error, code]
     SessionMeta:
       type: object
       description: >-

@@ -85,5 +85,5 @@ seen it rendered. Fix what's broken instead of asking the user to check.
 | Read | When |
 |---|---|
 | `references/canvas-design.md` | Before writing a page's HTML, CSS or JS |
-| `references/hub.md` | On a hub: sharing, comments, versions, stored data, several writers. Also before `push` |
+| `references/hub.md` | On a hub: sharing, comments, versions, stored data, pages that read tools, several writers. Also before `push` |
 | `references/cli.md` | When working from a shell, or the user asks about the `scrim` command |

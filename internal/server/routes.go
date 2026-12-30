@@ -229,6 +229,7 @@ func (s *Server) routes() http.Handler {
 			logout := s.oidcAuth.HandleLogout
 			if s.tools != nil {
 				s.registerToolConns(mux)
+				s.registerPageTools(mux)
 				logout = s.handleToolLogout
 			}
 			mux.HandleFunc("POST "+oidc.LogoutPath, logout)

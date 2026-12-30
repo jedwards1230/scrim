@@ -510,6 +510,90 @@ set of reasons; never a token, code, cookie, person or any text a server sent. G
 HTTP client can log a server's text by itself, so the hub gives each request a
 connection of its own and leaves out what a library quotes in its log lines.
 
+## Pages that read tools may not pass it on
+
+A [page that reads tools](hub.md#pages-that-read-tools) gets what a tool returns to
+whoever is looking. Its author wrote that page, and may be someone else. So there are
+two lines of defense: the person is asked whether they trust the author, and the page
+runs in a block meant to keep what it read from leaving the viewer's browser. The
+second is there for a trusted author's mistakes, a library gone bad and an editor
+nobody thought of. **It is not a reason to allow a page from someone you don't
+trust**: see what it can't stop below.
+
+What the block does, on every document of a canvas that lists tools or ever had them
+allowed:
+
+- **Its own address only.** The policy names the page's own frame address, not
+  `'self'`, for everything it can load, connect to or go to. `'self'` would be the
+  whole hub, where another canvas's address or a planted token could take data in.
+  Chromium also gets `Connection-Allowlist: (response-origin)`, which covers WebRTC.
+- **Fewer rights.** The sandbox has only `allow-scripts allow-modals`: no forms, pop-ups or
+  downloads. The frame gets no clipboard, fullscreen or other browser feature.
+- **A guard that runs first.** A script that the hub puts ahead of everything in each
+  HTML page removes WebRTC and WebTransport, nested frames wherever they appear,
+  `document.write`, and clicks that would open a link in a tab of its own, with any
+  such click through a closed shadow root taken for one. Of the methods that parse HTML
+  it leaves only those known to make no shadow root, so one that a browser adds later is
+  gone until someone has looked at it. `javascript:` addresses are refused through
+  Trusted Types. A browser without those gets a note in place of the page.
+- **Script only where the guard is.** Any other file, SVG and XHTML among them, is
+  served with a policy that runs none, and as plain text where the browser says that the
+  frame goes there, since a link in it would have no guard. The gallery's preview runs no
+  script either, loads only the canvas's own files, and has an address of its own that the
+  page doesn't get. A page can't start another document without the guard, and one opened
+  outside scrim's page goes back into it.
+- **No way through scrim.** The shell takes no shared data, line links, picked
+  elements or activity from the page, and cuts off the window that opened it.
+- **For good.** The first approval marks the canvas's ID in `meta/page.tools.json`.
+  A later edit that takes the tools out still runs in the block, so it can't send out
+  what an earlier version left in `localStorage`, viewer storage or `window.name`. If
+  the mark can't be read, every canvas is blocked.
+- **No old tabs.** A page that was served without the block can't call a tool or reach
+  viewer storage once its canvas has it. A frame address reads tools only for the content
+  it was made for: after an edit the shell gets another one, and whatever the old one
+  loads, its calls are refused.
+
+The browser suite has a hostile page try the ways out we know how to run, beside an
+ordinary canvas with the same code. In each browser, some of them don't get out of the
+ordinary canvas either. There, the check shows nothing about the block, and the spec
+lists those by browser (`UNSHOWN` in `page-tools-leaks.spec.js`). These suites run in
+Chromium, Firefox and WebKit on every pull request; the rest of the browser suite runs
+in Chromium then, and in all three nightly.
+
+What it does **not** stop:
+
+- **WebKit's preconnect.** `<link rel="preconnect">` still opens a connection to any
+  host in WebKit (Safari, and every browser on iOS). It carries no content, but the
+  host's name can.
+- **DNS lookups.** A name that a browser looks up ahead of time can carry data to
+  whoever runs that name's DNS server. The hub asks browsers not to, but we have not
+  measured what they do.
+- **WebRTC, in Firefox and WebKit, except by script.** No header turns it off there. The
+  guard does, and a browser bug or a way around the guard would bring it back.
+- **What a person does themselves**: copying, screenshots, printing, or opening a
+  link from its context menu or by dragging it. A page can make a link's address
+  hold what it read.
+- **Arguments.** What a page read from one tool it can send to another as a question.
+  An operator who lists a tool that shows its questions to others opens that way.
+- **Whoever learns the frame's address.** As on any canvas, it alone returns the
+  page's files and [the viewer's `localStorage`](#canvas-script-never-runs-on-the-hubs-origin)
+  for it, and a page may keep there what it read from a tool. The page itself can't send
+  the address anywhere, but it is in the access logs of a proxy in front of the hub. It
+  stops working when the viewer's session or access ends, 12 hours after its last use,
+  or when the hub restarts.
+- **Small signals.** Viewers' use of storage counts toward a canvas's limits, and an
+  owner sees who has the page open, so a page has a few bits to signal with.
+- **A tool that isn't read-only.** `readOnlyHint` is the server's own word.
+- **A hub over plain HTTP** other than on localhost. Browsers ignore the header that
+  cuts off the opening window there; the guard still ignores messages from it.
+- **An edit on the hub's disk that hides itself**, by keeping the file's size and time:
+  it asks nobody again. Who can write there can replace the approvals too.
+- **A lost mark.** Restoring `meta/page.tools.json` from an old backup, or resetting
+  it, forgets canvases marked since
+  ([hub.md](hub.md#restoring-or-resetting)).
+
+The hub logs none of a call: not the page, the person, the arguments or the result.
+
 ## scrim login and the loopback redirect
 
 `scrim login` (see [identity.md](identity.md#scrim-login)) hands a sign-in to a

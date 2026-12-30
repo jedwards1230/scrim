@@ -172,6 +172,7 @@ class Server {
 
   async stop() {
     await this.mcp?.stop();
+    await this.proxy?.stop();
     await this.scrim?.stop();
     await this.idp?.stop();
     rmSync(this.root, { recursive: true, force: true });
@@ -216,8 +217,9 @@ export class LocalDaemon extends Server {
 export class Hub extends Server {
   // tools lists the remote MCP servers people can connect to here, as
   // {name: [tools]}. They are all the fake provider's one server, which has the
-  // read-only tools of the first.
-  async start(browser, roles = {}, tools = {}) {
+  // read-only tools of the first. With proxied, hub.proxy stands in front and
+  // knows every request.
+  async start(browser, roles = {}, tools = {}, proxied = false) {
     const idpPort = await freePort();
     const [readOnly] = Object.values(tools);
     this.idp = new Process(
@@ -232,6 +234,11 @@ export class Hub extends Server {
 
     this.port = await freePort();
     this.url = `http://127.0.0.1:${this.port}`;
+    if (proxied) {
+      this.proxy = new FlakyProxy(this.url);
+      await this.proxy.start();
+      this.url = this.proxy.url;
+    }
     this.args = [
       "hub",
       ...["--data", this.dataDir, "--host", "127.0.0.1", "--port", String(this.port)],
@@ -259,7 +266,8 @@ export class Hub extends Server {
   }
 
   async toolArgs(tools) {
-    const [, url, issuer] = await this.idp.waitUntil(() => this.idp.output.match(/^tools (\S+) (\S+)$/m));
+    const [, url, issuer, control] = await this.idp.waitUntil(() => this.idp.output.match(/^tools (\S+) (\S+) (\S+)$/m));
+    this.control = control;
     const write = (name, content) => {
       writeFileSync(path.join(this.root, name), content);
       return path.join(this.root, name);
@@ -270,6 +278,24 @@ export class Hub extends Server {
       ...["--tool-servers-file", write("tool-servers.json", JSON.stringify({ servers }))],
       ...["--tool-secret-file", write("tool-secret", "browser-test-tool-secret-0123456789")],
     ];
+  }
+
+  // toolServer says who signs in next, at the hub and at the tool servers, and
+  // whether those answer. It needs a hub with tool servers.
+  async toolServer({ name = "person", down = false } = {}) {
+    const [subject, email] = [name === "person" ? "browser-person" : name, `${name}@browser.example`];
+    const body = JSON.stringify({ subject, email, name: name === "person" ? "" : name, down });
+    const resp = await fetch(this.control, { method: "POST", body });
+    if (!resp.ok) throw new Error(`tool server: HTTP ${resp.status}`);
+  }
+
+  // signIn returns a page of a browser that this person is signed in with.
+  async signIn(browser, name, options = {}) {
+    await this.toolServer({ name });
+    const page = await (await browser.newContext(options)).newPage();
+    await page.goto(this.url);
+    await page.locator("#account-btn").waitFor();
+    return page;
   }
 
   async run() {
@@ -415,7 +441,9 @@ export class FlakyProxy {
     this.failing = false;
     this.refusedStreams = 0;
     this.frameRequests = []; // the method of each request for a canvas's framed page
+    this.requests = []; // the path of every request
     this.server = http.createServer((req, res) => {
+      this.requests.push(req.url);
       if (this.failing) {
         if (req.url.includes("/__events")) this.refusedStreams++;
         res.writeHead(502).end("bad gateway");

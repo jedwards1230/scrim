@@ -167,6 +167,9 @@ func (s *Server) serveFileView(w http.ResponseWriter, r *http.Request, id string
 	page, err := s.buildFileView(r, id, sv, mode)
 	switch {
 	case err == nil:
+		if csp, ok := blockedPolicy(r); ok {
+			setPagePolicy(w, csp) // buildFileView put the guard in
+		}
 		s.writeRendered(w, page)
 	case errors.Is(err, errRenderBusy):
 		viewsBusy(w)
@@ -225,10 +228,13 @@ func (s *Server) buildFileView(r *http.Request, id string, sv servable, mode can
 	page := s.fileViewPage(r.Context(), file, kind, content)
 	if mode != servePreview && mode != serveHistory {
 		if sv.view {
-			page = s.injectActiveScript(viewScripts(page), mode)
+			page = s.injectActiveScript(r, viewScripts(page), mode)
 		} else {
 			page = s.injectScripts(r, id, page, mode)
 		}
+	}
+	if _, ok := blockedPolicy(r); ok {
+		page = guarded(page)
 	}
 	if acceptsGzip(r) {
 		return renderedPage{body: gzipx.Deflate(page), gzipped: true}, nil
@@ -336,11 +342,7 @@ type renderedPage struct {
 	gzipped bool
 }
 
-// writeRendered writes a finished page. No slot bounds these, so a client that
-// stops reading is cut off instead, or its connection and page would stay for
-// good: each slice of the page must be on its way within s.render.stall of the
-// one before it. A client that is only slow gets the whole page, since there is
-// no limit on the total.
+// writeRendered writes a finished page. No slot bounds these (writeInSlices).
 func (s *Server) writeRendered(w http.ResponseWriter, page renderedPage) {
 	h := w.Header()
 	h.Set("Content-Type", "text/html; charset=utf-8")
@@ -351,14 +353,31 @@ func (s *Server) writeRendered(w http.ResponseWriter, page renderedPage) {
 		h.Set("Content-Encoding", "gzip")
 	}
 	h.Set("Content-Length", strconv.Itoa(len(page.body)))
+	s.writeInSlices(context.Background(), w, page.body)
+}
 
+// writeInSlices writes a body that is in memory. A client that stops reading is
+// cut off, or its connection and the body would stay for good: each slice must
+// be on its way within s.render.stall of the one before it. A client that is
+// only slow gets it all, unless ctx ends first.
+func (s *Server) writeInSlices(ctx context.Context, w http.ResponseWriter, body []byte) {
 	rc := http.NewResponseController(w)
 	// The deadline is the connection's, which may go on to carry a live-reload
 	// stream or a long download. net/http clears it after each response too.
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	end, ends := ctx.Deadline()
 	w.WriteHeader(http.StatusOK)
-	for slice := range slices.Chunk(page.body, renderedSlice) {
-		_ = rc.SetWriteDeadline(time.Now().Add(s.render.stall))
+	for slice := range slices.Chunk(body, renderedSlice) {
+		by := time.Now().Add(s.render.stall)
+		if ends && end.Before(by) {
+			by = end
+		}
+		if ctx.Err() != nil {
+			// Nothing more, not even what net/http still buffers.
+			_ = rc.SetWriteDeadline(time.Now())
+			break
+		}
+		_ = rc.SetWriteDeadline(by)
 		if _, err := w.Write(slice); err != nil {
 			return
 		}

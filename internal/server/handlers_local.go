@@ -162,6 +162,10 @@ func (s *Server) handleSaveLocalStorage(w http.ResponseWriter, r *http.Request) 
 	if !ok {
 		return
 	}
+	if !s.framesBlocked(r, id) {
+		refuseStale(w)
+		return
+	}
 	if r.ContentLength > canvasdata.MaxLocalBatchBytes {
 		localSaveTooLarge(w)
 		return

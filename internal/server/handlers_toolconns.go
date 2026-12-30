@@ -6,6 +6,7 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/oidc"
 	"github.com/jedwards1230/scrim/internal/toolconn"
 )
@@ -89,9 +90,15 @@ func (s *Server) handleConnectTool(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("server")
-	to, err := s.tools.Connect(r.Context(), s.toolCaller(r), name)
+	// The canvas whose page asked for it, if one did, to come back to.
+	r.Body = http.MaxBytesReader(w, r.Body, 1<<10)
+	id := r.PostFormValue("canvas")
+	if canvas.ValidateID(id) != nil {
+		id = ""
+	}
+	to, err := s.tools.Connect(r.Context(), s.toolCaller(r), name, id)
 	if err != nil {
-		backToTools(w, r, name, err)
+		backToTools(w, r, name, id, err)
 		return
 	}
 	http.Redirect(w, r, to, http.StatusSeeOther)
@@ -106,12 +113,13 @@ func (s *Server) handleToolCallback(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	name := r.PathValue("server")
-	backToTools(w, r, name, s.tools.Callback(r.Context(), s.toolCaller(r), name, r.URL.Query()))
+	id, err := s.tools.Callback(r.Context(), s.toolCaller(r), name, r.URL.Query())
+	backToTools(w, r, name, id, err)
 }
 
-// backToTools returns the browser to Devices & access with how a sign-in went,
-// as one of a few words the page knows.
-func backToTools(w http.ResponseWriter, r *http.Request, server string, err error) {
+// backToTools returns the browser to canvas id, or without one to Devices &
+// access, with how a sign-in went as one of a few words those pages know.
+func backToTools(w http.ResponseWriter, r *http.Request, server, id string, err error) {
 	result := "failed"
 	switch {
 	case err == nil:
@@ -127,7 +135,11 @@ func backToTools(w http.ResponseWriter, r *http.Request, server string, err erro
 		result = "sign-in"
 	}
 	q := url.Values{"tool": {server}, "result": {result}}
-	http.Redirect(w, r, "/tokens?"+q.Encode()+"#tool-connections", http.StatusSeeOther)
+	to := "/tokens?" + q.Encode() + "#tool-connections"
+	if id != "" {
+		to = "/c/" + id + "/?" + q.Encode()
+	}
+	http.Redirect(w, r, to, http.StatusSeeOther) //nolint:gosec // a fixed path on this hub, or one under a validated id
 }
 
 // writeToolError answers with one of toolconn's texts, all of which are safe to
@@ -145,7 +157,7 @@ func writeToolError(w http.ResponseWriter, err error) {
 		status = http.StatusTooManyRequests
 	case errors.Is(err, toolconn.ErrStore):
 		status = http.StatusServiceUnavailable
-	case errors.As(err, &fault):
+	case errors.As(err, &fault), errors.Is(err, toolconn.ErrNoAccess):
 		status = http.StatusBadGateway
 	default:
 		err = errors.New("internal error")

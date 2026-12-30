@@ -84,10 +84,10 @@
   }, TICK_MS);
   setInterval(function () { send(); }, SEND_MS);
 
-  window.addEventListener("message", function (e) {
+{{if not .Blocked}}  window.addEventListener("message", function (e) {
     if (e.source === document.getElementById("canvas-frame").contentWindow && e.data && e.data.scrim === "active") touch();
   });
-  window.addEventListener("error", function () { errors++; });
+{{end}}  window.addEventListener("error", function () { errors++; });
   window.addEventListener("message", function shown(e) {
     if (e.source !== document.getElementById("canvas-frame").contentWindow || !e.data || e.data.scrim !== "ready") return;
     window.removeEventListener("message", shown);

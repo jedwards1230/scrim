@@ -273,10 +273,10 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			s.observeForwardedActor(c)
 		}
 
-		// A person's tool connections are for their own browser session, reads
-		// and writes alike. Decided before the admin bypass below, since the
+		// A person's tool connections, and what a page reads through them, are for
+		// their own browser session, reads and writes alike. Decided before the admin bypass below, since the
 		// admin push token is refused too.
-		if s.tools != nil && isToolConnPath(r.URL.Path) {
+		if s.tools != nil && (isToolConnPath(r.URL.Path) || isPageToolPath(r.URL.Path)) {
 			if s.admitToolConn(w, r, c, sess) {
 				next.ServeHTTP(w, r)
 			}

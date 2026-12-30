@@ -1,0 +1,305 @@
+// scrim.use("tools"): the prompts, what the page is told, and whose data it gets.
+// Every check behind a call is in internal/server/pagetools_test.go.
+import { expect, test, canvasFrame, mark, marked } from "../lib/fixtures.js";
+import { allowTools, prompt } from "../lib/page-tools.js";
+
+const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><script>
+  var PAGE_RAN = true;
+  const seen = [];
+  const ready = scrim.use("tools").then((tools) => {
+    tools.onStatus("notes", async (status) => {
+      seen.push(status);
+      notes.className = status === "ready" ? "" : "scrim-placeholder";
+      notes.textContent = status === "ready" ? (await tools.call("notes", "search", { q: "beds" })).person : status;
+    });
+    return tools;
+  });
+  const call = (...args) => ready.then((tools) => tools.call(...args)).then((v) => v.person, (e) => e.code);
+</script>`;
+const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}}' };
+
+test.use({
+  canvases: {
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays"].map((id) => [id, files])),
+    plain: { "index.html": PAGE },
+  },
+  hubTools: { notes: ["search", "list"] },
+});
+
+const notes = (page) => page.frameLocator("#canvas-frame").locator("#notes");
+const button = (page, name) => prompt(page).getByRole("button", { name, exact: true });
+const inFrame = async (page, expression) => (await canvasFrame(page)).evaluate(expression);
+
+// grant shares a canvas from its owner's browser, and returns the answer.
+const grant = async (page, id, to) => {
+  const [status, body] = await page.evaluate(
+    ([id, body]) => fetch(`/api/canvases/${id}/grants`, { method: "POST", body }).then(async (r) => [r.status, await r.json()]),
+    [id, JSON.stringify(to)],
+  );
+  expect(status).toBe(201);
+  return body;
+};
+const person = (name, role) => ({ kind: "user", target: `${name}@browser.example`, role });
+
+// edit writes a file of a canvas with a person's device.
+const edit = async (hub, token, id, name, body) => {
+  const auth = { Authorization: `Bearer ${token}` };
+  const file = `${hub.url}/api/canvases/${id}/files`;
+  const version = (await fetch(file, { headers: auth })).headers.get("ETag");
+  const resp = await fetch(`${file}/${name}`, { method: "PUT", headers: { ...auth, "If-Match": version }, body });
+  expect(resp.ok, await resp.text()).toBe(true);
+};
+// editor returns the device token of someone who may edit this canvas.
+const editor = async (hub, browser, page, id, name) => {
+  await grant(page, id, person(name, "editor"));
+  const theirs = await hub.signIn(browser, name);
+  const token = await hub.mintToken(theirs, "CLI");
+  await theirs.context().close();
+  await hub.toolServer();
+  return token;
+};
+
+test("a page reads once its viewer connected and allowed it, until they stop it", async ({ hub, hubPage: page }) => {
+  await page.goto(hub.canvasURL("flow"));
+  await expect(prompt(page)).toContainText("Connect notes?");
+  await expect(prompt(page)).toContainText("“flow”, your page");
+  // The page is out of sight and out of reach meanwhile.
+  await expect(page.locator("#canvas-frame")).toBeHidden();
+  expect(await page.locator("#canvas-frame").evaluate((frame) => frame.inert)).toBe(true);
+  // Script has no real click to give.
+  await page.waitForTimeout(700);
+  await button(page, "Connect notes").evaluate((b) => b.click());
+  await expect(button(page, "Connect notes")).toBeVisible();
+
+  await button(page, "Connect notes").click();
+  await expect(prompt(page)).toContainText("Let this page read from notes?");
+  expect(page.url()).toBe(hub.canvasURL("flow"));
+  await expect(prompt(page).getByRole("listitem")).toContainText("search");
+  await expect(prompt(page)).toContainText("Allow it only if you trust everyone who can edit it.");
+  await button(page, "Allow").evaluate((b) => b.click());
+  await button(page, "Allow").click();
+  await expect(notes(page)).toHaveText("browser-person");
+  expect(await inFrame(page, "seen")).toEqual(["approve", "ready"]);
+  expect(await inFrame(page, 'call("notes", "list")')).toBe("not_listed");
+
+  await hub.restart();
+  await page.goto(hub.canvasURL("flow"));
+  await expect(notes(page)).toHaveText("browser-person");
+
+  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await expect(prompt(page)).toContainText("You allowed this page to read");
+  await button(page, "Stop allowing").click();
+  await expect(notes(page)).toHaveText("declined");
+  await expect(prompt(page)).toBeHidden();
+  expect(await inFrame(page, 'call("notes", "search")')).toBe("declined");
+  await page.reload();
+  await expect(notes(page)).toHaveText("declined");
+  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await button(page, "Review").click();
+  await button(page, "Allow").click();
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("not now leaves placeholders, and can be taken back", async ({ hub, hubPage: page }) => {
+  await page.goto(hub.canvasURL("later"));
+  // Whichever comes first: another test may have connected already.
+  await page.keyboard.press("Escape");
+  await expect(notes(page)).toHaveText("declined");
+  await expect(prompt(page)).toBeHidden();
+  await expect(notes(page)).toHaveCSS("border-top-style", "dashed");
+  await page.reload();
+  await expect(notes(page)).toHaveText("declined");
+  await expect(prompt(page)).toBeHidden();
+
+  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await button(page, "Review").click();
+  await allowTools(page, hub, "later");
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("each person sees their own data on a shared page, and a link shows none", async ({ hub, hubPage: page, browser }) => {
+  await allowTools(page, hub, "shared");
+  await grant(page, "shared", person("ana", "viewer"));
+  const link = await grant(page, "shared", { kind: "link" });
+
+  const ana = await hub.signIn(browser, "ana");
+  await ana.goto(hub.canvasURL("shared"));
+  await expect(prompt(ana)).toContainText("a page by person@browser.example");
+  await expect(prompt(ana).locator("bdi", { hasText: "person@browser.example" })).toBeVisible();
+  await allowTools(ana, hub, "shared");
+  await expect(notes(ana)).toHaveText("ana");
+  await expect(notes(page)).toHaveText("browser-person");
+  expect(await inFrame(page, 'call("notes", "search")')).toBe("browser-person");
+
+  // Someone with only the link: signed in, and not.
+  const address = `${hub.canvasURL("shared")}?k=${link.link_secret}`;
+  const visitors = [await hub.signIn(browser, "bo"), await (await browser.newContext()).newPage()];
+  for (const visitor of visitors) {
+    await visitor.goto(address);
+    await expect(notes(visitor)).toHaveText("no_access");
+    await expect(prompt(visitor)).toBeHidden();
+  }
+  expect(await inFrame(visitors[0], 'call("notes", "search")')).toBe("no_access");
+  expect(await inFrame(visitors[1], 'call("notes", "search")')).toBe("login_required");
+  for (const other of [ana, ...visitors]) await other.context().close();
+});
+
+test("someone else's edit asks again, and one's own doesn't", async ({ hub, hubPage: page, browser }) => {
+  await allowTools(page, hub, "edits");
+  const cleo = await editor(hub, browser, page, "edits", "cleo");
+  const own = await page.context().newPage();
+  const token = await hub.mintToken(own, "CLI");
+  await own.close();
+
+  const edited = (words) => PAGE.replace("<h1>Beds", `<h1>${words}`);
+  await edit(hub, token, "edits", "index.html", edited("My beds"));
+  await expect(page.frameLocator("#canvas-frame").locator("h1")).toHaveText("My beds");
+  await expect(notes(page)).toHaveText("browser-person");
+  await expect(prompt(page)).toBeHidden();
+
+  await edit(hub, cleo, "edits", "index.html", edited("Cleo's beds"));
+  await expect(prompt(page)).toContainText("Something about this page changed since you allowed it.");
+  await button(page, "Not now").click();
+  await expect(notes(page)).toHaveText("declined");
+});
+
+// The document in the frame has no say in when it goes: it may be the one that
+// somebody just replaced.
+test("an edit replaces a page that ignores it", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "stays");
+  await expect(notes(page)).toHaveText("browser-person");
+  await mark(page);
+  await inFrame(page, `addEventListener("message", (e) => {
+    if (e.data.scrim !== "reload") return;
+    e.stopImmediatePropagation();
+    parent.postMessage({ scrim: "ready" }, "*");
+  }, true)`);
+  const own = await page.context().newPage();
+  const token = await hub.mintToken(own, "CLI");
+  await own.close();
+  await edit(hub, token, "stays", "index.html", PAGE.replace("<h1>Beds", "<h1>New beds"));
+  await expect(page.frameLocator("#canvas-frame").locator("h1")).toHaveText("New beds");
+  await expect(notes(page)).toHaveText("browser-person");
+  expect(await marked(page)).toBe(false);
+});
+
+// The new session has its own logins and frames, but the approval is the person's.
+test("signing in again cuts off an open page, which asks to connect only", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "person");
+  await allowTools(page, hub, "again");
+  await expect(notes(page)).toHaveText("browser-person");
+
+  const other = await page.context().newPage();
+  await other.goto(`${hub.url}/auth/login`);
+  await other.locator("#account-btn").waitFor();
+  expect(await inFrame(page, 'call("notes", "search")')).toBe("changed");
+  await expect(prompt(page)).toContainText("Connect notes?");
+  await button(page, "Connect notes").click();
+  await expect(notes(page)).toHaveText("browser-person");
+  await expect(prompt(page)).toBeHidden(); // allowed already
+});
+
+test("a tool server that is down shows, and comes back", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "down");
+  await expect(notes(page)).toHaveText("browser-person");
+  await hub.toolServer({ down: true });
+  expect(await inFrame(page, 'call("notes", "search")')).toBe("down");
+  await expect(notes(page)).toHaveText("down");
+  await hub.toolServer();
+  expect(await inFrame(page, 'call("notes", "search")')).toBe("browser-person");
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("a server that failed several calls at once is tried again after one wait", async ({ hub, hubPage: page }) => {
+  await page.clock.install();
+  await allowTools(page, hub, "blip");
+  await expect(notes(page)).toHaveText("browser-person");
+  await hub.toolServer({ down: true });
+  expect(await inFrame(page, 'Promise.all([1, 2, 3, 4].map(() => call("notes", "search")))')).toEqual(Array(4).fill("down"));
+  await hub.toolServer();
+  await expect(notes(page)).toHaveText("down");
+  await page.clock.runFor(31_000);
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("tools come back after the hub couldn't say how they are", async ({ hub, hubPage: page }) => {
+  await page.clock.install();
+  await allowTools(page, hub, "blip");
+  let broken = true;
+  await page.route("**/api/canvases/blip/tools", (route) => (broken ? route.fulfill({ status: 503 }) : route.continue()));
+  await page.reload();
+  await expect(notes(page)).toHaveText("down");
+  await page.clock.runFor(31_000);
+  await expect(notes(page)).toHaveText("down");
+  broken = false;
+  await page.clock.runFor(61_000);
+  await expect(notes(page)).toHaveText("browser-person");
+  // Or as soon as the person looks.
+  broken = true;
+  await page.reload();
+  await expect(notes(page)).toHaveText("down");
+  broken = false;
+  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("what a page read can't be kept where its author finds it", async ({ hub, hubPage: page, browser }) => {
+  await allowTools(page, hub, "kept");
+  const save = (scope) =>
+    `scrim.use("storage.${scope}").then((s) => s.set("note", "secret")).then(() => "saved", (e) => e.code)`;
+  expect(await inFrame(page, save("shared"))).toBe("forbidden");
+  expect(await inFrame(page, save("viewer"))).toBe("saved");
+  await inFrame(page, 'window.name = "secret"');
+  // Nor by asking scrim to put it in the address, or on a comment.
+  const url = page.url();
+  await inFrame(page, 'parent.postMessage({ scrim: "line", hash: "#L1234" }, "*")');
+  await page.getByRole("button", { name: "Comments", exact: true }).click();
+  await expect(page.getByRole("complementary", { name: "Comments" })).toBeVisible();
+  await expect(page.getByRole("button", { name: "Pick element" })).toBeHidden();
+  expect(page.url()).toBe(url);
+
+  // An editor takes the tools out again, to have the page run without the block.
+  await edit(hub, await editor(hub, browser, page, "kept", "dee"), "kept", "scrim.json", "{}");
+  await hub.restart();
+  await page.goto(hub.canvasURL("kept"));
+  expect(await inFrame(page, "[typeof RTCPeerConnection, window.name]")).toEqual(["undefined", ""]);
+  expect(await inFrame(page, `fetch("/c/other/?secret").then(() => "sent", () => "stopped")`)).toBe("stopped");
+  expect(await inFrame(page, 'scrim.use("storage.viewer").then((s) => s.get("note"))')).toBe("secret");
+});
+
+test("what a page saves while the hub restarts is kept", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "saves");
+  const saved = page.waitForResponse((r) => r.url().endsWith("/data/local"));
+  await hub.restart(() => inFrame(page, 'localStorage.setItem("note", "kept")'));
+  expect((await saved).status()).toBe(204);
+  await page.goto(hub.canvasURL("saves"));
+  expect(await inFrame(page, 'localStorage.getItem("note")')).toBe("kept");
+});
+
+test("a sign-in that went wrong is explained in the prompt", async ({ hub, hubPage: page }) => {
+  await page.goto(`${hub.canvasURL("denied")}?result=denied&tool=notes`);
+  await expect(prompt(page)).toContainText("notes did not allow the sign-in. Nothing was connected.");
+  expect(new URL(page.url()).search).toBe("");
+});
+
+test("a browser without Trusted Types doesn't run the page", async ({ hub, hubPage: page }) => {
+  await page.addInitScript(() => Object.defineProperty(window, "trustedTypes", { value: undefined }));
+  await page.goto(hub.canvasURL("later"));
+  await expect(page.frameLocator("#canvas-frame").getByText("This page needs a newer browser.")).toBeVisible();
+  const frame = await (await page.locator("#canvas-frame").elementHandle()).contentFrame();
+  expect(await frame.evaluate("[typeof scrim, typeof PAGE_RAN, document.querySelectorAll('h1, script').length]")).toEqual(["undefined", "undefined", 0]);
+  await expect(prompt(page)).toBeHidden();
+});
+
+test("a tab from before the block is cut off, and loads again with it", async ({ hub, hubPage: page, browser }) => {
+  await page.goto(hub.canvasURL("plain"));
+  expect(await inFrame(page, "typeof RTCPeerConnection")).toBe("function");
+  await mark(page);
+  const token = await editor(hub, browser, page, "plain", "eve");
+  await edit(hub, token, "plain", "scrim.json", files["scrim.json"]);
+  await expect.poll(() => marked(page).catch(() => true), { timeout: 15_000 }).toBe(false);
+  await page.keyboard.press("Escape");
+  await expect(notes(page)).toHaveText("declined");
+  // The edit's own reload may still replace the frame.
+  await expect.poll(() => inFrame(page, "typeof RTCPeerConnection").catch(() => "")).toBe("undefined");
+});

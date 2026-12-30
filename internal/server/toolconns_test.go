@@ -42,7 +42,7 @@ type toolHub struct {
 	bodies strings.Builder // everything the hub answered, headers included
 }
 
-func toolConfig(t *testing.T, sites map[string]*toolconntest.Site) *toolconn.Config {
+func toolConfig(t *testing.T, sites map[string]*toolconntest.Site, tools ...string) *toolconn.Config {
 	t.Helper()
 	dir := t.TempDir()
 	write := func(name, content string) string {
@@ -56,7 +56,7 @@ func toolConfig(t *testing.T, sites map[string]*toolconntest.Site) *toolconn.Con
 	var servers []map[string]any
 	for name, site := range sites {
 		servers = append(servers, map[string]any{
-			"name": name, "url": site.URL(), "issuer": site.Issuer(), "tools": []string{"search", "missing"},
+			"name": name, "url": site.URL(), "issuer": site.Issuer(), "tools": tools,
 			"client_id": toolconntest.ClientID, "client_secret_file": client,
 		})
 	}
@@ -73,6 +73,12 @@ func toolConfig(t *testing.T, sites map[string]*toolconntest.Site) *toolconn.Con
 
 func newToolHub(t *testing.T) *toolHub {
 	t.Helper()
+	return newToolHubWith(t, "search", "missing")
+}
+
+// newToolHubWith lists these tools of either server.
+func newToolHubWith(t *testing.T, tools ...string) *toolHub {
+	t.Helper()
 	h := &toolHub{t: t, idp: oidctest.New(t), notes: toolconntest.Start("search"), tasks: toolconntest.Start("search")}
 	t.Cleanup(h.notes.Close)
 	t.Cleanup(h.tasks.Close)
@@ -80,7 +86,7 @@ func newToolHub(t *testing.T) *toolHub {
 	// The hub has to know its own address before it starts.
 	ts := httptest.NewUnstartedServer(nil)
 	h.url = "http://" + ts.Listener.Addr().String()
-	h.cfg = *toolConfig(t, map[string]*toolconntest.Site{"notes": h.notes, "tasks": h.tasks})
+	h.cfg = *toolConfig(t, map[string]*toolconntest.Site{"notes": h.notes, "tasks": h.tasks}, tools...)
 	s, err := NewHub(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour, NoAuth: true}, HubOptions{
 		PushToken: "test-push-token", AttestorToken: "test-attestor-token",
 		OIDC: &oidc.Config{
@@ -252,6 +258,13 @@ func TestToolConnectAndDisconnect(t *testing.T) {
 	if status, _ := alice.fetch(http.MethodPost, "/api/tool-connections/tasks/check"); status != http.StatusConflict {
 		t.Errorf("checking a server that isn't connected = %d", status)
 	}
+	h.notes.Set(func(k *toolconntest.Knobs) {
+		k.Serve = func(w http.ResponseWriter, _ *http.Request) bool { w.WriteHeader(http.StatusForbidden); return true }
+	})
+	if status, body := alice.fetch(http.MethodPost, "/api/tool-connections/notes/check"); status != http.StatusBadGateway || !strings.Contains(body, toolconn.ErrNoAccess.Error()) {
+		t.Errorf("checking a server that refuses = %d %s", status, body)
+	}
+	h.notes.Set(func(k *toolconntest.Knobs) { k.Serve = nil })
 	// The other browser of the same person has none of it.
 	if got := h.signIn("alice").state("notes"); got != toolconn.StateDisconnected {
 		t.Errorf("another browser's state = %q", got)
@@ -813,7 +826,7 @@ func TestToolConfigIsRefused(t *testing.T) {
 	idp := oidctest.New(t)
 	hub := func(change func(*HubOptions)) error {
 		o := HubOptions{
-			PushToken: strings.Repeat("p", 40), AttestorToken: strings.Repeat("a", 40), ReadToken: strings.Repeat("r", 40), Tools: toolConfig(t, map[string]*toolconntest.Site{"notes": site}),
+			PushToken: strings.Repeat("p", 40), AttestorToken: strings.Repeat("a", 40), ReadToken: strings.Repeat("r", 40), Tools: toolConfig(t, map[string]*toolconntest.Site{"notes": site}, "search"),
 			OIDC: &oidc.Config{IssuerURL: idp.Issuer(), ClientID: idp.ClientID(), ClientSecret: idp.ClientSecret(), RedirectURL: "https://hub.test/auth/callback", SessionSecret: oidcTestSecret},
 		}
 		change(&o)

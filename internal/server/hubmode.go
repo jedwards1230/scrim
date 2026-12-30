@@ -271,6 +271,11 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		}
 		s.canvasData = disk
 	}
+	s.pageTools = openPageTools(s.metaDir)
+	if err := s.pageTools.Err(); err != nil {
+		logging.Error(logging.CategoryAuth, err)
+	}
+	s.pageToolLimits = newPageToolLimits()
 	s.storageLimiter = newRateLimiter(storageRateBurst, storageRatePerSec, storageLimiterKeys)
 	s.storageCanvasLimiter = newRateLimiter(storageCanvasBurst, storageCanvasPerSec, storageLimiterKeys)
 	s.storageBridgeKey = make([]byte, 32)
@@ -340,6 +345,7 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 				if rec.Disabled {
 					return oidc.ErrAccountDisabled
 				}
+				s.reconcileSignIn(rec.Subject)
 				return nil
 			}
 		}

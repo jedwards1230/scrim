@@ -95,7 +95,7 @@ func (s *Server) handleCanvasIndexRedirect(w http.ResponseWriter, r *http.Reques
 // is not redirected still gets the bytes only on an opaque origin.
 func (s *Server) handleCanvas(w http.ResponseWriter, r *http.Request) {
 	allowFraming(w)
-	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
+	w.Header().Set("Content-Security-Policy", s.unframedCSP(r.PathValue("id")))
 	s.serveCanvas(w, r, serveDeep)
 }
 
@@ -138,11 +138,11 @@ func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
 		s.serveHistoryFrame(w, r, name)
 		return
 	}
-	if r.PathValue("rest") == "" && s.wantsCanvasPreview(r) {
+	if r.PathValue("rest") == "" && s.wantsCanvasPreview(r) && s.mayPreview(r) {
 		s.serveCanvasPreview(w, r)
 		return
 	}
-	w.Header().Set("Content-Security-Policy", "sandbox "+frameSandboxPolicy)
+	w.Header().Set("Content-Security-Policy", framedCSP(r, frameSandboxPolicy))
 	w.Header().Set("Access-Control-Allow-Origin", "*")
 	s.serveCanvas(w, r, serveFramed)
 }
@@ -248,6 +248,7 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root str
 		w.Header().Del("Content-Security-Policy")
 		w.Header().Set("Content-Type", "application/pdf")
 	}
+	setFrameType(w, r, target)
 	http.ServeContent(w, r, target, fi.ModTime(), f)
 }
 
@@ -257,6 +258,8 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root str
 // (see wrapInSkeleton) so it gets a sensible presentation.
 func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target string, mode canvasServeMode) {
 	page := r.PathValue("rest")
+	_, blocked := blockedPolicy(r)
+	reads := blocked && mode == serveFramed && s.tools != nil && len(s.declaredTools(id)) > 0
 	var unlock func()
 	if mode == serveFramed && r.Context().Value(reviewFrameKey{}) == true && validAnchorPage(page) {
 		// Read the bytes and stamp under the same lock as a hub edit. A
@@ -282,6 +285,9 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	if revision != "" {
 		data = injectElementReview(data, page, revision)
 	}
+	if reads {
+		data = injectTools(data, s.storageBridgeNonce(r.PathValue("frame")))
+	}
 	s.writeHTML(w, r, id, data, mode)
 }
 
@@ -293,8 +299,9 @@ func (s *Server) writeHTML(w http.ResponseWriter, r *http.Request, id string, ht
 	// potentially sensitive, so it shouldn't be retained by any cache at
 	// all, not just revalidated before reuse.
 	w.Header().Set("Cache-Control", "no-store")
+	html = openPage(w, r, s.injectScripts(r, id, html, mode))
 	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write(s.injectScripts(r, id, html, mode))
+	_, _ = w.Write(html)
 }
 
 // injectScripts adds the scripts a canvas page gets in mode. A canvas page runs
@@ -305,7 +312,7 @@ func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode can
 	if mode == servePreview || mode == serveHistory {
 		return html
 	}
-	injected := s.injectActiveScript(injectFrameScript(html), mode)
+	injected := s.injectActiveScript(r, injectFrameScript(html), mode)
 	// A hub's frame also gets the scrim.storage client (#200) and its
 	// localStorage (handlers_local.go), at the top of <head> so both exist
 	// before any canvas script runs. The default
@@ -330,8 +337,8 @@ func injectFrameScript(html []byte) []byte {
 
 // injectActiveScript has a framed page tell the shell that somebody is using it
 // (assets/frame-active.js), on a hub that measures that.
-func (s *Server) injectActiveScript(html []byte, mode canvasServeMode) []byte {
-	if mode != serveFramed || !s.telemetry.Browser() {
+func (s *Server) injectActiveScript(r *http.Request, html []byte, mode canvasServeMode) []byte {
+	if _, blocked := blockedPolicy(r); blocked || mode != serveFramed || !s.telemetry.Browser() {
 		return html
 	}
 	return injectBeforeBodyEnd(html, []byte("<script>\n"+frameActiveScriptLean+"</script>\n"))

@@ -189,7 +189,8 @@ admin token's alone, through a transfer or the one-time
   browser timings to an [OpenTelemetry collector](#telemetry). Off by default.
 - `--tool-servers-file PATH` (env `SCRIM_TOOL_SERVERS_FILE`) and
   `--tool-secret-file PATH` (env `SCRIM_TOOL_SECRET_FILE`) let people
-  [connect their own logins](#tool-connections) to remote MCP servers you list. Off
+  [connect their own logins](#tool-connections) to remote MCP servers you list, and
+  [pages read from them](#pages-that-read-tools). Off
   by default; both or neither, and Accounts hubs only.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
@@ -971,6 +972,7 @@ There are two scopes:
   one: a share-link visitor and every visitor to an **Open** hub have no
   principal, so calls reject with code `login_required`.
 - **`shared`** is one copy per canvas. Anyone who can view the canvas reads it.
+  A page [that reads tools](#the-block) can't write it.
   Writing it needs write access to the canvas, so on an Open hub, where the
   browser plane is read-only, a browser can read it but not write it. Writes
   without a precondition are last-write-wins. An Editor grant on the source
@@ -1177,8 +1179,8 @@ feature-detect `window.scrim?.storage` and fall back to memory.
 
 An operator can list remote [MCP](https://modelcontextprotocol.io) servers that
 people on the hub may connect to, each with **their own login** at that server.
-People do that in the *Tool connections* section of Devices & access (`/tokens`).
-Today a connection can be made, checked and ended; canvases can't use one yet.
+People do that in the *Tool connections* section of Devices & access (`/tokens`),
+or when a [page that reads tools](#pages-that-read-tools) needs it.
 
 It is off by default, and only an Accounts hub can have it: with these settings
 an Open hub refuses to start. Two files turn it on:
@@ -1285,6 +1287,129 @@ from a backup, delete `meta/tool-connections.json` before starting it.** People 
 connect again. Changing the tool secret does the same for every copy at once, but
 people also have to sign out and in again.
 
+## Pages that read tools
+
+On a hub with [tool servers](#tool-connections), a canvas can show data from them
+as **whoever is looking at it**. Two people who open the same page each see their
+own. The page never gets a login: it asks, scrim's own page around it calls the
+hub, and the hub calls the tool.
+
+A page lists what it reads in a file `scrim.json` beside its `index.html`:
+
+```json
+{ "tools": { "notes": ["search_notes", "read_note"] } }
+```
+
+Only tools that the operator lists too, and that their server marks read-only, can
+be called. A canvas without that list is served exactly as before.
+
+```js
+const tools = await scrim.use("tools");
+tools.onStatus("notes", async (status) => {
+  list.className = status === "ready" ? "" : "scrim-placeholder";
+  list.textContent = status === "ready" ? "Loading…" : "Your notes go here";
+  if (status === "ready") show(await tools.call("notes", "search_notes", { query: "beds" }));
+});
+```
+
+`call` resolves to the tool's structured result, or to `{content: [...]}` with its
+MCP content if it has none. `onStatus` calls back at once and after every change,
+and returns a function that stops it. The class `scrim-placeholder` makes an
+element a quiet box with a dashed border, to say what is missing in. The page's own
+CSS overrides it.
+
+| Status | Means |
+|---|---|
+| `connect` | The viewer hasn't connected their login to that server |
+| `approve` | They haven't allowed this page to read |
+| `declined` | They said *Not now*, or stopped allowing it |
+| `ready` | Calls can work |
+| `down` | The server didn't answer. It turns `ready` again after a while, so the page can try |
+| `no_access` | It can't work for them: they are not signed in, opened the page with a share link, the server refuses their login, or the page or operator doesn't list it |
+
+A failed call rejects with an `Error` whose `code` is a status above other than
+`ready`, or one of these:
+
+| Code | Means |
+|---|---|
+| `login_required` | Not signed in to the hub |
+| `not_listed`, `not_read_only` | The page or the operator doesn't list the tool, or its server doesn't mark it read-only |
+| `tool_error` | The tool itself failed; `message` has up to 4 KiB of its text |
+| `invalid_request`, `arguments_too_large` | The arguments aren't an object, or are over 64 KiB |
+| `result_too_large`, `timeout` | Over 8 MiB, or over 60 seconds |
+| `busy`, `rate_limited` | Too many calls: see the limits below |
+| `changed` | The page was edited since it loaded; scrim loads it again |
+| `ended` | Access, the connection or the approval ended while the call ran |
+| `not_found`, `unavailable` | No access to the canvas any more, or the hub can't do it now |
+
+Results are not kept on the hub, and are sent with `no-store`.
+
+| Limit | From one page | One person, all pages | Whole hub |
+|---|---|---|---|
+| Calls under way | 6; the shell queues 200 more | 12 | 64 |
+| Calls started | 120 at once, then 2 a second | 240 at once, then 4 a second | |
+| Allowing and stopping | | 30 at once, then one every 2 seconds | |
+| Opening a page, and other looks at where one stands | | 120 at once, then 2 a second | |
+
+A call is under way until its answer has reached the browser. One that stops reading
+is cut off after two minutes, and no answer takes longer than five.
+
+### Who sees what
+
+scrim asks a person two things, in its own window over the hidden page: to connect
+their login (once per browser and server), and to allow this page to read, naming
+its owner and every tool. *Not now* holds until that tab closes. The **Tools**
+button in the canvas's bar opens both again, and *Stop allowing* there ends an
+approval at once.
+
+An approval is one person's, for one canvas as it is. scrim asks again when someone
+else changed the files, or it can't tell who did; when the page's tools, a server's
+address or its owner change; and after a revert. A person's own edits, from any of their devices or
+agents, don't ask that person again. A copy starts without approvals. Losing
+access to the canvas ends them, also through a group (once the person signs in
+again), and so does disabling the account. They last through a restart.
+
+If the hub can't save that somebody stopped a page, it says so, and keeps trying
+until it can. The approval has ended meanwhile, but a restart before then would
+bring it back.
+
+After an edit, scrim loads the whole tab again and not only the page in it, and the
+page from before can't call a tool any more.
+
+The hub notices edits made straight on its disk by each file's size and time. One
+that keeps both, as `rsync` or a restored backup can, asks nobody again.
+
+It works for people signed in to an Accounts hub who can view the canvas
+themselves. Someone who has only a share link, a device token, a forwarded agent and
+the admin push token can't make a call, and none of them can allow one.
+
+### The block
+
+The page's code sees what the tools return, and its author wrote that code. So a
+canvas that lists tools runs with more taken away than others:
+
+- It loads and calls **nothing but its own files**: no CDN, web font, map tile or
+  other hub address. Put libraries in the canvas.
+- No forms that submit, pop-ups, downloads, nested frames, WebRTC, clipboard or
+  fullscreen, and a link opens nothing outside the page.
+- It can't write [shared storage](#canvas-storage), only read it. Viewer storage and
+  `localStorage` work as before, and stay with that viewer.
+- Script runs only in HTML pages. An SVG works as a picture in a page, but going to one,
+  or to any other file with markup, shows its text.
+- The element picker and *Edit* in the browser are off.
+- A browser without [Trusted Types](https://developer.mozilla.org/docs/Web/API/Trusted_Types_API)
+  shows a note that it is too old, and not the page.
+
+**The block stays.** Once anybody has allowed a canvas to read, its ID keeps the
+block for good: when its tools are taken out again, after a revert or a transfer,
+and if it is deleted and made again. Otherwise an edit could send out what an
+earlier version left in a viewer's storage. To have the page without it, copy it
+to another ID, which takes no viewer's data along. If the operator stops listing
+tool servers, the block stays too.
+
+The [threat model](threat-model.md#pages-that-read-tools-may-not-pass-it-on) says
+what this stops, and what it can't.
+
 ## Recovering a corrupt store
 
 ### What a hub keeps on disk
@@ -1302,6 +1427,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
 | `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
 | `meta/tool-connections.json` | People's logins at [tool servers](#tool-connections), encrypted (only with tool servers) | **Store failure** |
+| `meta/page.tools.json` | Who allowed which [page to read tools](#pages-that-read-tools), and which canvases keep the block | **Store failure** |
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
 | `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
 | `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
@@ -1341,6 +1467,9 @@ but refuses every request that needs that store with `503`:
 - `sessions.json`: every browser session, and every new login.
 - `agent-connections.json`: every forwarded agent call (`scrim mcp` on behalf of a person).
 - `tool-connections.json`: every tool connection, and nothing else.
+- `page.tools.json`: every call and approval for a page that reads tools. Everything
+  else works, but **every** canvas is served with [the block](#the-block), since the hub
+  can't tell which ones need it.
 
 A *missing* file is an empty store, which is how a hub first boots.
 
@@ -1386,9 +1515,17 @@ backup. What a reset loses depends on the file:
 |---|---|---|
 | `sessions.json` | Every browser sign-in. People sign in again. | Nothing; this is the safe one |
 | `tool-connections.json` | Every tool connection. People connect again. | Nothing; also safe, and better than restoring an old copy |
+| `page.tools.json` | Every approval, and which canvases keep [the block](#the-block) after their tools were taken out | Read the note below first |
 | `tokens.json` | Every device. Every CLI and agent token stops working. | People re-run `scrim login` or re-mint tokens |
 | `agent-connections.json` | Every revocation | Read the warning below first |
 | `accounts.json` | Every disable flag and email binding | Read the warning below first |
+
+> **Resetting `page.tools.json` lifts the block** from canvases that don't list tools
+> any more. An edit to one could then send out what its viewers' storage holds from
+> before. If the file is legible at all, keep its `blocked` list: a file with that
+> list, `"version": 1` and `"approvals": []` is valid. A backup from before the last
+> approvals has the same gap for the canvases approved since, and it brings back
+> approvals that were withdrawn since.
 
 > **Resetting `agent-connections.json` re-admits revoked agents.** A revoked
 > client that still holds a valid token from the identity provider is admitted

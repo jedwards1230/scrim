@@ -76,6 +76,9 @@ type Knobs struct {
 	Token func(w http.ResponseWriter, form url.Values) (answered bool)
 	// Tool runs in every MCP request with a valid login.
 	Tool func(ctx context.Context)
+	// Answer, if set, is what a tool answers person with. By default a tool says
+	// who asked, for what and how.
+	Answer func(ctx context.Context, person, tool string, arguments json.RawMessage) (*mcp.CallToolResult, error)
 	// Serve, if set, may answer any request first.
 	Serve func(w http.ResponseWriter, r *http.Request) (answered bool)
 	// NoSignIn serves the tools to anyone.
@@ -95,21 +98,29 @@ type personKey struct{}
 // StartAt is Start at given addresses, for a fixture process.
 func StartAt(toolsAddr, loginAddr string, readOnly ...string) *Site {
 	s := &Site{codes: map[string]grant{}, access: map[string]grant{}, refresh: map[string]grant{}}
-	type nothing struct{}
-	add := func(server *mcp.Server, name string, readOnly bool) {
-		mcp.AddTool(server, &mcp.Tool{Name: name, Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly}},
-			func(context.Context, *mcp.CallToolRequest, nothing) (*mcp.CallToolResult, nothing, error) {
-				return nil, nothing{}, nil
-			})
+	add := func(server *mcp.Server, person, name string, readOnly bool) {
+		server.AddTool(&mcp.Tool{
+			Name: name, InputSchema: map[string]any{"type": "object"},
+			Annotations: &mcp.ToolAnnotations{ReadOnlyHint: readOnly},
+		}, func(ctx context.Context, r *mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+			if answer := s.current().Answer; answer != nil {
+				return answer(ctx, person, name, r.Params.Arguments)
+			}
+			return &mcp.CallToolResult{
+				Content:           []mcp.Content{&mcp.TextContent{Text: name + " for " + person}},
+				StructuredContent: map[string]any{"person": person, "tool": name, "arguments": r.Params.Arguments},
+			}, nil
+		})
 	}
 	s.mcp = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		server := mcp.NewServer(&mcp.Implementation{Name: "toolconntest", Version: "1"}, nil)
+		person, _ := r.Context().Value(personKey{}).(string)
 		for _, name := range readOnly {
-			add(server, name, true)
+			add(server, person, name, true)
 		}
-		add(server, "write", false)
-		if person, _ := r.Context().Value(personKey{}).(string); person != "" {
-			add(server, PersonTool(person), true)
+		add(server, person, "write", false)
+		if person != "" {
+			add(server, person, PersonTool(person), true)
 		}
 		return server
 	}, &mcp.StreamableHTTPOptions{Stateless: true, JSONResponse: true})

@@ -212,6 +212,26 @@ func (s *Server) serveFrameRead(w http.ResponseWriter, r *http.Request, next htt
 		http.NotFound(w, r)
 		return
 	}
+	// A document that was served without the block can't be given it any more, nor
+	// the other way around. The shell reloads itself, and so mints another token.
+	if g.blocked != s.blocks(id) || g.blocked && !cleanPath(r.URL.Path) {
+		http.NotFound(w, r)
+		return
+	}
+	if g.blocked {
+		if s.isDocumentNavigation(r) { // in a tab of its own, with no shell to hold it
+			http.Redirect(w, r, "/c/"+id+"/", http.StatusFound) //nolint:gosec // a validated id under a fixed path on this hub
+			return
+		}
+		sandbox := blockedSandbox
+		if g.snapshot != "" {
+			sandbox = historySandboxPolicy
+		}
+		csp := blockedPageCSP(s.frameAddress(r, id, tok), sandbox)
+		r = r.WithContext(context.WithValue(r.Context(), blockedFrameKey{}, csp))
+		w.Header().Set("X-DNS-Prefetch-Control", "off")
+		review = false // it tells the shell what a page says about itself
+	}
 	if g.snapshot != "" {
 		r = r.WithContext(context.WithValue(r.Context(), historyFrameKey{}, g.snapshot))
 	}

@@ -236,6 +236,7 @@ func (s *Server) migrateToOperator(id string, operator canvas.Ref) (bool, int, e
 		return false, 0, err
 	}
 	s.retireFrames(id)
+	s.endPageTools(ofCanvas(id))
 	return true, countLinks(grants) - countLinks(kept), nil
 }
 

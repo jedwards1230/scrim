@@ -18,6 +18,8 @@ export const test = base.extend({
   hubRoles: [{}, { option: true, scope: "worker" }],
   // The hub's tool servers, as {name: [tools]}; none, unless a spec sets them.
   hubTools: [{}, { option: true, scope: "worker" }],
+  // Put a FlakyProxy in front of the hub, as hub.proxy.
+  hubProxied: [false, { option: true, scope: "worker" }],
   daemon: [
     async ({ canvases }, use) => {
       const daemon = new LocalDaemon(canvases);
@@ -31,10 +33,10 @@ export const test = base.extend({
     { scope: "worker" },
   ],
   hub: [
-    async ({ browser, canvases, hubRoles, hubTools }, use) => {
+    async ({ browser, canvases, hubRoles, hubTools, hubProxied }, use) => {
       const hub = new Hub(canvases);
       try {
-        await hub.start(browser, hubRoles, hubTools);
+        await hub.start(browser, hubRoles, hubTools, hubProxied);
         await use(hub);
       } finally {
         await hub.stop();

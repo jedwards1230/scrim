@@ -68,6 +68,7 @@ func (s *Server) storeChecks() []storeCheck {
 		{"accounts.json", s.accounts.Err},
 		{"tokens.json", s.devices.Err},
 		{"agent-connections.json", s.agents.Err},
+		{pageToolsFile, s.pageTools.Err},
 	}
 	if s.sessions != nil {
 		checks = append(checks, storeCheck{"sessions.json", s.sessions.Err})

@@ -121,6 +121,8 @@ test("disconnecting by keyboard keeps its place and says what happened", async (
   const card = page.locator('[data-tool="notes"]');
   await page.goto(`${hub.url}/tokens`);
   await connect.click();
+  // A route set while the browser is still coming back may not hold for the page.
+  await expect(result(page)).toHaveClass(/shown/);
 
   // The hub, or a proxy in front of it, didn't do it.
   await page.route("**/api/tool-connections/notes", (route) => route.fulfill({ status: 502, body: "Bad Gateway" }));

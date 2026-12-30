@@ -1,0 +1,474 @@
+{{- /* The shell's side of scrim.use("tools") (pagetools.go): the Connect and Allow
+prompts and the bridge between the page and the hub. Rendered only on a blocked
+canvas of a hub with tool servers. */}}
+{{- define "tools-css"}}
+  #tools-dialog {
+    border: 1px solid var(--border); border-radius: 0.75rem;
+    background: var(--card-bg); color: var(--fg);
+    padding: 1.25rem; max-width: 30rem; width: 90%; outline: none;
+  }
+  #tools-dialog::backdrop { background: var(--bg); opacity: 0.85; }
+  #tools-dialog h2 { font-size: 1.1rem; margin: 0 0 0.6rem; overflow-wrap: anywhere; }
+  #tools-dialog p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
+  #tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
+  #tools-dialog .small a { color: inherit; }
+  #tools-dialog ul { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
+  #tools-dialog li {
+    border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg);
+    padding: 0.5rem 0.65rem; font-size: 0.88rem; overflow-wrap: anywhere;
+  }
+  #tools-dialog li strong { margin-right: 0.35rem; }
+  #tools-dialog li .small { display: block; margin-top: 0.2rem; }
+  #tools-error { color: light-dark(#b42318, #ff9589); }
+  .tools-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
+  .tools-actions form { display: contents; }
+  .tools-actions .btn { min-height: 2.4rem; font: inherit; font-size: 0.88rem; border-radius: 0.4rem; background: var(--card-bg); }
+  .tools-actions .btn-main { background: var(--fg); color: var(--card-bg); font-weight: 600; }
+  .tools-actions .btn:disabled { opacity: 0.55; cursor: default; }
+  /* Nothing of the page shows while scrim asks, so it can't pose as the prompt
+     or talk over it. */
+  .tools-asking .frame { visibility: hidden; }
+  #tools-toggle[data-asks] { border-color: var(--accent); font-weight: 700; }
+{{end}}
+
+{{- define "tools-dialog"}}<dialog id="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text" tabindex="-1">
+  <h2 id="tools-title"></h2>
+  <div id="tools-text"></div>
+  <p id="tools-error" role="alert" hidden></p>
+  <div class="tools-actions" id="tools-actions"></div>
+</dialog>{{end}}
+
+{{- define "tools-js"}}
+(function () {
+  // The page asks, this page calls the hub with the viewer's session, and only
+  // the result goes back. The hub decides every call by itself: what is decided
+  // here is what to show and what not to bother it with. The page can't open a
+  // prompt or answer one. It only learns its servers' statuses.
+  //
+  // Names, hosts and owners go in as text. So does the page's title: it is
+  // whatever its author made it, and stands in quotes.
+  var frame = document.getElementById("canvas-frame");
+  var toggle = document.getElementById("tools-toggle");
+  var dialog = document.getElementById("tools-dialog");
+  var titleEl = document.getElementById("tools-title");
+  var textEl = document.getElementById("tools-text");
+  var errorEl = document.getElementById("tools-error");
+  var actionsEl = document.getElementById("tools-actions");
+  var bridge = {{.StorageBridge}}, frameToken = {{.FrameToken}};
+  // Empty for whoever isn't signed in. There is nobody to connect as then.
+  var base = {{.ToolsURL}};
+  var id = {{.ID}}, pageTitle = {{.Title}};
+
+  var MAX_AT_ONCE = 6, MAX_WAITING = 200, MAX_ARGS = 65536;
+  // A click that was already on its way must not land on a button that just
+  // appeared under it.
+  var SETTLE_MS = 600;
+  var DOWN_MS = 30000, DOWN_MAX_MS = 300000;
+
+  // Why nothing works at all, as {status, code, message}, or null.
+  var off = !base ? { status: "no_access", code: "login_required", message: "sign in to scrim to use tools" } :
+    !window.trustedTypes ? { status: "no_access", code: "unsupported", message: "this browser is too old for pages that read tools" } : null;
+  var state = null;    // the hub's answer, once there is one
+  var trouble = {};    // by server: {status, until, wait}, from how calls went
+  var doc = null;      // the document that speaks now
+  var opening = [];    // its opens that wait for the first state
+  var running = 0, queue = [], aborts = new Set();
+
+  // ---- What the person said no to, for as long as this tab lives.
+  var declined = {};
+  var declinedKey = "scrim-tools-declined:" + id;
+  try { declined = JSON.parse(sessionStorage.getItem(declinedKey)) || {}; } catch (e) { /* none */ }
+  function decline(what) {
+    declined[what] = true;
+    saveDeclined();
+  }
+  function saveDeclined() {
+    try { sessionStorage.setItem(declinedKey, JSON.stringify(declined)); } catch (e) { /* asked again */ }
+  }
+
+  // ---- Statuses.
+  function connected(s) { return s.state === "connected" || s.state === "no_sign_in"; }
+  function statusOf(s) {
+    if (!connected(s)) return declined["connect:" + s.name] ? "declined" : "connect";
+    if (!state.approved) return declined["allow:" + state.question] ? "declined" : "approve";
+    return trouble[s.name] ? trouble[s.name].status : "ready";
+  }
+  function statuses() {
+    if (off) return { "*": off.status };
+    var out = {};
+    state.servers.forEach(function (s) { out[s.name] = statusOf(s); });
+    return out;
+  }
+  function post(message) {
+    message.doc = doc;
+    // "*": the frame's origin is opaque and can't be named.
+    frame.contentWindow.postMessage(message, "*");
+  }
+  function tell() {
+    var servers = off ? [] : state.servers;
+    toggle.hidden = !off && !servers.length || !base;
+    var asks = servers.some(function (s) { return ["connect", "approve", "declined"].indexOf(statusOf(s)) >= 0; });
+    toggle.toggleAttribute("data-asks", asks);
+    if (doc === null) return;
+    post({ scrim: "tools-status", statuses: statuses() });
+    opening.splice(0).forEach(function (call) { post({ scrim: "tools-result", id: call, ok: true, result: "null" }); });
+  }
+
+  // ---- The hub's state.
+  var asking = 0, retry = null, retryMs = DOWN_MS;
+  function refresh(prompt) {
+    if (!base || off && off.code === "unsupported") { tell(); return Promise.resolve(); }
+    var n = ++asking;
+    return fetch(base, { credentials: "same-origin", cache: "no-store" }).then(function (resp) {
+      if (resp.ok) return resp.json().then(function (body) { return [body, null]; });
+      return [null, resp.status === 401 || resp.status === 403 ?
+        { status: "no_access", code: "login_required", message: "sign in to scrim to use tools" } :
+        resp.status === 404 ? { status: "no_access", code: "no_access", message: "you can’t open this page any more, or only by its link" } :
+          { status: "down", code: "unavailable", message: "tools can’t be used right now" }];
+    }, function () {
+      return [null, { status: "down", code: "unavailable", message: "the hub can’t be reached" }];
+    }).then(function (answer) {
+      if (n !== asking) return;
+      state = answer[0];
+      off = answer[1];
+      clearTimeout(retry);
+      if (off && off.status === "down") {
+        retry = setTimeout(function () { refresh(true); }, retryMs);
+        retryMs = Math.min(retryMs * 2, DOWN_MAX_MS);
+      } else retryMs = DOWN_MS;
+      tell();
+      if (dialog.open) show(view === "manage" ? "manage" : next());
+      else if (prompt) ask();
+    });
+  }
+
+  // ---- Prompts.
+  var view = null, about = null, settle = null;
+  function el(tag, cls, text) {
+    var e = document.createElement(tag);
+    if (cls) e.className = cls;
+    if (text !== undefined) e.textContent = text;
+    return e;
+  }
+  function paragraph(cls, parts) {
+    var p = el("p", cls);
+    parts.forEach(function (part) { p.append(part); });
+    return p;
+  }
+  function strong(parts) { var b = el("strong"); b.append.apply(b, parts); return b; }
+  function bold(text) { return strong([el("bdi", "", text)]); }
+  function button(text, main, handler) {
+    var b = el("button", main ? "btn btn-main" : "btn", text);
+    b.type = "button";
+    b.addEventListener("click", function (e) { if (e.isTrusted) handler(b); });
+    return b;
+  }
+  function and(names) {
+    return names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
+  }
+  function owner() { return el("bdi", "", state.owner); }
+  function whose() { return state.owned ? ["your page"] : ["a page by ", owner()]; }
+
+  // What is still to be asked: the first server to connect to, then the page.
+  function next() {
+    if (off || !state) return null;
+    var s = state.servers.find(function (s) { return statusOf(s) === "connect"; });
+    if (s) return "connect:" + s.name;
+    // Allowing a page that can't reach anything yet can wait.
+    return state.servers.some(function (s) { return statusOf(s) === "approve"; }) ? "allow" : null;
+  }
+  // ask opens a prompt by itself, but not over something the viewer is typing.
+  function ask() {
+    var at = document.activeElement;
+    if (next() && !document.querySelector("dialog[open]") && !(at && at.matches("input, textarea, select"))) show(next());
+  }
+
+  function show(which) {
+    if (!which) { close(); return; }
+    var key = which === "allow" ? "allow:" + state.question : which;
+    if (dialog.open && key === about && which !== "manage") return; // as it was, with whatever is under way
+    view = which.split(":")[0];
+    about = key;
+    errorEl.hidden = true;
+    textEl.replaceChildren();
+    actionsEl.replaceChildren();
+    if (view === "connect") drawConnect(state.servers.find(function (s) { return s.name === which.slice(8); }));
+    else if (view === "allow") drawAllow();
+    else drawManage();
+
+    clearTimeout(settle);
+    actionsEl.querySelectorAll(".btn-main").forEach(function (b) {
+      b.disabled = true;
+      settle = setTimeout(function () { b.disabled = false; }, SETTLE_MS);
+    });
+    document.body.classList.toggle("tools-asking", view !== "manage");
+    frame.inert = true;
+    if (!dialog.open) dialog.showModal();
+    // On the dialog itself, so a key that was meant for the page presses nothing.
+    dialog.focus();
+  }
+  function close() { if (dialog.open) dialog.close(); }
+  dialog.addEventListener("close", function () {
+    clearTimeout(settle);
+    view = about = null;
+    frame.inert = false;
+    document.body.classList.remove("tools-asking");
+  });
+  dialog.addEventListener("cancel", function (e) {
+    e.preventDefault();
+    if (view === "manage") close();
+    else notNow();
+  });
+  function notNow() {
+    decline(about);
+    tell();
+    show(next());
+  }
+  function complain(message) {
+    errorEl.textContent = message;
+    errorEl.hidden = false;
+  }
+  function fail(message) {
+    complain(message);
+    actionsEl.querySelectorAll("button").forEach(function (b) { b.disabled = false; });
+  }
+
+  function connectForm(s) {
+    var form = el("form"), field = el("input"), go = el("button", "btn btn-main", "Connect " + s.name);
+    form.method = "post";
+    form.action = "/tool-connections/" + encodeURIComponent(s.name) + "/connect";
+    field.type = "hidden";
+    field.name = "canvas";
+    field.value = id;
+    go.type = "submit";
+    go.addEventListener("click", function (e) { if (!e.isTrusted) e.preventDefault(); });
+    form.append(field, go);
+    return form;
+  }
+  function drawConnect(s) {
+    titleEl.textContent = "Connect " + s.name + "?";
+    textEl.append(
+      paragraph("", ["“", el("bdi", "", pageTitle), "”, "].concat(whose(), ", shows things from ", bold(s.name), ". Connect with your own login there to see yours.")),
+      paragraph("small", ["You sign in at " + s.host + ". The page never gets your login, and scrim asks you again before the page may read anything."])
+    );
+    actionsEl.append(button("Not now", false, notNow));
+    if (state.needs_sign_in) {
+      textEl.append(paragraph("", ["First sign out of scrim in this browser, and in again."]));
+      return;
+    }
+    if (s.state === "reconnect") textEl.append(paragraph("small", ["Your last login there ended."]));
+    actionsEl.append(connectForm(s));
+  }
+  function toolList(withState) {
+    var ul = el("ul");
+    state.servers.forEach(function (s) {
+      var li = el("li");
+      li.append(bold(s.name), and(s.tools), el("span", "small", s.host + (withState ? " · " + words[statusOf(s)] : "")));
+      ul.append(li);
+    });
+    return ul;
+  }
+  var words = {
+    connect: "not connected", approve: "not allowed yet", declined: "you said not now", ready: "ready",
+    down: "isn’t answering", no_access: "doesn’t allow your login to do this"
+  };
+  function drawAllow() {
+    var names = state.servers.map(function (s) { return s.name; });
+    titleEl.textContent = "Let this page read from " + and(names) + "?";
+    textEl.append(
+      paragraph("", [state.asked_before ? "Something about this page changed since you allowed it. " : "", "“", el("bdi", "", pageTitle), "” is "].concat(whose(), ". It wants to read, as you:")),
+      toolList(false),
+      paragraph("", ["It can’t change anything there. But its code will see what these tools return, and could try to send it elsewhere."]),
+      paragraph("", [state.owned ? bold("Allow it only if you trust everyone who can edit it.") :
+        strong(["Allow it only if you trust ", owner(), " and everyone who can edit it."])])
+    );
+    actionsEl.append(button("Not now", false, notNow), button("Allow", true, function (b) {
+      actionsEl.querySelectorAll("button").forEach(function (other) { other.disabled = true; });
+      fetch(base + "/approval", {
+        method: "POST", credentials: "same-origin", headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: state.question })
+      }).then(function (resp) {
+        if (resp.ok) return refresh();
+        if (resp.status === 409) {
+          about = null; // drawn anew, even if it asks the same
+          return refresh().then(function () { complain("The page changed just now. Look again before you allow it."); });
+        }
+        fail("Couldn’t save that (HTTP " + resp.status + "). Nothing was allowed.");
+      }, function () { fail("Couldn’t reach the hub. Nothing was allowed."); });
+    }));
+  }
+  function drawManage() {
+    titleEl.textContent = "Tools on this page";
+    if (off) {
+      textEl.append(paragraph("", [off.message.charAt(0).toUpperCase() + off.message.slice(1) + "."]));
+    } else {
+      textEl.append(
+        paragraph("", [state.approved ? "You allowed this page to read, as you:" : "This page wants to read, as you:"]),
+        toolList(true),
+        paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), "."))
+      );
+    }
+    actionsEl.append(button("Close", false, close));
+    if (off) return;
+    if (state.approved) {
+      actionsEl.prepend(button("Stop allowing", false, function () {
+        fetch(base + "/approval", { method: "DELETE", credentials: "same-origin" }).then(function (resp) {
+          if (!resp.ok) throw new Error("HTTP " + resp.status);
+          stopCalls("ended", "you stopped allowing this page");
+          // Asking right away would be no way to stop.
+          decline("allow:" + state.question);
+          close();
+          return refresh();
+        }).catch(function () { fail("Couldn’t stop it. Try again."); });
+      }));
+    }
+    if (state.servers.some(function (s) { return statusOf(s) === "declined" || statusOf(s) === "connect" || statusOf(s) === "approve"; })) {
+      actionsEl.append(button(state.approved ? "Connect" : "Review", true, function () {
+        declined = {};
+        saveDeclined();
+        tell();
+        show(next());
+      }));
+    }
+  }
+  function link(to, text) { var a = el("a", "", text); a.href = to; return a; }
+  toggle.addEventListener("click", function (e) {
+    if (!e.isTrusted) return;
+    show("manage");
+    if (off && off.status === "down") refresh(false);
+  });
+
+  // ---- Calls.
+  function answer(call, error, result) {
+    aborts.delete(call.abort);
+    if (call.doc !== doc) return;
+    post(error ? { scrim: "tools-result", id: call.id, ok: false, error: error } :
+      { scrim: "tools-result", id: call.id, ok: true, result: result });
+  }
+  function stopCalls(code, message) {
+    queue.splice(0).forEach(function (call) { answer(call, { code: code, message: message }); });
+    aborts.forEach(function (a) { a.abort(); });
+  }
+  function note(server, code) {
+    var before = trouble[server];
+    if (!code) {
+      if (!before) return;
+      delete trouble[server];
+    } else {
+      // Calls that were under way together went wrong together: that is once.
+      if (before && before.status === code) return;
+      var wait = before && before.wait ? Math.min(before.wait * 2, DOWN_MAX_MS) : DOWN_MS;
+      var t = trouble[server] = { status: code, wait: wait };
+      // Tell the page to try again by itself, later and later.
+      setTimeout(function () {
+        if (trouble[server] !== t) return;
+        t.status = "ready";
+        tell();
+      }, wait);
+    }
+    tell();
+  }
+  // Kept over a reload, which is what it spaces out.
+  var reloadedKey = "scrim-tools-reloaded:" + id;
+  function mayReload() {
+    try {
+      if (Date.now() - Number(sessionStorage.getItem(reloadedKey)) < 10000) return false;
+      sessionStorage.setItem(reloadedKey, Date.now());
+      return true;
+    } catch (e) { return false; }
+  }
+  function run() {
+    while (running < MAX_AT_ONCE && queue.length) {
+      running++;
+      perform(queue.shift()).then(function () { running--; run(); });
+    }
+  }
+  function perform(call) {
+    aborts.add(call.abort);
+    return fetch(base + "/" + encodeURIComponent(call.server) + "/" + encodeURIComponent(call.tool), {
+      method: "POST", credentials: "same-origin", cache: "no-store", signal: call.abort.signal,
+      headers: { "Content-Type": "application/json" },
+      // The arguments go in as the page wrote them, checked to be JSON.
+      body: '{"frame":' + JSON.stringify(frameToken) + ',"arguments":' + call.args + "}"
+    }).then(function (resp) {
+      return resp.text().then(function (text) {
+        if (resp.ok) {
+          note(call.server);
+          answer(call, null, text);
+          return;
+        }
+        var body = {};
+        try { body = JSON.parse(text); } catch (e) { /* a proxy's */ }
+        var code = body.code || (resp.status === 401 ? "login_required" : resp.status === 403 ? "forbidden" : "unavailable");
+        if (code === "down" || code === "timeout") note(call.server, "down");
+        if (code === "no_access") note(call.server, "no_access");
+        if (["connect", "approve", "login_required", "not_found", "ended"].indexOf(code) >= 0) refresh(true);
+        answer(call, { code: code, message: body.error || "HTTP " + resp.status });
+        // The page on screen isn't what the hub has now. Once in a while only,
+        // or one that keeps changing would keep loading.
+        if (code === "changed" && mayReload()) window.dispatchEvent(new Event("scrim-reload-frame"));
+      });
+    }).catch(function () {
+      answer(call, call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
+        { code: "unavailable", message: "the hub can’t be reached" });
+    });
+  }
+
+  window.addEventListener("message", function (e) {
+    if (e.source !== frame.contentWindow) return;
+    var d = e.data;
+    if (!d || d.scrim !== "tools" || d.bridge !== bridge || typeof d.doc !== "string" || typeof d.id !== "number") return;
+    if (d.doc !== doc) {
+      // Another document. Nobody waits for the last one's calls any more.
+      stopCalls("ended", "");
+      doc = d.doc;
+      opening = [];
+    }
+    if (d.op === "open") {
+      opening.push(d.id);
+      if (off || state) tell();
+      return;
+    }
+    if (d.op !== "call") return;
+    var call = { doc: doc, id: d.id, server: d.server, tool: d.tool, args: d.args, abort: new AbortController() };
+    var refuse = function (code, message) { answer(call, { code: code, message: message }); };
+    if (typeof d.server !== "string" || typeof d.tool !== "string" || typeof d.args !== "string" ||
+        !/^[a-z0-9-]{1,40}$/.test(d.server) || !d.tool || /^\.{1,2}$/.test(d.tool)) return refuse("invalid_request", "name a server, a tool and its arguments");
+    if (off) return refuse(off.code, off.message);
+    if (!state) return refuse("unavailable", "wait for scrim.use(\"tools\") first");
+    var s = state.servers.find(function (s) { return s.name === d.server; });
+    if (!s || s.tools.indexOf(d.tool) < 0) return refuse("not_listed", "the page’s scrim.json, or the hub, doesn’t list this tool");
+    var status = statusOf(s);
+    if (status === "connect" || status === "approve" || status === "declined") return refuse(status, "the viewer hasn’t connected and allowed this");
+    // The hub measures bytes. This only spares it what can't fit.
+    if (d.args.length > MAX_ARGS) return refuse("arguments_too_large", "a call’s arguments may be at most 64 KiB");
+    try { JSON.parse(d.args); } catch (err) { return refuse("invalid_request", "the arguments must be JSON"); }
+    if (queue.length >= MAX_WAITING) return refuse("busy", "too many calls are waiting");
+    queue.push(call);
+    run();
+  });
+
+  // ---- When to look again.
+  window.addEventListener("scrim-content-change", function () { refresh(true); });
+  document.addEventListener("visibilitychange", function () { if (!document.hidden) refresh(false); });
+  window.addEventListener("pageshow", function (e) { if (e.persisted) refresh(false); });
+
+  // How the sign-in this page was sent back from went, or "".
+  var outcome = (function () {
+    var q = new URLSearchParams(location.search), tool = q.get("tool"), result = q.get("result");
+    if (!tool || !result) return "";
+    q.delete("tool");
+    q.delete("result");
+    var rest = q.toString();
+    history.replaceState(null, "", location.pathname + (rest ? "?" + rest : "") + location.hash);
+    var text = {
+      "denied": " did not allow the sign-in. Nothing was connected.",
+      "expired": ": that sign-in is no longer valid. Connect again.",
+      "sign-in": ": sign out of scrim in this browser and in again, then connect.",
+      "failed": ": couldn’t connect. Try again later."
+    };
+    return Object.hasOwn(text, result) && /^[a-z0-9-]{1,40}$/.test(tool) ? tool + text[result] : "";
+  })();
+  refresh(true).then(function () { if (outcome && dialog.open) complain(outcome); });
+})();
+{{end -}}

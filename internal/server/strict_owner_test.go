@@ -101,7 +101,7 @@ func TestFrameRecheckReadsOwnerStrictly(t *testing.T) {
 				{"the recorded owner", accountClaims("sub-alice", "alice@example.com"), false},
 				{"anonymous", identity.Claims{}, false},
 			} {
-				tok, err := s.mintFrameToken("c", canvas.Ref{}, tc.claims, "", "", "", nil)
+				tok, err := s.mintFrameToken("c", canvas.Ref{}, tc.claims, "", "", "", nil, false)
 				if err != nil {
 					t.Fatal(err)
 				}

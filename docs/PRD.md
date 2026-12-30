@@ -566,7 +566,7 @@ connections act for them. [`docs/identity.md`](identity.md) describes it, with o
   ceiling rather than a second ACL.
 - **Storage layout** under the data dir: `canvases/<id>/`, `meta/<id>.json` (0600), `meta/tokens.json`
   (0600), `meta/sessions.json` (0600), `meta/agent-connections.json` (0600),
-  `meta/tool-connections.json` (0600), `meta/accounts.json`
+  `meta/tool-connections.json` (0600), `meta/page.tools.json` (0600), `meta/accounts.json`
   (0600), `meta/principals.json`, `meta/canvas-data/<id>.json`, `meta/canvas-data/local/<id>/`, `meta/identity-migration.pins.json`,
   `versions/<id>/<timestamp>[-label]/`, `push-staging/`, `meta/content-versions/<id>`,
   `meta/comments/<id>.json` (§7.9). On a hub, a canvas id can't be the name of one of the hub's own
