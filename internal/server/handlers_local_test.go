@@ -115,7 +115,7 @@ func TestLocalStorageAccess(t *testing.T) {
 		t.Errorf("other canvas starts with %v (persist %v), want nothing", items, persist)
 	}
 	// Someone with no session has nowhere to save, and is shown nobody's items.
-	tok, err := f.s.mintFrameToken("notes", canvas.Ref{}, claimsFromSession(t, f.s, f.owner.cookie), "", "", "", nil)
+	tok, err := f.s.mintFrameToken("notes", canvas.Ref{}, claimsFromSession(t, f.s, f.owner.cookie), "", "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}

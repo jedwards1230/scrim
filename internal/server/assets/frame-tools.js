@@ -12,8 +12,6 @@
   if (!window.scrim || !scrim.use || window.parent === window) return;
 
   var BRIDGE = "__SCRIM_BRIDGE_NONCE__";
-  // Shows the hub which version of the page this document is.
-  var PROOF = "__SCRIM_PAGE_PROOF__";
   var shell = window.parent;
   var doc = Math.random().toString(36).slice(2);
   var pending = {}, seq = 0;
@@ -68,7 +66,7 @@
       return new Promise(function (resolve, reject) {
         var id = ++seq, body = JSON.stringify(args === undefined ? {} : args);
         pending[id] = { resolve: resolve, reject: reject };
-        send({ op: "call", id: id, server: String(server), tool: String(tool), args: body, proof: PROOF });
+        send({ op: "call", id: id, server: String(server), tool: String(tool), args: body });
       });
     }
   });

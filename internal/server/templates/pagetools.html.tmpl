@@ -355,7 +355,15 @@ canvas of a hub with tool servers. */}}
     }
     tell();
   }
-  var reloadedAt = 0;
+  // Kept over a reload, which is what it spaces out.
+  var reloadedKey = "scrim-tools-reloaded:" + id;
+  function mayReload() {
+    try {
+      if (Date.now() - Number(sessionStorage.getItem(reloadedKey)) < 10000) return false;
+      sessionStorage.setItem(reloadedKey, Date.now());
+      return true;
+    } catch (e) { return false; }
+  }
   function run() {
     while (running < MAX_AT_ONCE && queue.length) {
       running++;
@@ -368,7 +376,7 @@ canvas of a hub with tool servers. */}}
       method: "POST", credentials: "same-origin", cache: "no-store", signal: call.abort.signal,
       headers: { "Content-Type": "application/json" },
       // The arguments go in as the page wrote them, checked to be JSON.
-      body: '{"frame":' + JSON.stringify(frameToken) + ',"proof":' + JSON.stringify(call.proof) + ',"arguments":' + call.args + "}"
+      body: '{"frame":' + JSON.stringify(frameToken) + ',"arguments":' + call.args + "}"
     }).then(function (resp) {
       return resp.text().then(function (text) {
         if (resp.ok) {
@@ -384,10 +392,7 @@ canvas of a hub with tool servers. */}}
         if (["connect", "approve", "login_required", "not_found", "ended"].indexOf(code) >= 0) refresh(true);
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.
-        if (code === "changed" && Date.now() - reloadedAt > 10000) {
-          reloadedAt = Date.now();
-          window.dispatchEvent(new Event("scrim-reload-frame"));
-        }
+        if (code === "changed" && mayReload()) window.dispatchEvent(new Event("scrim-reload-frame"));
         answer(call, { code: code, message: body.error || "HTTP " + resp.status });
       });
     }).catch(function () {
@@ -412,9 +417,9 @@ canvas of a hub with tool servers. */}}
       return;
     }
     if (d.op !== "call") return;
-    var call = { doc: doc, id: d.id, server: d.server, tool: d.tool, args: d.args, proof: d.proof, abort: new AbortController() };
+    var call = { doc: doc, id: d.id, server: d.server, tool: d.tool, args: d.args, abort: new AbortController() };
     var refuse = function (code, message) { answer(call, { code: code, message: message }); };
-    if (typeof d.server !== "string" || typeof d.tool !== "string" || typeof d.args !== "string" || typeof d.proof !== "string" ||
+    if (typeof d.server !== "string" || typeof d.tool !== "string" || typeof d.args !== "string" ||
         !/^[a-z0-9-]{1,40}$/.test(d.server) || !d.tool || /^\.{1,2}$/.test(d.tool)) return refuse("invalid_request", "name a server, a tool and its arguments");
     if (off) return refuse(off.code, off.message);
     if (!state) return refuse("unavailable", "wait for scrim.use(\"tools\") first");

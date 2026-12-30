@@ -15,6 +15,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/identity"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // The canvas shell frames a canvas in an iframe sandboxed WITHOUT
@@ -66,6 +67,10 @@ const (
 	// frameMaxLifetime caps a token however busy it is, so no token outlives
 	// a working week.
 	frameMaxLifetime = 7 * 24 * time.Hour
+	// frameOutdatedTTL is what is left of that for a token whose canvas has
+	// changed since, once the same viewer got a new one. Its page may still have
+	// something to save.
+	frameOutdatedTTL = 10 * time.Minute
 	// frameStoreCap bounds the store's memory. Minting reuses a live token for
 	// the same viewer and canvas, so the store grows with distinct
 	// (viewer, canvas) pairs, not with page loads. Every field of that pair
@@ -130,6 +135,13 @@ type frameGrant struct {
 	// The gate refuses the token once the canvas's answer is another one, so no
 	// document from before is ever taken for one that has it.
 	blocked bool
+	// content is a blocked canvas's contentMark when the token was minted, on a
+	// hub with tool servers. A page reads tools only while the canvas is still
+	// that (mayCallPageTool). It is "" for a saved version and for a preview.
+	content string
+	// preview is set on a token for the gallery's preview, which only that one
+	// loads on a blocked canvas (handleCanvasFrame).
+	preview bool
 
 	// ownerPrincipal is the principal an anonymous viewer of this canvas is
 	// charged to (see ownerPrincipal): the canvas owner's, on an Accounts
@@ -206,7 +218,7 @@ func (g frameGrant) reuseKey() string {
 	parts := []string{
 		g.canvasID, g.snapshot, g.sessionID, g.userTokenID, g.linkID,
 		g.claims.Subject, g.claims.Email, fmt.Sprint(g.claims.Admin),
-		g.claims.Account, fmt.Sprint(g.claims.EmailMatch), fmt.Sprint(g.blocked),
+		g.claims.Account, fmt.Sprint(g.claims.EmailMatch), fmt.Sprint(g.blocked), fmt.Sprint(g.preview),
 		fmt.Sprint(len(groups)),
 	}
 	parts = append(parts, groups...)
@@ -287,7 +299,9 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 	key := g.reuseKey()
 
 	if tok, ok := fs.byKey[key]; ok {
-		if existing, ok := fs.grants[tok]; ok && !existing.expired(now) {
+		existing, ok := fs.grants[tok]
+		live := ok && !existing.expired(now)
+		if live && existing.content == g.content {
 			// Refresh what the gate re-checks from THIS request, so a token
 			// is never authorized on claims older than the latest shell load.
 			existing.claims = g.claims
@@ -306,7 +320,11 @@ func (fs *frameStore) mint(g frameGrant) (string, error) {
 			}
 			return tok, nil
 		}
-		fs.removeLocked(tok)
+		if live {
+			existing.created = now.Add(frameOutdatedTTL - frameMaxLifetime)
+		} else {
+			fs.removeLocked(tok)
+		}
 	}
 
 	fs.pruneLocked(now)
@@ -479,9 +497,10 @@ func framePathParts(p string) (id, tok string, isFrame bool) {
 // bound to the credential the shell request authenticated with.
 // linkID must name one of the canvas's link grants (matchingLink), never be
 // derived from an unmatched secret.
-func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor) (string, error) {
+func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, sessionID, userTokenID, linkID string, agent *agentActor, preview bool) (string, error) {
 	return s.mintFrame(frameGrant{
 		canvasID:    id,
+		preview:     preview,
 		claims:      c,
 		sessionID:   sessionID,
 		userTokenID: userTokenID,
@@ -492,6 +511,16 @@ func (s *Server) mintFrameToken(id string, owner canvas.Ref, c identity.Claims, 
 
 func (s *Server) mintFrame(g frameGrant, owner canvas.Ref) (string, error) {
 	g.blocked = s.blocks(g.canvasID)
+	g.preview = g.preview && g.blocked // any other canvas's is served from the page's own
+	if g.blocked && g.snapshot == "" && !g.preview && s.tools != nil {
+		unlock := s.lockCanvas(g.canvasID)
+		content, err := s.contentMark(g.canvasID)
+		unlock()
+		if err != nil { // the page shows, and reads no tools
+			logging.Error(logging.CategoryConfig, fmt.Errorf("minting a frame token: %w", fsCause(err)))
+		}
+		g.content = content
+	}
 	// Only an Accounts hub has owners who are distinct people. On an Open
 	// hub every viewer is anonymous and most canvases are admin-owned, so
 	// charging owners would fold the whole hub into one budget.

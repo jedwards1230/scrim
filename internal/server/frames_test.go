@@ -23,7 +23,7 @@ import (
 // local daemon / non-OIDC hub case) and returns the framed path for its root.
 func frameURL(t *testing.T, s *Server, id string) string {
 	t.Helper()
-	tok, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil)
+	tok, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil, false)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -50,6 +50,39 @@ func newClockedFrameStore() (*frameStore, *fakeClock) {
 	scaleFrameStore(fs)
 	fs.now = clk.now
 	return fs, clk
+}
+
+// TestFrameTokenIsForOneContent: a canvas that reads tools gets a new token with
+// each change, and the page of the old one a while to save what it has.
+func TestFrameTokenIsForOneContent(t *testing.T) {
+	fs, clk := newClockedFrameStore()
+	mint := func(content string) string {
+		t.Helper()
+		tok, err := fs.mint(frameGrant{canvasID: "a", sessionID: "s1", blocked: true, content: content})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return tok
+	}
+	has := func(tok, content string) bool {
+		g, ok := fs.lookup(tok, "a")
+		return ok && g.content == content
+	}
+	first := mint("one")
+	if mint("one") != first {
+		t.Error("the same content got another token")
+	}
+	second := mint("two")
+	if second == first || !has(first, "one") || !has(second, "two") || mint("two") != second {
+		t.Error("a change must make another token, and leave the first as it was")
+	}
+	clk.t = clk.t.Add(frameOutdatedTTL + time.Second)
+	if _, ok := fs.lookup(first, "a"); ok {
+		t.Error("the first one still works")
+	}
+	if !has(second, "two") {
+		t.Error("the second one went too")
+	}
 }
 
 func TestFrameStoreLookup(t *testing.T) {
@@ -529,7 +562,7 @@ func TestShellChargesAnonymousViewersToTheOwner(t *testing.T) {
 func TestLocalDaemonChargesFramesPerCanvas(t *testing.T) {
 	s := New(config.Config{Dir: t.TempDir(), Host: "127.0.0.1", IdleTimeout: time.Hour})
 	for _, id := range []string{"one", "two"} {
-		if _, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil); err != nil {
+		if _, err := s.mintFrameToken(id, canvas.Ref{}, identity.Claims{}, "", "", "", nil, false); err != nil {
 			t.Fatal(err)
 		}
 	}

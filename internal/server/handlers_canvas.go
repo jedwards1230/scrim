@@ -138,7 +138,7 @@ func (s *Server) handleCanvasFrame(w http.ResponseWriter, r *http.Request) {
 		s.serveHistoryFrame(w, r, name)
 		return
 	}
-	if r.PathValue("rest") == "" && s.wantsCanvasPreview(r) {
+	if r.PathValue("rest") == "" && s.wantsCanvasPreview(r) && s.mayPreview(r) {
 		s.serveCanvasPreview(w, r)
 		return
 	}
@@ -248,6 +248,7 @@ func (s *Server) serveFiles(w http.ResponseWriter, r *http.Request, id, root str
 		w.Header().Del("Content-Security-Policy")
 		w.Header().Set("Content-Type", "application/pdf")
 	}
+	setFrameType(w, r, target)
 	http.ServeContent(w, r, target, fi.ModTime(), f)
 }
 
@@ -260,18 +261,16 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 	_, blocked := blockedPolicy(r)
 	reads := blocked && mode == serveFramed && s.tools != nil && len(s.declaredTools(id)) > 0
 	var unlock func()
-	if reads || mode == serveFramed && r.Context().Value(reviewFrameKey{}) == true && validAnchorPage(page) {
+	if mode == serveFramed && r.Context().Value(reviewFrameKey{}) == true && validAnchorPage(page) {
 		// Read the bytes and stamp under the same lock as a hub edit. A
 		// document still on screen after a commit must never claim that
 		// its DOM belongs to the new revision.
 		unlock = s.lockCanvas(id)
 	}
 	data, err := os.ReadFile(target) //nolint:gosec // resolved+validated by resolveServable
-	var revision, content string
+	var revision string
 	if unlock != nil {
-		if err == nil && reads {
-			content, err = s.contentMark(id)
-		} else if err == nil {
+		if err == nil {
 			revision, _ = s.canvasVersion(id)
 		}
 		unlock()
@@ -287,8 +286,7 @@ func (s *Server) serveHTML(w http.ResponseWriter, r *http.Request, id, target st
 		data = injectElementReview(data, page, revision)
 	}
 	if reads {
-		tok := r.PathValue("frame")
-		data = injectTools(data, s.storageBridgeNonce(tok), s.documentProof(tok, content))
+		data = injectTools(data, s.storageBridgeNonce(r.PathValue("frame")))
 	}
 	s.writeHTML(w, r, id, data, mode)
 }

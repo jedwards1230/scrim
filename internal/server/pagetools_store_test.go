@@ -5,11 +5,14 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -17,6 +20,7 @@ import (
 	"github.com/modelcontextprotocol/go-sdk/mcp"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/toolconn"
 	"github.com/jedwards1230/scrim/internal/toolconn/toolconntest"
 )
 
@@ -246,6 +250,143 @@ func TestLosingAccessEndsApprovals(t *testing.T) {
 	})
 }
 
+// TestDisabledWhileAllowing: the account goes while the approval waits its turn.
+func TestDisabledWhileAllowing(t *testing.T) {
+	h := newPageHub(t)
+	h.carol.mustConnect("notes", "carol")
+	v := h.carol.open("/c/board/")
+	question := v.state().Question
+	h.s.hubCfg.beforeWriteLock = func([]string) {
+		h.s.hubCfg.beforeWriteLock = nil
+		h.must("admin", http.MethodPatch, "/api/accounts/carol", `{"disabled":true}`)
+	}
+	if status, code := v.answer(question); status != http.StatusConflict || code != "ended" {
+		t.Errorf("allowing = %d %s", status, code)
+	}
+	h.reopenPageTools()
+	h.must("admin", http.MethodPatch, "/api/accounts/carol", `{"disabled":false}`)
+	h.carol = h.signIn("carol")
+	h.carol.mustConnect("notes", "carol")
+	h.carol.open("/c/board/").wants("approve")
+}
+
+// TestAccessIsAskedWithNothingLocked has bob come in while the hub finds out who
+// lost their access, after he lost his.
+func TestAccessIsAskedWithNothingLocked(t *testing.T) {
+	h := newPageHub(t)
+	alice := h.allowed(h.alice, "alice", "board")
+	carol := h.allowed(h.carol, "carol", "board")
+	bob := h.bob.open("/c/board/")
+	question := bob.state().Question
+	defer h.begun("dave", "board", 1)()
+	if _, err := canvas.RemoveGrant(h.s.metaDir, "board", func(g canvas.Grant) bool { return g.Target == "bob@example.com" }); err != nil {
+		t.Fatal(err)
+	}
+	asked := map[string]bool{}
+	h.s.endLostAccess("board", func(subject string) bool {
+		if !h.s.pageTools.mu.TryLock() {
+			t.Error("the store is locked meanwhile")
+			return true
+		}
+		h.s.pageTools.mu.Unlock()
+		if len(asked) == 0 {
+			if status, code := bob.answer(question); status != http.StatusNotFound {
+				t.Errorf("bob's approval = %d %s", status, code)
+			}
+			bob.wants("not_found")
+		}
+		asked[subject] = true
+		return subject == "carol"
+	})
+	if len(asked) != 3 || !asked["dave"] { // who has a call only
+		t.Errorf("asked about %v", asked)
+	}
+	alice.wants(`"person":"alice"`)
+	carol.wants("approve")
+	if _, ok := h.s.pageTools.approval("bob", "board"); ok {
+		t.Error("bob has an approval")
+	}
+}
+
+// TestStrangersLearnNothing: a canvas somebody can't view answers like one that
+// isn't there, and is left alone.
+func TestStrangersLearnNothing(t *testing.T) {
+	h := newPageHub(t)
+	dave := h.signIn("dave")
+	version, record := h.s.canvasVersionPath("board"), filepath.Join(h.s.metaDir, "board.json")
+	ask := func(b *browser, id string) string {
+		status, body := b.fetch(http.MethodGet, "/api/canvases/"+id+"/tools")
+		return fmt.Sprint(status, " ", body)
+	}
+	nothing := ask(dave, "no-such-canvas")
+	same := func(when string) {
+		t.Helper()
+		if got := ask(dave, "board"); got != nothing {
+			t.Errorf("%s: %s, want %s", when, got, nothing)
+		}
+	}
+	if err := os.Remove(version); err != nil {
+		t.Fatal(err)
+	}
+	same("as it is")
+	if _, err := os.Stat(version); !os.IsNotExist(err) {
+		t.Errorf("a stranger's request wrote a version: %v", err)
+	}
+	if err := os.Mkdir(version, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	same("with files that can't be read")
+	if got := ask(h.alice, "board"); !strings.HasPrefix(got, "503 ") {
+		t.Errorf("its owner gets %s", got)
+	}
+	if err := os.WriteFile(record, []byte("{"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	same("with a record that can't be read")
+}
+
+// TestNoCanvasIsTheStore: a canvas's record lies beside the store of approvals.
+func TestNoCanvasIsTheStore(t *testing.T) {
+	h := newPageHub(t)
+	h.allowed(h.alice, "alice", "board")
+	h.put("alice", "board", "index.html", "<p>her own")
+	for _, id := range []string{strings.TrimSuffix(pageToolsFile, ".json"), pageToolsFile} {
+		if rec := h.as("alice", http.MethodPost, "/api/canvases", `{"id":"`+id+`"}`); rec.Code != http.StatusBadRequest {
+			t.Errorf("creating %s = %d", id, rec.Code)
+		}
+	}
+	ids := []string{"page-tools", "page_tools", "pagetools"}
+	check := func(when string) {
+		t.Helper()
+		if err := h.s.pageTools.flush(); err != nil {
+			t.Fatal(err)
+		}
+		h.reopenPageTools()
+		if err := h.s.pageTools.Err(); err != nil {
+			t.Fatalf("%s: %v", when, err)
+		}
+		h.alice.open("/c/board/").wants(`"person":"alice"`)
+		if !h.s.pageTools.isBlocked("board") || h.s.pageTools.isBlocked(ids[0]) {
+			t.Errorf("%s: other canvases are blocked", when)
+		}
+	}
+	for _, id := range ids {
+		h.create("alice", id)
+	}
+	check("made")
+	for _, id := range ids {
+		if err := canvas.SetOwner(h.s.metaDir, id, canvas.Ref{}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	h.s.migrateLegacyOwners()
+	check("migrated")
+	for _, id := range ids {
+		h.must("admin", http.MethodDelete, "/api/canvases/"+id, "")
+	}
+	check("deleted")
+}
+
 // TestApprovalNamesTheOwner is without the end that a transfer brings.
 func TestApprovalNamesTheOwner(t *testing.T) {
 	h := newPageHub(t)
@@ -254,6 +395,24 @@ func TestApprovalNamesTheOwner(t *testing.T) {
 		t.Fatal(err)
 	}
 	v.wants("approve")
+}
+
+// TestApprovalNamesTheServer: another address under the same name may be
+// anybody's server.
+func TestApprovalNamesTheServer(t *testing.T) {
+	h := newPageHub(t)
+	v := h.allowed(h.carol, "carol", "board")
+	question := v.state().Question
+	servers := h.s.tools.Servers()
+	servers[slices.IndexFunc(servers, func(srv toolconn.Server) bool { return srv.Name == "notes" })].URL += "/elsewhere"
+	st := v.state()
+	if st.Approved || !st.Asked || st.Question == question {
+		t.Errorf("state = %+v, want another question", st)
+	}
+	v.wants("approve")
+	if status, code := v.answer(question); status != http.StatusConflict || code != "changed" {
+		t.Errorf("the old answer = %d %s", status, code)
+	}
 }
 
 func TestAnswerIsForOnePerson(t *testing.T) {
@@ -351,7 +510,13 @@ func TestToolRates(t *testing.T) {
 	v.wants("rate_limited")
 	bob.wants(`"person"`)
 
+	h.s.pageToolLimits.states = newRateLimiter(2, 0.001, 10)
 	question := v.state().Question
+	second.state()
+	if status, body := h.alice.fetch(http.MethodGet, "/api/canvases/board/tools"); status != http.StatusTooManyRequests || codeOr(body) != "rate_limited" {
+		t.Errorf("asking too often = %d %s", status, body)
+	}
+	bob.state()
 	h.s.pageToolLimits.answers = newRateLimiter(2, 0.001, 10)
 	if status := h.alice.withdraw("board"); status != http.StatusNoContent {
 		t.Error(status)
@@ -384,7 +549,7 @@ func TestToolRoutesTakeCanvasIDs(t *testing.T) {
 			t.Errorf("%s %s = %d %s", method, path, status, body)
 		}
 	}
-	for _, l := range []*rateLimiter{h.s.pageToolLimits.page, h.s.pageToolLimits.person, h.s.pageToolLimits.answers} {
+	for _, l := range []*rateLimiter{h.s.pageToolLimits.page, h.s.pageToolLimits.person, h.s.pageToolLimits.answers, h.s.pageToolLimits.states} {
 		if len(l.buckets) != 0 {
 			t.Errorf("%d callers remembered", len(l.buckets))
 		}
@@ -398,7 +563,8 @@ func TestSlowReadersKeepTheirSlots(t *testing.T) {
 		h, v, stall := newSlowReaders(t, renderStall)
 		var leave []func()
 		for range maxPageToolCalls {
-			leave = append(leave, stall())
+			c := stall()
+			leave = append(leave, func() { _ = c.Close() })
 		}
 		if n := h.underWay(); n != maxPageToolCalls {
 			t.Errorf("%d answers count while nobody reads them, want %d", n, maxPageToolCalls)
@@ -414,9 +580,55 @@ func TestSlowReadersKeepTheirSlots(t *testing.T) {
 	})
 	t.Run("they are cut off", func(t *testing.T) {
 		h, _, stall := newSlowReaders(t, 300*time.Millisecond)
-		defer stall()()
+		defer stall().Close() //nolint:errcheck // done with it
 		waitFor(t, func() bool { return h.underWay() == 0 })
 	})
+	t.Run("no answer takes forever", func(t *testing.T) {
+		h, _, stall := newSlowReaders(t, renderStall)
+		h.s.pageToolLimits.answerTime = 300 * time.Millisecond
+		defer stall().Close() //nolint:errcheck // done with it
+		waitFor(t, func() bool { return h.underWay() == 0 })
+	})
+	t.Run("an answer stops with its call", func(t *testing.T) {
+		h, _, stall := newSlowReaders(t, renderStall)
+		c := stall()
+		defer c.Close() //nolint:errcheck // done with it
+		if status := h.alice.withdraw("board"); status != http.StatusNoContent {
+			t.Fatal(status)
+		}
+		_ = c.(*net.TCPConn).SetReadBuffer(4 << 20)
+		_ = c.SetReadDeadline(time.Now().Add(10 * time.Second)) // a whole answer leaves it open
+		if n, _ := io.Copy(io.Discard, c); n >= 7<<20 {
+			t.Errorf("%d bytes came after she stopped it", n)
+		}
+	})
+}
+
+// slicesSeen is a client that takes each slice and then does something.
+type slicesSeen struct {
+	*httptest.ResponseRecorder
+	then func()
+}
+
+func (w slicesSeen) Write(p []byte) (int, error) {
+	defer w.then()
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestWritingStopsWithItsContext(t *testing.T) {
+	s, body := &Server{render: newRenderLimits()}, make([]byte, 10*renderedSlice)
+	ctx, end := context.WithCancel(context.Background())
+	for _, tc := range []struct {
+		name string
+		then func()
+		want int
+	}{{"all of it", func() {}, len(body)}, {"ended after the first slice", end, renderedSlice}, {"ended before", func() {}, 0}} {
+		w := slicesSeen{httptest.NewRecorder(), tc.then}
+		s.writeInSlices(ctx, w, body)
+		if n := w.Body.Len(); n != tc.want {
+			t.Errorf("%s: %d bytes, want %d", tc.name, n, tc.want)
+		}
+	}
 }
 
 func (h *pageHub) underWay() int {
@@ -426,8 +638,8 @@ func (h *pageHub) underWay() int {
 }
 
 // newSlowReaders has a tool answer 7 MiB. stall makes a call and reads only the
-// start of its answer, until leave.
-func newSlowReaders(t *testing.T, patience time.Duration) (h *pageHub, v *view, stall func() (leave func())) {
+// start of its answer.
+func newSlowReaders(t *testing.T, patience time.Duration) (h *pageHub, v *view, stall func() net.Conn) {
 	t.Helper()
 	h = newPageHub(t)
 	h.s.render.stall = patience
@@ -443,8 +655,8 @@ func newSlowReaders(t *testing.T, patience time.Duration) (h *pageHub, v *view, 
 	for _, c := range h.alice.client.Jar.Cookies(at) {
 		cookies = append(cookies, c.String())
 	}
-	body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Proof: v.proof, Arguments: json.RawMessage(`{}`)})
-	return h, v, func() func() {
+	body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Arguments: json.RawMessage(`{}`)})
+	return h, v, func() net.Conn {
 		t.Helper()
 		c, err := net.Dial("tcp", at.Host)
 		if err != nil {
@@ -456,7 +668,7 @@ func newSlowReaders(t *testing.T, patience time.Duration) (h *pageHub, v *view, 
 		if line, err := bufio.NewReaderSize(c, 16).ReadString('\n'); err != nil || !strings.Contains(line, " 200 ") {
 			t.Fatalf("%q, %v", line, err)
 		}
-		return func() { _ = c.Close() }
+		return c
 	}
 }
 
@@ -508,11 +720,6 @@ func TestOldVersionIsNoLivePage(t *testing.T) {
 	_ = json.Unmarshal([]byte(h.must("alice", http.MethodGet, "/api/canvases/board/snapshots", "")), &saved)
 	now := h.allowed(h.alice, "alice", "board")
 	old := h.alice.open("/c/board/__history/" + saved[0].Name)
-	content, err := h.s.contentMark("board")
-	if err != nil {
-		t.Fatal(err)
-	}
-	old.proof = h.s.documentProof(old.frame, content)
 	old.wants("changed")
 	put := func(frame string) int {
 		status, _ := h.alice.send(http.MethodPut, "/api/canvases/board/data/viewer/k", `1`, http.Header{frameHeader: {frame}, "Content-Type": {"application/json"}})

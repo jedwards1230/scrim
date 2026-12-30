@@ -353,21 +353,31 @@ func (s *Server) writeRendered(w http.ResponseWriter, page renderedPage) {
 		h.Set("Content-Encoding", "gzip")
 	}
 	h.Set("Content-Length", strconv.Itoa(len(page.body)))
-	s.writeInSlices(w, page.body)
+	s.writeInSlices(context.Background(), w, page.body)
 }
 
 // writeInSlices writes a body that is in memory. A client that stops reading is
 // cut off, or its connection and the body would stay for good: each slice must
 // be on its way within s.render.stall of the one before it. A client that is
-// only slow gets it all, since there is no limit on the total.
-func (s *Server) writeInSlices(w http.ResponseWriter, body []byte) {
+// only slow gets it all, unless ctx ends first.
+func (s *Server) writeInSlices(ctx context.Context, w http.ResponseWriter, body []byte) {
 	rc := http.NewResponseController(w)
 	// The deadline is the connection's, which may go on to carry a live-reload
 	// stream or a long download. net/http clears it after each response too.
 	defer func() { _ = rc.SetWriteDeadline(time.Time{}) }()
+	end, ends := ctx.Deadline()
 	w.WriteHeader(http.StatusOK)
 	for slice := range slices.Chunk(body, renderedSlice) {
-		_ = rc.SetWriteDeadline(time.Now().Add(s.render.stall))
+		by := time.Now().Add(s.render.stall)
+		if ends && end.Before(by) {
+			by = end
+		}
+		if ctx.Err() != nil {
+			// Nothing more, not even what net/http still buffers.
+			_ = rc.SetWriteDeadline(time.Now())
+			break
+		}
+		_ = rc.SetWriteDeadline(by)
 		if _, err := w.Write(slice); err != nil {
 			return
 		}

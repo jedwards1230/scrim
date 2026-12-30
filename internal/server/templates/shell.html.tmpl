@@ -280,7 +280,7 @@
   var reloadAgain = false; // another reload was asked for while one was pending
   var held = false; // the frame never answered, and reloadPage waits for the viewer
 
-  window.addEventListener("message", function (e) {
+{{if not .PageTools}}  window.addEventListener("message", function (e) {
     // Only the frame's own window speaks this protocol; anything else (a
     // popup, another tab) is ignored.
     if (e.source !== frame.contentWindow) return;
@@ -297,7 +297,7 @@
     }
   });
 
-  // When the canvas last changed: a relative age in the bar, and the exact time
+{{end}}  // When the canvas last changed: a relative age in the bar, and the exact time
   // in the menu, where a touch screen (no hover) can reach it. The stream sends
   // a new time with each edit; the timer only keeps the age current.
   var updatedEl = document.getElementById("updated");
@@ -316,8 +316,9 @@
     if (!document.hidden) updateAge();
   });
 
-  // The frame never answered, so load the whole page again. That would close an
-  // open dialog and lose an unsent comment (its script cancels this event), so
+{{if .PageTools}}  // The frame needs a new address (reloadFrame), so load the whole page again. That would close an
+{{else}}  // The frame never answered, so load the whole page again. That would close an
+{{end}}  // open dialog and lose an unsent comment (its script cancels this event), so
   // wait for both. A frame that answers in the meantime ends the wait, so
   // reloads are still passed on to it.
   function reloadPage() {
@@ -340,7 +341,11 @@
 
   function reloadFrame() {
     {{if or .Comments .PageTools}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
-    if (window.scrimEditing.changed()) return;{{end}}
+    if (window.scrimEditing.changed()) return;{{end}}{{if .PageTools}}
+    // The hub lets a page read tools only in a frame from after its last change,
+    // and that comes with a new copy of this page. The document in the frame has
+    // no say in it: it may be the one that somebody just replaced.
+    if (pendingReload === null) reloadPage();{{else}}
     if (pendingReload !== null && !held) {
       reloadAgain = true;
       return;
@@ -348,7 +353,7 @@
     if (!held) pendingReload = setTimeout(reloadPage, READY_TIMEOUT_MS);
     // "*" because the frame's origin is opaque and cannot be named; the
     // message carries nothing but the request itself.
-    frame.contentWindow.postMessage({ scrim: "reload" }, "*");
+    frame.contentWindow.postMessage({ scrim: "reload" }, "*");{{end}}
   }
 
 {{if .PageTools}}  window.addEventListener("scrim-reload-frame", reloadFrame);

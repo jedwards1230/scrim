@@ -3,7 +3,6 @@ package server
 import (
 	"cmp"
 	"context"
-	"crypto/hmac"
 	"crypto/sha256"
 	"encoding/base64"
 	"encoding/json"
@@ -56,12 +55,20 @@ type pageApproval struct {
 	Subject string `json:"subject"`
 	Canvas  string `json:"canvas"`
 	// Content is the canvas's contentMark, Owner its ownerMark.
-	Content string    `json:"content"`
-	Owner   string    `json:"owner"`
-	Tools   toolList  `json:"tools"`
-	At      time.Time `json:"approved_at"`
+	Content string `json:"content"`
+	Owner   string `json:"owner"`
+	// Tools are the tools by server, and Servers those servers' addresses.
+	Tools   toolList          `json:"tools"`
+	Servers map[string]string `json:"servers"`
+	At      time.Time         `json:"approved_at"`
 
 	rev uint64 // pageToolStore's when it was given
+}
+
+// sameAs reports whether a and b allow the same.
+func (a pageApproval) sameAs(b pageApproval) bool {
+	return a.Subject == b.Subject && a.Canvas == b.Canvas && a.Content == b.Content && a.Owner == b.Owner &&
+		maps.EqualFunc(a.Tools, b.Tools, slices.Equal[[]string]) && maps.Equal(a.Servers, b.Servers)
 }
 
 // pageToolStore keeps the approvals, and the canvases that anybody ever approved.
@@ -161,6 +168,24 @@ func (p *pageToolStore) approvedCanvases(subject string) []string {
 	return ids
 }
 
+// subjects are those with an approval of canvas id or a call from it.
+func (p *pageToolStore) subjects(id string) map[string]bool {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	all := map[string]bool{}
+	for key := range p.approvals {
+		if key[1] == id {
+			all[key[0]] = true
+		}
+	}
+	for c := range p.calls {
+		if c.canvas == id {
+			all[c.subject] = true
+		}
+	}
+	return all
+}
+
 // approve saves a, and with it that the canvas stays blocked. Approving the same
 // again writes nothing.
 func (p *pageToolStore) approve(a pageApproval) error {
@@ -169,7 +194,7 @@ func (p *pageToolStore) approve(a pageApproval) error {
 	}
 	key := [2]string{a.Subject, a.Canvas}
 	p.mu.Lock()
-	if had, ok := p.approvals[key]; ok && had.Content == a.Content && had.Owner == a.Owner && sameTools(had.Tools, a.Tools) {
+	if had, ok := p.approvals[key]; ok && had.sameAs(a) {
 		a = had
 	} else {
 		p.rev++
@@ -363,18 +388,19 @@ func (s *Server) declaredTools(id string) toolList {
 
 // offered is the part of a page's list that the operator listed too. Only this
 // can be asked for, approved and called, so an operator who lists more later
-// makes it another list, which takes a new approval.
-func (s *Server) offered(declared toolList) toolList {
-	out := toolList{}
+// makes it another list, which takes a new approval. So does another address for
+// a server, which is why those come along.
+func (s *Server) offered(declared toolList) (out toolList, servers map[string]string) {
+	out, servers = toolList{}, map[string]string{}
 	for _, srv := range s.tools.Servers() {
 		tools := slices.DeleteFunc(slices.Clone(declared[srv.Name]), func(tool string) bool {
 			return !slices.Contains(srv.Tools, tool)
 		})
 		if slices.Sort(tools); len(tools) > 0 {
-			out[srv.Name] = slices.Compact(tools)
+			out[srv.Name], servers[srv.Name] = slices.Compact(tools), srv.URL
 		}
 	}
-	return out
+	return out, servers
 }
 
 // blocks reports whether canvas id gets the block (pagetools_block.go): its page
@@ -430,48 +456,28 @@ func ownerMark(owner canvas.Ref) string {
 // pageToolState is everything an approval is about, read at one moment.
 type pageToolState struct {
 	owner   canvas.Ref
-	grants  []canvas.Grant
 	tools   toolList
+	servers map[string]string // by name, the address of each in tools
 	content string
 }
 
-// readPageTools reads canvas id's state. The caller holds its lock.
-func (s *Server) readPageTools(id string) (pageToolState, error) {
-	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-	if err != nil {
-		return pageToolState{}, err
-	}
-	content, err := s.contentMark(id)
-	if err != nil {
-		return pageToolState{}, err
-	}
-	return pageToolState{owner: ownerOrAdmin(owner), grants: grants, tools: s.offered(s.declaredTools(id)), content: content}, nil
+// approval is what subject allows by saying yes to canvas id in this state.
+func (st pageToolState) approval(subject, id string) pageApproval {
+	return pageApproval{Subject: subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, Servers: st.servers}
 }
 
 // approvedBy reports whether a is an approval of exactly this state.
 func (st pageToolState) approvedBy(a pageApproval) bool {
-	return len(st.tools) > 0 && a.Content == st.content && a.Owner == ownerMark(st.owner) && sameTools(a.Tools, st.tools)
+	return len(st.tools) > 0 && a.sameAs(st.approval(a.Subject, a.Canvas))
 }
-
-func sameTools(a, b toolList) bool { return maps.EqualFunc(a, b, slices.Equal[[]string]) }
 
 // question names the state in one string, so that a person's answer counts for
 // what they were shown and nothing newer. It names the person too: a tab may be
 // left open when somebody else signs in.
 func (st pageToolState) question(subject string) string {
-	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools}) // strings only: can't fail
+	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools, st.servers}) // strings only: can't fail
 	sum := sha256.Sum256(data)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
-}
-
-// documentProof shows that the hub served a document under frame token tok, with
-// the block, when the canvas's content was this. A page's calls carry it, so a
-// document that is still open from before a change can't use an approval of what
-// came after.
-func (s *Server) documentProof(tok, content string) string {
-	mac := hmac.New(sha256.New, s.storageBridgeKey)
-	_, _ = fmt.Fprintf(mac, "page tools\n%s\n%s", tok, content)
-	return base64.RawURLEncoding.EncodeToString(mac.Sum(nil))
 }
 
 // keepsApproval is whose approval lasts through the change r is about to make to
@@ -510,10 +516,7 @@ func (s *Server) carryApproval(id, subject string) {
 // canvas id. Unlike stored data, an approval ends too when that can't be told.
 func (s *Server) reconcilePageTools(id string) {
 	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
-	s.endPageTools(func(subject, canvas string) bool {
-		if canvas != id {
-			return false
-		}
+	s.endLostAccess(id, func(subject string) bool {
 		rec, ok, lookupErr := s.accounts.Lookup(subject)
 		if err != nil || lookupErr != nil || !ok {
 			return true
@@ -521,6 +524,19 @@ func (s *Server) reconcilePageTools(id string) {
 		c := s.withAccount(identity.Claims{Subject: rec.Subject, Email: rec.Email, Groups: rec.Groups}, rec.Subject)
 		return !c.Can(identity.View, ownerOrAdmin(owner), grants)
 	})
+}
+
+// endLostAccess ends canvas id's approvals and calls of those who lost their
+// access. It asks that with nothing locked, since the account store may be
+// writing to disk and every request for a frame's files takes the lock here.
+// Whoever comes in between is checked by itself: a call after begin, and an
+// approval under the canvas's lock.
+func (s *Server) endLostAccess(id string, lost func(subject string) bool) {
+	subjects := s.pageTools.subjects(id)
+	maps.DeleteFunc(subjects, func(subject string, _ bool) bool { return !lost(subject) })
+	if len(subjects) > 0 {
+		s.endPageTools(func(subject, canvas string) bool { return canvas == id && subjects[subject] })
+	}
 }
 
 // reconcileSignIn is for the groups and addresses that subject's sign-in just

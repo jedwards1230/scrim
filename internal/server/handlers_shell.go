@@ -250,7 +250,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		linkKey = ""
 	}
 	claims := claimsFrom(r.Context())
-	frameTok, err := s.mintViewerFrameToken(r, info, linkID)
+	frameTok, err := s.mintViewerFrameToken(r, info, linkID, false)
 	if err != nil {
 		http.Error(w, "internal error", http.StatusInternalServerError)
 		return
@@ -369,13 +369,13 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(buf.Bytes())
 }
 
-func (s *Server) mintViewerFrameToken(r *http.Request, info canvas.Info, linkID string) (string, error) {
+func (s *Server) mintViewerFrameToken(r *http.Request, info canvas.Info, linkID string, preview bool) (string, error) {
 	claims, userTok := claimsFrom(r.Context()), deviceFrom(r.Context())
 	var userTokenID string
 	if userTok != nil {
 		userTokenID = userTok.ID
 	}
-	return s.mintFrameToken(info.ID, info.Owner, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok))
+	return s.mintFrameToken(info.ID, info.Owner, claims, sessionIDFrom(r.Context()), userTokenID, linkID, s.agentActorOf(r, claims, userTok), preview)
 }
 
 func canvasFrameRoot(id, token string) string {

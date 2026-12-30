@@ -138,15 +138,12 @@ func (b *browser) send(method, path, body string, more http.Header) (int, string
 // view is a page as a browser has it open: scrim's shell and the document in it.
 type view struct {
 	b                  *browser
-	id, frame, proof   string
+	id, frame          string
 	shell, page        string
 	shellHead, docHead http.Header
 }
 
-var (
-	frameTokenIn = regexp.MustCompile(`/__raw/([A-Za-z0-9_-]{43})/`)
-	pageProofIn  = regexp.MustCompile(`var PROOF = "([^"]+)"`)
-)
+var frameTokenIn = regexp.MustCompile(`/__raw/([A-Za-z0-9_-]{43})/`)
 
 func (b *browser) open(path string) *view {
 	b.h.t.Helper()
@@ -164,9 +161,6 @@ func (b *browser) open(path string) *view {
 		b.h.t.Fatalf("the frame of %s = %d", path, resp.StatusCode)
 	}
 	v.page, v.docHead = string(body), resp.Header
-	if m := pageProofIn.FindStringSubmatch(v.page); m != nil {
-		v.proof = m[1]
-	}
 	return v
 }
 
@@ -178,7 +172,7 @@ func (v *view) file(name string) *http.Response {
 
 func (v *view) call(server, tool, args string) (int, string) {
 	v.b.h.t.Helper()
-	body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Proof: v.proof, Arguments: json.RawMessage(args)})
+	body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Arguments: json.RawMessage(args)})
 	status, answer := v.b.send(http.MethodPost, "/api/canvases/"+v.id+"/tools/"+server+"/"+tool, string(body), nil)
 	return status, codeOr(answer)
 }
@@ -278,7 +272,7 @@ func TestPageToolCallNeedsEverything(t *testing.T) {
 				"Authorization": {"Bearer " + token}, actorHeaderID: {"alice"}, actorHeaderEmail: {"alice@example.com"}, actorHeaderIssuer: {h.idp.Issuer()},
 			}
 		}
-		body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Proof: v.proof, Arguments: json.RawMessage(`{}`)})
+		body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Arguments: json.RawMessage(`{}`)})
 		for name, header := range map[string]http.Header{
 			"nobody":           {},
 			"admin push token": {"Authorization": {"Bearer test-push-token"}},
@@ -366,10 +360,12 @@ func TestPageToolCallNeedsEverything(t *testing.T) {
 		h.put("alice", "board", "index.html", "<p>v2")
 		w.wants("changed") // the open one is v1, whatever she allows now
 		now := h.allowed(h.alice, "alice", "board")
-
-		stale := *now
-		stale.proof = w.proof
-		stale.wants("changed")
+		// Nor does it help that one to load the new page into its own frame.
+		if body, _ := io.ReadAll(w.file("").Body); !strings.Contains(string(body), "<p>v2") {
+			t.Errorf("the old frame loads %.80s", body)
+		}
+		w.wants("changed")
+		now.wants(`"person":"alice"`)
 		// Another session's frame, and one of another canvas.
 		again := h.signIn("alice")
 		again.mustConnect("notes", "alice")
@@ -381,7 +377,7 @@ func TestPageToolCallNeedsEverything(t *testing.T) {
 		h.put("alice", "second", "scrim.json", boardTools)
 		second := h.allowed(h.alice, "alice", "second")
 		mixed := *second
-		mixed.frame, mixed.proof = now.frame, now.proof
+		mixed.frame = now.frame
 		mixed.wants("changed")
 	})
 	t.Run("this person's leave", func(t *testing.T) {
@@ -661,7 +657,7 @@ func TestPageToolCallStopsWithItsPage(t *testing.T) {
 	v := h.allowed(h.alice, "alice", "board")
 	defer h.hold()()
 	ctx, leave := context.WithCancel(context.Background())
-	body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Proof: v.proof, Arguments: json.RawMessage(`{}`)})
+	body, _ := json.Marshal(pageToolRequest{Frame: v.frame, Arguments: json.RawMessage(`{}`)})
 	req, _ := http.NewRequestWithContext(ctx, http.MethodPost, h.url+"/api/canvases/board/tools/notes/search", strings.NewReader(string(body)))
 	req.Header.Set("Sec-Fetch-Site", "same-origin")
 	done := make(chan error, 1)
@@ -828,10 +824,36 @@ func TestBlockCoversEveryDocument(t *testing.T) {
 			t.Errorf("%s = %d to %q", path, resp.StatusCode, resp.Header.Get("Location"))
 		}
 	}
-	// The gallery's picture of it runs nothing, as ever.
+	// What has no guard has no links either where the frame goes.
+	h.put("alice", "board", "bare", "<html><a href=//example.com>")
+	h.put("alice", "board", "a.png", "png")
+	v = h.alice.open("/c/board/")
+	for name, want := range map[string]string{
+		"a.svg": "text/plain", "a.xhtml": "text/plain", "a.xml": "text/plain", "bare": "text/plain", "data.json": "text/plain",
+		"a.png": "image/png", "page2.html": "text/html",
+	} {
+		resp := h.alice.do(http.MethodGet, "/c/board/__raw/"+v.frame+"/"+name, http.Header{"Sec-Fetch-Dest": {"iframe"}}, false)
+		if kind := resp.Header.Get("Content-Type"); resp.StatusCode != http.StatusOK || !strings.HasPrefix(kind, want) {
+			t.Errorf("going to %s = %d, %s", name, resp.StatusCode, kind)
+		}
+	}
+	if kind := h.alice.do(http.MethodGet, "/c/board/__raw/"+v.frame+"/a.svg", http.Header{"Sec-Fetch-Dest": {"image"}}, false).Header.Get("Content-Type"); kind != "image/svg+xml" {
+		t.Errorf("a drawing in the page is %s", kind)
+	}
+
+	// The gallery's picture of it runs nothing, as ever, and loads only its own
+	// files. The page can't go there: it would get itself, with the guard.
 	resp = h.alice.do(http.MethodGet, "/c/board/?"+previewQuery, http.Header{"Sec-Fetch-Dest": {"iframe"}}, true)
-	if resp.StatusCode != http.StatusOK || resp.Header.Get("Content-Security-Policy") != previewCSP {
-		t.Errorf("preview = %d, policy %q", resp.StatusCode, resp.Header.Get("Content-Security-Policy"))
+	root := strings.TrimSuffix(resp.Request.URL.Path, "/")
+	csp, own := resp.Header.Get("Content-Security-Policy"), h.url+root+"/"
+	if strings.HasSuffix(root, v.frame) {
+		t.Error("the preview has the page's own frame token")
+	}
+	if resp := v.file("?" + previewQuery); !strings.Contains(resp.Header.Get("Content-Security-Policy"), "allow-scripts") {
+		t.Errorf("the page's preview has policy %q", resp.Header.Get("Content-Security-Policy"))
+	}
+	if resp.StatusCode != http.StatusOK || csp != previewCSPAt(own) || !strings.HasPrefix(csp, "sandbox; ") || strings.Count(csp, "'self'") != 1 {
+		t.Errorf("preview = %d, policy %q", resp.StatusCode, csp)
 	}
 }
 
@@ -843,7 +865,7 @@ func TestOldVersionsHaveTheBlock(t *testing.T) {
 	v := h.alice.open("/c/board/__history/" + saved[0].Name)
 	root := h.url + "/c/board/__raw/" + v.frame + "/"
 	if csp := v.docHead.Get("Content-Security-Policy"); !strings.HasPrefix(csp, "sandbox allow-scripts; default-src "+root) ||
-		!strings.Contains(v.page, frameGuardLean) || strings.Contains(v.page, "PROOF") {
+		!strings.Contains(v.page, frameGuardLean) || strings.Contains(v.page, "scrim: \"tools\"") {
 		t.Errorf("an old version: %q %.100s", csp, v.page)
 	}
 	if !strings.HasPrefix(v.shellHead.Get("Content-Security-Policy"), "frame-src "+root+";") {
@@ -906,7 +928,7 @@ func TestOrdinaryCanvasKeepsItsPolicy(t *testing.T) {
 	} {
 		h.put("alice", "plain", "scrim.json", config)
 		v := h.alice.open("/c/plain/")
-		if v.docHead.Get("Content-Security-Policy") != "sandbox "+frameSandboxPolicy || strings.Contains(v.page, "PROOF") ||
+		if v.docHead.Get("Content-Security-Policy") != "sandbox "+frameSandboxPolicy || strings.Contains(v.page, "scrim: \"tools\"") ||
 			v.shellHead.Get("Content-Security-Policy") != shellCSP || strings.Contains(v.shell, "tools-") {
 			t.Errorf("%s: policy %q", name, v.docHead.Get("Content-Security-Policy"))
 		}

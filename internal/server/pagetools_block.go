@@ -3,9 +3,11 @@ package server
 import (
 	"bytes"
 	_ "embed"
+	"mime"
 	"net/http"
 	"path"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -23,7 +25,8 @@ import (
 //   - The guard (assets/frame-guard.js) runs before the page's own code. It takes
 //     away what no policy covers in every browser, WebRTC above all.
 //   - Only HTML pages get to run script, because only they have the guard. Every
-//     other file, whatever a browser would make of it, is served without.
+//     other file, whatever a browser would make of it, is served without, and
+//     where a browser says that the frame goes there, without links too.
 //   - Connection-Allowlist repeats the limit where a browser knows it.
 //
 // The shell in turn offers the frame nothing that reaches another person. See
@@ -116,6 +119,31 @@ func framedCSP(r *http.Request, sandbox string) string {
 	return "sandbox " + sandbox
 }
 
+// mayPreview reports whether r may have the canvas's preview. It has no guard to
+// watch the links in it, so on a blocked canvas the page can't go there.
+func (s *Server) mayPreview(r *http.Request) bool {
+	if _, ok := blockedPolicy(r); !ok {
+		return true
+	}
+	g, ok := s.frames.lookup(r.PathValue("frame"), r.PathValue("id"))
+	return ok && g.preview
+}
+
+// setFrameType has a file of a blocked canvas that its frame goes to shown as
+// text, unless it is of a kind that has no links: a drawing or any other markup
+// would have them, and no guard.
+func setFrameType(w http.ResponseWriter, r *http.Request, name string) {
+	dest := r.Header.Get("Sec-Fetch-Dest")
+	if _, ok := blockedPolicy(r); !ok || dest != "iframe" && dest != "frame" {
+		return
+	}
+	kind := mime.TypeByExtension(path.Ext(name))
+	media, _, _ := strings.Cut(kind, "/")
+	if strings.Contains(kind, "xml") || !slices.Contains([]string{"image", "audio", "video"}, media) {
+		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
+	}
+}
+
 // unframedCSP is the policy of canvas id's files outside the shell's frame, where
 // nothing holds a page.
 func (s *Server) unframedCSP(id string) string {
@@ -169,10 +197,9 @@ var (
 	frameToolsLean = withoutComments(frameToolsScript)
 )
 
-// injectTools adds scrim.use("tools") to a page that lists tools. proof is this
-// document's documentProof.
-func injectTools(page []byte, bridge, proof string) []byte {
-	js := strings.NewReplacer("__SCRIM_BRIDGE_NONCE__", bridge, "__SCRIM_PAGE_PROOF__", proof).Replace(frameToolsLean)
+// injectTools adds scrim.use("tools") to a page that lists tools.
+func injectTools(page []byte, bridge string) []byte {
+	js := strings.Replace(frameToolsLean, "__SCRIM_BRIDGE_NONCE__", bridge, 1)
 	return injectAtHeadStart(page, []byte(placeholderStyle+"<script>\n"+js+"</script>\n"))
 }
 

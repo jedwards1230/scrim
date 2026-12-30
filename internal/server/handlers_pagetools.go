@@ -48,16 +48,28 @@ const (
 	personToolPerSec = 4
 	toolAnswerBurst  = 30
 	toolAnswerPerSec = 0.5
+	// How often a person's tabs may look up where they stand.
+	toolStateBurst  = 120
+	toolStatePerSec = 2
+
+	// maxAnswerTime is how long one answer may take to go out, however steadily.
+	maxAnswerTime = 5 * time.Minute
 )
 
-// pageToolLimits are the rates above.
-type pageToolLimits struct{ page, person, answers *rateLimiter }
+// pageToolLimits are the rates above, and maxAnswerTime.
+type pageToolLimits struct {
+	page, person, answers, states *rateLimiter
+	answerTime                    time.Duration
+}
 
 func newPageToolLimits() pageToolLimits {
 	return pageToolLimits{
 		page:    newRateLimiter(pageToolBurst, pageToolPerSec, storageLimiterKeys),
 		person:  newRateLimiter(personToolBurst, personToolPerSec, storageLimiterKeys),
 		answers: newRateLimiter(toolAnswerBurst, toolAnswerPerSec, storageLimiterKeys),
+		states:  newRateLimiter(toolStateBurst, toolStatePerSec, storageLimiterKeys),
+
+		answerTime: maxAnswerTime,
 	}
 }
 
@@ -162,19 +174,30 @@ func writePageToolError(w http.ResponseWriter, err error) {
 // pageToolsFor reads canvas id's state for the person behind c, who must be able
 // to view it themselves: opening a share link isn't enough. Someone who can't any
 // more loses their approval with it. The caller holds the canvas's lock.
+//
+// Access is decided before anything of the canvas is read. Without it the answer
+// is the same as for a canvas that isn't there, also when its record can't be
+// read, since nobody's access can be told then.
 func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, error) {
-	if !canvas.Exists(s.canvasesDir, id) {
+	failed := func() { logging.Error(logging.CategoryConfig, errors.New("page tools: reading a canvas failed")) }
+	owner, grants, err := canvas.LoadOwnerGrants(s.metaDir, id)
+	if err != nil {
+		failed()
 		return pageToolState{}, errPageGone
 	}
-	st, err := s.readPageTools(id)
-	if err != nil {
-		logging.Error(logging.CategoryConfig, errors.New("page tools: reading a canvas failed"))
-		return pageToolState{}, errPageStore
-	}
-	if !c.Can(identity.View, st.owner, st.grants) {
+	st := pageToolState{owner: ownerOrAdmin(owner)}
+	if !c.Can(identity.View, st.owner, grants) {
 		s.endPageTools(func(subject, canvas string) bool { return subject == c.Subject && canvas == id })
 		return pageToolState{}, errPageGone
 	}
+	if !canvas.Exists(s.canvasesDir, id) {
+		return pageToolState{}, errPageGone
+	}
+	if st.content, err = s.contentMark(id); err != nil {
+		failed()
+		return pageToolState{}, errPageStore
+	}
+	st.tools, st.servers = s.offered(s.declaredTools(id))
 	return st, nil
 }
 
@@ -201,6 +224,9 @@ type pageToolsResponse struct {
 
 // handlePageTools serves GET /api/canvases/{id}/tools. It contacts no server.
 func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id string, c identity.Claims) {
+	if overRate(w, s.pageToolLimits.states, c.Subject, "you opened pages with tools too often") {
+		return
+	}
 	caller := s.toolCaller(r)
 	unlock := s.lockCanvas(id)
 	st, err := s.pageToolsFor(id, c)
@@ -264,11 +290,17 @@ func (s *Server) handleApprovePageTools(w http.ResponseWriter, r *http.Request, 
 	case body.Question != st.question(c.Subject):
 		err = errPageChanged
 	default:
-		err = s.pageTools.approve(pageApproval{
-			Subject: c.Subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, At: time.Now().UTC(),
-		})
-		if err != nil {
+		a := st.approval(c.Subject, id)
+		a.At = time.Now().UTC()
+		if err = s.pageTools.approve(a); err != nil {
 			logging.Error(logging.CategoryConfig, err)
+			break
+		}
+		// The account may have been disabled since the gate let this in. That
+		// ends the approvals there were by then, and this one was not.
+		if _, live, liveErr := s.toolSessionLive(sessionIDFrom(r.Context()), c.Subject); liveErr != nil || !live {
+			s.endPageTools(func(subject, canvas string) bool { return subject == c.Subject && canvas == id })
+			err = toolconn.ErrEnded
 		}
 	}
 	if err != nil {
@@ -294,9 +326,8 @@ func (s *Server) handleWithdrawPageTools(w http.ResponseWriter, _ *http.Request,
 }
 
 type pageToolRequest struct {
-	// Frame and Proof name the document that asks (documentProof).
+	// Frame is the frame token of the shell that asks.
 	Frame     string          `json:"frame"`
-	Proof     string          `json:"proof"`
 	Arguments json.RawMessage `json:"arguments"`
 }
 
@@ -341,7 +372,10 @@ func (s *Server) handlePageToolCall(w http.ResponseWriter, r *http.Request, id s
 	}
 	w.Header().Set("Content-Type", "application/json")
 	w.Header().Set("Content-Length", strconv.Itoa(len(result)))
-	s.writeInSlices(w, result)
+	// An answer stops with its call, and doesn't go out forever.
+	out, stop := context.WithTimeout(ctx, s.pageToolLimits.answerTime)
+	defer stop()
+	s.writeInSlices(out, w, result)
 }
 
 var errArgsTooLarge = &pageToolRefusal{http.StatusRequestEntityTooLarge, "arguments_too_large", "a call's arguments may be at most 64 KiB"}
@@ -375,11 +409,11 @@ func (s *Server) mayCallPageTool(id string, c identity.Claims, session, server, 
 	if err != nil {
 		return err
 	}
-	// The document must be one that this session got, with the block, and that is
-	// what the canvas still is.
+	// The page must be in a frame that this session got, with the block, for what
+	// the canvas still is. So a document from before a change can't use an
+	// approval of what came after, whatever it loads now.
 	g, ok := s.frames.lookup(req.Frame, id)
-	if !ok || !g.blocked || g.snapshot != "" || g.sessionID != session || !s.blocks(id) ||
-		!constantTimeEqual(req.Proof, s.documentProof(req.Frame, st.content)) {
+	if !ok || g.sessionID != session || g.content != st.content {
 		return errPageChanged
 	}
 	if !st.tools.has(server, tool) {
