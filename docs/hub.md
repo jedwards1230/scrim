@@ -1420,7 +1420,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
 | `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
 | `meta/tool-connections.json` | People's logins at [tool servers](#tool-connections), encrypted (only with tool servers) | **Store failure** |
-| `meta/page-tools.json` | Who allowed which [page to read tools](#pages-that-read-tools), and which canvases keep the block | **Store failure** |
+| `meta/page.tools.json` | Who allowed which [page to read tools](#pages-that-read-tools), and which canvases keep the block | **Store failure** |
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
 | `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
 | `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
@@ -1438,7 +1438,7 @@ but refuses every request that needs that store with `503`:
 - `sessions.json`: every browser session, and every new login.
 - `agent-connections.json`: every forwarded agent call (`scrim mcp` on behalf of a person).
 - `tool-connections.json`: every tool connection, and nothing else.
-- `page-tools.json`: every call and approval for a page that reads tools. Everything
+- `page.tools.json`: every call and approval for a page that reads tools. Everything
   else works, but **every** canvas is served with [the block](#the-block), since the hub
   can't tell which ones need it.
 
@@ -1486,12 +1486,12 @@ backup. What a reset loses depends on the file:
 |---|---|---|
 | `sessions.json` | Every browser sign-in. People sign in again. | Nothing; this is the safe one |
 | `tool-connections.json` | Every tool connection. People connect again. | Nothing; also safe, and better than restoring an old copy |
-| `page-tools.json` | Every approval, and which canvases keep [the block](#the-block) after their tools were taken out | Read the note below first |
+| `page.tools.json` | Every approval, and which canvases keep [the block](#the-block) after their tools were taken out | Read the note below first |
 | `tokens.json` | Every device. Every CLI and agent token stops working. | People re-run `scrim login` or re-mint tokens |
 | `agent-connections.json` | Every revocation | Read the warning below first |
 | `accounts.json` | Every disable flag and email binding | Read the warning below first |
 
-> **Resetting `page-tools.json` lifts the block** from canvases that don't list tools
+> **Resetting `page.tools.json` lifts the block** from canvases that don't list tools
 > any more. An edit to one could then send out what its viewers' storage holds from
 > before. If the file is legible at all, keep its `blocked` list: a file with that
 > list, `"version": 1` and `"approvals": []` is valid. A backup from before the last

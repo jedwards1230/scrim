@@ -220,7 +220,7 @@ paths:
       summary: Readiness probe.
       description: >-
         `200` when every state store the hub fails closed on can be read, else `503` naming the
-        unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, `page-tools.json`, and
+        unreadable ones by file name (`accounts.json`, `tokens.json`, `agent-connections.json`, `page.tools.json`, and
         on an OIDC hub `sessions.json`, and with tool servers `tool-connections.json`). While a store is unreadable the hub answers `503` to every
         request that needs it; the bare admin push token, which needs none, keeps working. The body
         never carries error text or file contents. It checks only that the store files can be read,
@@ -3575,7 +3575,7 @@ components:
           description: The unreadable state stores, by file name under the hub's `meta/` directory. Present only when `status` is `unavailable`.
           items:
             type: string
-            enum: [accounts.json, tokens.json, agent-connections.json, page-tools.json, sessions.json, tool-connections.json]
+            enum: [accounts.json, tokens.json, agent-connections.json, page.tools.json, sessions.json, tool-connections.json]
           example: [accounts.json]
     Error:
       type: object

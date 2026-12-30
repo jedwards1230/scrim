@@ -39,7 +39,8 @@ const (
 	// maxCanvasConfig caps what is read of it.
 	maxCanvasConfig = 64 << 10
 	// pageToolsFile holds everybody's approvals, under the hub's meta directory.
-	pageToolsFile        = "page-tools.json"
+	// A canvas's own record there is <id>.json, and no id has a dot in it.
+	pageToolsFile        = "page.tools.json"
 	pageToolsFileVersion = 1
 	pageToolsFlushEvery  = 30 * time.Second
 )

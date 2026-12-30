@@ -539,7 +539,7 @@ allowed:
   the guard, and one opened outside scrim's page goes back into it.
 - **No way through scrim.** The shell takes no shared data, line links, picked
   elements or activity from the page, and cuts off the window that opened it.
-- **For good.** The first approval marks the canvas's ID in `meta/page-tools.json`.
+- **For good.** The first approval marks the canvas's ID in `meta/page.tools.json`.
   A later edit that takes the tools out still runs in the block, so it can't send out
   what an earlier version left in `localStorage`, viewer storage or `window.name`. If
   the mark can't be read, every canvas is blocked.
@@ -582,7 +582,7 @@ What it does **not** stop:
   cuts off the opening window there; the guard still ignores messages from it.
 - **An edit on the hub's disk that hides itself**, by keeping the file's size and time:
   it asks nobody again. Who can write there can replace the approvals too.
-- **A lost mark.** Restoring `meta/page-tools.json` from an old backup, or resetting
+- **A lost mark.** Restoring `meta/page.tools.json` from an old backup, or resetting
   it, forgets canvases marked since
   ([hub.md](hub.md#restoring-or-resetting)).
 
