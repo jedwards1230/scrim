@@ -390,10 +390,10 @@ canvas of a hub with tool servers. */}}
         if (code === "down" || code === "timeout") note(call.server, "down");
         if (code === "no_access") note(call.server, "no_access");
         if (["connect", "approve", "login_required", "not_found", "ended"].indexOf(code) >= 0) refresh(true);
+        answer(call, { code: code, message: body.error || "HTTP " + resp.status });
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.
         if (code === "changed" && mayReload()) window.dispatchEvent(new Event("scrim-reload-frame"));
-        answer(call, { code: code, message: body.error || "HTTP " + resp.status });
       });
     }).catch(function () {
       answer(call, call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :

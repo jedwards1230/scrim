@@ -340,12 +340,14 @@
   }
 
   function reloadFrame() {
-    {{if or .Comments .PageTools}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
+    {{if and .Comments (not .PageTools)}}window.dispatchEvent(new Event("scrim-content-change"));{{end}}{{if .EditPath}}
     if (window.scrimEditing.changed()) return;{{end}}{{if .PageTools}}
     // The hub lets a page read tools only in a frame from after its last change,
     // and that comes with a new copy of this page. The document in the frame has
     // no say in it: it may be the one that somebody just replaced.
-    if (pendingReload === null) reloadPage();{{else}}
+    if (pendingReload === null) reloadPage();
+    // Only a page that stays asks anything more, or a click on it would be lost.
+    if (held) window.dispatchEvent(new Event("scrim-content-change"));{{else}}
     if (pendingReload !== null && !held) {
       reloadAgain = true;
       return;
