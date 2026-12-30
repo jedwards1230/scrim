@@ -1377,7 +1377,7 @@ browser the viewer has. It counts:
 List the trusted authors by email in `--tool-page-authors`. An entry means the account
 that holds the address, like `--operator-email`: its person has to have signed in once,
 with the provider reporting the address verified. Entries that name nobody, or a disabled
-account, trust nobody, and the hub logs how many there are at the start. A malformed or
+account, trust nobody, and the hub logs an error for each at the start. A malformed or
 repeated entry, or a list without tool servers, stops the start. By default the list is
 empty, and a page then reads only for a viewer who is its one author.
 

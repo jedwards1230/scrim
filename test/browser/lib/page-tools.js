@@ -13,7 +13,10 @@ export async function allowTools(page, hub, id) {
   for (const name of [/^Connect /, "Allow"]) {
     await page.locator("#tools-toggle").waitFor(); // shown together with a prompt, if there is one
     const answer = prompt(page).getByRole("button", { name });
-    if (await answer.isVisible()) await answer.click();
+    if (!(await answer.isVisible())) continue;
+    await answer.click();
+    // Connecting leaves the page, but maybe only after the click is over.
+    await expect(answer).toBeHidden();
   }
   await expect(prompt(page)).toBeHidden();
 }

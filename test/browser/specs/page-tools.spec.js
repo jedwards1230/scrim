@@ -42,14 +42,19 @@ const grant = async (page, id, to) => {
 };
 const person = (name, role) => ({ kind: "user", target: `${name}@browser.example`, role });
 
-// edit writes a file of a canvas with a person's device.
+// edit writes a file of a canvas with a person's device, and waits for the live
+// reload, as post does: a page loaded before that went out would be loaded again
+// under the test.
 const edit = async (hub, token, id, name, body) => {
   const auth = { Authorization: `Bearer ${token}` };
   const file = `${hub.url}/api/canvases/${id}/files`;
   const version = (await fetch(file, { headers: auth })).headers.get("ETag");
   const resp = await fetch(`${file}/${name}`, { method: "PUT", headers: { ...auth, "If-Match": version }, body });
   expect(resp.ok, await resp.text()).toBe(true);
+  await hub.reloadSent(id);
 };
+const tools = (page) => page.getByRole("button", { name: "Tools", exact: true });
+
 // editor returns the device token of someone who may edit this canvas.
 const editor = async (hub, browser, page, id, name) => {
   // First of all, or nobody is known by that address yet, which ends approvals.
@@ -88,7 +93,7 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
   await page.goto(hub.canvasURL("flow"));
   await expect(notes(page)).toHaveText("browser-person");
 
-  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await tools(page).click();
   await expect(prompt(page)).toContainText("You allowed this page to read");
   await button(page, "Stop allowing").click();
   await expect(notes(page)).toHaveText("declined");
@@ -96,7 +101,7 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
   expect(await inFrame(page, 'call("notes", "search")')).toBe("declined");
   await page.reload();
   await expect(notes(page)).toHaveText("declined");
-  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await tools(page).click();
   await button(page, "Review").click();
   await button(page, "Allow").click();
   await expect(notes(page)).toHaveText("browser-person");
@@ -113,7 +118,7 @@ test("not now leaves placeholders, and can be taken back", async ({ hub, hubPage
   await expect(notes(page)).toHaveText("declined");
   await expect(prompt(page)).toBeHidden();
 
-  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await tools(page).click();
   await button(page, "Review").click();
   await allowTools(page, hub, "later");
   await expect(notes(page)).toHaveText("browser-person");
@@ -185,6 +190,28 @@ test("an edit replaces a page that ignores it", async ({ hub, hubPage: page }) =
   expect(await marked(page)).toBe(false);
 });
 
+// An open dialog holds an edit's reload back, but this one has begun already.
+test("Tools, opened while the page is being loaded again, stays open", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "stays");
+  await expect(notes(page)).toHaveText("browser-person");
+  await mark(page);
+  await page.evaluate(() => {
+    // What an edit does, just before the button gets the click.
+    addEventListener("click", () => dispatchEvent(new Event("scrim-reload-frame")), { capture: true, once: true });
+    addEventListener("click", () => (sessionStorage.opened = document.getElementById("tools-dialog").open), { once: true });
+  });
+  await tools(page).click();
+  await expect.poll(() => marked(page).catch(() => true)).toBe(false);
+  expect(await page.evaluate(() => sessionStorage.opened)).toBe("true");
+  await expect(prompt(page)).toContainText("You allowed this page to read");
+
+  // Closed, it stays closed.
+  await button(page, "Close").click();
+  await page.reload();
+  await expect(notes(page)).toHaveText("browser-person");
+  await expect(prompt(page)).toBeHidden();
+});
+
 // The new session has its own logins and frames, but the approval is the person's.
 test("signing in again cuts off an open page, which asks to connect only", async ({ hub, browser }) => {
   const page = await hub.signIn(browser, "person");
@@ -241,7 +268,7 @@ test("tools come back after the hub couldn't say how they are", async ({ hub, hu
   await page.reload();
   await expect(notes(page)).toHaveText("down");
   broken = false;
-  await page.getByRole("button", { name: "Tools", exact: true }).click();
+  await tools(page).click();
   await expect(notes(page)).toHaveText("browser-person");
 });
 
@@ -306,8 +333,6 @@ test("a tab from before the block is cut off, and loads again with it", async ({
   await expect.poll(() => inFrame(page, "typeof RTCPeerConnection").catch(() => "")).toBe("undefined");
 });
 
-const tools = (page) => page.getByRole("button", { name: "Tools", exact: true });
-
 test("a page that somebody else may have written asks nobody, and tells its owner why", async ({ postingHub: hub, hubPage: page, browser }) => {
   await page.goto(hub.url);
   await grant(page, "doubted", person("fay", "viewer"));
@@ -337,8 +362,7 @@ test("a page that somebody else may have written asks nobody, and tells its owne
   expect(
     await page.evaluate(() => fetch("/api/canvases/doubted/grants/gil%40browser.example", { method: "DELETE" }).then((r) => r.status)),
   ).toBe(204);
-  await page.reload();
-  await tools(page).click();
+  await page.reload(); // which opens it again
   await expect(prompt(page)).toContainText("Someone else may have written part of it");
   await expect(prompt(page)).not.toContainText("Others can edit it");
   await hub.push("doubted", files);

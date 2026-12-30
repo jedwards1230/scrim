@@ -500,6 +500,23 @@ canvas of a hub with tool servers. */}}
     };
     return Object.hasOwn(text, result) && /^[a-z0-9-]{1,40}$/.test(tool) ? tool + text[result] : "";
   })();
-  refresh(true).then(function () { if (outcome && dialog.open) complain(outcome); });
+
+  // An open dialog holds an edit's reload back (reloadPage), but one that had
+  // begun already takes it along. Open it again then.
+  var openKey = "scrim-tools-open:" + id, reopen = false;
+  try {
+    reopen = !!sessionStorage.getItem(openKey) && performance.getEntriesByType("navigation")[0].type === "reload";
+  } catch (e) { /* it stays closed */ }
+  window.addEventListener("pagehide", function () {
+    try {
+      if (reopen || dialog.open && view === "manage") sessionStorage.setItem(openKey, "1");
+      else sessionStorage.removeItem(openKey);
+    } catch (e) { /* it stays closed */ }
+  });
+  refresh(true).then(function () {
+    if (outcome && dialog.open) complain(outcome);
+    if (reopen && !toggle.hidden && !document.querySelector("dialog[open]")) show("manage");
+    reopen = false;
+  });
 })();
 {{end -}}

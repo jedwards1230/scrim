@@ -245,7 +245,10 @@ func (s *Server) mayReadTools(id string, c identity.Claims, owner canvas.Ref, gr
 // recordCreator records who made canvas id, which holds nothing yet. The caller
 // holds its lock.
 func (s *Server) recordCreator(id, subject string) {
-	if version, err := s.canvasVersion(id); err == nil {
-		saveWriters(s.writersPath(id), version, writers{}.with(subject))
+	version, err := s.canvasVersion(id)
+	if err != nil {
+		logging.Error(logging.CategoryConfig, fmt.Errorf("recording who made a canvas: %w", fsCause(err)))
+		return // nobody knows who wrote it then, so its page reads nothing
 	}
+	saveWriters(s.writersPath(id), version, writers{}.with(subject))
 }

@@ -548,8 +548,8 @@ func (s *Server) reconcilePageTools(id string) {
 }
 
 // endLostAccess ends canvas id's approvals and calls of those who lost their
-// access. It asks that with nothing locked, since the account store may be
-// writing to disk and every request for a frame's files takes the lock here.
+// access. It asks that without the lock on the approvals, since the account store
+// may be writing to disk and every request for a frame's files takes that lock.
 // Whoever comes in between is checked by itself: a call after begin, and an
 // approval under the canvas's lock.
 func (s *Server) endLostAccess(id string, lost func(subject string) bool) {
