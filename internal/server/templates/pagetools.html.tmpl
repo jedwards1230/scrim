@@ -115,7 +115,7 @@ canvas of a hub with tool servers. */}}
   }
 
   // ---- The hub's state.
-  var asking = 0;
+  var asking = 0, retry = null, retryMs = DOWN_MS;
   function refresh(prompt) {
     if (!base || off && off.code === "unsupported") { tell(); return Promise.resolve(); }
     var n = ++asking;
@@ -131,6 +131,11 @@ canvas of a hub with tool servers. */}}
       if (n !== asking) return;
       state = answer[0];
       off = answer[1];
+      clearTimeout(retry);
+      if (off && off.status === "down") {
+        retry = setTimeout(function () { refresh(true); }, retryMs);
+        retryMs = Math.min(retryMs * 2, DOWN_MAX_MS);
+      } else retryMs = DOWN_MS;
       tell();
       if (dialog.open) show(view === "manage" ? "manage" : next());
       else if (prompt) ask();
@@ -327,7 +332,11 @@ canvas of a hub with tool servers. */}}
     }
   }
   function link(to, text) { var a = el("a", "", text); a.href = to; return a; }
-  toggle.addEventListener("click", function (e) { if (e.isTrusted) show("manage"); });
+  toggle.addEventListener("click", function (e) {
+    if (!e.isTrusted) return;
+    show("manage");
+    if (off && off.status === "down") refresh(false);
+  });
 
   // ---- Calls.
   function answer(call, error, result) {
@@ -346,6 +355,8 @@ canvas of a hub with tool servers. */}}
       if (!before) return;
       delete trouble[server];
     } else {
+      // Calls that were under way together went wrong together: that is once.
+      if (before && before.status === code) return;
       var wait = before && before.wait ? Math.min(before.wait * 2, DOWN_MAX_MS) : DOWN_MS;
       var t = trouble[server] = { status: code, wait: wait };
       // Tell the page to try again by itself, later and later.

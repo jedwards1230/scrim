@@ -20,7 +20,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "again", "stays"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -207,6 +207,39 @@ test("a tool server that is down shows, and comes back", async ({ hub, hubPage: 
   await expect(notes(page)).toHaveText("down");
   await hub.toolServer();
   expect(await inFrame(page, 'call("notes", "search")')).toBe("browser-person");
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("a server that failed several calls at once is tried again after one wait", async ({ hub, hubPage: page }) => {
+  await page.clock.install();
+  await allowTools(page, hub, "blip");
+  await expect(notes(page)).toHaveText("browser-person");
+  await hub.toolServer({ down: true });
+  expect(await inFrame(page, 'Promise.all([1, 2, 3, 4].map(() => call("notes", "search")))')).toEqual(Array(4).fill("down"));
+  await hub.toolServer();
+  await expect(notes(page)).toHaveText("down");
+  await page.clock.runFor(31_000);
+  await expect(notes(page)).toHaveText("browser-person");
+});
+
+test("tools come back after the hub couldn't say how they are", async ({ hub, hubPage: page }) => {
+  await page.clock.install();
+  await allowTools(page, hub, "blip");
+  let broken = true;
+  await page.route("**/api/canvases/blip/tools", (route) => (broken ? route.fulfill({ status: 503 }) : route.continue()));
+  await page.reload();
+  await expect(notes(page)).toHaveText("down");
+  await page.clock.runFor(31_000);
+  await expect(notes(page)).toHaveText("down");
+  broken = false;
+  await page.clock.runFor(61_000);
+  await expect(notes(page)).toHaveText("browser-person");
+  // Or as soon as the person looks.
+  broken = true;
+  await page.reload();
+  await expect(notes(page)).toHaveText("down");
+  broken = false;
+  await page.getByRole("button", { name: "Tools", exact: true }).click();
   await expect(notes(page)).toHaveText("browser-person");
 });
 
