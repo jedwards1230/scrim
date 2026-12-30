@@ -34,6 +34,7 @@
   var reader = document.getElementById("canvas-frame");
   var frame = null, port = null, openTimer = null;
   var leaving = false, unsaved = false, draft = null;
+  var made = null; // the last save the hub took: the version it went over, and the new one
   var measure = window.scrimMeasure || function () {}; // see telemetry.html.tmpl
 
   function say(text, kind) {
@@ -61,6 +62,10 @@
     });
   }
 
+  function renew() {
+    if (draft && made && draft.version === made.from) draft.version = made.to;
+  }
+
   function onMessage(e) {
     var d = e.data;
     if (d.op === "read" || (d.op === "save" && d.bytes instanceof ArrayBuffer && /^[A-Za-z0-9_-]{1,128}$/.test(d.version))) {
@@ -69,7 +74,10 @@
         // What was typed during the save goes over the version it made. The
         // editor says so too, but a page closed first would send the old one
         // and be refused. A draft from before the save lacks some of its text.
-        if (d.op === "save" && reply.version && reply.status < 300 && draft && draft !== before && draft.version === d.version) draft.version = reply.version;
+        if (d.op === "save" && reply.version && reply.status < 300) {
+          made = { from: d.version, to: reply.version };
+          if (draft !== before) renew();
+        }
         reply.op = "reply";
         reply.id = d.id;
         to.postMessage(reply);
@@ -85,6 +93,8 @@
       say(MESSAGES[d.state] || "", unsaved && d.state !== "saving" ? "warn" : "");
     } else if (d.op === "draft") {
       draft = d.draft;
+      // The editor may have sent it before it heard of the save.
+      renew();
     } else if (d.op === "active") {
       measure("active");
     } else if (d.op === "key") {
@@ -125,7 +135,7 @@
     measure("close");
     if (port) port.close();
     if (frame) frame.remove();
-    frame = port = draft = null;
+    frame = port = draft = made = null;
     leaving = unsaved = false;
     document.body.classList.remove("editing");
     button.textContent = "Edit";
