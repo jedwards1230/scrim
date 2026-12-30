@@ -11,6 +11,8 @@ import (
 // one is unknown to the owner by now, nor does the mark of a delete under way.
 // A canvas with no record gets one that names no owner, which is the admin's.
 //
+// The copy is on the disk when it returns, so that the original can go.
+//
 // It reports whether links were dropped. fromDir and toDir are metadata
 // directories; toDir is made if it isn't there.
 func CopyRecord(fromDir, from, toDir, to string) (linksDropped bool, err error) {
@@ -36,7 +38,29 @@ func CopyRecord(fromDir, from, toDir, to string) (linksDropped bool, err error) 
 		return false, err
 	}
 	defer metaLocks.Lock(to)()
-	return linksDropped, writeMeta(toDir, to, m)
+	if err := writeMeta(toDir, to, m); err != nil {
+		return false, err
+	}
+	return linksDropped, syncRecord(toDir, to)
+}
+
+// syncRecord puts canvas id's record on the disk, since the caller is about to
+// remove the only other one.
+func syncRecord(metaDir, id string) error {
+	f, err := os.Open(metaPath(metaDir, id))
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	if err := f.Sync(); err != nil {
+		return err
+	}
+	// Best effort: not all platforms can sync a directory.
+	if d, err := os.Open(metaDir); err == nil { //nolint:gosec // the hub's own directory
+		_ = d.Sync()
+		_ = d.Close()
+	}
+	return nil
 }
 
 // ReadRecord is what canvas id's record says of it, as GetStrict has it, for a

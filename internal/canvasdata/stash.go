@@ -9,16 +9,17 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
-// Stash moves canvas id's data under metaDir, in the same layout: see Provider.
+// Stash moves canvas id's data under metaDir, in the same layout, as canvas as's:
+// see Provider.
 // A document that can't be read goes along as it is, so it is still there to be
 // repaired once it is back. Data that a purge should have removed and couldn't
 // (FailClosed) must reach nobody again: it is purged now.
-func (s *Store) Stash(id, metaDir string) error {
+func (s *Store) Stash(id, metaDir, as string) error {
 	return s.relocate(id, func(e *entry) error {
 		if errors.Is(e.err, ErrPurgeFailed) {
 			return s.discard(id)
 		}
-		return moveData(s, id, New(metaDir), id)
+		return moveData(s, id, New(metaDir), as)
 	})
 }
 

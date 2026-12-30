@@ -207,11 +207,13 @@
     input.select();
   }
 
-  // remove resolves once the item is gone for good, whoever did it.
+  // remove resolves once the item is off the list: with true if this deleted it for
+  // good, and false if somebody had restored or deleted it before.
   function remove(item) {
     return send("DELETE", api + "/" + encodeURIComponent(item.deleted_id)).then(function (resp) {
       if (!resp.ok && resp.status !== 404) throw new Error("Couldn't delete this for good (HTTP " + resp.status + "). Try again.");
       drop(item);
+      return resp.ok;
     });
   }
 
@@ -219,7 +221,7 @@
     if (!window.confirm("Delete “" + item.name + "” forever? Its files, versions, comments and data can't be recovered.")) return;
     busy(item, true);
     remove(item)
-      .then(function () { say("“" + item.name + "” is gone for good."); })
+      .then(function (gone) { say("“" + item.name + (gone ? "” is gone for good." : "” isn't here any more.")); })
       .catch(function (e) { busy(item, false); fail(item, e.message); });
   }
 
@@ -227,9 +229,12 @@
   empty.addEventListener("click", function () {
     var all = items.slice();
     if (!window.confirm("Delete " + (all.length === 1 ? "the canvas" : "all " + all.length + " canvases") + " on this page forever? Files, versions, comments and data can't be recovered.")) return;
+    var deleted = 0;
     empty.disabled = true;
-    all.reduce(function (before, item) { return before.then(function () { return remove(item); }); }, Promise.resolve())
-      .then(function () { say(count(all.length) + " deleted for good."); })
+    all.reduce(function (before, item) {
+      return before.then(function () { return remove(item); }).then(function (gone) { if (gone) deleted++; });
+    }, Promise.resolve())
+      .then(function () { say(count(deleted) + " deleted for good."); })
       .catch(function (e) { say("Stopped with " + count(items.length) + " left. " + e.message); })
       .then(function () { empty.disabled = false; });
   });

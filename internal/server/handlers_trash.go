@@ -254,13 +254,18 @@ func (s *Server) handleRestoreDeleted(w http.ResponseWriter, r *http.Request) {
 	if !s.clearForCreate(w, target) {
 		return
 	}
-	err = s.removeCanvasVersion(target)
-	if err == nil {
+	if err = s.removeCanvasVersion(target); err != nil {
+		err = fmt.Errorf("clearing the ID: %w", fsCause(err))
+	} else {
 		err = s.restoreFromTrash(item, target)
 	}
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("restore canvas: %w", err))
-		writeJSONError(w, http.StatusInternalServerError, "restoring the canvas failed; it is still in Recently deleted; try again")
+		msg := "restoring the canvas failed; nothing was changed"
+		if item.State != trashKept {
+			msg = "restoring the canvas didn't finish; the hub keeps trying, and you can try again"
+		}
+		writeJSONError(w, http.StatusInternalServerError, msg)
 		return
 	}
 	s.writeRestored(w, c, target)
@@ -284,24 +289,22 @@ func (s *Server) handlePurgeDeleted(w http.ResponseWriter, r *http.Request) {
 		writeJSONError(w, http.StatusNotFound, errNoDeletedCanvas)
 		return
 	}
-	if pending := it.pendingOn(); pending != "" {
-		if err := s.settleLocked(pending); err != nil {
-			writeJSONError(w, http.StatusInternalServerError, err.Error()+"; try again")
-			return
-		}
+	pending := it.pendingOn()
+	if pending != "" {
+		defer s.lockCanvas(pending)()
 	}
 	if !s.credentialStillLive(w, r) {
 		return
 	}
-	s.trash.mu.Lock()
-	item := s.trash.items[it.id]
-	if item == nil || item.State != trashKept {
-		s.trash.mu.Unlock()
+	dir, err := s.takeForGood(it.id, pending)
+	if errors.Is(err, errNotKept) {
 		writeJSONError(w, http.StatusNotFound, errNoDeletedCanvas)
 		return
 	}
-	dir, err := s.trash.take(item)
-	s.trash.mu.Unlock()
+	if errors.Is(err, errTrashPending) {
+		writeJSONError(w, http.StatusInternalServerError, err.Error()+"; try again")
+		return
+	}
 	if err != nil {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("recently deleted: removing for good: %w", fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "deleting it for good failed; nothing was changed")
@@ -309,4 +312,37 @@ func (s *Server) handlePurgeDeleted(w http.ResponseWriter, r *http.Request) {
 	}
 	removeTaken(dir)
 	w.WriteHeader(http.StatusNoContent)
+}
+
+// errNotKept is that somebody else restored or removed the item meanwhile.
+var errNotKept = errors.New("not in Recently deleted")
+
+// takeForGood takes the item called id, to be removed. If a delete of it isn't
+// finished, that is finished first. An unfinished restore is taken back: it must
+// not go on now, nor leave parts of the canvas behind. The caller holds the lock
+// of pending, the canvas such a move concerned when it looked.
+func (s *Server) takeForGood(id, pending string) (string, error) {
+	t := s.trash
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	it := t.items[id]
+	if it == nil || it.State != trashKept && it.pendingOn() != pending {
+		return "", errNotKept
+	}
+	if it.State != trashKept {
+		held, err := present(s.at(it, canvas.Dir(s.canvasesDir, it.Canvas)))
+		if err == nil && !held {
+			return "", errNotKept
+		}
+		if err == nil && it.State == trashRestoring {
+			err = s.undoRestore(it)
+		} else if err == nil {
+			err = s.finishDeleting(it)
+		}
+		if err != nil {
+			logging.Error(logging.CategoryHTTP, fmt.Errorf("recently deleted: finishing an interrupted move: %w", err))
+			return "", errTrashPending
+		}
+	}
+	return t.take(it)
 }

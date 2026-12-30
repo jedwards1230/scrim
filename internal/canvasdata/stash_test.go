@@ -18,7 +18,7 @@ func TestStash(t *testing.T) {
 			mustSet(t, s, "c", viewer, "mine", "2")
 			applyLocal(t, s, viewerA, `["a","1"]`+"\n")
 
-			if err := s.Stash("c", away); err != nil {
+			if err := s.Stash("c", away, "c"); err != nil {
 				t.Fatal(err)
 			}
 			for _, s := range []*Store{s, New(meta)} {
@@ -29,7 +29,7 @@ func TestStash(t *testing.T) {
 			if to == "d" {
 				mustSet(t, s, "c", shared, "k", `"new"`)
 			}
-			if err := s.Stash("nothing", away); err != nil {
+			if err := s.Stash("nothing", away, "nothing"); err != nil {
 				t.Errorf("a canvas without data: %v", err)
 			}
 
@@ -65,7 +65,7 @@ func TestStashNeverKeepsWhatWasPurged(t *testing.T) {
 	if err := s.Hold("c", func(h Held) error { h.FailClosed(); return nil }); err != nil {
 		t.Fatal(err)
 	}
-	if err := s.Stash("c", away); err != nil {
+	if err := s.Stash("c", away, "c"); err != nil {
 		t.Fatal(err)
 	}
 	if New(away).Holds("c") || New(meta).Holds("c") {

@@ -527,12 +527,15 @@ for what is deleted after that; what is already there keeps the date it was give
 `0`, new deletes are at once and permanent, and what is there can still be restored until
 its date. A clock that jumps ahead doesn't cost anybody a canvas: one deleted since the hub
 started is kept for its whole time as it passed, and one from before the start is removed at
-the earliest an hour after it.
+the earliest an hour after it. The hub can't make up for one case: the clock was behind by
+longer than the retention at the delete, and the hub restarts within the hour after it was
+set right.
 
 **If something fails**, a canvas is never half there. Nothing is copied, only renamed, and
 the canvas's files decide: until they have moved, nothing has changed (`500`, "nothing was
 changed"). After that it is deleted, and the hub finishes the rest, after a restart too.
-Until it has, nobody else can take the ID. `trash/` must be on the same filesystem as
+Until it has, nobody else can take the ID. The same goes for a restore: one that fails
+partway goes on by itself, unless you delete the canvas for good instead. `trash/` must be on the same filesystem as
 `canvases/`, `versions/` and `meta/`; if it isn't, every delete fails and changes nothing
 until you move it or set `--deleted-retention 0`.
 

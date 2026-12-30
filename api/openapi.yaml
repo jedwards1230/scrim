@@ -436,8 +436,8 @@ paths:
         Brings the canvas back with its files, snapshots, comments, stored data, owner and the people
         and groups it was shared with. Share links stay off, and everybody is asked again before the
         page reads tools for them. If another canvas has its id now the response is `409` and nothing
-        changes; name a free `id` to restore it under that one. After a `500` it is still in Recently
-        deleted, and the restore can be retried.
+        changes; name a free `id` to restore it under that one. A `500` says whether nothing was
+        changed, or the restore is unfinished. The hub then keeps trying, and it can be retried.
       requestBody:
         required: false
         content:
@@ -480,7 +480,7 @@ paths:
       operationId: purgeDeletedCanvas
       summary: Remove a deleted canvas for good.
       description: >-
-        Cannot be undone. Takes the owner's browser session, from the hub's own pages, or the admin
+        Cannot be undone. An unfinished restore of it is taken back first. Takes the owner's browser session, from the hub's own pages, or the admin
         push token. A device token or a forwarded actor is `403`.
       responses:
         '204':

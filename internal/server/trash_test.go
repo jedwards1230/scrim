@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"maps"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -836,6 +837,110 @@ func TestForHumans(t *testing.T) {
 			t.Errorf("forHumans(%v) = %q, want %q", d, got, want)
 		}
 	}
+}
+
+// TestTrashForeverAfterFailedRestore: a restore that broke off is taken back by
+// deleting for good, wherever it broke off, and never goes on instead. A crash in
+// between leaves the item to be had again.
+func TestTrashForeverAfterFailedRestore(t *testing.T) {
+	for _, crash := range []bool{false, true} {
+		for n := 1; ; n++ {
+			f := newTrashFixture(t)
+			want := wholeOf(t, f.s, "notes")
+			item := deleteNotes(t, f.s, f.owner).DeletedID
+			steps := 0
+			f.s.trash.beforeStep = func(step string) error {
+				if step == "take" {
+					return nil
+				}
+				if steps++; steps >= n {
+					return errors.New("no")
+				}
+				return nil
+			}
+			rec := f.owner.do(t, f.s, http.MethodPost, deletedPath+"/"+item+"/restore", `{"id":"again"}`)
+			if rec.Code == 200 {
+				if n < 5 {
+					t.Errorf("a restore has only %d steps", n-1)
+				}
+				break
+			}
+			mustStatus(t, "restore", rec, 500)
+			forever := func() *httptest.ResponseRecorder {
+				return f.owner.do(t, f.s, http.MethodDelete, deletedPath+"/"+item, "")
+			}
+			if crash {
+				mustStatus(t, "while it can't", forever(), 500)
+				restart(f.s)
+				if canvas.Exists(f.s.canvasesDir, "again") {
+					t.Fatalf("step %d: deleting for good went on with the restore", n)
+				}
+				restoreItem(t, f.s, f.owner, item, "", 200)
+				sameWhole(t, "restored after all", wholeOf(t, f.s, "notes"), want)
+				continue
+			}
+			f.s.trash.beforeStep = nil
+			mustStatus(t, "delete for good", forever(), 204)
+			for _, id := range []string{"notes", "again"} {
+				if left := hubFilesNaming(t, f.s, id); len(left) != 0 || canvas.Exists(f.s.canvasesDir, id) {
+					t.Errorf("step %d: left of %s: %v", n, id, slices.Collect(maps.Keys(left)))
+				}
+			}
+			if entries, _ := os.ReadDir(f.s.trash.dir); len(entries) != 0 {
+				t.Errorf("step %d: the trash has %v", n, entries)
+			}
+		}
+	}
+}
+
+// TestTrashDamage: what can't work is refused before anything moves.
+func TestTrashDamage(t *testing.T) {
+	t.Run("an unreadable record", func(t *testing.T) {
+		f := newTrashFixture(t)
+		item := deleteNotes(t, f.s, f.owner).DeletedID
+		if err := os.WriteFile(filepath.Join(f.s.trash.dir, item, "meta", "notes.json"), nil, 0o600); err != nil {
+			t.Fatal(err)
+		}
+		if len(deletedList(t, f.s, f.owner)) != 0 || len(deletedList(t, f.s, f.admin)) != 1 {
+			t.Error("without a record it is the admin's")
+		}
+		restoreItem(t, f.s, f.admin, item, "", 500)
+		mustStatus(t, "the ID", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases", `{"id":"notes"}`), 201)
+		mustStatus(t, "delete for good", f.admin.do(t, f.s, http.MethodDelete, deletedPath+"/"+item, ""), 204)
+	})
+	for _, dir := range []string{"versions", "meta"} {
+		t.Run("nothing moves out of "+dir, func(t *testing.T) {
+			f := newTrashFixture(t)
+			want := wholeOf(t, f.s, "notes")
+			// In the way of the trial, as another filesystem would be.
+			if err := os.Mkdir(filepath.Join(f.s.cfg.Dir, dir, ".trash-probe"), 0o700); err != nil {
+				t.Fatal(err)
+			}
+			mustStatus(t, "delete", f.owner.do(t, f.s, http.MethodDelete, "/api/canvases/notes", ""), 500)
+			mustStatus(t, "the link", f.link.do(t, f.s, http.MethodGet, "/api/canvases/notes/files", ""), 200)
+			sameWhole(t, "untouched", wholeOf(t, f.s, "notes"), want)
+			if entries, _ := os.ReadDir(f.s.trash.dir); len(entries) != 0 {
+				t.Errorf("the trash has %v", entries)
+			}
+		})
+	}
+	t.Run("the ID can't be cleared", func(t *testing.T) {
+		f := newTrashFixture(t)
+		item := deleteNotes(t, f.s, f.owner).DeletedID
+		if err := os.MkdirAll(filepath.Join(f.s.canvasVersionPath("secret-id"), "x"), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		var log bytes.Buffer
+		logging.SetOutput(&log)
+		t.Cleanup(func() { logging.SetOutput(nil) })
+		restoreItem(t, f.s, f.owner, item, `{"id":"secret-id"}`, 500)
+		if out := log.String(); out == "" || strings.Contains(out, "secret-id") || strings.Contains(out, f.s.cfg.Dir) {
+			t.Errorf("the log says %q", out)
+		}
+		if len(deletedList(t, f.s, f.owner)) != 1 {
+			t.Error("the item is gone")
+		}
+	})
 }
 
 // TestTrashPages: the gallery links to the page, for people who can have

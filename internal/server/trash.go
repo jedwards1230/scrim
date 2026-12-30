@@ -71,7 +71,8 @@ type trashItem struct {
 	State     trashState `json:"state"`
 	DeletedAt time.Time  `json:"deleted_at"`
 	PurgeAt   time.Time  `json:"purge_at"`
-	// RestoreTo is the ID it is being restored as.
+	// RestoreTo is the ID it is being restored as. While it is being deleted, it is
+	// the one an unfinished restore had begun to use.
 	RestoreTo string `json:"restore_to,omitempty"`
 	// LinksDropped is set when it had share links, which stay off for good.
 	LinksDropped bool `json:"links_dropped,omitempty"`
@@ -90,13 +91,10 @@ func (it *trashItem) metaDir() string { return filepath.Join(it.dir, "meta") }
 
 // pendingOn is the live canvas ID that an unfinished move concerns, or "".
 func (it *trashItem) pendingOn() string {
-	switch it.State {
-	case trashDeleting:
-		return it.Canvas
-	case trashRestoring:
-		return it.RestoreTo
+	if it.State == trashKept {
+		return ""
 	}
-	return ""
+	return cmp.Or(it.RestoreTo, it.Canvas)
 }
 
 // trashStore keeps the items. mu is held through every move, and taken after the
@@ -164,7 +162,10 @@ func readTrashItem(dir string) (*trashItem, error) {
 	if err := json.Unmarshal(data, it); err != nil {
 		return nil, errors.New("not valid JSON")
 	}
-	known := it.State == trashDeleting || it.State == trashKept || it.State == trashRestoring && canvas.ValidateID(it.RestoreTo) == nil
+	known := it.State == trashDeleting || it.State == trashKept || it.State == trashRestoring && it.RestoreTo != ""
+	if it.RestoreTo != "" && canvas.ValidateID(it.RestoreTo) != nil {
+		known = false
+	}
 	if it.Version != trashItemVersion || !known || canvas.ValidateID(it.Canvas) != nil || it.DeletedAt.IsZero() || it.PurgeAt.IsZero() {
 		return nil, errors.New("not an item of this version")
 	}
@@ -326,6 +327,10 @@ func (s *Server) moveToTrash(id string) (item trashItem, deleted bool, err error
 		}
 	}
 	live, aside := canvas.Dir(s.canvasesDir, id), s.at(it, canvas.Dir(s.canvasesDir, id))
+	if err := s.canMove(it); err != nil {
+		drop()
+		return trashItem{}, false, fmt.Errorf("the hub's data must all be on one filesystem: %w", fsCause(err))
+	}
 	err = t.step("files")
 	if err == nil {
 		err = moveItem(live, aside)
@@ -350,6 +355,30 @@ func (s *Server) moveToTrash(id string) (item trashItem, deleted bool, err error
 	}
 	err = s.finishDeleting(it)
 	return *it, true, err
+}
+
+// canMove tries whether what a canvas has besides its files can be renamed into
+// the item, which it can't from another filesystem. Once the files have moved it
+// is too late to find out.
+func (s *Server) canMove(it *trashItem) error {
+	const probe = ".trash-probe"
+	for _, dir := range []string{s.cfg.VersionsDir(), s.metaDir} {
+		from, to := filepath.Join(dir, probe), filepath.Join(it.dir, probe)
+		f, err := os.OpenFile(from, os.O_CREATE|os.O_WRONLY, 0o600) //nolint:gosec // a fixed name in the hub's own directory
+		if errors.Is(err, fs.ErrNotExist) {
+			continue // no canvas has any yet
+		}
+		if err != nil {
+			return err
+		}
+		_ = f.Close()
+		if err := os.Rename(from, to); err != nil {
+			_ = os.Remove(from)
+			return err
+		}
+		_ = os.Remove(to)
+	}
+	return nil
 }
 
 // newTrashItem writes an item for canvas id, with a copy of its record, before
@@ -385,16 +414,17 @@ func (s *Server) newTrashItem(id string) (*trashItem, error) {
 }
 
 // finishDeleting moves what is left of a canvas whose files are in its item. It
-// may run any number of times. The caller holds the canvas's lock and the
-// store's.
+// may run any number of times. The caller holds the lock of the ID it is under
+// (pendingOn) and the store's.
 func (s *Server) finishDeleting(it *trashItem) error {
-	id := it.Canvas
+	id := it.pendingOn()
 	s.endPageTools(ofCanvas(id))
 	s.retireFrames(id)
-	for _, path := range s.sideParts(id) {
+	src, dst := s.sideParts(id), s.sideParts(it.Canvas)
+	for i := range src {
 		err := s.trash.step("part")
 		if err == nil {
-			err = moveItem(path, s.at(it, path))
+			err = moveItem(src[i], s.at(it, dst[i]))
 		}
 		if err != nil {
 			return fmt.Errorf("moving a part: %w", fsCause(err))
@@ -402,7 +432,7 @@ func (s *Server) finishDeleting(it *trashItem) error {
 	}
 	err := s.trash.step("data")
 	if err == nil {
-		err = s.canvasData.Stash(id, it.metaDir())
+		err = s.canvasData.Stash(id, it.metaDir(), it.Canvas)
 	}
 	if err != nil {
 		return fmt.Errorf("moving stored data: %w", err) // which names no path
@@ -434,6 +464,10 @@ func (s *Server) finishDeleting(it *trashItem) error {
 // restoreFromTrash brings an item back as canvas target. The caller holds
 // target's write lock and the store's, and has cleared the ID (clearForCreate).
 func (s *Server) restoreFromTrash(it *trashItem, target string) error {
+	// Without its record nothing could finish it.
+	if _, err := canvas.ReadRecord(it.metaDir(), it.Canvas); err != nil {
+		return fmt.Errorf("reading the record: %w", fsCause(err))
+	}
 	if err := it.setState(trashRestoring, target); err != nil {
 		return fmt.Errorf("recording it: %w", fsCause(err))
 	}
@@ -485,6 +519,16 @@ func (s *Server) finishRestoring(it *trashItem) error {
 		return fmt.Errorf("moving the files: %w", fsCause(err))
 	}
 	return s.finishRestored(it)
+}
+
+// undoRestore takes back a restore that didn't get as far as the files, so that
+// the item is kept again, whole. The caller holds the target's lock and the
+// store's.
+func (s *Server) undoRestore(it *trashItem) error {
+	if err := it.setState(trashDeleting, it.RestoreTo); err != nil {
+		return fmt.Errorf("recording it: %w", fsCause(err))
+	}
+	return s.finishDeleting(it)
 }
 
 // finishRestored drops the item of a canvas that is back.
@@ -542,7 +586,10 @@ func (s *Server) settleItem(it *trashItem) error {
 		// Somebody made a canvas under the ID meanwhile, which only happens
 		// behind this hub's back: an older version, or by hand. What is there now
 		// is theirs. The item keeps what it has.
-		return it.setState(trashKept, "")
+		if err := it.setState(trashKept, ""); err != nil {
+			return fmt.Errorf("recording it: %w", fsCause(err))
+		}
+		return nil
 	case held && it.State == trashDeleting:
 		return s.finishDeleting(it)
 	case held:

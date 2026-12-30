@@ -58,6 +58,13 @@ const defaultHubAllowCSV = "127.0.0.0/8,::1/128"
 // the daemon's defaults onto the hub or vice versa.
 func cmdHub(args []string, _, stderr io.Writer) int {
 	fs := newFlagSet("hub", stderr)
+	// Whether deleted canvases are kept is no place for a silent default.
+	if v := os.Getenv("SCRIM_HUB_DELETED_RETENTION"); v != "" {
+		if _, err := time.ParseDuration(v); err != nil {
+			errOut(stderr, errors.New("SCRIM_HUB_DELETED_RETENTION must be a time in hours, such as 168h for a week, or 0"))
+			return 2
+		}
+	}
 	disabled := fs.String("disable-capabilities", os.Getenv("SCRIM_HUB_DISABLE_CAPABILITIES"), "comma-separated storage.viewer, storage.shared or comments; suffix @canvas-id to restrict only that canvas (env SCRIM_HUB_DISABLE_CAPABILITIES)")
 
 	dataDir := fs.String("data", envOr("SCRIM_HUB_DATA", "~/"+defaultHubDirName), "directory for hub-served canvases + daemon state (env SCRIM_HUB_DATA)")
