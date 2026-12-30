@@ -75,7 +75,7 @@ const browserName = process.env.SCRIM_BROWSER ?? "chromium";
 const only = (names) => (names[browserName] ?? []);
 const UNSHOWN = {
   attacks: only({ chromium: ["preconnect", "xslt-import"], firefox: ["ping", "preconnect"], webkit: ["prefetch", "webrtc-parse-safe", "webrtc-safe-html", "xslt-import"] }),
-  clicks: ["alt", "follows", "goes", ...only({ webkit: ["ctrl", "drawing", "enter", "hidden", "middle", "preview", "shift"] })],
+  clicks: ["alt", "follows", "goes", ...only({ webkit: ["ctrl", "drawing", "enter", "hidden", "hidden-middle", "middle", "preview", "shift"] })],
   navigations: [
     ...["go-out", "webrtc-go-blob"],
     ...only({
@@ -197,6 +197,7 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
     // A form control, which keeps its held clicks, in a link that only a closed
     // shadow root shows.
     hidden: (label) => label.click(held),
+    "hidden-middle": (label) => label.click({ button: "middle" }),
   };
   for (const id of ["open", "shut"]) {
     for (const [name, click] of Object.entries(clicks)) {
@@ -207,7 +208,9 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
           const link = document.createElement("a");
           Object.assign(link, { href: to, id: "link", textContent: name });
           if (name === "follows") link.onclick = (e) => (e.preventDefault(), Object.assign(document.createElement("a"), { href: to }).click());
-          if (name === "hidden") {
+          if (name.startsWith("hidden")) {
+            // Nor may it matter that the event goes no further than the window.
+            for (const kind of ["click", "auxclick"]) window.addEventListener(kind, (e) => e.stopPropagation(), true);
             const host = document.createElement("div");
             host.attachShadow({ mode: "closed" }).innerHTML = `<a href="${to}"><slot></slot></a>`;
             host.append(Object.assign(document.createElement("label"), { id: "link", textContent: name }));

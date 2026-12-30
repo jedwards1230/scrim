@@ -531,8 +531,8 @@ allowed:
   downloads. The frame gets no clipboard, fullscreen or other browser feature.
 - **A guard that runs first.** A script that the hub puts ahead of everything in each
   HTML page removes WebRTC and WebTransport, nested frames wherever they appear,
-  `document.write`, and clicks that would open a link in a tab of its own, in shadow
-  roots too. Of the methods that parse HTML it leaves only those known to make no
+  `document.write`, and clicks that would open a link in a tab of its own, with
+  any click through a closed shadow root taken for one. Of the methods that parse HTML it leaves only those known to make no
   shadow root, so one that a browser adds later is gone until someone has looked at it.
   `javascript:` addresses are refused through Trusted Types; scrim's page doesn't use
   tools in a browser without those.

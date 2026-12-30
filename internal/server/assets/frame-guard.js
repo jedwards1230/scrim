@@ -37,15 +37,11 @@
     }
     each(call(kind === 1 ? inElement : inFragment, node, [nested]), function (n) { call(remove, n, []); });
   }
-  var listen = EventTarget.prototype.addEventListener;
   function watch(root) {
     var observer = new Observer(function (records) {
       for (var i = 0; i < records.length; i++) each(call(added, records[i], []), clean);
     });
     call(observe, observer, [root, { __proto__: null, childList: true, subtree: true }]);
-    // The window doesn't see what is in a closed shadow root (onClick).
-    call(listen, root, ["click", onClick, true]);
-    call(listen, root, ["auxclick", onClick, true]);
   }
   watch(document);
 
@@ -53,8 +49,11 @@
   // the attribute that has the parser make one; these are the other makers. A clone
   // of a host would bring a root that nobody watches.
   var attach = Element.prototype.attachShadow;
+  var hosts = new WeakSet(), note = WeakSet.prototype.add, noted = WeakSet.prototype.has; // of closed ones, for onClick
   define(Element.prototype, "attachShadow", { value: function attachShadow(init) {
-    var root = call(attach, this, [{ __proto__: null, ...init, clonable: false }]);
+    var options = { __proto__: null, ...init, clonable: false };
+    var root = call(attach, this, [options]);
+    if (options.mode !== "open") call(note, hosts, [this]);
     watch(root);
     return root;
   }, writable: false, configurable: false });
@@ -86,9 +85,11 @@
   }
 
   // A click with a key held, or the middle button, opens a link in a tab of its
-  // own, where none of this holds: the address would carry the data. Every shadow
-  // root listens too, since only there can a link in a closed one be seen. One
-  // that the browser made can't be asked, so only form controls keep theirs.
+  // own, where none of this holds: the address would carry the data. The window hears
+  // of it first, and the page can stop it after that, so all is decided there. What
+  // is in a closed shadow root can't be seen, so a click that comes through the host
+  // of one counts as on a link. Roots that the browser makes can't be seen into
+  // either, so otherwise only form controls keep theirs.
   var path = Event.prototype.composedPath, prevent = Event.prototype.preventDefault;
   var some = Array.prototype.some, mouse = MouseEvent.prototype;
   var held = ["ctrlKey", "metaKey", "shiftKey", "altKey", "button"].map(function (name) {
@@ -102,7 +103,8 @@
     if (!isHeld(e)) return;
     var nodes = call(path, e, []);
     var link = call(some, nodes, [function (node) { return is(node, "a, area"); }]);
-    if (link || !is(nodes[0], "input, select, textarea, button, label")) call(prevent, e, []);
+    var hidden = call(some, nodes, [function (node) { return call(noted, hosts, [node]); }]);
+    if (link || hidden || !is(nodes[0], "input, select, textarea, button, label")) call(prevent, e, []);
   }
   window.addEventListener("click", onClick, true);
   window.addEventListener("auxclick", onClick, true);
