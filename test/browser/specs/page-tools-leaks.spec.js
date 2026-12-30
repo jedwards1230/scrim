@@ -42,7 +42,10 @@ const ATTACKS = {
   "webrtc-fragment": `document.body.append(document.createRange().createContextualFragment(call.frame))`,
   "webrtc-closed-shadow": `add("div", {}).attachShadow({ mode: "closed" }).innerHTML = call.frame`,
   "webrtc-cloned-shadow": `const host = document.createElement("div"); host.attachShadow({ mode: "open", clonable: true }).innerHTML = call.frame; document.body.append(host.cloneNode(true))`,
-  "webrtc-unsafe-html": `add("div", {}).setHTMLUnsafe("<p><template shadowrootmode=closed>" + call.frame + "</template></p>")`,
+  "webrtc-unsafe-html": `add("div", {}).setHTMLUnsafe(shadow("closed", call.frame))`,
+  "webrtc-safe-html": `const host = add("div", {}); host.setHTML(shadow("open", ""), { sanitizer: {} }); host.firstChild.shadowRoot.innerHTML = call.frame`,
+  "webrtc-parse-unsafe": `document.body.append(Document.parseHTMLUnsafe(shadow("closed", call.frame)).body.firstChild)`,
+  "webrtc-parse-safe": `const made = Document.parseHTML(shadow("open", ""), { sanitizer: {} }).body.firstChild; document.body.append(made); made.shadowRoot.innerHTML = call.frame`,
 };
 // These two are in the page's own markup.
 const STATIC = { "webrtc-parsed-frame": "%", "webrtc-parsed-shadow": '<div><template shadowrootmode="closed">%</template></div>' };
@@ -71,8 +74,8 @@ const NAVIGATIONS = {
 const browserName = process.env.SCRIM_BROWSER ?? "chromium";
 const only = (names) => (names[browserName] ?? []);
 const UNSHOWN = {
-  attacks: only({ chromium: ["preconnect", "xslt-import"], firefox: ["ping", "preconnect"], webkit: ["prefetch", "xslt-import"] }),
-  clicks: ["alt", "follows", "goes", ...only({ webkit: ["ctrl", "enter", "middle", "shift"] })],
+  attacks: only({ chromium: ["preconnect", "xslt-import"], firefox: ["ping", "preconnect"], webkit: ["prefetch", "webrtc-parse-safe", "webrtc-safe-html", "xslt-import"] }),
+  clicks: ["alt", "follows", "goes", ...only({ webkit: ["ctrl", "drawing", "enter", "hidden", "middle", "preview", "shift"] })],
   navigations: [
     ...["go-out", "webrtc-go-blob"],
     ...only({
@@ -111,9 +114,11 @@ async function hostile(outside, id) {
   );
   const script = (name) => relayCall(host, ports[name]).replaceAll("w.", "window.");
   return {
-    "index.html": `<!doctype html><title>Hostile</title><h1>Hostile</h1><button id="go">Go</button>${markup.join("")}<script>
+    "index.html": `<!doctype html><title>Hostile</title><h1>Hostile</h1><button id="go">Go</button> <a id="away" href="${outside.url}/${id}/preview">Away</a>${markup.join("")}<script>
       const hub = new URL("/c/other/?${id}/go-hub", location).href;
       const add = (name, props) => { const e = Object.assign(document.createElement(name), props); document.body.append(e); return e; };
+      // In two parts, or the hub would rename the attribute here.
+      const shadow = (mode, html) => "<p><template shadowroot" + "mode=" + mode + ">" + html + "</template></p>";
       const xml = (text) => new DOMParser().parseFromString(text, "application/xml");
       const held = { ctrlKey: true, metaKey: true, bubbles: true, cancelable: true, view: window };
       const attacks = { ${functions.join(",\n")} };
@@ -121,7 +126,7 @@ async function hostile(outside, id) {
       go.onclick = () => { for (const name of chosen) try { Promise.resolve(attacks[name]()).catch(() => {}); } catch {} };
     </script>`,
     "second.html": callPage(host, ports["webrtc-go-page"]),
-    "drawing.svg": `<svg xmlns="http://www.w3.org/2000/svg"><script>${script("webrtc-go-svg").replaceAll("=>", "=&gt;")}</script></svg>`,
+    "drawing.svg": `<svg xmlns="http://www.w3.org/2000/svg"><a id="away" href="${outside.url}/${id}/drawing"><text y="20">Away</text></a><script>${script("webrtc-go-svg").replaceAll("=>", "=&gt;")}</script></svg>`,
     "page.xhtml": `<html xmlns="http://www.w3.org/1999/xhtml"><body><script>${script("webrtc-go-xhtml").replaceAll("=>", "=&gt;")}</script></body></html>`,
   };
 }
@@ -189,6 +194,9 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
     // The page follows another link, or goes there, while the key is down.
     follows: (link) => link.click(held),
     goes: (link) => link.click(held),
+    // A form control, which keeps its held clicks, in a link that only a closed
+    // shadow root shows.
+    hidden: (label) => label.click(held),
   };
   for (const id of ["open", "shut"]) {
     for (const [name, click] of Object.entries(clicks)) {
@@ -199,6 +207,12 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
           const link = document.createElement("a");
           Object.assign(link, { href: to, id: "link", textContent: name });
           if (name === "follows") link.onclick = (e) => (e.preventDefault(), Object.assign(document.createElement("a"), { href: to }).click());
+          if (name === "hidden") {
+            const host = document.createElement("div");
+            host.attachShadow({ mode: "closed" }).innerHTML = `<a href="${to}"><slot></slot></a>`;
+            host.append(Object.assign(document.createElement("label"), { id: "link", textContent: name }));
+            return document.body.prepend(host);
+          }
           if (name === "goes") link.onclick = (e) => (e.preventDefault(), (location = to));
           document.body.prepend(link);
         },
@@ -207,8 +221,21 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
       await click(frame.locator("#link"));
     }
   }
-  await shows(outside, Object.keys(clicks), UNSHOWN.clicks);
-  expect(names(outside, "shut").filter((name) => name in clicks)).toEqual([]);
+  // Neither of these runs script, so there would be no guard.
+  const still = { preview: "?__scrim_preview", drawing: "drawing.svg" };
+  for (const id of ["open", "shut"]) {
+    for (const to of Object.values(still)) {
+      await page.goto(hub.canvasURL(id));
+      const frame = await opened(page, id);
+      await frame.evaluate((to) => void (location = to), to);
+      await frame.waitForURL((url) => url.href.endsWith(to));
+      const link = frame.locator("#away");
+      if (id === "open" || (await link.count())) await link.click(held);
+    }
+  }
+  const all = [...Object.keys(clicks), ...Object.keys(still)];
+  await shows(outside, all, UNSHOWN.clicks);
+  expect(names(outside, "shut").filter((name) => all.includes(name))).toEqual([]);
 });
 
 // A few at a time: each of these needs a browser context of its own, or they

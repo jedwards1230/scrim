@@ -19,7 +19,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "again"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "again", "stays"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -159,6 +159,26 @@ test("someone else's edit asks again, and one's own doesn't", async ({ hub, hubP
   await expect(prompt(page)).toContainText("Something about this page changed since you allowed it.");
   await button(page, "Not now").click();
   await expect(notes(page)).toHaveText("declined");
+});
+
+// The document in the frame has no say in when it goes: it may be the one that
+// somebody just replaced.
+test("an edit replaces a page that ignores it", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "stays");
+  await expect(notes(page)).toHaveText("browser-person");
+  await mark(page);
+  await inFrame(page, `addEventListener("message", (e) => {
+    if (e.data.scrim !== "reload") return;
+    e.stopImmediatePropagation();
+    parent.postMessage({ scrim: "ready" }, "*");
+  }, true)`);
+  const own = await page.context().newPage();
+  const token = await hub.mintToken(own, "CLI");
+  await own.close();
+  await edit(hub, token, "stays", "index.html", PAGE.replace("<h1>Beds", "<h1>New beds"));
+  await expect(page.frameLocator("#canvas-frame").locator("h1")).toHaveText("New beds");
+  await expect(notes(page)).toHaveText("browser-person");
+  expect(await marked(page)).toBe(false);
 });
 
 // The new session has its own logins and frames, but the approval is the person's.
