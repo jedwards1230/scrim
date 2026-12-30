@@ -2,6 +2,7 @@
  * The connection to the chat app (the "host") that shows a view: theme, tool
  * calls and handing something to the chat. Every app starts with startApp.
  */
+import "./no-eval.ts"; // first
 import {
   App,
   applyDocumentTheme,
