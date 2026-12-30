@@ -115,8 +115,11 @@ canvas of a hub with tool servers. */}}
   }
 
   // ---- The hub's state.
-  var asking = 0, retry = null, retryMs = DOWN_MS;
+  // With prompt, it then opens what is still to be asked. That stays due until
+  // the hub answers.
+  var asking = 0, retry = null, retryMs = DOWN_MS, due = false;
   function refresh(prompt) {
+    due = due || !!prompt;
     if (!base || off && off.code === "unsupported") { tell(); return Promise.resolve(); }
     var n = ++asking;
     return fetch(base, { credentials: "same-origin", cache: "no-store" }).then(function (resp) {
@@ -129,16 +132,22 @@ canvas of a hub with tool servers. */}}
       return [null, { status: "down", code: "unavailable", message: "the hub can’t be reached" }];
     }).then(function (answer) {
       if (n !== asking) return;
+      var before = JSON.stringify([state, off]);
       state = answer[0];
       off = answer[1] || (state.not_trusted ? { status: "not_trusted", code: "not_trusted", message: "this page may hold code from someone who isn’t a trusted author" } : null);
       clearTimeout(retry);
       if (off && off.status === "down") {
-        retry = setTimeout(function () { refresh(true); }, retryMs);
+        retry = setTimeout(function () { refresh(false); }, retryMs);
         retryMs = Math.min(retryMs * 2, DOWN_MAX_MS);
       } else retryMs = DOWN_MS;
       tell();
-      if (dialog.open) show(view === "manage" ? "manage" : next());
-      else if (prompt) ask();
+      if (!dialog.open) {
+        if (due) ask();
+      } else if (view !== "manage") {
+        // Where the page can't use tools any more, that takes the prompt's place.
+        show(off && off.status !== "down" ? "manage" : next());
+      } else if (JSON.stringify([state, off]) !== before) show("manage"); // or it stays under the person's hands
+      if (!off || off.status !== "down") due = false;
     });
   }
 
@@ -289,12 +298,15 @@ canvas of a hub with tool servers. */}}
         body: JSON.stringify({ question: state.question })
       }).then(function (resp) {
         if (resp.ok) return refresh();
-        if (resp.status === 409) {
-          about = null; // drawn anew, even if it asks the same
-          return refresh().then(function () { complain("The page changed just now. Look again before you allow it."); });
-        }
-        fail("Couldn’t save that (HTTP " + resp.status + "). Nothing was allowed.");
-      }, function () { fail("Couldn’t reach the hub. Nothing was allowed."); });
+        var failed = "Couldn’t save that (HTTP " + resp.status + "). Nothing was allowed.";
+        if ([401, 403, 404, 409].indexOf(resp.status) < 0) return still(fail, failed);
+        if (view === "allow") about = null; // drawn anew, even if it asks the same
+        return refresh().then(function () {
+          still(complain, resp.status === 409 ? "The page changed just now. Look again before you allow it." : failed);
+        });
+      }, function () { still(fail, "Couldn’t reach the hub. Nothing was allowed."); });
+      // The prompt may be gone by now, or be another one.
+      function still(say, message) { if (dialog.open && view === "allow") say(message); }
     }));
   }
   function drawManage() {
@@ -366,7 +378,7 @@ canvas of a hub with tool servers. */}}
   toggle.addEventListener("click", function (e) {
     if (!e.isTrusted) return;
     show("manage");
-    if (off && off.status === "down") refresh(false);
+    refresh(false); // who may edit the page can have changed, and nothing tells
   });
 
   // ---- Calls.

@@ -20,7 +20,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -221,7 +221,18 @@ test("signing in again cuts off an open page, which asks to connect only", async
   const other = await page.context().newPage();
   await other.goto(`${hub.url}/auth/login`);
   await other.locator("#account-btn").waitFor();
+  // With that answer the shell loads the page again, which could take the answer
+  // along before it is read here. So that waits until it was.
+  await mark(page);
+  await page.evaluate(() => {
+    const dispatch = window.dispatchEvent.bind(window);
+    window.waiting = [];
+    window.dispatchEvent = (e) => (e.type === "scrim-reload-frame" ? waiting.push(() => dispatch(e)) : dispatch(e));
+  });
   expect(await inFrame(page, 'call("notes", "search")')).toBe("changed");
+  expect(await page.evaluate(() => waiting.length)).toBe(1);
+  await page.evaluate(() => void setTimeout(waiting[0]));
+  await expect.poll(() => marked(page).catch(() => true)).toBe(false);
   await expect(prompt(page)).toContainText("Connect notes?");
   await button(page, "Connect notes").click();
   await expect(notes(page)).toHaveText("browser-person");
@@ -387,4 +398,94 @@ test("a page that stops being trusted loses its data", async ({ hub, hubPage: pa
   await expect(notes(hal)).toHaveText("not_trusted");
   await expect(prompt(hal)).toBeHidden();
   await hal.context().close();
+});
+
+test("Tools shows how a page stands now, and asks nothing by itself", async ({ hub, hubPage: page, browser }) => {
+  await page.goto(hub.url);
+  await editor(hub, browser, page, "mended", "jo"); // not a trusted author
+  await page.goto(hub.canvasURL("mended"));
+  await expect(notes(page)).toHaveText("not_trusted");
+  // From here on, each of the page's questions waits for its answer.
+  const asked = [];
+  await page.route("**/api/canvases/mended/tools", (route) => void asked.push(route));
+  const next = async () => {
+    await expect.poll(() => asked.length).toBe(1);
+    return asked.pop();
+  };
+
+  // Nothing tells an open page about a new editor. What it knew is there at once.
+  await grant(page, "mended", person("max", "editor"));
+  await tools(page).click();
+  const slow = await next();
+  await expect(prompt(page)).toContainText("Others can edit it: jo@browser.example");
+  await expect(prompt(page)).not.toContainText("max");
+  await slow.continue();
+  await expect(prompt(page)).toContainText("Others can edit it: jo@browser.example, max@browser.example");
+  await button(page, "Close").click();
+
+  // An answer that comes once it is closed opens nothing, though there is now
+  // something to ask.
+  const json = {
+    servers: [{ name: "notes", host: "notes.example", state: "connected", tools: ["search"] }],
+    approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
+  };
+  await tools(page).click();
+  const late = await next();
+  await button(page, "Close").click();
+  await late.fulfill({ json });
+  await expect(notes(page)).toHaveText("approve");
+  await expect(prompt(page)).toBeHidden();
+
+  // Nor does the one after a failure, which it shows.
+  await page.clock.install();
+  await tools(page).click();
+  await (await next()).fulfill({ status: 503 });
+  await expect(prompt(page)).toContainText("Tools can’t be used right now.");
+  await button(page, "Close").click();
+  await expect(notes(page)).toHaveText("down");
+  await page.clock.runFor(31_000);
+  await (await next()).fulfill({ json });
+  await expect(notes(page)).toHaveText("approve");
+  await expect(prompt(page)).toBeHidden();
+});
+
+test("allowing a page that just stopped being trusted says why it can't be", async ({ hub, hubPage: page, browser }) => {
+  await page.goto(hub.url);
+  await grant(page, "ended", person("kim", "viewer"));
+  const kim = await hub.signIn(browser, "kim");
+  await kim.goto(hub.canvasURL("ended"));
+  await button(kim, "Connect notes").click();
+  await expect(prompt(kim)).toContainText("Let this page read from notes?");
+  await hub.toolServer();
+  await grant(page, "ended", person("lee", "editor"));
+
+  await button(kim, "Allow").click();
+  await expect(prompt(kim)).toContainText("This page can’t read your tools, so it shows none of your data.");
+  await expect(prompt(kim).getByRole("alert")).toBeHidden();
+  await expect(prompt(kim).getByRole("button")).toHaveText(["Close"]);
+  await expect(notes(kim)).toHaveText("not_trusted");
+  await kim.context().close();
+});
+
+test("a refusal that comes after its prompt was closed shows nowhere", async ({ hub, hubPage: page }) => {
+  await page.goto(hub.canvasURL("refused"));
+  await page.locator("#tools-toggle").waitFor(); // shown together with the prompt
+  if (await button(page, "Connect notes").isVisible()) await button(page, "Connect notes").click();
+  await expect(prompt(page)).toContainText("Let this page read from notes?");
+  let answer;
+  const asked = new Promise((resolve) =>
+    page.route("**/api/canvases/refused/tools/approval", (route) => resolve((answer = (status) => route.fulfill({ status }))), { times: 1 }),
+  );
+  await button(page, "Allow").click();
+  await asked;
+  await page.keyboard.press("Escape");
+  await expect(prompt(page)).toBeHidden();
+  await tools(page).click();
+  await expect(prompt(page)).toContainText("This page wants to read, as you:");
+  const again = page.waitForResponse("**/api/canvases/refused/tools");
+  await answer(403);
+  await again;
+  await page.waitForTimeout(200); // nothing to wait for: it must do nothing
+  await expect(prompt(page)).toContainText("This page wants to read, as you:");
+  await expect(prompt(page).getByRole("alert")).toBeHidden();
 });
