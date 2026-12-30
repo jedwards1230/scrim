@@ -266,7 +266,11 @@ func (s *Server) routes() http.Handler {
 		}
 	}
 
-	return withSecurityHeaders(s.withTelemetry(mux, gate(s.withActivity(mux))))
+	handler := s.withTelemetry(mux, gate(s.withActivity(mux)))
+	if s.isHub() {
+		handler = withWebKitHold(handler) // outside the telemetry, which times the hub's own work
+	}
+	return withSecurityHeaders(handler)
 }
 
 // withSecurityHeaders sets response headers that apply to every request
