@@ -19,12 +19,9 @@ import (
 func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, a identity.Action, ids ...string) (func(), bool) {
 	c := claimsFrom(r.Context())
 	unlock, err := s.lockAuthorized(c, a, ids...)
-	if err == nil {
-		if _, live := s.credentialLive(s.requestGrant(r, "", "")); !live {
-			unlock()
-			writeJSONError(w, http.StatusUnauthorized, "this credential was revoked while the request was in progress; nothing was changed")
-			return nil, false
-		}
+	if err == nil && !s.credentialStillLive(w, r) {
+		unlock()
+		return nil, false
 	}
 	switch {
 	case errors.Is(err, canvas.ErrReservedID):
@@ -33,11 +30,24 @@ func (s *Server) lockForWrite(w http.ResponseWriter, r *http.Request, a identity
 	case errors.Is(err, errWriteDenied):
 		s.denyWrite(w, r, c, deviceFrom(r.Context()))
 		return nil, false
+	case errors.Is(err, errTrashPending):
+		writeJSONError(w, http.StatusInternalServerError, err.Error()+"; try again")
+		return nil, false
 	case err != nil:
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas owner")
 		return nil, false
 	}
 	return unlock, true
+}
+
+// credentialStillLive checks the caller's credential again, once the request has
+// waited for its locks. It answers a refusal itself.
+func (s *Server) credentialStillLive(w http.ResponseWriter, r *http.Request) bool {
+	if _, live := s.credentialLive(s.requestGrant(r, "", "")); !live {
+		writeJSONError(w, http.StatusUnauthorized, "this credential was revoked while the request was in progress; nothing was changed")
+		return false
+	}
+	return true
 }
 
 // errWriteDenied is lockAuthorized's refusal: c may not do that to one of the ids.
@@ -70,7 +80,8 @@ func (s *Server) lockCanvas(ids ...string) func() {
 
 // lockAuthorized locks the canvases and checks that c may do a to each. Every
 // write to a canvas on a hub, new or not, goes through it, so it is also where
-// a reserved name is refused, to the admin too (canvas.CheckReserved).
+// a reserved name is refused, to the admin too (canvas.CheckReserved), and where
+// an interrupted delete or restore of the canvas is finished first (settle).
 func (s *Server) lockAuthorized(c identity.Claims, a identity.Action, ids ...string) (func(), error) {
 	for _, id := range ids {
 		if err := canvas.CheckReserved(s.metaDir, id); err != nil {
@@ -79,6 +90,10 @@ func (s *Server) lockAuthorized(c identity.Claims, a identity.Action, ids ...str
 	}
 	release := s.lockCanvas(ids...)
 	for _, id := range ids {
+		if err := s.settle(id); err != nil {
+			release()
+			return nil, err
+		}
 		allowed, err := s.canIfExists(id, a, c)
 		if err != nil {
 			release()

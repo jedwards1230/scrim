@@ -39,7 +39,9 @@ const (
 type backend interface {
 	List(ctx context.Context) ([]CanvasInfo, error)
 	Add(ctx context.Context, id, title, description, icon string) (CanvasInfo, error)
-	Remove(ctx context.Context, id string) error
+	// Remove deletes a canvas. What it returns says how to get it back, and is
+	// empty when it is gone for good.
+	Remove(ctx context.Context, id string) (apiclient.DeleteResponse, error)
 	Status(ctx context.Context) (StatusInfo, error)
 	// Link returns the view URL(s) for a canvas, or the dashboard URL when id
 	// is empty. URLs are returned as data -- no browser is ever launched.

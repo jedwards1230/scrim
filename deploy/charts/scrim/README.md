@@ -282,6 +282,10 @@ Everything that depends on another controller is off or empty by default:
 
   A collector that wants a credential takes it from `OTEL_EXPORTER_OTLP_HEADERS`,
   through a Secret in `hub.envFrom`.
+- **Recently deleted** — a deleted canvas can be restored for
+  [30 days](../../../docs/hub.md#recently-deleted) and takes space on the volume until
+  then. To change that, set `SCRIM_HUB_DELETED_RETENTION` in `hub.extraEnv`, such as
+  `168h`, or `"0"` to delete at once.
 - **Pod annotations** — `podAnnotations` is empty. Add e.g.
   `reloader.stakater.com/auto: "true"` if you run Stakater Reloader and want
   secret rotations to restart the pods.

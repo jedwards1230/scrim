@@ -674,6 +674,36 @@ it.
   when it cannot reach the hub, and says the device is still active there; it
   stays valid until revoked from the Devices page or it expires.
 
+## Deleted canvases stay on disk for a while
+
+A hub keeps a deleted canvas for its owner to restore
+([Recently deleted](hub.md#recently-deleted), 30 days by default). So a delete no longer
+means that the bytes are gone, and the store of deleted canvases must not become a way
+around the rules for live ones.
+
+- **Deleted means gone, to everyone else.** What a delete keeps sits outside every
+  directory the hub serves or lists from. No route takes a canvas ID and looks there. The
+  item has a random ID of its own, and the canvas's ID is free at once.
+- **Only the owner and the admin know.** The owner is read from the record kept with the
+  canvas. Everybody else, Editors included, gets the same answer for somebody's item as for
+  one that never was. If the record can't be read, only the admin gets at the item.
+- **Restoring gives nobody access who lost it.** Share links aren't kept with a deleted
+  canvas, so they don't come back. Neither do approvals of
+  [tools](#pages-that-read-tools-may-not-pass-it-on), and the block on the page follows it to
+  another ID. People and groups it was shared with do come back: the owner sees them in the
+  share dialog.
+- **Deleting can't launder a page.** Who wrote it is kept with the files it vouches for and
+  comes back with them. If that record is missing or doesn't match, the page counts as written
+  by nobody known, and reads no tools.
+- **An agent can't destroy.** A device token or an agent acting for somebody can delete and
+  restore. Removing for good takes a browser session, from the hub's own pages, or the admin
+  push token.
+- **What it costs.** Whoever can read the hub's disk or its backups can read deleted canvases
+  until they are removed, and after that whatever the disk and the backups still hold. To get
+  rid of something at once, delete it from Recently deleted too, or run the hub with
+  `--deleted-retention 0`. Anybody who may create canvases can fill the disk with deleted
+  ones, as they can with live ones; the hub has no quota and never removes one early.
+
 ## Writes are re-authorized under the canvas lock
 
 The request gate decides whether a caller may write a canvas before the handler
@@ -686,7 +716,8 @@ then land on a canvas the caller may no longer write.
 **Invariant:** every handler that mutates a canvas re-decides the gate's write
 check while holding that canvas's lock, and refuses with the gate's own `403`
 if the answer changed. This covers push, file write and edit, snapshot create
-and revert, create, copy (source and target), delete, and grant add and remove.
+and revert, create, copy (source and target), delete, restoring a deleted canvas (the ID it
+goes to), and grant add and remove.
 One helper, `lockForWrite` in `internal/server/writelock.go`, is the only code
 allowed to take the per-canvas lock, and a test fails if a handler takes it
 directly. So a new mutating handler cannot serialize its write without also

@@ -227,6 +227,22 @@ func (p *pageToolStore) approve(a pageApproval) error {
 	return err
 }
 
+// block marks canvas id for good, and has that on disk when it returns nil. It
+// isn't needed while the store can't be read, when every canvas is blocked.
+func (p *pageToolStore) block(id string) error {
+	if p.err != nil {
+		return nil
+	}
+	p.mu.Lock()
+	if !p.blocked[id] {
+		p.blocked[id] = true
+		p.rev++
+	}
+	rev := p.rev
+	p.mu.Unlock()
+	return p.save(rev)
+}
+
 // carry has an approval name other content, if there still is one. That isn't
 // worth a save of its own: without it, the person is asked again after a
 // restart.

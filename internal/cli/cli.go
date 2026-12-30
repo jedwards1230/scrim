@@ -1,6 +1,6 @@
 // Package cli implements scrim's verb parsing and dispatch: add, post, path,
 // list, link, open, rm, snap, snaps, revert, status, stop, serve, hub, push, mcp,
-// share, grants, unshare, login, logout, whoami, and config. Each verb is a thin wrapper that either talks to a running daemon over
+// share, grants, unshare, deleted, restore, login, logout, whoami, and config. Each verb is a thin wrapper that either talks to a running daemon over
 // its local HTTP API (self-starting it first if needed) or, for path/rm's
 // fallback/snap/snaps/revert/status/stop, works directly against the
 // filesystem/daemon state. hub and push are the two exceptions: hub runs
@@ -11,8 +11,9 @@
 // internal/mcpserver), which drives either the local daemon or a remote hub.
 // login/logout/whoami manage this machine's per-hub device credentials
 // (internal/credstore, internal/loginclient), and share/grants/unshare manage
-// who can see a canvas on a hub (internal/grantclient); like push they talk
-// only to a hub, never to a local daemon.
+// who can see a canvas on a hub (internal/grantclient), and deleted/restore bring
+// back one deleted from it; like push they talk only to a hub, never to a local
+// daemon.
 package cli
 
 import (
@@ -83,6 +84,12 @@ Verbs:
   unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]
                           Remove one of those grants. To rotate a share link,
                           share a new one, then unshare the old link id
+  deleted [--hub URL]     List the canvases deleted from a hub that can still be
+                          restored: deleted id, canvas id, title, until when
+  restore <deleted-id> [--id NEW-ID] [--hub URL]
+                          Bring one back and print its URL. --id restores it
+                          under another canvas id when its own is taken. Its
+                          share links stay off
   login --hub URL [--name NAME] [--no-browser] [--token-stdin]
                           Sign this machine in to a hub as you: a browser
                           sign-in makes it one of your devices and stores
@@ -107,9 +114,10 @@ Verbs:
                           list, link, rm, snap, snaps, revert, copy_canvas, status,
                           list_files, read_file, write_file, edit_file, post_file,
                           share_canvas, list_grants, unshare_canvas, push, plus
-                          path in local mode, canvas storage and comment tools
-                          including comment_inbox in hub mode); stdio by default, --http ADDR for streamable
-                          HTTP, --hub URL to drive a remote hub instead of
+                          path in local mode, and in hub mode canvas storage,
+                          comments with comment_inbox, list_deleted and
+                          restore_deleted); stdio by default, --http ADDR for
+                          streamable HTTP, --hub URL to drive a remote hub instead of
                           the local daemon, --hub-public-url URL for the
                           browser-reachable base the returned links are built
                           from when --hub isn't one. --oauth-issuer plus
@@ -118,7 +126,7 @@ Verbs:
                           overriding the advertised resource URL (see "scrim
                           mcp --help").
 
-Flags (all verbs except hub/push/share/grants/unshare/mcp/login/logout/whoami/config, which have their own -- see their --help):
+Flags (all verbs except hub/push/share/grants/unshare/deleted/restore/mcp/login/logout/whoami/config, which have their own -- see their --help):
   --dir DIR              Directory for canvases + daemon state (env SCRIM_DIR, default ~/.scrim)
   --host HOST            Host the daemon binds to (env SCRIM_HOST, default 127.0.0.1)
   --port PORT            Port the daemon listens on (env SCRIM_PORT, default 7777)
@@ -184,6 +192,10 @@ func Run(args []string, stdout, stderr io.Writer) int {
 		return cmdGrants(rest, stdout, stderr)
 	case "unshare":
 		return cmdUnshare(rest, stdout, stderr)
+	case "deleted":
+		return cmdDeleted(rest, stdout, stderr)
+	case "restore":
+		return cmdRestore(rest, stdout, stderr)
 	case "mcp":
 		return cmdMcp(rest, stdout, stderr)
 	case "login":

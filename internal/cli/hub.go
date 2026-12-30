@@ -35,6 +35,9 @@ const (
 	defaultHubPort    = 7788
 )
 
+// defaultDeletedRetention is how long a hub keeps a deleted canvas.
+const defaultDeletedRetention = 30 * 24 * time.Hour
+
 // defaultHubAllowCSV is the read allowlist used when --allow/SCRIM_HUB_ALLOW
 // is unset: loopback only, on both address families -- a hub started with
 // no explicit CIDR configuration is no more reachable than the default
@@ -69,6 +72,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	mode := fs.String("mode", os.Getenv("SCRIM_HUB_MODE"), "optional: pin the hub mode, open or accounts; unset, it follows the config (--oidc-issuer set means accounts), and a value that contradicts the config refuses to start (env SCRIM_HUB_MODE)")
 	operatorEmail := fs.String("operator-email", os.Getenv("SCRIM_OPERATOR_EMAIL"), "Accounts hubs: the operator's account email; POST /api/operator-migration moves every admin-owned canvas to that account, which must have signed in once with the address verified (env SCRIM_OPERATOR_EMAIL)")
 	signals := fs.String("telemetry", os.Getenv("SCRIM_HUB_TELEMETRY"), "off unless set: what to send to an OpenTelemetry collector, a comma-separated list of metrics, traces, and browser or every-browser, which also measures browsers that ask not to be tracked; the collector's address is OTEL_EXPORTER_OTLP_ENDPOINT, as OTLP over HTTP (env SCRIM_HUB_TELEMETRY)")
+	deletedRetention := fs.Duration("deleted-retention", envDurationOr("SCRIM_HUB_DELETED_RETENTION", defaultDeletedRetention), "how long a deleted canvas can be restored before it is gone for good, in hours, such as 168h for a week; it takes disk space until then; 0 deletes at once (env SCRIM_HUB_DELETED_RETENTION)")
 	noMDNS := fs.Bool("no-mdns", true, "don't advertise the hub over mDNS (default: no mDNS -- a hub isn't meant to be casually discovered)")
 
 	// OIDC (all optional): setting --oidc-issuer turns on native OIDC login
@@ -150,6 +154,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 		AllowCIDRs:          splitCSV(*allow),
 		OperatorEmail:       *operatorEmail,
 		PageAuthors:         splitCSV(*toolPageAuthors),
+		DeletedRetention:    *deletedRetention,
 		// One flag governs every cookie the hub sets -- the read-token cookie
 		// here and the OIDC cookies below both read *secureCookies -- so the
 		// two can never drift into a state where one credential rides HTTPS-only
@@ -209,6 +214,7 @@ func cmdHub(args []string, _, stderr io.Writer) int {
 	// Name the mode on startup, so an operator reading the logs knows which
 	// trust model is in force without reverse-engineering it from the flags.
 	_, _ = fmt.Fprintln(stderr, "scrim hub:", srv.HubMode().Summary())
+	_, _ = fmt.Fprintln(stderr, "scrim hub:", server.RetentionSummary(opts.DeletedRetention))
 	if measure != nil {
 		_, _ = fmt.Fprintln(stderr, "scrim hub:", measure.Summary())
 	}

@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en"{{with .DeletedKept}} data-deleted-kept="{{.}}"{{end}}>
 <head>
 <meta charset="utf-8">{{if .Hub}}
 <meta name="viewport" content="width=device-width, initial-scale=1">{{end}}
@@ -109,6 +109,8 @@
   .gallery-heading { display: flex; align-items: baseline; flex-wrap: wrap; gap: 0.35rem 0.65rem; }
   .gallery h1 { font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -0.035em; line-height: 1.15; }
   #gallery-status { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
+  .gallery-deleted { margin-left: auto; min-height: 2.25rem; border-radius: 0.4rem; line-height: 1.4rem; }
+  .gallery-deleted:hover { background: var(--bg); }
   .gallery-search { position: relative; width: min(100%, 19rem); }
   .gallery-search svg { position: absolute; top: 50%; left: 0.7rem; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
   .gallery-search input {
@@ -215,7 +217,8 @@
       <h1>Canvases</h1>
       {{if .Canvases}}<span id="gallery-status" role="status">{{len .Canvases}} {{if eq (len .Canvases) 1}}canvas{{else}}canvases{{end}}</span>{{end}}
     </div>
-    {{if .Canvases}}<div id="gallery-search" class="gallery-search" role="search" hidden>
+    {{if .Deleted}}<a class="btn gallery-deleted" href="/deleted">Recently deleted</a>
+    {{end}}{{if .Canvases}}<div id="gallery-search" class="gallery-search" role="search" hidden>
       <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
       <input id="canvas-search" type="search" aria-label="Search canvases" placeholder="Search canvases&hellip;">
     </div>{{end}}

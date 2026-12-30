@@ -127,6 +127,8 @@ type shellData struct {
 	// from the gallery's decorateCanvasIdentity.
 	CanShare  bool
 	CanDelete bool
+	// DeletedKept is as in indexData.
+	DeletedKept string
 	// Duplicate also requires owner/admin authority, not just Editor.
 	CanDuplicate bool
 	// UpdatedAt (RFC 3339) and UpdatedAgo say when the canvas's files last
@@ -341,6 +343,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		data.Owned = ic.Owned
 		data.CanShare = ic.CanManage
 		data.CanDelete = ic.CanManage
+		data.DeletedKept = s.deletedKept()
 		data.CanDuplicate = can(identity.Manage)
 		data.OwnerLabel = ic.OwnerLabel
 	}

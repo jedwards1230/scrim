@@ -307,9 +307,13 @@ needs per-page data stays in the page template.
 {{define "delete-js"}}  // Deletes a canvas after naming it in a confirmation. Resolves true once the
   // canvas is gone (somebody else deleting it first counts), false if the
   // viewer backed out, and rejects with a message to show. Declared inside the
-  // caller's IIFE, like timefmt-js, for the gallery and the canvas shell.
+  // caller's IIFE, like timefmt-js, for the gallery and the canvas shell. The page
+  // says on <html> for how long the hub keeps it, if it does.
   function deleteCanvas(id, title) {
-    if (!window.confirm("Delete “" + title + "”? This removes the canvas and its files for everyone. This can't be undone.")) return Promise.resolve(false);
+    var kept = document.documentElement.dataset.deletedKept;
+    if (!window.confirm("Delete “" + title + "”? " + (kept
+      ? "It goes away for everyone, and its share links stop working for good. You can restore it from Recently deleted for " + kept + "."
+      : "This removes the canvas and its files for everyone. This can't be undone."))) return Promise.resolve(false);
     return fetch("/api/canvases/" + encodeURIComponent(id), { method: "DELETE", credentials: "same-origin" })
       .catch(function () { throw new Error("Couldn't reach the hub. Check your connection and try again."); })
       .then(function (resp) {

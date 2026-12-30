@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"time"
 
+	"github.com/jedwards1230/scrim/internal/apiclient"
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/dircopy"
@@ -67,17 +68,18 @@ func (b *localBackend) Add(ctx context.Context, id, title, description, icon str
 	return CanvasInfo{ID: info.ID, Title: info.Title, URL: info.URL, Dir: info.Dir, Icon: info.Icon, Color: info.Color}, nil
 }
 
-func (b *localBackend) Remove(ctx context.Context, id string) error {
+func (b *localBackend) Remove(ctx context.Context, id string) (apiclient.DeleteResponse, error) {
+	var gone apiclient.DeleteResponse
 	// rm never self-starts: delete via the daemon when one is already healthy,
 	// otherwise straight off disk (mirrors cli.cmdRm).
 	client, _, running, err := resolveDaemon(b.cfg, false)
 	if err != nil {
-		return err
+		return gone, err
 	}
 	if running {
-		return client.DeleteCanvas(ctx, id)
+		return gone, client.DeleteCanvas(ctx, id)
 	}
-	return canvas.Delete(b.cfg.CanvasesDir(), b.cfg.MetaDir(), id)
+	return gone, canvas.Delete(b.cfg.CanvasesDir(), b.cfg.MetaDir(), id)
 }
 
 func (b *localBackend) Status(ctx context.Context) (StatusInfo, error) {

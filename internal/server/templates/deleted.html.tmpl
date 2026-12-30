@@ -1,0 +1,269 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Recently deleted &mdash; scrim</title>
+<style>
+{{template "hub-theme-css" .}}  * { box-sizing: border-box; }
+  body { font-family: system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--fg); }
+{{template "hub-header-css" .}}{{template "menu-css" .}}  main, footer { width: min(100%, 48rem); margin-inline: auto; padding-inline: var(--gutter); }
+  main { flex: 1 0 auto; padding-top: clamp(1rem, 3vw, 1.75rem); }
+  .back { color: var(--muted); font-size: 0.82rem; font-weight: 600; text-decoration: none; }
+  .back:hover { color: var(--fg); }
+  h1 { margin: 0.5rem 0; font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -0.035em; line-height: 1.15; }
+  .note { max-width: 42rem; margin: 0 0 1.25rem; color: var(--muted); font-size: 0.88rem; line-height: 1.5; }
+  .btn {
+    display: inline-block; flex: none; min-height: 2.25rem; padding: 0.35rem 0.7rem;
+    border: 1px solid var(--border); border-radius: 0.4rem; background: var(--card-bg); color: var(--fg);
+    font: inherit; font-size: 0.82rem; cursor: pointer;
+  }
+  .btn:hover:not(:disabled) { background: var(--bg); border-color: var(--muted); }
+  .btn:disabled { color: var(--muted); cursor: default; }
+  .danger, .error { color: light-dark(#b42318, #ff9589); }
+  .bar { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; min-height: 2.25rem; margin-bottom: 0.6rem; }
+  .bar[hidden] { display: none; }
+  .bar span { color: var(--muted); font-size: 0.82rem; font-variant-numeric: tabular-nums; }
+  #status { margin: 0 0 0.9rem; font-size: 0.88rem; line-height: 1.5; overflow-wrap: anywhere; outline: none; }
+  #status:empty { position: absolute; margin: 0; }
+  #status a { color: inherit; font-weight: 600; }
+  #list { list-style: none; margin: 0; padding: 0; }
+  .card {
+    display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.6rem 0.75rem;
+    margin-bottom: 0.6rem; padding: 0.85rem 1rem;
+    border: 1px solid var(--border); border-radius: 0.5rem; background: var(--card-bg);
+  }
+  .what { flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+  .what h2 { margin: 0; font-size: 1rem; line-height: 1.3; }
+  .left { margin-top: 0.2rem; font-size: 0.88rem; }
+  .detail { margin-top: 0.25rem; color: var(--muted); font-size: 0.8rem; }
+  .actions { display: flex; gap: 0.4rem; }
+  .card form, .card .error { flex: 1 0 100%; margin: 0; font-size: 0.85rem; line-height: 1.5; }
+  .rename { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.4rem; }
+  .rename input {
+    flex: 1; min-width: 9rem; min-height: 2.25rem; padding: 0.4rem 0.55rem;
+    border: 1px solid var(--border); border-radius: 0.4rem; background: var(--bg); color: var(--fg); font: inherit;
+  }
+  .empty {
+    padding: clamp(1.5rem, 5vw, 2.5rem) 1rem; text-align: center; color: var(--muted); font-size: 0.9rem; line-height: 1.5;
+    background: var(--card-bg); border: 1px solid var(--border); border-radius: 0.5rem;
+  }
+  footer { margin-top: 1.75rem; }
+  footer small { display: block; padding-block: 0.75rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.78rem; }
+  @media (max-width: 30rem) { .actions { flex: 1 0 100%; } .actions .btn { flex: 1; } }
+</style>
+</head>
+<body>
+{{template "hub-header" .Account}}<main>
+  <a class="back" href="/">&larr; Gallery</a>
+  <h1>Recently deleted</h1>
+  <p class="note">
+    {{- if .Kept}}You can restore a canvas for {{.Kept}} after deleting it. Then it&rsquo;s gone for good.
+    {{- else}}This hub no longer keeps deleted canvases. You can restore what is still here until its time is up.
+    {{- end}} Everything comes back except its share links, which you make again. If it uses tools, everyone is asked to allow them again.</p>
+  <p id="status" role="status" tabindex="-1"></p>
+  <div id="bar" class="bar" hidden>
+    <span id="total"></span>
+    <button id="empty" class="btn danger" type="button">Delete all forever&hellip;</button>
+  </div>
+  <ul id="list" aria-label="Deleted canvases"></ul>
+  <p id="none" class="empty">Loading&hellip;</p>
+</main>
+<footer><small>scrim &middot; {{.Version}}</small></footer>
+<script>
+{{template "theme-js" .}}
+{{template "menu-js" .}}
+(function () {
+  // Titles and IDs are other people's text: they are only ever set as text.
+  var api = "/api/deleted-canvases";
+  var list = document.getElementById("list");
+  var none = document.getElementById("none");
+  var bar = document.getElementById("bar");
+  var total = document.getElementById("total");
+  var empty = document.getElementById("empty");
+  var statusEl = document.getElementById("status");
+  var items = [];
+
+{{template "timefmt-js" .}}
+  function make(tag, className, text) {
+    var el = document.createElement(tag);
+    if (className) el.className = className;
+    if (text) el.textContent = text;
+    return el;
+  }
+
+  function button(text, className, act) {
+    var b = make("button", "btn" + className, text);
+    b.type = "button";
+    b.addEventListener("click", act);
+    return b;
+  }
+
+  function size(bytes) {
+    var units = ["KB", "MB", "GB", "TB"], n = bytes / 1000, i = 0;
+    while (n >= 1000 && i < units.length - 1) { n /= 1000; i++; }
+    return (n >= 10 || i === 0 ? Math.max(1, Math.round(n)) : n.toFixed(1)) + " " + units[i];
+  }
+
+  function left(iso) {
+    var days = (Date.parse(iso) - Date.now()) / 86400000;
+    if (!(days > 0)) return "Will be deleted for good soon";
+    if (days < 1) return "Less than a day left";
+    days = Math.ceil(days);
+    return days + (days === 1 ? " day left" : " days left");
+  }
+
+  function count(n) { return n + (n === 1 ? " canvas" : " canvases"); }
+
+  // say puts a sentence, and maybe a link, where screen readers hear it, and the
+  // focus, since the button that had it is often gone.
+  function say(text, href, linkText) {
+    statusEl.replaceChildren(text);
+    if (href) {
+      var a = make("a", "", linkText);
+      a.href = href;
+      statusEl.append(" ", a);
+    }
+    statusEl.focus();
+  }
+
+  // send resolves with the response, or rejects with a message for the person.
+  function send(method, path, body) {
+    var opts = { method: method, credentials: "same-origin" };
+    if (body) { opts.body = JSON.stringify(body); opts.headers = { "Content-Type": "application/json" }; }
+    return fetch(path, opts)
+      .catch(function () { throw new Error("Couldn't reach the hub. Check your connection and try again."); })
+      .then(function (resp) {
+        if (resp.status === 401) throw new Error("You're signed out. Reload this page to sign in again.");
+        return resp;
+      });
+  }
+
+  function drop(item) {
+    items = items.filter(function (i) { return i !== item; });
+    item.card.remove();
+    summarize();
+  }
+
+  function summarize() {
+    var bytes = items.reduce(function (sum, i) { return sum + i.size_bytes; }, 0);
+    total.textContent = count(items.length) + " · " + size(bytes);
+    bar.hidden = items.length === 0;
+    none.hidden = items.length !== 0;
+    none.textContent = "Nothing here. A canvas you delete shows up on this page.";
+  }
+
+  function fail(item, message) {
+    clear(item);
+    var p = make("p", "error", message);
+    p.setAttribute("role", "alert");
+    item.card.appendChild(p);
+  }
+
+  function clear(item) {
+    item.card.querySelectorAll(".error, form").forEach(function (el) { el.remove(); });
+  }
+
+  function busy(item, on) {
+    item.card.querySelectorAll("button, input").forEach(function (el) { el.disabled = on; });
+  }
+
+  function restore(item, id) {
+    busy(item, true);
+    send("POST", api + "/" + encodeURIComponent(item.deleted_id) + "/restore", { id: id })
+      .then(function (resp) {
+        if (resp.status === 409) { busy(item, false); askForID(item, id || item.id); return; }
+        if (resp.status === 404) { drop(item); say("“" + item.name + "” isn't here any more."); return; }
+        return resp.json().then(function (c) {
+          if (resp.status === 400) { busy(item, false); askForID(item, id, c.error); return; }
+          if (!resp.ok) throw new Error("Couldn't restore this canvas (HTTP " + resp.status + "). Try again.");
+          drop(item);
+          say("“" + item.name + "” is back.", "/c/" + encodeURIComponent(c.id) + "/", "Open it");
+        });
+      })
+      .catch(function (e) { busy(item, false); fail(item, e.message); });
+  }
+
+  // askForID offers another address for a canvas whose own is taken.
+  function askForID(item, taken, problem) {
+    clear(item);
+    var form = make("form", "");
+    var label = make("label", "", problem ? "That can't be an address: " + problem : "Another canvas uses the address /c/" + taken + "/ now. Restore this one as:");
+    var input = make("input", "");
+    input.id = label.htmlFor = "id-" + item.deleted_id;
+    input.value = problem ? taken : taken + "-restored";
+    input.required = true;
+    input.autocomplete = "off";
+    input.spellcheck = false;
+    input.setAttribute("autocapitalize", "none");
+    var row = make("div", "rename");
+    var go = make("button", "btn", "Restore here");
+    go.type = "submit";
+    row.append(input, go, button("Cancel", "", function () { clear(item); item.restore.focus(); }));
+    form.append(label, row);
+    form.addEventListener("submit", function (e) { e.preventDefault(); restore(item, input.value.trim()); });
+    item.card.appendChild(form);
+    input.focus();
+    input.select();
+  }
+
+  // remove resolves once the item is gone for good, whoever did it.
+  function remove(item) {
+    return send("DELETE", api + "/" + encodeURIComponent(item.deleted_id)).then(function (resp) {
+      if (!resp.ok && resp.status !== 404) throw new Error("Couldn't delete this for good (HTTP " + resp.status + "). Try again.");
+      drop(item);
+    });
+  }
+
+  function forever(item) {
+    if (!window.confirm("Delete “" + item.name + "” forever? Its files, versions, comments and data can't be recovered.")) return;
+    busy(item, true);
+    remove(item)
+      .then(function () { say("“" + item.name + "” is gone for good."); })
+      .catch(function (e) { busy(item, false); fail(item, e.message); });
+  }
+
+  // Only what is listed goes, not what was deleted since, elsewhere.
+  empty.addEventListener("click", function () {
+    var all = items.slice();
+    if (!window.confirm("Delete " + (all.length === 1 ? "the canvas" : "all " + all.length + " canvases") + " on this page forever? Files, versions, comments and data can't be recovered.")) return;
+    empty.disabled = true;
+    all.reduce(function (before, item) { return before.then(function () { return remove(item); }); }, Promise.resolve())
+      .then(function () { say(count(all.length) + " deleted for good."); })
+      .catch(function (e) { say("Stopped with " + count(items.length) + " left. " + e.message); })
+      .then(function () { empty.disabled = false; });
+  });
+
+  function show(item) {
+    item.name = item.title || item.id;
+    item.card = make("li", "card");
+    var what = make("div", "what");
+    var name = make("h2", "", item.name);
+    name.id = "name-" + item.deleted_id;
+    var remaining = make("div", "left", left(item.restorable_until));
+    remaining.title = "Until " + absolute(item.restorable_until);
+    var detail = make("div", "detail");
+    var when = make("time", "");
+    showAge(when, item.deleted_at, "Deleted ");
+    detail.append(when, " · " + size(item.size_bytes) + " · /c/" + item.id + "/" + (item.owner ? " · " + item.owner : ""));
+    what.append(name, remaining, detail);
+    var actions = make("div", "actions");
+    item.restore = button("Restore", "", function () { clear(item); restore(item, ""); });
+    var gone = button("Delete forever…", " danger", function () { clear(item); forever(item); });
+    [item.restore, gone].forEach(function (b) { b.setAttribute("aria-describedby", name.id); });
+    actions.append(item.restore, gone);
+    item.card.append(what, actions);
+    list.appendChild(item.card);
+  }
+
+  send("GET", api)
+    .then(function (resp) {
+      if (!resp.ok) throw new Error("Couldn't load your deleted canvases. Reload to try again.");
+      return resp.json();
+    })
+    .then(function (found) { items = found; items.forEach(show); summarize(); })
+    .catch(function (e) { none.textContent = e.message; });
+})();
+</script>
+</body>
+</html>

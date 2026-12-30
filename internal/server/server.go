@@ -138,6 +138,10 @@ type Server struct {
 	// storageBridgeNonce). Random per process, hub-only, never persisted.
 	storageBridgeKey []byte
 
+	// trash is Recently deleted (trash.go). Non-nil only for a hub: the default
+	// daemon deletes at once.
+	trash *trashStore
+
 	// accounts is the hub's AUTHORITATIVE per-person account record, keyed on
 	// the IdP subject: created and refreshed at each OIDC login, and carrying
 	// the admin-set disabled flag the gate refuses on (admitAccount). Non-nil
@@ -283,6 +287,17 @@ func (s *Server) Run(ctx context.Context) error {
 		defer func() {
 			cancel()
 			<-logDone
+		}()
+	}
+	if s.trash != nil {
+		trashDone := make(chan struct{})
+		go func() {
+			defer close(trashDone)
+			s.runTrash(runCtx, trashSweepInterval)
+		}()
+		defer func() {
+			cancel()
+			<-trashDone
 		}()
 	}
 	if s.pageTools != nil {

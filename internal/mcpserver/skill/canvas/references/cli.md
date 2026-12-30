@@ -16,6 +16,7 @@ Prefer the MCP tools when you have them. The command does the same from a shell.
 | `scrim config` | Shows where new canvases go: `publish: local`, or `publish: hub URL` |
 | `scrim post <file> --to URL` | The same for one file |
 | `scrim share <id> --link`, `scrim grants <id>`, `scrim unshare <id> --link-id ID` | Hub sharing |
+| `scrim deleted`, `scrim restore <deleted-id> [--id NEW]` | Lists the canvases deleted from a hub that can still be restored / brings one back |
 | `scrim whoami` | Which hub login this machine has |
 | `scrim status` / `scrim stop` | The local daemon |
 
@@ -28,6 +29,8 @@ Prefer the MCP tools when you have them. The command does the same from a shell.
   and `link` use the hub too; `--local` overrides, only when the user asks.
 - Left to the human: `scrim open`, `scrim login`, `scrim config set`, `scrim hub`, `scrim serve`, and
   starting a long-running `scrim mcp --http`.
+- `rm` removes a canvas from this machine for good; `snap` doesn't save it. Deleting
+  one from a hub is for the MCP `rm` tool or the hub's page.
 - Local URLs carry a one-time `?t=` token that becomes a cookie. `--no-auth` turns
   that off and `--host` opens the daemon to the network: suggest either only on a
   trusted network, and say so.

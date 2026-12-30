@@ -681,6 +681,12 @@ the root write credential.
   viewer that same decision admits — so even an Editor is offered neither
   and would be `403` if they forged the call anyway. Delete always confirms in
   the browser first, naming the canvas.
+- **Restore a deleted canvas or remove it for good** —
+  `POST /api/deleted-canvases/{item}/restore` and `DELETE /api/deleted-canvases/{item}`,
+  from the hub's own pages. Both answer `404` for an item that isn't the caller's own,
+  as for one that never was. A device or an agent acting for the owner may restore, but
+  removing for good takes the browser session or the admin push token. See
+  [Recently deleted](hub.md#recently-deleted).
 - **Edit from the canvas shell** — `PUT /api/canvases/{id}/files/{path}`, for a
   markdown file only. It accepts a browser session that may *edit* the canvas.
   The file must exist and the request must carry the version that was read

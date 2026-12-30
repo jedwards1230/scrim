@@ -47,6 +47,17 @@ A hub keeps the files each push, post or guarded edit replaces, and `snaps` show
 who changed what. `read_file` with `snapshot` reads an old file. Reverting undoes
 files, not data the canvas's app stored.
 
+## Deleting and restoring
+
+`rm` takes a canvas away from everyone at once. Ask first unless the user asked for
+it. On most hubs it can be restored for a while: the result then has a `deleted_id`
+and `restorable_until`. Tell the user until when. Without those it is gone for good.
+
+`list_deleted` lists what can still be restored, and `restore_deleted` brings one back
+with its versions, comments, data and the people it was shared with. Its share links
+stay off. If its id is taken, ask the user for a `new_id`. Only a person can delete
+one for good, on the hub's Recently deleted page.
+
 ## Showing things to the person
 
 These open a page in chat apps that support MCP Apps. Call each once, and only when

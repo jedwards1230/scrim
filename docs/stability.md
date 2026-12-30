@@ -19,7 +19,7 @@ Two pieces of persistent state matter across an upgrade:
   ownership and grants in each `meta/<id>.json`, plus the hub's own stores under
   `meta/`: `accounts.json`, `tokens.json` (devices), `sessions.json`,
   `agent-connections.json`, `tool-connections.json`, `page.tools.json`, `principals.json`, and per-canvas storage in
-  `canvas-data/<id>.json`, `canvas-data/local/<id>/`. The full list, with what each file holds, is in
+  `canvas-data/<id>.json`, `canvas-data/local/<id>/`, and deleted canvases under `trash/`. The full list, with what each file holds, is in
   [hub.md](hub.md#what-a-hub-keeps-on-disk).
 
 A change to either layout is the kind of "breaking" this policy is about — not a
@@ -77,6 +77,11 @@ sidecar was **replaced** by external `meta/<id>.json` files, not migrated: a
 v0.1 canvas upgraded in place keeps all of its content but silently loses its
 title, description, and icon, which have to be re-set with `scrim add --title`
 /`--desc`/`--icon`.
+
+An older version ignores `trash/`, where a hub keeps
+[recently deleted](hub.md#recently-deleted) canvases: they take space and can't be restored
+until the hub is upgraded again. `DELETE /api/canvases/{id}` used to answer `204` always; it
+now answers `200` with a body when the canvas can be restored.
 
 Because migrations run **forward** on startup, downgrading to an older binary
 after a newer one has migrated the on-disk state is not supported — the older

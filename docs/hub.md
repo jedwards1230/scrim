@@ -89,8 +89,9 @@ On an Accounts hub, each card shows your role: **Owner**, **Editor**,
 **Commenter** or **Viewer**. Someone else's canvas also names its owner, and
 yours says **Shared** once anyone else has access. The **⋯** menu on your own
 cards has **Share** and **Delete**. Deleting asks first, then removes the
-canvas and its snapshots, comments and stored data for everyone; it can't be
-undone.
+canvas for everyone. It goes to [Recently deleted](#recently-deleted), where you
+can restore it for 30 days unless the hub is set otherwise. The link to it is at
+the top of the gallery.
 
 ## Hub modes
 
@@ -195,6 +196,9 @@ admin token's alone, through a transfer or the one-time
 - `--tool-page-authors EMAIL,…` (env `SCRIM_TOOL_PAGE_AUTHORS`) lists the
   [trusted authors](#trusted-authors): whose pages may read as whoever looks at them.
   Without it, a page reads only for a viewer who is its one author.
+- `--deleted-retention DURATION` (env `SCRIM_HUB_DELETED_RETENTION`, default
+  `720h`, which is 30 days) is how long a deleted canvas stays in
+  [Recently deleted](#recently-deleted). `0` deletes at once.
 - The hub is long-lived by default (`--idle-timeout` defaults to disabled) and
   doesn't advertise over mDNS by default (`--no-mdns` defaults to true).
 
@@ -482,6 +486,64 @@ Upgrade the hub before relying on this protection: older hubs can ignore
 `If-Match`. Old writers still work on solo canvases, but must upgrade before
 writing a canvas shared for editing.
 
+### Recently deleted
+
+Deleting a canvas on a hub, from the browser, the API or an agent's `rm`, moves it to
+Recently deleted. From then on it is gone for everybody: its page, files, share links,
+comments, inbox items and stored data answer as for an ID that never existed. Its ID is
+free at once, and a new canvas under it gets nothing of the old one.
+
+Its owner can restore it for 30 days (`--deleted-retention`), and so can the admin.
+Nobody else is told that it exists, not even the people it was shared with.
+
+| | |
+|---|---|
+| Browser | **Recently deleted**, at the top of the gallery (`/deleted`, Accounts hubs only): restore, delete one forever, or delete all of them |
+| Agents | `list_deleted` and `restore_deleted` |
+| Terminal | `scrim deleted` and `scrim restore <deleted-id>` |
+| API | `GET /api/deleted-canvases`, `POST /api/deleted-canvases/{item}/restore`, `DELETE /api/deleted-canvases/{item}` |
+
+**What comes back.** Everything: files, saved and automatic versions, comments, stored
+data and `localStorage`, title and icon, owner, the people and groups it was shared with,
+and the record of [who wrote it](#who-wrote-a-page). With these exceptions:
+
+- **Share links stay off.** Make new ones. What somebody stored in the canvas who could
+  only open it through a link goes too.
+- **Everybody is asked again** before the page [reads tools](#pages-that-read-tools) for
+  them. [The block](#the-block) stays, also under another ID.
+
+If another canvas has the address now, a restore is refused (`409`) and you choose
+another ID for the one you restore.
+
+**Deleting for good** takes a person in the browser, or the admin push token. A device
+token, and an agent acting for somebody, get `403`, so an agent can delete and restore but
+not empty.
+
+**Disk.** A deleted canvas takes as much space as before, with all its versions, until its
+time is up. The page shows how much. The hub never removes one early to make room.
+
+**When it goes.** The hub looks when it starts and every hour. A changed retention holds
+for what is deleted after that; what is already there keeps the date it was given. With
+`0`, new deletes are at once and permanent, and what is there can still be restored until
+its date. A clock that jumps ahead doesn't cost anybody a canvas: one deleted since the hub
+started is kept for its whole time as it passed, and one from before the start is removed at
+the earliest an hour after it.
+
+**If something fails**, a canvas is never half there. Nothing is copied, only renamed, and
+the canvas's files decide: until they have moved, nothing has changed (`500`, "nothing was
+changed"). After that it is deleted, and the hub finishes the rest, after a restart too.
+Until it has, nobody else can take the ID. `trash/` must be on the same filesystem as
+`canvases/`, `versions/` and `meta/`; if it isn't, every delete fails and changes nothing
+until you move it or set `--deleted-retention 0`.
+
+**Going back to an older version** is safe. It ignores `trash/`: what is there can't be
+seen, restored or removed until you upgrade again, takes space meanwhile, and is then
+listed as before, or removed an hour after the start if its time is up. Canvases deleted
+under the older version are gone at once.
+
+An operator can remove `trash/<item>/` by hand while the hub is stopped. The migrations and
+transfers act on live canvases only, so a restored one comes back with the owner it had.
+
 ### Sharing from the terminal
 
 ```bash
@@ -580,7 +642,11 @@ Claim button, and `POST /api/canvases/{id}/claim`, are gone.
 A transfer does **not** drop the canvas's snapshots: the new owner gets its whole
 snapshot history and can list and revert to any version the previous owner
 took. Take that into account before transferring a canvas whose earlier
-versions the new owner should not see. Deleting a canvas on the hub deletes its
+versions the new owner should not see.
+
+The rest of this section is about a hub without
+[Recently deleted](#recently-deleted) (`--deleted-retention 0`), except where it says how
+the hub treats a canvas whose directory is missing, which holds for both. Deleting a canvas then deletes its
 snapshots with it (if they, the stored data or the metadata record cannot be
 removed, the canvas is still deleted, the response is a `500` saying so, the
 metadata record and so the owner's claim on the id stay, with its shares dropped,
@@ -1065,7 +1131,8 @@ sibling subdomain write.
 
 **Lifecycle.** Data belongs to the canvas id:
 
-- Deleting the canvas deletes its data, every scope and every viewer.
+- Deleting the canvas deletes its data, every scope and every viewer. Restoring it from
+  [Recently deleted](#recently-deleted) brings it back.
 - A **copy** starts with no data. An **overwriting copy** replaces the target's
   files and grants, so it also deletes the target's data, every scope. If the
   data can't be removed, or the copy fails before its files land, the copy
@@ -1499,6 +1566,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
 | `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
 | `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
+| `trash/<item>/` | One [recently deleted](#recently-deleted) canvas, laid out like this directory, and its `item.json` | That canvas can't be restored. The hub leaves it alone and says so in the log |
 | `push-staging/` | Pushes and copies in progress | Nothing; temporary |
 | `daemon.json` | Running process state | Rewritten at start |
 

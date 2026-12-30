@@ -9,7 +9,8 @@ Tools: `guide`, `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `re
 disk isn't yours; plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
-daemon has no canvas storage). Eight [feedback tools](#reviewing-feedback) are also hub-only.
+daemon has no canvas storage). `list_deleted` and `restore_deleted` are hub-only for
+the same reason. Eight [feedback tools](#reviewing-feedback) are also hub-only.
 `show_canvas` and `show_versions`, hub-only too, and `show_comments`, one of the feedback tools, each open
 an [app in the chat](#mcp-apps).
 
@@ -77,6 +78,11 @@ The server also teaches an agent how to use it: see [the agent skill](#the-agent
   id, an email, a group name or `everyone`); pass its kind as `target_kind` so a
   same-named grant of another kind is left alone. To rotate a share link, mint a new
   one, hand it over, then remove the old link id.
+- `rm` on a hub with [Recently deleted](hub.md#recently-deleted) returns `deleted_id` and
+  `restorable_until`. `restore_deleted` takes that `deleted_id`, and `new_id` when another
+  canvas has the old id by now; `list_deleted` lists what can still be restored. There is
+  no tool to delete one for good, and the hub refuses it to a device token and to an agent
+  acting for somebody.
 - `list_canvas_data`/`get_canvas_data`/`set_canvas_data`/`delete_canvas_data`
   read and write a canvas's **shared** [stored data](hub.md#canvas-storage),
   the data its script keeps with `scrim.storage` (scope `"shared"`), e.g. to

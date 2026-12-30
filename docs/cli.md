@@ -45,7 +45,7 @@ scrim path <id>               # Print the filesystem path for a canvas
 scrim list                    # List registered canvases
 scrim link [<id>]             # Print a canvas's (or the dashboard's) URL; never opens a browser
 scrim open [<id>]             # Print a canvas's (or the dashboard's) URL; add --browser to also open it
-scrim rm <id>                 # Remove a canvas
+scrim rm <id>                 # Remove a canvas from this machine, for good
 scrim snap <id> [--label L]   # Snapshot a canvas's current contents
 scrim snaps <id>              # List a canvas's snapshots
 scrim revert <id> [<snap>]    # Restore a canvas from a snapshot (latest by default)
@@ -59,6 +59,8 @@ scrim share <id> --link       # Mint a share link for a canvas on a hub (or --us
 scrim share <id> --user EMAIL --role editor  # viewer (default), commenter or editor; links stay read-only
 scrim grants <id>             # List grants and their roles
 scrim unshare <id> --link-id ID  # Revoke a share link (or --user, --group, --everyone)
+scrim deleted                 # List canvases deleted from a hub that can still be restored
+scrim restore <deleted-id>    # Bring one back; --id NEW-ID if its own id is taken
 scrim login --hub URL         # Sign this machine in to a hub as you, replacing its earlier login
 scrim whoami [--hub URL]      # Show who this machine is on a hub
 scrim logout [--hub URL]      # Revoke this machine's device on a hub and forget it

@@ -30,6 +30,14 @@ type Provider interface {
 	Purge(id string) error
 	ClearForCreate(id string) error
 	Hold(id string, fn func(Held) error) error
+
+	// Stash moves everything stored for canvas id out of reach, into another
+	// metadata directory, and Unstash moves it back from there as canvas to's,
+	// which the caller has cleared (ClearForCreate). Both move rather than copy,
+	// move nothing where there is nothing, and finish the job when run again
+	// after an error or a crash.
+	Stash(id, metaDir string) error
+	Unstash(metaDir, id, to string) error
 }
 
 // Held lets a change discard data while holding the canvas's data lock.

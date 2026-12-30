@@ -204,7 +204,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 	}, s.handleLink)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "rm",
-		Description: "Remove a canvas.",
+		Description: "Remove a canvas. On a hub that keeps deleted canvases the result says until when it can be restored, and restore_deleted brings it back; anywhere else it is gone for good.",
 		Annotations: toolAnnotations("rm", "Remove canvas", true, false),
 	}, s.handleRm)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -280,6 +280,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 		registerCommentTools(srv, remote)
 		registerCardTool(srv, remote)
 		registerVersionsTool(srv, remote)
+		registerDeletedTools(srv, remote)
 		mcp.AddTool(srv, &mcp.Tool{
 			Name:        "canvas_capabilities",
 			Description: "Discover which optional features this connection can read on a hub canvas. write indicates shared storage changes or posting comments, not permission to edit files or manage access.",
@@ -509,16 +510,24 @@ type rmInput struct {
 
 type rmOutput struct {
 	Removed string `json:"removed"`
+	// The rest is set only when the canvas can be restored.
+	DeletedID       string    `json:"deleted_id,omitempty" jsonschema:"what restore_deleted takes to bring the canvas back"`
+	RestorableUntil time.Time `json:"restorable_until,omitzero" jsonschema:"when it is removed for good"`
 }
 
 func (s *server) handleRm(ctx context.Context, _ *mcp.CallToolRequest, in rmInput) (*mcp.CallToolResult, rmOutput, error) {
 	if err := canvas.ValidateID(in.ID); err != nil {
 		return errorResult(err.Error()), rmOutput{}, nil
 	}
-	if err := s.backend.Remove(ctx, in.ID); err != nil {
+	kept, err := s.backend.Remove(ctx, in.ID)
+	if err != nil {
 		return errorResult(err.Error()), rmOutput{}, nil
 	}
-	return textResult(fmt.Sprintf("removed %s", in.ID)), rmOutput{Removed: in.ID}, nil
+	text := "removed " + in.ID
+	if kept.DeletedID != "" {
+		text += fmt.Sprintf("; it can be restored until %s with restore_deleted, deleted_id %s", kept.RestorableUntil.UTC().Format(time.DateTime+" UTC"), kept.DeletedID)
+	}
+	return textResult(text), rmOutput{Removed: in.ID, DeletedID: kept.DeletedID, RestorableUntil: kept.RestorableUntil}, nil
 }
 
 // ── tool: snap ───────────────────────────────────────────────────────────--
