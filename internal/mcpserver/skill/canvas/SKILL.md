@@ -42,7 +42,10 @@ Don't work around it with a local server or a local file.
 2. `add` with a distinct, purposeful `id` per task, plus a `title`. Reusing an id
    overwrites that canvas's gallery entry and mixes its history. Keep its `icon`
    the same on later calls: the icon is also the favicon people recognise.
-3. Write `index.html` or `index.md`.
+3. Write `index.html` or `index.md`. Prefer one document without nested frames
+   or runtime imports of sibling JavaScript modules, so it can work in
+   embedded previews as well as full browsers. See the canvas design reference
+   for demos that need browser-only features.
    - Any server: `write_file`, then `edit_file` for changes. `edit_file` replaces
      exact strings, so it costs only the change; pass `edits` for several at once.
    - Local server: you can also edit the files directly in the directory `add` or
@@ -79,6 +82,8 @@ Look at the page with your own tools, never the user's browser. Playwright is
 best: open the URL and take a screenshot, which catches script errors that reading
 the file can't. Without a browser, `curl` the URL and tell the user you haven't
 seen it rendered. Fix what's broken instead of asking the user to check.
+If you are targeting an embedded preview, check it in that viewer before
+saying it works there. A check in a full browser alone does not prove that.
 
 ## Reference files
 
