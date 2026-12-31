@@ -1450,8 +1450,10 @@ until the viewer presses **Save**. Then the browser saves it like any download. 
 resolves to whether they pressed it, and not to what the browser did next. Offer the file
 right in the click, as above: data that takes longer goes in as a promise.
 
-scrim takes what a file name can't hold out of the name, and shows it as it will be saved.
-It doesn't look at what is in the file. It keeps no copy, and nothing is sent to the hub.
+scrim takes what a file name can't hold out of the name, and saves under the name it
+shows. The browser may still change it, for example to add a number. scrim doesn't look
+at what is in the file. It keeps no copy, and nothing is sent to the hub.
+
 A failed offer rejects with an `Error` whose `code` is one of these:
 
 | Code | Means |

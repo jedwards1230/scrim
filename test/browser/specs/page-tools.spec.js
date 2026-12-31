@@ -302,6 +302,8 @@ test("what a page read can't be kept where its author finds it", async ({ hub, h
 
   // An editor takes the tools out again, to have the page run without the block.
   await edit(hub, await editor(hub, browser, page, "kept", "dee"), "kept", "scrim.json", "{}");
+  // Off the page first: it loads itself again after a restart, maybe during the goto.
+  await page.goto("about:blank");
   await hub.restart();
   await page.goto(hub.canvasURL("kept"));
   expect(await inFrame(page, "[typeof RTCPeerConnection, window.name]")).toEqual(["undefined", ""]);
@@ -618,7 +620,7 @@ test("a page can offer a file, and only the viewer saves it", async ({ hub, hubP
   await expect.poll(got).toEqual([false]);
 });
 
-test("a file's name is shown as it will be saved", async ({ hub, hubPage: page }) => {
+test("a file's name is cleaned before it is shown and saved", async ({ hub, hubPage: page }) => {
   await allowTools(page, hub, "names");
   await expect(notes(page)).toHaveText("browser-person");
   const dialog = page.locator("#save-dialog");
@@ -639,7 +641,8 @@ test("a file's name is shown as it will be saved", async ({ hub, hubPage: page }
     await expect(dialog.getByRole("listitem").locator("bdi")).toHaveText(name);
     const started = page.waitForEvent("download");
     await dialog.getByRole("button", { name: "Save", exact: true }).click();
-    expect((await started).suggestedFilename()).toBe(name);
+    // The browser has the last word: some builds of WebKit put _ for a space.
+    expect((await started).suggestedFilename().replaceAll("_", " ")).toBe(name);
     await expect(dialog).toBeHidden();
   }
 });
