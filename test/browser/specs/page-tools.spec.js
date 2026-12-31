@@ -428,7 +428,7 @@ const UNASKED = {
 // and no list is long enough to push what matters away from Allow.
 for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320, height: 256 } })) {
   test(`the prompt tells all of a long question on a ${name} screen`, async ({ hub, hubPage: page }) => {
-    const tools = ["read_note", "listNotebooks", "getURL", "notes/search", "read_the_whole_history_of_a_single_note", "__"];
+    const tools = ["read_note", "listNotebooks", "getHTTPServer", "notes/search", "read_the_whole_history_of_a_single_note", "__"];
     const long = "a-rather-long-name.of-a-tool-server.example.com";
     const servers = [
       { name: "notes", host: "tools.example.com", state: "connected", tools },
@@ -448,7 +448,7 @@ for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320,
       "Allow it only if you trust Ana <b>Reyes</b> (ana@example.com) and everyone who can edit it.",
     ]) await expect(dialog).toHaveAccessibleDescription(new RegExp(said.replace(/[.()]/g, "\\$&")));
     await expect(dialog.locator(".tools-names").first().getByRole("listitem")).toHaveText(
-      ["Read note", "List notebooks", "Get URL", "Notes search", "Read the whole history of a single note", "__"],
+      ["Read note", "List notebooks", "Get HTTP server", "Notes search", "Read the whole history of a single note", "__"],
     );
 
     await expect(button(page, "Allow")).toBeEnabled();
@@ -512,6 +512,30 @@ test("Tools shows how a page stands now, and asks nothing by itself", async ({ h
   await (await next()).fulfill({ json: UNASKED });
   await expect(notes(page)).toHaveText("approve");
   await expect(prompt(page)).toBeHidden();
+});
+
+test("Tools that is drawn again stays where its reader is", async ({ hub, hubPage: page }) => {
+  const next = await questions(page, "mended");
+  await page.setViewportSize(VIEWPORTS.phone);
+  await page.goto(hub.canvasURL("mended"));
+  const server = { ...UNASKED.servers[0], tools: Array.from({ length: 40 }, (_, i) => `tool_${i}`) };
+  const json = { ...UNASKED, approved: true, servers: [server] };
+  await (await next()).fulfill({ json });
+  await tools(page).click();
+  await (await next()).fulfill({ json });
+  const last = prompt(page).locator("details").getByText("tool_39");
+  await prompt(page).locator("summary").click();
+  await last.scrollIntoViewIfNeeded();
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await (await next()).fulfill({ json: { ...json, approved: false } });
+  await expect(prompt(page)).toContainText("This page wants to read, as you:");
+  await expect(last).toBeInViewport();
+  // Opened anew, it starts at its start.
+  await button(page, "Close").click();
+  await tools(page).click();
+  await (await next()).fulfill({ json });
+  await expect(prompt(page).getByRole("heading")).toBeInViewport();
+  await expect(last).toBeHidden();
 });
 
 test("allowing a page that just stopped being trusted says why it can't be", async ({ hub, hubPage: page, browser }) => {

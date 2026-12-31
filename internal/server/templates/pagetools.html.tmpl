@@ -337,6 +337,9 @@ canvas of a hub with tool servers. */}}
     if (!which) { close(); return; }
     var key = which === "allow" ? "allow:" + state.question : which;
     if (dialog.open && key === about && which !== "manage") return; // as it was, with whatever is under way
+    // Tools is drawn again when something changed, under somebody who reads it.
+    var again = dialog.open && key === about, scrolls = [dialog, dialog.querySelector(".tools-body")];
+    var at = scrolls.map(function (e) { return again ? e.scrollTop : 0; }), unfolded = again && !!textEl.querySelector("details[open]");
     view = which.split(":")[0];
     about = key;
     errorEl.hidden = true;
@@ -351,6 +354,8 @@ canvas of a hub with tool servers. */}}
     frame.inert = true;
     if (!dialog.open) dialog.showModal();
     toTop(dialog);
+    if (unfolded && textEl.querySelector("details")) textEl.querySelector("details").open = true;
+    scrolls.forEach(function (e, i) { e.scrollTop = at[i]; });
   }
   // toTop puts the focus on the dialog itself, so a key that was meant for the page
   // presses nothing. Opening it focused something inside, maybe far down a long
@@ -436,8 +441,8 @@ canvas of a hub with tool servers. */}}
   // is made from the name that is allowed, and not the title that a server gives its
   // tool, which it can change afterwards and which can say anything.
   function readable(tool) {
-    var text = tool.replace(/([a-z0-9])([A-Z]+)/g, function (_, a, b) { return a + " " + (b.length > 1 ? b : b.toLowerCase()); })
-      .replace(/[\s_.:\/-]+/g, " ").trim();
+    var text = tool.replace(/[\s_.:\/-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z])/g, "$1 $2")
+      .replace(/\b[A-Z](?=[a-z])/g, function (c) { return c.toLowerCase(); }).trim();
     return text ? text.charAt(0).toUpperCase() + text.slice(1) : tool;
   }
   function names(tools) {
