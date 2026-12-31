@@ -1446,8 +1446,11 @@ save.onclick = async () => {
 ```
 
 scrim shows the name and size in its own window, over the hidden page. Nothing is saved
-until the viewer presses **Save**. Then the browser saves it like any download. `save`
-resolves to whether they pressed it, and not to what the browser did next. Offer the file
+until the viewer presses **Save**. Then the browser saves it like any download. An iPhone
+or iPad opens its share sheet instead, with *Save to Files* and the apps that take the file:
+Safari can lose the name of a download from a page. Closing the sheet goes back to the
+prompt. `save` resolves to whether they pressed **Save** (and, with a share sheet, finished
+there), and not to what happened to the file next. Offer the file
 right in the click, as above: data that takes longer goes in as a promise. A file that is
 ready while scrim shows another prompt waits for its turn. *Don't save* ends every file
 that waits, and `save` resolves to `false` for each. scrim can't stop the page's own work

@@ -22,7 +22,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "late", "older"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "sheet", "late", "older"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -669,6 +669,60 @@ test("a file's name is cleaned before it is shown and saved", async ({ hub, hubP
     expect((await started).suggestedFilename().replaceAll("_", " ")).toBe(name);
     await expect(dialog).toBeHidden();
   }
+});
+
+test("an iPad saves with its share sheet, which keeps the file's name", async ({ hub, hubPage: page }) => {
+  // What such a browser says of itself, with a sheet that ends as the test wants.
+  await page.addInitScript(() => {
+    const set = (key, value) => Object.defineProperty(navigator, key, { configurable: true, value });
+    set("platform", "MacIntel");
+    set("maxTouchPoints", 5);
+    set("canShare", (data) => data.files.length === 1);
+    window.sheets = [];
+    set("share", ({ files: [file] }) => new Promise((done, fail) => {
+      file.text().then((text) => window.sheets.push({ name: file.name, text, done, fail: (name) => fail(new DOMException("", name)) }));
+    }));
+  });
+  await allowTools(page, hub, "sheet");
+  await expect(notes(page)).toHaveText("browser-person");
+  const dialog = page.locator("#save-dialog");
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  const downloads = [];
+  page.on("download", (d) => downloads.push(d));
+  await inFrame(page, `ready.then((tools) => {
+    window.got = [];
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => tools.save("bed clip.stl", "solid").then((v) => got.push(v));
+  })`);
+  const offer = () => page.frameLocator("#canvas-frame").locator("#go").click();
+  const sheets = () => page.evaluate(() => window.sheets.map(({ name, text }) => [name, text]));
+  const got = () => inFrame(page, "got");
+  const file = ["bed clip.stl", "solid"];
+
+  // Closing the sheet is no answer: the prompt is still there, to try again.
+  await offer();
+  await expect(dialog).toContainText("Save to Files");
+  await save.click();
+  await expect.poll(sheets).toEqual([file]);
+  await expect(save).toBeDisabled();
+  await page.evaluate(() => window.sheets[0].fail("AbortError"));
+  await expect(save).toBeEnabled();
+  await save.click();
+  await expect.poll(sheets).toEqual([file, file]);
+  await page.evaluate(() => window.sheets[1].done());
+  await expect(dialog).toBeHidden();
+  await expect.poll(got).toEqual([true]);
+  expect(downloads).toHaveLength(0);
+
+  // A sheet that doesn't open leaves the plain download.
+  await offer();
+  await save.click();
+  await expect.poll(sheets).toHaveLength(3);
+  const started = page.waitForEvent("download");
+  await page.evaluate(() => window.sheets[2].fail("NotAllowedError"));
+  await started;
+  await expect(dialog).toBeHidden();
+  await expect.poll(got).toEqual([true, true]);
 });
 
 test("a file that comes right after Escape doesn't bring back the one before it", async ({ hub, hubPage: page }) => {

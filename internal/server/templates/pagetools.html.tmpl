@@ -506,6 +506,39 @@ canvas of a hub with tool servers. */}}
   function fileSize(n) {
     return n < 1000 ? n + (n === 1 ? " byte" : " bytes") : n < 999950 ? (n / 1000).toFixed(1) + " kB" : (n / 1e6).toFixed(1) + " MB";
   }
+  // Browsers on an iPhone or iPad may drop a download's name and its ending, which leaves
+  // a file that no app knows. The share sheet there keeps them and can save to Files. An
+  // iPad may call itself a Mac, and no Mac has a touch screen.
+  function shareSheet(name, file) {
+    var touch = /^iP/.test(navigator.platform) || (/^Mac/.test(navigator.platform) && navigator.maxTouchPoints > 1);
+    if (!touch || !navigator.share || !navigator.canShare) return null;
+    var data = { files: [new File([file], name, { type: "application/octet-stream" })] };
+    return navigator.canShare(data) ? data : null;
+  }
+  function download(name, file) {
+    // Never opened here, whatever it is: that would be on the hub's own address.
+    var url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
+    var a = el("a");
+    a.href = url;
+    a.download = name;
+    a.click();
+    setTimeout(function () { URL.revokeObjectURL(url); }, KEEP_MS);
+  }
+  // saveFile runs in the click on Save. Closing the share sheet isn't an answer: the
+  // prompt stays, to try again or say no.
+  function saveFile(id, name, file, sheet, main) {
+    if (!sheet) { download(name, file); return endOffer(true); }
+    main.disabled = true;
+    navigator.share(sheet).then(function () {
+      if (offered === id) endOffer(true);
+    }, function (err) {
+      if (offered !== id) return;
+      main.disabled = false;
+      if (err && err.name === "AbortError") return;
+      download(name, file); // under a poor name rather than not at all
+      endOffer(true);
+    });
+  }
   function settleOffer(id, error, saved) {
     if (!offers.delete(id)) return;
     post(error ? { scrim: "tools-result", id: id, ok: false, error: error } :
@@ -539,19 +572,14 @@ canvas of a hub with tool servers. */}}
     if (offered !== null || !next || document.querySelector("dialog[open]")) return;
     offered = next[0];
     var name = next[1].name, file = next[1].file, li = el("li"), ul = el("ul");
+    var sheet = shareSheet(name, file);
     li.append(bold(name), el("span", "small", fileSize(file.size)));
     ul.append(li);
     saveText.replaceChildren(ul, paragraph("", ["“", el("bdi", "", pageTitle), "”"].concat(state ? [", "].concat(whose(), ",") : [],
       " offers it. scrim hasn’t checked what is in it.")));
-    saveActions.replaceChildren(button("Don’t save", false, function () { endOffer(false); }), button("Save", true, function () {
-      // Never opened here, whatever it is: that would be on the hub's own address.
-      var url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
-      var a = el("a");
-      a.href = url;
-      a.download = name;
-      a.click();
-      setTimeout(function () { URL.revokeObjectURL(url); }, KEEP_MS);
-      endOffer(true);
+    if (sheet) saveText.append(paragraph("small", ["Next, choose “Save to Files” or an app."]));
+    saveActions.replaceChildren(button("Don’t save", false, function () { endOffer(false); }), button("Save", true, function (main) {
+      saveFile(next[0], name, file, sheet, main);
     }));
     settleMain(saveActions);
     document.body.classList.add("tools-asking");

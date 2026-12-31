@@ -572,7 +572,8 @@ allowed:
   one thing: a file to save on the viewer's own device. The viewer sees its name and size
   in scrim's prompt, and only a real click on *Save* saves it. The shell never opens or
   shows the file, hands it to the browser as `application/octet-stream`, and doesn't send
-  it anywhere. The page can ask only after a click, and a *Don't save* ends every offer
+  it anywhere. On an iPhone or iPad it goes to the share sheet, where the viewer may also
+  pick an app or a person. The page can ask only after a click, and a *Don't save* ends every offer
   that waits.
 - **For good.** The first approval marks the canvas's ID in `meta/page.tools.json`.
   A later edit that takes the tools out still runs in the block, so it can't send out
