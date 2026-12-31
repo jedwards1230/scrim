@@ -199,7 +199,8 @@ answer, and that a Viewer sees no versions. What needs no browser is tested in
 
 The page tools suites run a hub with two stand-in tool servers. One covers what
 people meet: connecting, allowing, *Not now*, stopping, two people on one page, being
-asked again after another person's edit, and a server that is down. The other opens a
+asked again after another person's edit, a server that is down, and a long question that
+must keep its warnings and buttons on a small screen. The other opens a
 hostile page that tries the known ways to send out what it read, and the same code
 in an ordinary canvas as a control. `UNSHOWN` lists, by engine, the attacks that don't
 get out of the control either, and so prove nothing there. The spec fails if one

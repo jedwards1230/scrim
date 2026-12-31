@@ -2,7 +2,7 @@
 // Every check behind a call is in internal/server/pagetools_test.go.
 import { readFile } from "node:fs/promises";
 
-import { expect, test, canvasFrame, mark, marked } from "../lib/fixtures.js";
+import { expect, test, canvasFrame, mark, marked, VIEWPORTS } from "../lib/fixtures.js";
 import { allowTools, prompt } from "../lib/page-tools.js";
 
 const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><script>
@@ -81,9 +81,9 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
   await expect(button(page, "Connect notes")).toBeVisible();
 
   await button(page, "Connect notes").click();
-  await expect(prompt(page)).toContainText("Let this page read from notes?");
+  await expect(prompt(page).getByRole("heading")).toHaveText("Let “flow” read from notes?");
   expect(page.url()).toBe(hub.canvasURL("flow"));
-  await expect(prompt(page).getByRole("listitem")).toContainText("search");
+  await expect(prompt(page).locator(".tools-cards bdi")).toHaveText(["notes", "Search"]);
   await expect(prompt(page)).toContainText("Allow it only if you trust everyone who can edit it.");
   await button(page, "Allow").evaluate((b) => b.click());
   await button(page, "Allow").click();
@@ -424,6 +424,57 @@ const UNASKED = {
   approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
 };
 
+// The approval covers these names and hosts, so the words and the fold hide none of it,
+// and no list is long enough to push what matters away from Allow.
+for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320, height: 256 } })) {
+  test(`the prompt tells all of a long question on a ${name} screen`, async ({ hub, hubPage: page }) => {
+    const tools = ["read_note", "listNotebooks", "getURL", "notes/search", "read_the_whole_history_of_a_single_note", "__"];
+    const long = "a-rather-long-name.of-a-tool-server.example.com";
+    const servers = [
+      { name: "notes", host: "tools.example.com", state: "connected", tools },
+      ...["workshop", "calendar", "recipes"].map((name) => ({ name, host: long, state: "no_sign_in", tools })),
+    ];
+    await page.route("**/api/canvases/hiccup/tools", (route) =>
+      route.fulfill({ json: { ...UNASKED, servers, owned: false, asked_before: true, owner: "Ana <b>Reyes</b> (ana@example.com)" } }),
+    );
+    await page.setViewportSize(viewport);
+    await page.goto(hub.canvasURL("hiccup"));
+    const dialog = prompt(page);
+    await expect(dialog).toHaveAccessibleName("Let “hiccup” read from notes, workshop, calendar and recipes?");
+    // What a screen reader says by itself is the whole story too.
+    for (const said of [
+      "a page by Ana <b>Reyes</b> (ana@example.com)", "Something about this page changed since you allowed it.",
+      "As you", "It can’t change anything there.", "tools.example.com", long, "Read note", "could try to send it elsewhere",
+      "Allow it only if you trust Ana <b>Reyes</b> (ana@example.com) and everyone who can edit it.",
+    ]) await expect(dialog).toHaveAccessibleDescription(new RegExp(said.replace(/[.()]/g, "\\$&")));
+    await expect(dialog.locator(".tools-names").first().getByRole("listitem")).toHaveText(
+      ["Read note", "List notebooks", "Get URL", "Notes search", "Read the whole history of a single note", "__"],
+    );
+
+    await expect(button(page, "Allow")).toBeEnabled();
+    await expect(dialog.getByRole("heading")).toBeInViewport(); // it is read from its start
+    if (name !== "low") {
+      for (const seen of [dialog.getByText("Read-only"), dialog.getByText("Allow it only if you trust"), button(page, "Not now"), button(page, "Allow")]) {
+        await expect(seen).toBeInViewport({ ratio: 1 });
+      }
+      await expect(dialog).toHaveClass(/tools-more/);
+    }
+    for (const b of ["Not now", "Allow"]) expect((await button(page, b).boundingBox()).height).toBeGreaterThanOrEqual(44);
+
+    const exact = dialog.locator("details");
+    await expect(exact.getByText("read_note").first()).toBeHidden();
+    await exact.locator("summary").click();
+    await expect(exact.getByRole("list").first().getByRole("listitem")).toHaveText(tools);
+    await expect(exact.getByRole("paragraph")).toHaveText(["notes at tools.example.com", ...["workshop", "calendar", "recipes"].map((name) => `${name} at ${long}`)]);
+    await exact.getByRole("listitem").last().scrollIntoViewIfNeeded();
+    await expect(exact.getByRole("listitem").last()).toBeInViewport();
+    await expect(dialog).not.toHaveClass(/tools-more/);
+    expect(await dialog.evaluate((d) => [d, ...d.querySelectorAll("*")].filter((e) => e.scrollWidth > e.clientWidth && e.clientWidth && getComputedStyle(e).display !== "inline").map((e) => e.className))).toEqual([]);
+    await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+  });
+}
+
 test("Tools shows how a page stands now, and asks nothing by itself", async ({ hub, hubPage: page, browser }) => {
   await page.goto(hub.url);
   await editor(hub, browser, page, "mended", "jo"); // not a trusted author
@@ -469,7 +520,7 @@ test("allowing a page that just stopped being trusted says why it can't be", asy
   const kim = await hub.signIn(browser, "kim");
   await kim.goto(hub.canvasURL("ended"));
   await button(kim, "Connect notes").click();
-  await expect(prompt(kim)).toContainText("Let this page read from notes?");
+  await expect(prompt(kim)).toContainText("read from notes?");
   await hub.toolServer();
   await grant(page, "ended", person("lee", "editor"));
 
@@ -485,7 +536,7 @@ test("a refusal that comes after its prompt was closed shows nowhere", async ({ 
   await page.goto(hub.canvasURL("refused"));
   await page.locator("#tools-toggle").waitFor(); // shown together with the prompt
   if (await button(page, "Connect notes").isVisible()) await button(page, "Connect notes").click();
-  await expect(prompt(page)).toContainText("Let this page read from notes?");
+  await expect(prompt(page)).toContainText("read from notes?");
   let answer;
   const asked = new Promise((resolve) =>
     page.route("**/api/canvases/refused/tools/approval", (route) => resolve((answer = (status) => route.fulfill({ status }))), { times: 1 }),
@@ -516,7 +567,7 @@ test("a prompt that a failing hub took away comes back, unless it was answered",
   const looksAgain = () => page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
   const asks = async () => {
     await expect(prompt(page)).toBeVisible(); // closed, it keeps its text
-    await expect(prompt(page)).toContainText("Let this page read from notes?");
+    await expect(prompt(page)).toContainText("read from notes?");
   };
 
   // Down from the start, and then with the prompt open.
