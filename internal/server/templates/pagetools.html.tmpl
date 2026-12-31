@@ -1,25 +1,25 @@
-{{- /* The shell's side of scrim.use("tools") (pagetools.go): the Connect and Allow
-prompts and the bridge between the page and the hub. Rendered only on a blocked
+{{- /* The shell's side of scrim.use("tools") (pagetools.go): the Connect, Allow and
+Save prompts and the bridge between the page and the hub. Rendered only on a blocked
 canvas of a hub with tool servers. */}}
 {{- define "tools-css"}}
-  #tools-dialog {
+  .tools-dialog {
     border: 1px solid var(--border); border-radius: 0.75rem;
     background: var(--card-bg); color: var(--fg);
     padding: 1.25rem; max-width: 30rem; width: 90%; outline: none;
   }
-  #tools-dialog::backdrop { background: var(--bg); opacity: 0.85; }
-  #tools-dialog h2 { font-size: 1.1rem; margin: 0 0 0.6rem; overflow-wrap: anywhere; }
-  #tools-dialog p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
-  #tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
-  #tools-dialog .small a { color: inherit; }
-  #tools-dialog ul { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
-  #tools-dialog li {
+  .tools-dialog::backdrop { background: var(--bg); opacity: 0.85; }
+  .tools-dialog h2 { font-size: 1.1rem; margin: 0 0 0.6rem; overflow-wrap: anywhere; }
+  .tools-dialog p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
+  .tools-dialog .small a { color: inherit; }
+  .tools-dialog ul { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
+  .tools-dialog li {
     border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg);
     padding: 0.5rem 0.65rem; font-size: 0.88rem; overflow-wrap: anywhere;
   }
-  #tools-dialog li strong { margin-right: 0.35rem; }
-  #tools-dialog li .small { display: block; margin-top: 0.2rem; }
-  #tools-error { color: light-dark(#b42318, #ff9589); }
+  .tools-dialog li strong { margin-right: 0.35rem; }
+  .tools-dialog li .small { display: block; margin-top: 0.2rem; }
+  .tools-dialog [role="alert"] { color: light-dark(#b42318, #ff9589); }
   .tools-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
   .tools-actions form { display: contents; }
   .tools-actions .btn { min-height: 2.4rem; font: inherit; font-size: 0.88rem; border-radius: 0.4rem; background: var(--card-bg); }
@@ -31,11 +31,16 @@ canvas of a hub with tool servers. */}}
   #tools-toggle[data-asks] { border-color: var(--accent); font-weight: 700; }
 {{end}}
 
-{{- define "tools-dialog"}}<dialog id="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text" tabindex="-1">
+{{- define "tools-dialog"}}<dialog id="tools-dialog" class="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text" tabindex="-1">
   <h2 id="tools-title"></h2>
   <div id="tools-text"></div>
   <p id="tools-error" role="alert" hidden></p>
   <div class="tools-actions" id="tools-actions"></div>
+</dialog>
+<dialog id="save-dialog" class="tools-dialog" aria-labelledby="save-title" aria-describedby="save-text" tabindex="-1">
+  <h2 id="save-title">Save this file?</h2>
+  <div id="save-text"></div>
+  <div class="tools-actions" id="save-actions"></div>
 </dialog>{{end}}
 
 {{- define "tools-js"}}
@@ -215,16 +220,19 @@ canvas of a hub with tool servers. */}}
     else if (view === "allow") drawAllow();
     else drawManage();
 
-    clearTimeout(settle);
-    actionsEl.querySelectorAll(".btn-main").forEach(function (b) {
-      b.disabled = true;
-      settle = setTimeout(function () { b.disabled = false; }, SETTLE_MS);
-    });
+    settleMain(actionsEl);
     document.body.classList.toggle("tools-asking", view !== "manage");
     frame.inert = true;
     if (!dialog.open) dialog.showModal();
     // On the dialog itself, so a key that was meant for the page presses nothing.
     dialog.focus();
+  }
+  function settleMain(actions) {
+    clearTimeout(settle);
+    actions.querySelectorAll(".btn-main").forEach(function (b) {
+      b.disabled = true;
+      settle = setTimeout(function () { b.disabled = false; }, SETTLE_MS);
+    });
   }
   function close() { if (dialog.open) dialog.close(); }
   dialog.addEventListener("close", function () {
@@ -467,6 +475,91 @@ canvas of a hub with tool servers. */}}
     });
   }
 
+  // ---- Files that the page offers to save.
+  // The page can't download anything (pagetools_block.go). It can hand over a file,
+  // and what leaves it then stays on the viewer's device, where they put it
+  // themselves. An offer takes a click of theirs, and after a no it takes another
+  // one: the last no would count as a click for a few seconds.
+  var saveDialog = document.getElementById("save-dialog");
+  var saveText = document.getElementById("save-text");
+  var saveActions = document.getElementById("save-actions");
+  var MAX_FILE = 100 * 1024 * 1024, MAX_OFFERS = 10, NO_MS = 6000;
+  // Long enough for a browser that asks once more.
+  var KEEP_MS = 5 * 60000;
+  var offers = new Map(), offered = null, lastNo = -Infinity;
+
+  // What the prompt shows is the name the file gets: no path, nothing invisible or
+  // that turns the text around, and always the ending, however long it is.
+  function fileName(name) {
+    name = name.normalize("NFC").replace(/\s+/gu, " ").replace(/\p{C}/gu, "")
+      .replace(/[\/\\:*?"<>|]/g, "-").replace(/^[. ]+|[. ]+$/g, "");
+    var end = (/\.[A-Za-z0-9]{1,10}$/.exec(name) || [""])[0];
+    var start = Array.from(name.slice(0, name.length - end.length));
+    return (start.slice(0, 100).join("").trim() || "file") + end;
+  }
+  function fileSize(n) {
+    return n < 1000 ? n + (n === 1 ? " byte" : " bytes") : n < 999950 ? (n / 1000).toFixed(1) + " kB" : (n / 1e6).toFixed(1) + " MB";
+  }
+  function settleOffer(id, error, saved) {
+    if (!offers.delete(id)) return;
+    post(error ? { scrim: "tools-result", id: id, ok: false, error: error } :
+      { scrim: "tools-result", id: id, ok: true, result: JSON.stringify(saved) });
+  }
+  function refuseOffer(id, code, message) {
+    offers.set(id, "");
+    settleOffer(id, { code: code, message: message });
+  }
+  function offer(id, name) {
+    if (typeof name !== "string" || !name || name.length > 1000) return refuseOffer(id, "invalid_request", "name the file");
+    if (!navigator.userActivation.isActive || performance.now() - lastNo < NO_MS) {
+      return refuseOffer(id, "needs_click", "offer a file when the viewer clicks something");
+    }
+    if (offers.size >= MAX_OFFERS) return refuseOffer(id, "busy", "too many files are waiting");
+    offers.set(id, fileName(name));
+  }
+  function showOffer(id, file) {
+    if (!offers.has(id) || id === offered) return;
+    if (!(file instanceof Blob)) return settleOffer(id, { code: "invalid_request", message: "a file is a Blob, bytes or text" });
+    if (file.size > MAX_FILE) return settleOffer(id, { code: "file_too_large", message: "a file may be at most 100 MiB" });
+    if (document.querySelector("dialog[open]")) return settleOffer(id, { code: "busy", message: "scrim is asking something else" });
+    offered = id;
+    var name = offers.get(id), li = el("li"), ul = el("ul");
+    li.append(bold(name), el("span", "small", fileSize(file.size)));
+    ul.append(li);
+    saveText.replaceChildren(ul, paragraph("", ["“", el("bdi", "", pageTitle), "”"].concat(state ? [", "].concat(whose(), ",") : [],
+      " made it. scrim hasn’t checked what is in it.")));
+    saveActions.replaceChildren(button("Don’t save", false, function () { saveDialog.close(); }), button("Save", true, function () {
+      // Never opened here, whatever it is: that would be on the hub's own address.
+      var url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
+      var a = el("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, KEEP_MS);
+      settleOffer(id, null, true);
+      saveDialog.close();
+    }));
+    settleMain(saveActions);
+    document.body.classList.add("tools-asking");
+    frame.inert = true;
+    saveDialog.showModal();
+    saveDialog.focus();
+  }
+  saveDialog.addEventListener("close", function () {
+    // Still there if it wasn't saved. A no goes for all that wait.
+    if (offers.has(offered)) {
+      lastNo = performance.now();
+      Array.from(offers.keys()).forEach(function (id) { settleOffer(id, null, false); });
+    }
+    offered = null;
+    clearTimeout(settle);
+    saveText.replaceChildren();
+    saveActions.replaceChildren();
+    frame.inert = false;
+    document.body.classList.remove("tools-asking");
+    ask(); // it may have come due meanwhile
+  });
+
   window.addEventListener("message", function (e) {
     if (e.source !== frame.contentWindow) return;
     var d = e.data;
@@ -476,10 +569,18 @@ canvas of a hub with tool servers. */}}
       stopCalls("ended", "");
       doc = d.doc;
       opening = [];
+      offers.clear();
+      if (saveDialog.open) saveDialog.close();
     }
     if (d.op === "open") {
       opening.push(d.id);
       if (off || state) tell();
+      return;
+    }
+    if (d.op === "offer") return offer(d.id, d.name);
+    if (d.op === "save") return showOffer(d.id, d.file);
+    if (d.op === "withdraw") {
+      if (d.id !== offered) offers.delete(d.id);
       return;
     }
     if (d.op !== "call") return;

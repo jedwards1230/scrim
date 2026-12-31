@@ -1434,6 +1434,33 @@ Results are not kept on the hub, and are sent with `no-store`.
 A call is under way until its answer has reached the browser. One that stops reading
 is cut off after two minutes, and no answer takes longer than five.
 
+### Saving a file
+
+Such a page can't download anything by itself ([the block](#the-block)). It can offer
+a file to the viewer:
+
+```js
+save.onclick = async () => {
+  const saved = await tools.save("beds.csv", makeCSV()); // text, bytes, a Blob, or a promise of one
+};
+```
+
+scrim shows the name and size in its own window, over the hidden page. Nothing is saved
+until the viewer presses **Save**. Then the browser saves it like any download. `save`
+resolves to whether they pressed it, and not to what the browser did next. Offer the file
+right in the click, as above: data that takes longer goes in as a promise.
+
+scrim takes what a file name can't hold out of the name, and shows it as it will be saved.
+It doesn't look at what is in the file. It keeps no copy, and nothing is sent to the hub.
+A failed offer rejects with an `Error` whose `code` is one of these:
+
+| Code | Means |
+|---|---|
+| `needs_click` | The viewer hasn't clicked in the last few seconds, or just pressed *Don't save* |
+| `file_too_large` | Over 100 MiB |
+| `busy` | Another prompt is open, or 10 files are waiting |
+| `invalid_request` | No name, one over 1,000 characters, or something that isn't text, bytes or a Blob |
+
 ### Trusted authors
 
 A page's code sees what it reads, so the hub first decides whose code that is. A page
@@ -1531,8 +1558,9 @@ canvas that lists tools runs with more taken away than others:
 
 - It loads and calls **nothing but its own files**: no CDN, web font, map tile or
   other hub address. Put libraries in the canvas.
-- No forms that submit, pop-ups, downloads, nested frames, WebRTC, clipboard or
-  fullscreen, and a link opens nothing outside the page.
+- No forms that submit, pop-ups, nested frames, WebRTC, clipboard or fullscreen, and a
+  link opens nothing outside the page.
+- No downloads, except a file that the viewer [saves in scrim's own prompt](#saving-a-file).
 - It can't write [shared storage](#canvas-storage), only read it. Viewer storage and
   `localStorage` work as before, and stay with that viewer.
 - Script runs only in HTML pages. An SVG works as a picture in a page, but going to one,

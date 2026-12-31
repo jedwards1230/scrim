@@ -1,5 +1,7 @@
 // scrim.use("tools"): the prompts, what the page is told, and whose data it gets.
 // Every check behind a call is in internal/server/pagetools_test.go.
+import { readFile } from "node:fs/promises";
+
 import { expect, test, canvasFrame, mark, marked } from "../lib/fixtures.js";
 import { allowTools, prompt } from "../lib/page-tools.js";
 
@@ -20,7 +22,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -544,4 +546,100 @@ test("a prompt that a failing hub took away comes back, unless it was answered",
   await recovers();
   await expect(notes(page)).toHaveText("declined");
   await expect(prompt(page)).toBeHidden();
+});
+
+test("a page can offer a file, and only the viewer saves it", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "files");
+  await expect(notes(page)).toHaveText("browser-person");
+  const dialog = page.locator("#save-dialog");
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  // offer puts code behind a button of the page, clicks that, and keeps what came of it.
+  const offer = async (code) => {
+    await inFrame(page, `ready.then((tools) => {
+      window.got = [];
+      const note = (p) => p.then((v) => got.push(v), (e) => got.push(e.code));
+      let b = document.getElementById("go");
+      if (!b) { b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b); }
+      b.onclick = () => { ${code} };
+    })`);
+    await page.frameLocator("#canvas-frame").locator("#go").click();
+  };
+  const got = () => inFrame(page, "got");
+  const downloads = [];
+  page.on("download", (d) => downloads.push(d));
+
+  // Nothing without a click, and the page's own way stays shut.
+  // An evaluate counts as a click for five seconds, so the page does this later.
+  await inFrame(page, 'ready.then((t) => { setTimeout(() => t.save("a.txt", "a").catch((e) => { window.early = e.code; }), 5500); })');
+  await page.waitForTimeout(6000);
+  expect(await inFrame(page, "window.early")).toBe("needs_click");
+  await offer(`const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["x"])); a.download = "x.txt"; a.click()`);
+
+  // Data that takes longer than a click counts for.
+  await offer(`note(tools.save("beds.stl", new Promise((done) => setTimeout(() => done(new Uint8Array(2500000).fill(7)), 6000))))`);
+  await expect(dialog).toContainText("beds.stl");
+  await expect(dialog).toContainText("2.5 MB");
+  await expect(dialog).toContainText("“files”, your page, made it.");
+  await expect(page.locator("#canvas-frame")).toBeHidden();
+  await expect(save).toBeDisabled();
+  await expect(save).toBeEnabled();
+  await save.evaluate((b) => b.click());
+  await expect(dialog).toBeVisible();
+  expect(downloads).toHaveLength(0);
+  const started = page.waitForEvent("download");
+  await save.click();
+  const file = await started;
+  expect(file.suggestedFilename()).toBe("beds.stl");
+  const bytes = await readFile(await file.path());
+  expect(bytes.equals(Buffer.alloc(2500000, 7))).toBe(true);
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#canvas-frame")).toBeVisible();
+  await expect.poll(got).toEqual([true]);
+
+  // A no is one for everything that waits, and for asking again right away.
+  await offer(`note(tools.save("one.txt", "1")); note(tools.save("two.txt", new Promise(() => {}))); note(tools.save("bad.txt", { a: 1 }))`);
+  await expect(dialog).toContainText("1 byte");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await got()).sort()).toEqual([false, false, "invalid_request"].sort());
+  await offer(`note(tools.save("one.txt", "1"))`);
+  await expect.poll(got).toEqual(["needs_click"]);
+  await page.waitForTimeout(6000);
+
+  await offer(`note(tools.save("big.bin", new Blob(Array(11).fill(new Uint8Array(10 * 1024 * 1024)))))`);
+  await expect.poll(got).toEqual(["file_too_large"]);
+  expect(downloads).toHaveLength(1);
+
+  // An edit loads the page again only once the prompt is gone.
+  await offer(`note(tools.save("last.txt", "1"))`);
+  await expect(dialog).toBeVisible();
+  await dialog.getByRole("button", { name: "Don’t save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(got).toEqual([false]);
+});
+
+test("a file's name is shown as it will be saved", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "names");
+  await expect(notes(page)).toHaveText("browser-person");
+  const dialog = page.locator("#save-dialog");
+  const names = {
+    "../../etc/pass:wd": "-..-etc-pass-wd",
+    "photo\u202Egnp.exe": "photognp.exe",
+    "a\nb\u200B.txt. ": "a b.txt",
+    "...": "file",
+    [`${"x".repeat(300)}.pdf.exe`]: `${"x".repeat(100)}.exe`,
+  };
+  await inFrame(page, `ready.then((tools) => {
+    const names = ${JSON.stringify(Object.keys(names))};
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => tools.save(names.shift(), "x");
+  })`);
+  for (const name of Object.values(names)) {
+    await page.frameLocator("#canvas-frame").locator("#go").click();
+    await expect(dialog.getByRole("listitem").locator("bdi")).toHaveText(name);
+    const started = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    expect((await started).suggestedFilename()).toBe(name);
+    await expect(dialog).toBeHidden();
+  }
 });
