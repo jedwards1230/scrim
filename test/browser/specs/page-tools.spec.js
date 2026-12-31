@@ -428,7 +428,7 @@ const UNASKED = {
 // and no list is long enough to push what matters away from Allow.
 for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320, height: 256 } })) {
   test(`the prompt tells all of a long question on a ${name} screen`, async ({ hub, hubPage: page }) => {
-    const tools = ["read_note", "listNotebooks", "getHTTPServer", "notes/search", "read_the_whole_history_of_a_single_note", "__"];
+    const tools = ["read_note", "listNotebooks", "getHTTPServer", "listURLs", "notes/search", "read_the_whole_history_of_a_single_note", "__"];
     const long = "a-rather-long-name.of-a-tool-server.example.com";
     const servers = [
       { name: "notes", host: "tools.example.com", state: "connected", tools },
@@ -448,7 +448,7 @@ for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320,
       "Allow it only if you trust Ana <b>Reyes</b> (ana@example.com) and everyone who can edit it.",
     ]) await expect(dialog).toHaveAccessibleDescription(new RegExp(said.replace(/[.()]/g, "\\$&")));
     await expect(dialog.locator(".tools-names").first().getByRole("listitem")).toHaveText(
-      ["Read note", "List notebooks", "Get HTTP server", "Notes search", "Read the whole history of a single note", "__"],
+      ["Read note", "List notebooks", "Get HTTP server", "List URLs", "Notes search", "Read the whole history of a single note", "__"],
     );
 
     await expect(button(page, "Allow")).toBeEnabled();
