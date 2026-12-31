@@ -441,7 +441,7 @@ canvas of a hub with tool servers. */}}
   // is made from the name that is allowed, and not the title that a server gives its
   // tool, which it can change afterwards and which can say anything.
   function readable(tool) {
-    var text = tool.replace(/[\s_.:\/-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z])([A-Z][a-z]{2})/g, "$1 $2")
+    var text = tool.replace(/[\s_.:\/-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]{2})([A-Z][a-z]{2})/g, "$1 $2")
       .replace(/\b[A-Z](?=[a-z])/g, function (c) { return c.toLowerCase(); }).trim();
     return text ? text.charAt(0).toUpperCase() + text.slice(1) : tool;
   }
