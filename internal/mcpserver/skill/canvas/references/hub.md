@@ -126,8 +126,13 @@ asks each viewer in the browser.
    it), in a file, a comment or a link. `localStorage` is fine: it is that viewer's.
 4. Put every library, font and image in the canvas's own files. **A page with tools
    loads nothing from anywhere else**, and has no pop-ups, downloads, frames or forms
-   that submit. That stays so for the canvas's ID after the tools are taken out, so
+   that submit (for files, see 5). That stays so for the canvas's ID after the tools are taken out, so
    try it on a new canvas, not one people use.
+5. To let the viewer keep a file, call `await tools.save("beds.csv", data)` right in a
+   click. scrim shows its name and size, and it resolves to whether they pressed Save.
+   `data` is text, bytes, a Blob, or a promise of one, up to 100 MiB. Stop fetching once
+   it settles. It rejects with a `code`: `needs_click` (also for 6 seconds after a no, so
+   say "wait a few seconds"), `file_too_large`, `busy` or `invalid_request`.
 
 **Who may write it matters.** A page reads as a viewer only if everyone who can edit it, and
 everyone who wrote part of it, is that viewer or a trusted author the operator listed. Otherwise

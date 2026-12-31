@@ -568,7 +568,12 @@ allowed:
   page doesn't get. A page can't start another document without the guard, and one opened
   outside scrim's page goes back into it.
 - **No way through scrim.** The shell takes no shared data, line links, picked
-  elements or activity from the page, and cuts off the window that opened it.
+  elements or activity from the page, and cuts off the window that opened it. It takes
+  one thing: a file to save on the viewer's own device. The viewer sees its name and size
+  in scrim's prompt, and only a real click on *Save* saves it. The shell never opens or
+  shows the file, hands it to the browser as `application/octet-stream`, and doesn't send
+  it anywhere. The page can ask only after a click, and a *Don't save* ends every offer
+  that waits.
 - **For good.** The first approval marks the canvas's ID in `meta/page.tools.json`.
   A later edit that takes the tools out still runs in the block, so it can't send out
   what an earlier version left in `localStorage`, viewer storage or `window.name`. If
@@ -595,6 +600,9 @@ What it does **not** stop:
   measured what they do.
 - **WebRTC, in Firefox and WebKit, except by script.** No header turns it off there. The
   guard does, and a browser bug or a way around the guard would bring it back.
+- **What a saved file does later.** It can hold what the page read, and none of the
+  block goes with it. An HTML file or a program that the viewer opens can send that
+  anywhere. scrim doesn't look inside. The prompt says so, and names the page and its owner.
 - **What a person does themselves**: copying, screenshots, printing, or opening a
   link from its context menu or by dragging it. A page can make a link's address
   hold what it read.

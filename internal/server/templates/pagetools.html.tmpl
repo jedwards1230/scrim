@@ -1,25 +1,25 @@
-{{- /* The shell's side of scrim.use("tools") (pagetools.go): the Connect and Allow
-prompts and the bridge between the page and the hub. Rendered only on a blocked
+{{- /* The shell's side of scrim.use("tools") (pagetools.go): the Connect, Allow and
+Save prompts and the bridge between the page and the hub. Rendered only on a blocked
 canvas of a hub with tool servers. */}}
 {{- define "tools-css"}}
-  #tools-dialog {
+  .tools-dialog {
     border: 1px solid var(--border); border-radius: 0.75rem;
     background: var(--card-bg); color: var(--fg);
     padding: 1.25rem; max-width: 30rem; width: 90%; outline: none;
   }
-  #tools-dialog::backdrop { background: var(--bg); opacity: 0.85; }
-  #tools-dialog h2 { font-size: 1.1rem; margin: 0 0 0.6rem; overflow-wrap: anywhere; }
-  #tools-dialog p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
-  #tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
-  #tools-dialog .small a { color: inherit; }
-  #tools-dialog ul { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
-  #tools-dialog li {
+  .tools-dialog::backdrop { background: var(--bg); opacity: 0.85; }
+  .tools-dialog h2 { font-size: 1.1rem; margin: 0 0 0.6rem; overflow-wrap: anywhere; }
+  .tools-dialog p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
+  .tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
+  .tools-dialog .small a { color: inherit; }
+  .tools-dialog ul { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
+  .tools-dialog li {
     border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg);
     padding: 0.5rem 0.65rem; font-size: 0.88rem; overflow-wrap: anywhere;
   }
-  #tools-dialog li strong { margin-right: 0.35rem; }
-  #tools-dialog li .small { display: block; margin-top: 0.2rem; }
-  #tools-error { color: light-dark(#b42318, #ff9589); }
+  .tools-dialog li strong { margin-right: 0.35rem; }
+  .tools-dialog li .small { display: block; margin-top: 0.2rem; }
+  .tools-dialog [role="alert"] { color: light-dark(#b42318, #ff9589); }
   .tools-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
   .tools-actions form { display: contents; }
   .tools-actions .btn { min-height: 2.4rem; font: inherit; font-size: 0.88rem; border-radius: 0.4rem; background: var(--card-bg); }
@@ -31,11 +31,16 @@ canvas of a hub with tool servers. */}}
   #tools-toggle[data-asks] { border-color: var(--accent); font-weight: 700; }
 {{end}}
 
-{{- define "tools-dialog"}}<dialog id="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text" tabindex="-1">
+{{- define "tools-dialog"}}<dialog id="tools-dialog" class="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text" tabindex="-1">
   <h2 id="tools-title"></h2>
   <div id="tools-text"></div>
   <p id="tools-error" role="alert" hidden></p>
   <div class="tools-actions" id="tools-actions"></div>
+</dialog>
+<dialog id="save-dialog" class="tools-dialog" aria-labelledby="save-title" aria-describedby="save-text" tabindex="-1">
+  <h2 id="save-title">Save this file?</h2>
+  <div id="save-text"></div>
+  <div class="tools-actions" id="save-actions"></div>
 </dialog>{{end}}
 
 {{- define "tools-js"}}
@@ -162,7 +167,7 @@ canvas of a hub with tool servers. */}}
   }
 
   // ---- Prompts.
-  var view = null, about = null, settle = null;
+  var view = null, about = null;
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -215,23 +220,31 @@ canvas of a hub with tool servers. */}}
     else if (view === "allow") drawAllow();
     else drawManage();
 
-    clearTimeout(settle);
-    actionsEl.querySelectorAll(".btn-main").forEach(function (b) {
-      b.disabled = true;
-      settle = setTimeout(function () { b.disabled = false; }, SETTLE_MS);
-    });
+    settleMain(actionsEl);
     document.body.classList.toggle("tools-asking", view !== "manage");
     frame.inert = true;
     if (!dialog.open) dialog.showModal();
     // On the dialog itself, so a key that was meant for the page presses nothing.
     dialog.focus();
   }
-  function close() { if (dialog.open) dialog.close(); }
-  dialog.addEventListener("close", function () {
-    clearTimeout(settle);
-    view = about = null;
+  // Every prompt makes its own buttons, so a timer can't meet another prompt's.
+  function settleMain(actions) {
+    actions.querySelectorAll(".btn-main").forEach(function (b) {
+      b.disabled = true;
+      setTimeout(function () { b.disabled = false; }, SETTLE_MS);
+    });
+  }
+  // uncover shows the canvas again. A dialog's close event comes late, when the other
+  // prompt may be open already.
+  function uncover() {
+    if (dialog.open || saveDialog.open) return;
     frame.inert = false;
     document.body.classList.remove("tools-asking");
+  }
+  function close() { if (dialog.open) dialog.close(); }
+  dialog.addEventListener("close", function () {
+    view = about = null;
+    uncover();
   });
   dialog.addEventListener("cancel", function (e) {
     e.preventDefault();
@@ -467,6 +480,109 @@ canvas of a hub with tool servers. */}}
     });
   }
 
+  // ---- Files that the page offers to save.
+  // The page can't download anything (pagetools_block.go). It can hand over a file,
+  // and what leaves it then stays on the viewer's device, where they put it
+  // themselves. An offer takes a click of theirs, and after a no it takes another
+  // one: the last no would count as a click for a few seconds.
+  var saveDialog = document.getElementById("save-dialog");
+  var saveText = document.getElementById("save-text");
+  var saveActions = document.getElementById("save-actions");
+  var MAX_FILE = 100 * 1024 * 1024, MAX_OFFERS = 10, NO_MS = 6000;
+  // Long enough for a browser that asks once more.
+  var KEEP_MS = 5 * 60000;
+  // By id: {name, file}, the file once the page has it. offered is the one on show.
+  var offers = new Map(), offered = null, lastNo = -Infinity;
+
+  // What the prompt shows is the name the file gets: no path, nothing invisible or
+  // that turns the text around, and always the ending, however long it is.
+  function fileName(name) {
+    name = name.normalize("NFC").replace(/\s+/gu, " ").replace(/\p{C}/gu, "")
+      .replace(/[\/\\:*?"<>|]/g, "-").replace(/^[. ]+|[. ]+$/g, "");
+    var end = (/\.[A-Za-z0-9]{1,10}$/.exec(name) || [""])[0];
+    var start = Array.from(name.slice(0, name.length - end.length));
+    return (start.slice(0, 100).join("").trim() || "file") + end;
+  }
+  function fileSize(n) {
+    return n < 1000 ? n + (n === 1 ? " byte" : " bytes") : n < 999950 ? (n / 1000).toFixed(1) + " kB" : (n / 1e6).toFixed(1) + " MB";
+  }
+  function settleOffer(id, error, saved) {
+    if (!offers.delete(id)) return;
+    post(error ? { scrim: "tools-result", id: id, ok: false, error: error } :
+      { scrim: "tools-result", id: id, ok: true, result: JSON.stringify(saved) });
+  }
+  function refuseOffer(id, code, message) {
+    offers.set(id, {});
+    settleOffer(id, { code: code, message: message });
+  }
+  function offer(id, name) {
+    if (typeof name !== "string" || !name || name.length > 1000) return refuseOffer(id, "invalid_request", "name the file");
+    // An older browser that can't tell counts as no click.
+    var clicked = navigator.userActivation && navigator.userActivation.isActive;
+    if (!clicked || performance.now() - lastNo < NO_MS) {
+      return refuseOffer(id, "needs_click", "offer a file when the viewer clicks something");
+    }
+    if (offers.size >= MAX_OFFERS) return refuseOffer(id, "busy", "too many files are waiting");
+    offers.set(id, { name: fileName(name) });
+  }
+  function takeFile(id, file) {
+    if (!offers.has(id) || id === offered) return;
+    if (!(file instanceof Blob)) return settleOffer(id, { code: "invalid_request", message: "a file is a Blob, bytes or text" });
+    if (file.size > MAX_FILE) return settleOffer(id, { code: "file_too_large", message: "a file may be at most 100 MiB" });
+    offers.get(id).file = file;
+    showOffer();
+  }
+  // showOffer shows the first file that is there, once no other dialog is open and the
+  // last one was answered: after Escape its close event is still to come.
+  function showOffer() {
+    var next = Array.from(offers).find(function (entry) { return entry[1].file; });
+    if (offered !== null || !next || document.querySelector("dialog[open]")) return;
+    offered = next[0];
+    var name = next[1].name, file = next[1].file, li = el("li"), ul = el("ul");
+    li.append(bold(name), el("span", "small", fileSize(file.size)));
+    ul.append(li);
+    saveText.replaceChildren(ul, paragraph("", ["“", el("bdi", "", pageTitle), "”"].concat(state ? [", "].concat(whose(), ",") : [],
+      " offers it. scrim hasn’t checked what is in it.")));
+    saveActions.replaceChildren(button("Don’t save", false, function () { endOffer(false); }), button("Save", true, function () {
+      // Never opened here, whatever it is: that would be on the hub's own address.
+      var url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
+      var a = el("a");
+      a.href = url;
+      a.download = name;
+      a.click();
+      setTimeout(function () { URL.revokeObjectURL(url); }, KEEP_MS);
+      endOffer(true);
+    }));
+    settleMain(saveActions);
+    document.body.classList.add("tools-asking");
+    frame.inert = true;
+    saveDialog.showModal();
+    saveDialog.focus();
+  }
+  function endOffer(saved) {
+    var id = offered;
+    offered = null;
+    if (saved) settleOffer(id, null, true);
+    else if (offers.has(id)) { // or its page is gone
+      // A no goes for all that wait.
+      lastNo = performance.now();
+      Array.from(offers.keys()).forEach(function (other) { settleOffer(other, null, false); });
+    }
+    if (saveDialog.open) saveDialog.close();
+    saveText.replaceChildren();
+    saveActions.replaceChildren();
+    uncover();
+    ask(); // it may have come due meanwhile
+    showOffer();
+  }
+  // Any dialog of this page: a file may have waited for it. The event of the save
+  // prompt matters for the Escape key only. After a button it comes late, when the
+  // prompt may show the next file already.
+  document.addEventListener("close", function (e) {
+    if (e.target === saveDialog && !saveDialog.open && offered !== null) endOffer(false);
+    else showOffer();
+  }, true);
+
   window.addEventListener("message", function (e) {
     if (e.source !== frame.contentWindow) return;
     var d = e.data;
@@ -476,10 +592,18 @@ canvas of a hub with tool servers. */}}
       stopCalls("ended", "");
       doc = d.doc;
       opening = [];
+      offers.clear();
+      if (offered !== null) endOffer(false);
     }
     if (d.op === "open") {
       opening.push(d.id);
       if (off || state) tell();
+      return;
+    }
+    if (d.op === "offer") return offer(d.id, d.name);
+    if (d.op === "save") return takeFile(d.id, d.file);
+    if (d.op === "withdraw") {
+      if (d.id !== offered) offers.delete(d.id);
       return;
     }
     if (d.op !== "call") return;

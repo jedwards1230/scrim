@@ -18,7 +18,8 @@ import (
 // leave the page. Its author wrote the page and may want that data, so nothing
 // here relies on the page's own code. What each part is for:
 //
-//   - The sandbox has no forms, pop-ups or downloads.
+//   - The sandbox has no forms, pop-ups or downloads. The page can hand the shell a
+//     file, which the viewer saves there or not (templates/pagetools.html.tmpl).
 //   - The Content-Security-Policy names the page's own frame address and not
 //     'self', which is the whole hub: another address there can take data for
 //     whoever holds a link or token to it. The shell's frame-src names the same

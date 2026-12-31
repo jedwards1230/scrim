@@ -1,5 +1,7 @@
 // scrim.use("tools"): the prompts, what the page is told, and whose data it gets.
 // Every check behind a call is in internal/server/pagetools_test.go.
+import { readFile } from "node:fs/promises";
+
 import { expect, test, canvasFrame, mark, marked } from "../lib/fixtures.js";
 import { allowTools, prompt } from "../lib/page-tools.js";
 
@@ -20,7 +22,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "late", "older"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -299,7 +301,14 @@ test("what a page read can't be kept where its author finds it", async ({ hub, h
   expect(page.url()).toBe(url);
 
   // An editor takes the tools out again, to have the page run without the block.
-  await edit(hub, await editor(hub, browser, page, "kept", "dee"), "kept", "scrim.json", "{}");
+  const token = await editor(hub, browser, page, "kept", "dee");
+  await mark(page);
+  await edit(hub, token, "kept", "scrim.json", "{}");
+  // The page loads itself again after the edit and after a restart, and either would
+  // cut off a goto. So wait for the first, and be off the page for the second.
+  await expect.poll(() => marked(page).catch(() => true)).toBe(false);
+  await page.waitForLoadState();
+  await page.goto("about:blank");
   await hub.restart();
   await page.goto(hub.canvasURL("kept"));
   expect(await inFrame(page, "[typeof RTCPeerConnection, window.name]")).toEqual(["undefined", ""]);
@@ -544,4 +553,164 @@ test("a prompt that a failing hub took away comes back, unless it was answered",
   await recovers();
   await expect(notes(page)).toHaveText("declined");
   await expect(prompt(page)).toBeHidden();
+});
+
+test("a page can offer a file, and only the viewer saves it", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "files");
+  await expect(notes(page)).toHaveText("browser-person");
+  const dialog = page.locator("#save-dialog");
+  const save = dialog.getByRole("button", { name: "Save", exact: true });
+  // offer puts code behind a button of the page, clicks that, and keeps what came of it.
+  const offer = async (code) => {
+    await inFrame(page, `ready.then((tools) => {
+      window.got = [];
+      const note = (p) => p.then((v) => got.push(v), (e) => got.push(e.code));
+      let b = document.getElementById("go");
+      if (!b) { b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b); }
+      b.onclick = () => { ${code} };
+    })`);
+    await page.frameLocator("#canvas-frame").locator("#go").click();
+  };
+  const got = () => inFrame(page, "got");
+  const downloads = [];
+  page.on("download", (d) => downloads.push(d));
+
+  // Nothing without a click, and the page's own way stays shut.
+  // An evaluate counts as a click for five seconds, so the page does this later.
+  await inFrame(page, 'ready.then((t) => { setTimeout(() => t.save("a.txt", "a").catch((e) => { window.early = e.code; }), 5500); })');
+  await page.waitForTimeout(6000);
+  expect(await inFrame(page, "window.early")).toBe("needs_click");
+  await offer(`const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["x"])); a.download = "x.txt"; a.click()`);
+
+  // Data that takes longer than a click counts for.
+  await offer(`note(tools.save("beds.stl", new Promise((done) => setTimeout(() => done(new Uint8Array(2500000).fill(7)), 6000))))`);
+  await expect(dialog).toContainText("beds.stl");
+  await expect(dialog).toContainText("2.5 MB");
+  await expect(dialog).toContainText("“files”, your page, offers it.");
+  await expect(page.locator("#canvas-frame")).toBeHidden();
+  await expect(save).toBeDisabled();
+  await expect(save).toBeEnabled();
+  await save.evaluate((b) => b.click());
+  await expect(dialog).toBeVisible();
+  expect(downloads).toHaveLength(0);
+  const started = page.waitForEvent("download");
+  await save.click();
+  const file = await started;
+  expect(file.suggestedFilename()).toBe("beds.stl");
+  const bytes = await readFile(await file.path());
+  expect(bytes.equals(Buffer.alloc(2500000, 7))).toBe(true);
+  await expect(dialog).toBeHidden();
+  await expect(page.locator("#canvas-frame")).toBeVisible();
+  await expect.poll(got).toEqual([true]);
+
+  // A no is one for everything that waits, and for asking again right away.
+  await offer(`note(tools.save("one.txt", "1")); note(tools.save("two.txt", new Promise(() => {}))); note(tools.save("bad.txt", { a: 1 }))`);
+  await expect(dialog).toContainText("1 byte");
+  await page.keyboard.press("Escape");
+  await expect(dialog).toBeHidden();
+  await expect.poll(async () => (await got()).sort()).toEqual([false, false, "invalid_request"].sort());
+  await offer(`note(tools.save("one.txt", "1"))`);
+  await expect.poll(got).toEqual(["needs_click"]);
+  await page.waitForTimeout(6000);
+
+  await offer(`note(tools.save("big.bin", new Blob(Array(11).fill(new Uint8Array(10 * 1024 * 1024)))))`);
+  await expect.poll(got).toEqual(["file_too_large"]);
+  expect(downloads).toHaveLength(1);
+
+  // A file that is ready meanwhile comes next, before the browser says that the last
+  // prompt closed.
+  await offer(`const first = tools.save("first.txt", "1"); note(first); note(tools.save("next.txt", "22"))`);
+  await expect(dialog).toContainText("first.txt");
+  await save.click();
+  await expect(dialog).toContainText("next.txt");
+  await expect(page.locator("#canvas-frame")).toBeHidden();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(got).toEqual([true, true]);
+  await expect.poll(() => downloads.length).toBe(3);
+
+  // One that comes while another dialog is open waits for that.
+  await offer(`note(tools.save("last.txt", new Promise((done) => setTimeout(() => done("1"), 1500))))`);
+  await tools(page).click();
+  await expect(prompt(page)).toBeVisible();
+  await page.waitForTimeout(2000);
+  await expect(dialog).toBeHidden();
+  await button(page, "Close").click();
+  await expect(dialog).toBeVisible();
+  await expect(save).toBeEnabled();
+  await expect(page.locator("#canvas-frame")).toBeHidden();
+  await dialog.getByRole("button", { name: "Don’t save" }).click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(got).toEqual([false]);
+});
+
+test("a file's name is cleaned before it is shown and saved", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "names");
+  await expect(notes(page)).toHaveText("browser-person");
+  const dialog = page.locator("#save-dialog");
+  const names = {
+    "../../etc/pass:wd": "-..-etc-pass-wd",
+    "photo\u202Egnp.exe": "photognp.exe",
+    "a\nb\u200B.txt. ": "a b.txt",
+    "...": "file",
+    [`${"x".repeat(300)}.pdf.exe`]: `${"x".repeat(100)}.exe`,
+  };
+  await inFrame(page, `ready.then((tools) => {
+    const names = ${JSON.stringify(Object.keys(names))};
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => tools.save(names.shift(), "x");
+  })`);
+  for (const name of Object.values(names)) {
+    await page.frameLocator("#canvas-frame").locator("#go").click();
+    await expect(dialog.getByRole("listitem").locator("bdi")).toHaveText(name);
+    const started = page.waitForEvent("download");
+    await dialog.getByRole("button", { name: "Save", exact: true }).click();
+    // The browser has the last word: some builds of WebKit put _ for a space.
+    expect((await started).suggestedFilename().replaceAll("_", " ")).toBe(name);
+    await expect(dialog).toBeHidden();
+  }
+});
+
+test("a file that comes right after Escape doesn't bring back the one before it", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "late");
+  await expect(notes(page)).toHaveText("browser-person");
+  await page.evaluate(() => {
+    window.offers = [];
+    window.addEventListener("message", (e) => { if (e.data && e.data.op === "offer") window.offers.push(e.data); });
+  });
+  await inFrame(page, `ready.then((tools) => {
+    window.got = [];
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => {
+      tools.save("first.txt", "1").then((v) => got.push(v));
+      tools.save("late.txt", new Promise(() => {})).then((v) => got.push(v));
+    };
+  })`);
+  await page.frameLocator("#canvas-frame").locator("#go").click();
+  await expect(page.locator("#save-dialog")).toContainText("first.txt");
+  // Closed as Escape does it, and the next file is there before the browser says so.
+  expect(await page.evaluate(() => {
+    const dialog = document.getElementById("save-dialog"), late = window.offers.find((d) => d.name === "late.txt");
+    dialog.close();
+    const message = new MessageEvent("message", { data: { ...late, op: "save", file: new Blob(["2"]) } });
+    // Firefox takes no window of another origin as the constructor's source.
+    Object.defineProperty(message, "source", { value: document.getElementById("canvas-frame").contentWindow });
+    window.dispatchEvent(message);
+    return dialog.open;
+  })).toBe(false);
+  await expect.poll(() => inFrame(page, "got")).toEqual([false, false]);
+  await expect(page.locator("#save-dialog")).toBeHidden();
+});
+
+test("a browser that can't tell a click refuses the file, instead of leaving the page waiting", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "older");
+  await expect(notes(page)).toHaveText("browser-person");
+  await page.evaluate(() => Object.defineProperty(navigator, "userActivation", { value: undefined }));
+  await inFrame(page, `ready.then((tools) => {
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => tools.save("a.txt", "1").then((v) => { window.got = v; }, (e) => { window.got = e.code; });
+  })`);
+  await page.frameLocator("#canvas-frame").locator("#go").click();
+  await expect.poll(() => inFrame(page, "window.got")).toBe("needs_click");
+  await expect(page.locator("#save-dialog")).toBeHidden();
 });

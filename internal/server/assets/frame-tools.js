@@ -7,6 +7,7 @@
   //   const tools = await scrim.use("tools")
   //   tools.onStatus(server, fn)          -> a function that stops it
   //   await tools.call(server, tool, {})  -> what the tool answered
+  //   await tools.save(name, data)        -> whether the viewer pressed Save
   //
   // A failed call rejects with an Error whose .code says why.
   if (!window.scrim || !scrim.use || window.parent === window) return;
@@ -67,6 +68,30 @@
         var id = ++seq, body = JSON.stringify(args === undefined ? {} : args);
         pending[id] = { resolve: resolve, reject: reject };
         send({ op: "call", id: id, server: String(server), tool: String(tool), args: body });
+      });
+    },
+    // The page can't download anything by itself. The shell shows the viewer the
+    // name and size, and saves the file if they say so. It is offered at once, while
+    // their click still counts, and data may be a promise of what takes longer.
+    save: function (name, data) {
+      return new Promise(function (resolve, reject) {
+        var id = ++seq;
+        pending[id] = { resolve: resolve, reject: reject };
+        send({ op: "offer", id: id, name: String(name) });
+        Promise.resolve(data).then(function (d) {
+          if (!pending[id]) return;
+          var file = d;
+          try {
+            if (typeof d === "string" || d instanceof ArrayBuffer || ArrayBuffer.isView(d)) file = new Blob([d]);
+          } catch (err) { /* shared memory, which no Blob takes */ }
+          if (!(file instanceof Blob)) throw failure({ code: "invalid_request", message: "a file is a Blob, bytes or text" });
+          send({ op: "save", id: id, file: file });
+        }).catch(function (err) {
+          if (!pending[id]) return;
+          delete pending[id];
+          send({ op: "withdraw", id: id });
+          reject(err);
+        });
       });
     }
   });
