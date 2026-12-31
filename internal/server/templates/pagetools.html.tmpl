@@ -3,44 +3,124 @@ Save prompts and the bridge between the page and the hub. Rendered only on a blo
 canvas of a hub with tool servers. */}}
 {{- define "tools-css"}}
   .tools-dialog {
-    border: 1px solid var(--border); border-radius: 0.75rem;
-    background: var(--card-bg); color: var(--fg);
-    padding: 1.25rem; max-width: 30rem; width: 90%; outline: none;
+    border: 1px solid var(--border); border-radius: 1rem;
+    background: var(--card-bg); color: var(--fg); box-shadow: 0 1rem 3rem rgba(0, 0, 0, 0.16);
+    padding: 0; max-width: 30rem; width: 90%; outline: none; overflow: hidden;
   }
+  .tools-dialog[open] { display: flex; flex-direction: column; }
   .tools-dialog::backdrop { background: var(--bg); opacity: 0.85; }
-  .tools-dialog h2 { font-size: 1.1rem; margin: 0 0 0.6rem; overflow-wrap: anywhere; }
-  .tools-dialog p { margin: 0 0 0.75rem; font-size: 0.9rem; line-height: 1.5; overflow-wrap: anywhere; }
+  /* A long list scrolls. What to know before allowing stays beside the buttons. */
+  .tools-body { flex: 0 1 auto; min-height: 0; overflow-y: auto; padding: 1.5rem 1.5rem 1.25rem; overflow-wrap: anywhere; }
+  .tools-foot { position: relative; flex: none; padding: 1rem 1.5rem 1.25rem; border-top: 1px solid var(--border); overflow-wrap: anywhere; }
+  .tools-more .tools-foot { box-shadow: 0 -0.5rem 1.25rem rgba(0, 0, 0, 0.14); }
+  .tools-more .tools-foot::before {
+    content: "Scroll for more"; position: absolute; left: 50%; top: 0; transform: translate(-50%, -50%); padding: 0.15rem 0.7rem;
+    border: 1px solid var(--border); border-radius: 999px; background: var(--card-bg); color: var(--muted); font-size: 0.75rem; white-space: nowrap;
+    pointer-events: none;
+  }
+  .tools-dialog h2 { font-size: 1.3rem; line-height: 1.3; letter-spacing: -0.015em; margin: 0 0 0.35rem; }
+  .tools-dialog h2.long { font-size: 1.05rem; line-height: 1.4; letter-spacing: 0; }
+  /* Not scrim's words, so they don't look like them. */
+  .tools-dialog h2 .quoted { font-weight: 500; }
+  .tools-dialog p { margin: 0 0 0.75rem; font-size: 0.92rem; line-height: 1.5; text-wrap: pretty; }
   .tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
   .tools-dialog .small a { color: inherit; }
-  .tools-dialog ul { list-style: none; margin: 0 0 0.75rem; padding: 0; display: grid; gap: 0.4rem; }
-  .tools-dialog li {
-    border: 1px solid var(--border); border-radius: 0.5rem; background: var(--bg);
-    padding: 0.5rem 0.65rem; font-size: 0.88rem; overflow-wrap: anywhere;
+  .tools-dialog ul { list-style: none; margin: 0; padding: 0; }
+  .tools-dialog svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+  #tools-text > :last-child, #save-text > :last-child { margin-bottom: 0; }
+  /* The page and what it reads from. Dashed until the person has said yes. */
+  .tools-link { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem; margin-bottom: 1.1rem; }
+  .tools-link:empty { display: none; }
+  .tools-tile {
+    display: grid; place-items: center; width: 2.75rem; height: 2.75rem; flex: none;
+    border: 1px solid var(--border); border-radius: 0.7rem; background: var(--accent-soft); color: var(--accent);
+    font-size: 1.1rem; font-weight: 700;
   }
-  .tools-dialog li strong { margin-right: 0.35rem; }
-  .tools-dialog li .small { display: block; margin-top: 0.2rem; }
+  .tools-wire { color: var(--muted); }
+  .tools-wire.open path:first-of-type { stroke-dasharray: 3 5; }
+  .tools-wire.out { transform: scaleX(-1); }
+  .tools-note {
+    display: flex; gap: 0.55rem; align-items: center; padding: 0.55rem 0.75rem; border-radius: 0.6rem; background: var(--accent-soft);
+  }
+  .tools-dialog .tools-cards { display: grid; gap: 0.5rem; margin-bottom: 1rem; }
+  .tools-dialog .tools-cards:first-child { margin-top: 0.75rem; }
+  .tools-cards > li { border: 1px solid var(--border); border-radius: 0.7rem; background: var(--bg); padding: 0.75rem 0.9rem; font-size: 0.9rem; }
+  .tools-cards .head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0 0.75rem; }
+  .tools-cards .small { display: block; margin-top: 0.1rem; }
+  .tools-names { display: grid; grid-template-columns: repeat(auto-fill, minmax(8rem, 1fr)); gap: 0.35rem 1rem; }
+  .tools-cards .tools-names { margin-top: 0.6rem; }
+  .tools-names li { position: relative; padding-left: 0.85rem; line-height: 1.4; }
+  .tools-names li::before {
+    content: ""; position: absolute; left: 0; top: 0.55em; width: 0.32rem; height: 0.32rem; border-radius: 50%; background: var(--muted);
+  }
+  .tools-dialog details { margin: -0.7rem 0 0.25rem; font-size: 0.85rem; }
+  .tools-dialog summary { width: fit-content; min-height: 2.75rem; line-height: 2.75rem; color: var(--muted); cursor: pointer; }
+  .tools-dialog details p { margin: 0 0 0.35rem; font-size: inherit; }
+  .tools-dialog details ul { margin-bottom: 0.75rem; font-family: ui-monospace, monospace; font-size: 0.8rem; display: grid; gap: 0.2rem; }
+  .tools-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(9.5rem, 1fr)); gap: 0.75rem 1rem; margin: 1rem 0; }
+  .tools-fact { display: flex; gap: 0.6rem; }
+  .tools-fact svg, .tools-note svg { color: var(--accent); }
+  .tools-dialog .tools-fact p { margin: 0; font-size: 0.88rem; line-height: 1.4; }
+  .tools-fact .small { display: block; }
+  .tools-foot .tools-fact { margin-bottom: 1rem; }
   .tools-dialog [role="alert"] { color: light-dark(#b42318, #ff9589); }
-  .tools-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.5rem; margin-top: 1rem; }
+  .tools-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 0.6rem; }
   .tools-actions form { display: contents; }
-  .tools-actions .btn { min-height: 2.4rem; font: inherit; font-size: 0.88rem; border-radius: 0.4rem; background: var(--card-bg); }
-  .tools-actions .btn-main { background: var(--fg); color: var(--card-bg); font-weight: 600; }
+  .tools-actions .btn {
+    min-height: 2.75rem; padding: 0.4rem 1.1rem; font: inherit; font-size: 0.92rem; border-radius: 0.6rem; background: var(--card-bg);
+  }
+  .tools-actions .btn:hover { background: var(--bg); }
+  .tools-actions .btn-main, .tools-actions .btn-main:hover {
+    min-width: 7rem; background: var(--accent); border-color: var(--accent); color: var(--card-bg); font-weight: 600;
+  }
   .tools-actions .btn:disabled { opacity: 0.55; cursor: default; }
+  @media (max-width: 40rem) {
+    .tools-dialog { width: 100%; max-width: 100%; margin: auto 0 0; border-width: 1px 0 0; border-radius: 1.1rem 1.1rem 0 0; }
+    .tools-body { padding: 1.25rem 1.25rem 1rem; }
+    .tools-foot { padding: 1rem 1.25rem max(1.25rem, env(safe-area-inset-bottom)); }
+    .tools-actions .btn { flex: 1 1 8rem; }
+  }
+  /* Too low for two parts, as when zoomed in: all of it scrolls. */
+  @media (max-height: 26rem) {
+    .tools-dialog[open] { display: block; overflow-y: auto; }
+    .tools-more .tools-foot::before { content: none; }
+  }
+  @media (prefers-reduced-motion: no-preference) {
+    .tools-dialog[open] { animation: tools-in 0.18s ease-out; }
+    @keyframes tools-in { from { opacity: 0; transform: translateY(0.6rem); } }
+  }
   /* Nothing of the page shows while scrim asks, so it can't pose as the prompt
      or talk over it. */
   .tools-asking .frame { visibility: hidden; }
+  .tools-asking::after {
+    content: "The page is hidden until you answer"; position: fixed; inset: 4.25rem 1rem 1rem; padding: 0.6rem;
+    border: 1px dashed color-mix(in srgb, var(--muted) 60%, var(--bg)); border-radius: 0.75rem; color: var(--muted); font-size: 0.82rem; text-align: center;
+  }
+  /* Beside the prompt, which a low window leaves no room above. */
+  @media (min-width: 64rem) { .tools-asking::after { padding: 0.75rem 1rem; text-align: left; } }
+  .tools-asking .tools-dialog::backdrop { opacity: 0.4; }
   #tools-toggle[data-asks] { border-color: var(--accent); font-weight: 700; }
 {{end}}
 
-{{- define "tools-dialog"}}<dialog id="tools-dialog" class="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text" tabindex="-1">
-  <h2 id="tools-title"></h2>
-  <div id="tools-text"></div>
-  <p id="tools-error" role="alert" hidden></p>
-  <div class="tools-actions" id="tools-actions"></div>
+{{- define "tools-dialog"}}<dialog id="tools-dialog" class="tools-dialog" aria-labelledby="tools-title" aria-describedby="tools-text tools-trust" tabindex="-1">
+  <div class="tools-body">
+    <div id="tools-link" class="tools-link" aria-hidden="true"></div>
+    <h2 id="tools-title"></h2>
+    <div id="tools-text"></div>
+  </div>
+  <div class="tools-foot">
+    <div id="tools-trust"></div>
+    <p id="tools-error" role="alert" hidden></p>
+    <div class="tools-actions" id="tools-actions"></div>
+  </div>
 </dialog>
 <dialog id="save-dialog" class="tools-dialog" aria-labelledby="save-title" aria-describedby="save-text" tabindex="-1">
-  <h2 id="save-title">Save this file?</h2>
-  <div id="save-text"></div>
-  <div class="tools-actions" id="save-actions"></div>
+  <div class="tools-body">
+    <div id="save-link" class="tools-link" aria-hidden="true"></div>
+    <h2 id="save-title">Save this file?</h2>
+    <div id="save-text"></div>
+  </div>
+  <div class="tools-foot"><div class="tools-actions" id="save-actions"></div></div>
 </dialog>{{end}}
 
 {{- define "tools-js"}}
@@ -57,6 +137,8 @@ canvas of a hub with tool servers. */}}
   var dialog = document.getElementById("tools-dialog");
   var titleEl = document.getElementById("tools-title");
   var textEl = document.getElementById("tools-text");
+  var linkEl = document.getElementById("tools-link");
+  var trustEl = document.getElementById("tools-trust");
   var errorEl = document.getElementById("tools-error");
   var actionsEl = document.getElementById("tools-actions");
   var bridge = {{.StorageBridge}}, frameToken = {{.FrameToken}};
@@ -190,6 +272,50 @@ canvas of a hub with tool servers. */}}
   function and(names) {
     return names.length < 2 ? names.join("") : names.slice(0, -1).join(", ") + " and " + names[names.length - 1];
   }
+  // Paths on a 24 by 24 grid.
+  var icons = {
+    page: "M6 3h8l4 4v14H6ZM14 3v4h4M9 12h6M9 16h6",
+    person: "M12 11.5a4 4 0 1 0 0-8 4 4 0 0 0 0 8ZM4.5 20.5a7.5 7.5 0 0 1 15 0",
+    eye: "M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12ZM12 14.8a2.8 2.8 0 1 0 0-5.6 2.8 2.8 0 0 0 0 5.6Z",
+    lock: "M6 11h12v9.5H6ZM8.5 11V7.5a3.5 3.5 0 0 1 7 0V11",
+    changed: "M20 12a8 8 0 1 1-2.4-5.7L20 8.5M20 4v4.5h-4.5",
+    warning: "M12 4 2.8 20h18.4ZM12 10v4.5M12 17.4v.1",
+    save: "M12 4v11M7.5 10.5 12 15l4.5-4.5M5 19.5h14"
+  };
+  function svg(paths, width, height, size, cls) {
+    var e = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+    var set = { viewBox: "0 0 " + width + " " + height, width: width * size, height: height * size, "aria-hidden": "true" };
+    Object.keys(set).forEach(function (k) { e.setAttribute(k, set[k]); });
+    if (cls) e.setAttribute("class", cls);
+    paths.forEach(function (d) {
+      var p = document.createElementNS(e.namespaceURI, "path");
+      p.setAttribute("d", d);
+      e.append(p);
+    });
+    return e;
+  }
+  function icon(name, size) { return svg([icons[name]], 24, 24, size || 0.8); }
+  function tile(content) { var t = el("span", "tools-tile"); t.append(content); return t; }
+  // The page, and what is on the other end. The arrow is the way the data goes.
+  function drawing(wire, ends) {
+    return [tile(icon("page", 1)), svg(["M45 6H4", "M9 1 3 6l6 5"], 48, 12, 1, "tools-wire " + wire)].concat(ends.map(tile));
+  }
+  function remark(name, parts) {
+    var p = paragraph("tools-note", [icon(name)]), text = el("span");
+    text.append.apply(text, parts);
+    p.append(text);
+    return p;
+  }
+  function fact(name, parts) {
+    var f = el("div", "tools-fact");
+    f.append(icon(name), paragraph("", parts));
+    return f;
+  }
+  function facts(all) {
+    var box = el("div", "tools-facts");
+    all.forEach(function (f) { box.append(fact(f[0], [strong([f[1]]), el("span", "small", f[2])])); });
+    return box;
+  }
   function owner() { return el("bdi", "", state.owner); }
   function whose() { return state.owned ? ["your page"] : ["a page by ", owner()]; }
 
@@ -211,11 +337,14 @@ canvas of a hub with tool servers. */}}
     if (!which) { close(); return; }
     var key = which === "allow" ? "allow:" + state.question : which;
     if (dialog.open && key === about && which !== "manage") return; // as it was, with whatever is under way
+    // Tools is drawn again when something changed, under somebody who reads it.
+    var again = dialog.open && key === about, scrolls = [dialog, dialog.querySelector(".tools-body")];
+    var at = scrolls.map(function (e) { return again ? e.scrollTop : 0; }), unfolded = again && !!textEl.querySelector("details[open]");
     view = which.split(":")[0];
     about = key;
     errorEl.hidden = true;
-    textEl.replaceChildren();
-    actionsEl.replaceChildren();
+    [linkEl, textEl, trustEl, actionsEl].forEach(function (e) { e.replaceChildren(); });
+    titleEl.className = "";
     if (view === "connect") drawConnect(state.servers.find(function (s) { return s.name === which.slice(8); }));
     else if (view === "allow") drawAllow();
     else drawManage();
@@ -224,9 +353,25 @@ canvas of a hub with tool servers. */}}
     document.body.classList.toggle("tools-asking", view !== "manage");
     frame.inert = true;
     if (!dialog.open) dialog.showModal();
-    // On the dialog itself, so a key that was meant for the page presses nothing.
-    dialog.focus();
+    toTop(dialog);
+    if (unfolded && textEl.querySelector("details")) textEl.querySelector("details").open = true;
+    scrolls.forEach(function (e, i) { e.scrollTop = at[i]; });
   }
+  // toTop puts the focus on the dialog itself, so a key that was meant for the page
+  // presses nothing. Opening it focused something inside, maybe far down a long
+  // question, which is to be read from its start.
+  function toTop(dialog) {
+    dialog.focus();
+    dialog.scrollTop = dialog.querySelector(".tools-body").scrollTop = 0;
+  }
+  // The part above the buttons says so when some of it is out of sight.
+  (function () {
+    var body = dialog.querySelector(".tools-body");
+    function look() { dialog.classList.toggle("tools-more", body.scrollHeight - body.clientHeight - body.scrollTop > 8); }
+    body.addEventListener("scroll", look, { passive: true });
+    var sizes = new ResizeObserver(look);
+    [body, textEl].forEach(function (e) { sizes.observe(e); });
+  })();
   // Every prompt makes its own buttons, so a timer can't meet another prompt's.
   function settleMain(actions) {
     actions.querySelectorAll(".btn-main").forEach(function (b) {
@@ -279,41 +424,68 @@ canvas of a hub with tool servers. */}}
   }
   function drawConnect(s) {
     titleEl.textContent = "Connect " + s.name + "?";
-    textEl.append(
-      paragraph("", ["“", el("bdi", "", pageTitle), "”, "].concat(whose(), ", shows things from ", bold(s.name), ". Connect with your own login there to see yours.")),
-      paragraph("small", ["You sign in at " + s.host + ". The page never gets your login, and scrim asks you again before the page may read anything."])
-    );
+    linkEl.append.apply(linkEl, drawing("open", [initial(s)]));
+    textEl.append(paragraph("", ["“", el("bdi", "", pageTitle), "”, "].concat(whose(), ", shows things from ", bold(s.name), ". Connect with your own login there to see yours.")));
+    if (state.needs_sign_in) textEl.append(remark("lock", ["First sign out of scrim in this browser, and in again."]));
+    else if (s.state === "reconnect") textEl.append(remark("changed", ["Your last login there ended."]));
+    textEl.append(facts([
+      ["lock", "You sign in at " + s.host, "The page never gets your login."],
+      ["eye", "Nothing is read yet", "scrim asks you again before the page may read anything."]
+    ]));
     actionsEl.append(button("Not now", false, notNow));
-    if (state.needs_sign_in) {
-      textEl.append(paragraph("", ["First sign out of scrim in this browser, and in again."]));
-      return;
-    }
-    if (s.state === "reconnect") textEl.append(paragraph("small", ["Your last login there ended."]));
+    if (state.needs_sign_in) return;
     actionsEl.append(connectForm(s));
   }
-  function toolList(withState) {
-    var ul = el("ul");
-    state.servers.forEach(function (s) {
-      var li = el("li");
-      li.append(bold(s.name), and(s.tools), el("span", "small", s.host + (withState ? " · " + words[statusOf(s)] : "")));
-      ul.append(li);
-    });
+  function initial(s) { return s.name.charAt(0).toUpperCase(); }
+  // readable makes words of a tool's name: read_note and readNote are "Read note". It
+  // is made from the name that is allowed, and not the title that a server gives its
+  // tool, which it can change afterwards and which can say anything.
+  function readable(tool) {
+    var text = tool.replace(/[\s_.:\/-]+/g, " ").replace(/([a-z0-9])([A-Z])/g, "$1 $2").replace(/([A-Z]{2})([A-Z][a-z]{2})/g, "$1 $2")
+      .replace(/\b[A-Z](?=[a-z])/g, function (c) { return c.toLowerCase(); }).trim();
+    return text ? text.charAt(0).toUpperCase() + text.slice(1) : tool;
+  }
+  function names(tools) {
+    var ul = el("ul", "tools-names");
+    tools.forEach(function (tool) { var li = el("li"); li.append(el("bdi", "", tool)); ul.append(li); });
     return ul;
   }
+  // What the page reads, in words, and folded away under it the exact names.
+  function toolList(withState) {
+    var ul = el("ul", "tools-cards"), exact = el("details");
+    exact.append(el("summary", "", "Exact tool names"));
+    state.servers.forEach(function (s) {
+      var li = el("li"), head = el("div", "head"), code = el("ul");
+      head.append(bold(s.name));
+      if (withState) head.append(el("span", "", words[statusOf(s)]));
+      li.append(head, el("span", "small", s.host), names(s.tools.map(readable)));
+      ul.append(li);
+      s.tools.forEach(function (tool) { var name = el("li"); name.append(el("bdi", "", tool)); code.append(name); });
+      exact.append(paragraph("", [bold(s.name), " at " + s.host]), code);
+    });
+    return [ul, exact];
+  }
   var words = {
-    connect: "not connected", approve: "not allowed yet", declined: "you said not now", ready: "ready",
-    down: "isn’t answering", no_access: "doesn’t allow your login to do this"
+    connect: "Not connected", approve: "Not allowed yet", declined: "You said not now", ready: "Ready",
+    down: "Isn’t answering", no_access: "Doesn’t allow your login to do this"
   };
   function drawAllow() {
-    var names = state.servers.map(function (s) { return s.name; });
-    titleEl.textContent = "Let this page read from " + and(names) + "?";
-    textEl.append(
-      paragraph("", [state.asked_before ? "Something about this page changed since you allowed it. " : "", "“", el("bdi", "", pageTitle), "” is "].concat(whose(), ". It wants to read, as you:")),
-      toolList(false),
-      paragraph("", ["It can’t change anything there. But its code will see what these tools return, and could try to send it elsewhere."]),
-      paragraph("", [state.owned ? bold("Allow it only if you trust everyone who can edit it.") :
-        strong(["Allow it only if you trust ", owner(), " and everyone who can edit it."])])
-    );
+    var quoted = el("span", "quoted");
+    quoted.append("“", el("bdi", "", pageTitle), "”");
+    titleEl.replaceChildren("Let ", quoted, " read from " + and(state.servers.map(function (s) { return s.name; })) + "?");
+    titleEl.classList.toggle("long", titleEl.textContent.length > 90);
+    linkEl.append.apply(linkEl, drawing("open", state.servers.map(initial)));
+    textEl.append(paragraph("", ["It is "].concat(whose(), ".")));
+    if (state.asked_before) textEl.append(remark("changed", ["Something about this page changed since you allowed it."]));
+    // Before the list, which may be long enough to scroll.
+    textEl.append(facts([
+      ["person", "As you", "It gets what you can see there."],
+      ["eye", "Read-only", "It can’t change anything there."]
+    ]));
+    textEl.append.apply(textEl, toolList(false));
+    trustEl.append(fact("warning", ["Its code will see what these tools return, and could try to send it elsewhere. ",
+      state.owned ? bold("Allow it only if you trust everyone who can edit it.") :
+        strong(["Allow it only if you trust ", owner(), " and everyone who can edit it."])]));
     actionsEl.append(button("Not now", false, notNow), button("Allow", true, function (b) {
       actionsEl.querySelectorAll("button").forEach(function (other) { other.disabled = true; });
       fetch(base + "/approval", {
@@ -338,11 +510,10 @@ canvas of a hub with tool servers. */}}
     else if (off) {
       textEl.append(paragraph("", [off.message.charAt(0).toUpperCase() + off.message.slice(1) + "."]));
     } else {
-      textEl.append(
-        paragraph("", [state.approved ? "You allowed this page to read, as you:" : "This page wants to read, as you:"]),
-        toolList(true),
-        paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), "."))
-      );
+      if (state.servers.length) linkEl.append.apply(linkEl, drawing(state.approved ? "" : "open", state.servers.map(initial)));
+      textEl.append(paragraph("", [state.approved ? "You allowed this page to read, as you:" : "This page wants to read, as you:"]));
+      textEl.append.apply(textEl, toolList(true));
+      textEl.append(paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), ".")));
       if (state.own_only) {
         textEl.append(paragraph("", ["It works for you only. Others you share it with see none of their data, because the hub’s operator hasn’t listed you as a trusted author."]));
       }
@@ -381,7 +552,7 @@ canvas of a hub with tool servers. */}}
       return;
     }
     textEl.append(paragraph("", ["It can only do that when all of its code is from you, or from trusted authors the hub’s operator listed."]));
-    var ul = el("ul");
+    var ul = el("ul", "tools-cards");
     if (why.can_edit) {
       var li = el("li");
       li.append(strong(["Others can edit it: "]));
@@ -538,9 +709,11 @@ canvas of a hub with tool servers. */}}
     var next = Array.from(offers).find(function (entry) { return entry[1].file; });
     if (offered !== null || !next || document.querySelector("dialog[open]")) return;
     offered = next[0];
-    var name = next[1].name, file = next[1].file, li = el("li"), ul = el("ul");
+    var name = next[1].name, file = next[1].file, li = el("li"), ul = el("ul", "tools-cards");
     li.append(bold(name), el("span", "small", fileSize(file.size)));
     ul.append(li);
+    var saveLink = document.getElementById("save-link");
+    saveLink.replaceChildren.apply(saveLink, drawing("out", [icon("save", 1)]));
     saveText.replaceChildren(ul, paragraph("", ["“", el("bdi", "", pageTitle), "”"].concat(state ? [", "].concat(whose(), ",") : [],
       " offers it. scrim hasn’t checked what is in it.")));
     saveActions.replaceChildren(button("Don’t save", false, function () { endOffer(false); }), button("Save", true, function () {
@@ -557,7 +730,7 @@ canvas of a hub with tool servers. */}}
     document.body.classList.add("tools-asking");
     frame.inert = true;
     saveDialog.showModal();
-    saveDialog.focus();
+    toTop(saveDialog);
   }
   function endOffer(saved) {
     var id = offered;

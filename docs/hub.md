@@ -1535,6 +1535,11 @@ its owner and every tool. *Not now* holds until that tab closes. The **Tools**
 button in the canvas's bar opens both again, and *Stop allowing* there ends an
 approval at once.
 
+The prompt names tools in words made from their names, so `read_note` is "Read note".
+*Exact tool names* under the list shows them as they are listed. scrim doesn't use the
+titles that a server gives its tools: an approval doesn't cover those, and a server can
+change them at any time.
+
 An approval is one person's, for one canvas as it is. scrim asks again when someone
 else changed the files, or it can't tell who did; when the page's tools, a server's
 address or its owner change; and after a revert. A person's own edits, from any of their devices or
