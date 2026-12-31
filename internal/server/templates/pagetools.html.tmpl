@@ -530,10 +530,11 @@ canvas of a hub with tool servers. */}}
     offers.get(id).file = file;
     showOffer();
   }
-  // showOffer shows the first file that is there, once no other dialog is open.
+  // showOffer shows the first file that is there, once no other dialog is open and the
+  // last one was answered: after Escape its close event is still to come.
   function showOffer() {
     var next = Array.from(offers).find(function (entry) { return entry[1].file; });
-    if (!next || document.querySelector("dialog[open]")) return;
+    if (offered !== null || !next || document.querySelector("dialog[open]")) return;
     offered = next[0];
     var name = next[1].name, file = next[1].file, li = el("li"), ul = el("ul");
     li.append(bold(name), el("span", "small", fileSize(file.size)));

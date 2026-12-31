@@ -22,7 +22,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "late"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -669,4 +669,35 @@ test("a file's name is cleaned before it is shown and saved", async ({ hub, hubP
     expect((await started).suggestedFilename().replaceAll("_", " ")).toBe(name);
     await expect(dialog).toBeHidden();
   }
+});
+
+test("a file that comes right after Escape doesn't bring back the one before it", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "late");
+  await expect(notes(page)).toHaveText("browser-person");
+  await page.evaluate(() => {
+    window.offers = [];
+    window.addEventListener("message", (e) => { if (e.data && e.data.op === "offer") window.offers.push(e.data); });
+  });
+  await inFrame(page, `ready.then((tools) => {
+    window.got = [];
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => {
+      tools.save("first.txt", "1").then((v) => got.push(v));
+      tools.save("late.txt", new Promise(() => {})).then((v) => got.push(v));
+    };
+  })`);
+  await page.frameLocator("#canvas-frame").locator("#go").click();
+  await expect(page.locator("#save-dialog")).toContainText("first.txt");
+  // Closed as Escape does it, and the next file is there before the browser says so.
+  expect(await page.evaluate(() => {
+    const dialog = document.getElementById("save-dialog"), late = window.offers.find((d) => d.name === "late.txt");
+    dialog.close();
+    const message = new MessageEvent("message", { data: { ...late, op: "save", file: new Blob(["2"]) } });
+    // Firefox takes no window of another origin as the constructor's source.
+    Object.defineProperty(message, "source", { value: document.getElementById("canvas-frame").contentWindow });
+    window.dispatchEvent(message);
+    return dialog.open;
+  })).toBe(false);
+  await expect.poll(() => inFrame(page, "got")).toEqual([false, false]);
+  await expect(page.locator("#save-dialog")).toBeHidden();
 });
