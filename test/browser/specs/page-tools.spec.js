@@ -301,8 +301,13 @@ test("what a page read can't be kept where its author finds it", async ({ hub, h
   expect(page.url()).toBe(url);
 
   // An editor takes the tools out again, to have the page run without the block.
-  await edit(hub, await editor(hub, browser, page, "kept", "dee"), "kept", "scrim.json", "{}");
-  // Off the page first: it loads itself again after a restart, maybe during the goto.
+  const token = await editor(hub, browser, page, "kept", "dee");
+  await mark(page);
+  await edit(hub, token, "kept", "scrim.json", "{}");
+  // The page loads itself again after the edit and after a restart, and either would
+  // cut off a goto. So wait for the first, and be off the page for the second.
+  await expect.poll(() => marked(page).catch(() => true)).toBe(false);
+  await page.waitForLoadState();
   await page.goto("about:blank");
   await hub.restart();
   await page.goto(hub.canvasURL("kept"));
@@ -581,7 +586,7 @@ test("a page can offer a file, and only the viewer saves it", async ({ hub, hubP
   await offer(`note(tools.save("beds.stl", new Promise((done) => setTimeout(() => done(new Uint8Array(2500000).fill(7)), 6000))))`);
   await expect(dialog).toContainText("beds.stl");
   await expect(dialog).toContainText("2.5 MB");
-  await expect(dialog).toContainText("“files”, your page, made it.");
+  await expect(dialog).toContainText("“files”, your page, offers it.");
   await expect(page.locator("#canvas-frame")).toBeHidden();
   await expect(save).toBeDisabled();
   await expect(save).toBeEnabled();
@@ -612,8 +617,25 @@ test("a page can offer a file, and only the viewer saves it", async ({ hub, hubP
   await expect.poll(got).toEqual(["file_too_large"]);
   expect(downloads).toHaveLength(1);
 
-  // An edit loads the page again only once the prompt is gone.
-  await offer(`note(tools.save("last.txt", "1"))`);
+  // A file that is ready meanwhile comes next, before the browser says that the last
+  // prompt closed.
+  await offer(`const first = tools.save("first.txt", "1"); note(first); note(tools.save("next.txt", "22"))`);
+  await expect(dialog).toContainText("first.txt");
+  await save.click();
+  await expect(dialog).toContainText("next.txt");
+  await expect(page.locator("#canvas-frame")).toBeHidden();
+  await save.click();
+  await expect(dialog).toBeHidden();
+  await expect.poll(got).toEqual([true, true]);
+  await expect.poll(() => downloads.length).toBe(3);
+
+  // One that comes while another dialog is open waits for that.
+  await offer(`note(tools.save("last.txt", new Promise((done) => setTimeout(() => done("1"), 1500))))`);
+  await tools(page).click();
+  await expect(prompt(page)).toBeVisible();
+  await page.waitForTimeout(2000);
+  await expect(dialog).toBeHidden();
+  await button(page, "Close").click();
   await expect(dialog).toBeVisible();
   await dialog.getByRole("button", { name: "Don’t save" }).click();
   await expect(dialog).toBeHidden();

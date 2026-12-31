@@ -486,6 +486,7 @@ canvas of a hub with tool servers. */}}
   var MAX_FILE = 100 * 1024 * 1024, MAX_OFFERS = 10, NO_MS = 6000;
   // Long enough for a browser that asks once more.
   var KEEP_MS = 5 * 60000;
+  // By id: {name, file}, the file once the page has it. offered is the one on show.
   var offers = new Map(), offered = null, lastNo = -Infinity;
 
   // What the prompt shows is the name the file gets: no path, nothing invisible or
@@ -506,7 +507,7 @@ canvas of a hub with tool servers. */}}
       { scrim: "tools-result", id: id, ok: true, result: JSON.stringify(saved) });
   }
   function refuseOffer(id, code, message) {
-    offers.set(id, "");
+    offers.set(id, {});
     settleOffer(id, { code: code, message: message });
   }
   function offer(id, name) {
@@ -515,20 +516,26 @@ canvas of a hub with tool servers. */}}
       return refuseOffer(id, "needs_click", "offer a file when the viewer clicks something");
     }
     if (offers.size >= MAX_OFFERS) return refuseOffer(id, "busy", "too many files are waiting");
-    offers.set(id, fileName(name));
+    offers.set(id, { name: fileName(name) });
   }
-  function showOffer(id, file) {
+  function takeFile(id, file) {
     if (!offers.has(id) || id === offered) return;
     if (!(file instanceof Blob)) return settleOffer(id, { code: "invalid_request", message: "a file is a Blob, bytes or text" });
     if (file.size > MAX_FILE) return settleOffer(id, { code: "file_too_large", message: "a file may be at most 100 MiB" });
-    if (document.querySelector("dialog[open]")) return settleOffer(id, { code: "busy", message: "scrim is asking something else" });
-    offered = id;
-    var name = offers.get(id), li = el("li"), ul = el("ul");
+    offers.get(id).file = file;
+    showOffer();
+  }
+  // showOffer shows the first file that is there, once no other dialog is open.
+  function showOffer() {
+    var next = Array.from(offers).find(function (entry) { return entry[1].file; });
+    if (!next || document.querySelector("dialog[open]")) return;
+    offered = next[0];
+    var name = next[1].name, file = next[1].file, li = el("li"), ul = el("ul");
     li.append(bold(name), el("span", "small", fileSize(file.size)));
     ul.append(li);
     saveText.replaceChildren(ul, paragraph("", ["“", el("bdi", "", pageTitle), "”"].concat(state ? [", "].concat(whose(), ",") : [],
-      " made it. scrim hasn’t checked what is in it.")));
-    saveActions.replaceChildren(button("Don’t save", false, function () { saveDialog.close(); }), button("Save", true, function () {
+      " offers it. scrim hasn’t checked what is in it.")));
+    saveActions.replaceChildren(button("Don’t save", false, function () { endOffer(false); }), button("Save", true, function () {
       // Never opened here, whatever it is: that would be on the hub's own address.
       var url = URL.createObjectURL(new Blob([file], { type: "application/octet-stream" }));
       var a = el("a");
@@ -536,8 +543,7 @@ canvas of a hub with tool servers. */}}
       a.download = name;
       a.click();
       setTimeout(function () { URL.revokeObjectURL(url); }, KEEP_MS);
-      settleOffer(id, null, true);
-      saveDialog.close();
+      endOffer(true);
     }));
     settleMain(saveActions);
     document.body.classList.add("tools-asking");
@@ -545,20 +551,31 @@ canvas of a hub with tool servers. */}}
     saveDialog.showModal();
     saveDialog.focus();
   }
-  saveDialog.addEventListener("close", function () {
-    // Still there if it wasn't saved. A no goes for all that wait.
-    if (offers.has(offered)) {
-      lastNo = performance.now();
-      Array.from(offers.keys()).forEach(function (id) { settleOffer(id, null, false); });
-    }
+  function endOffer(saved) {
+    var id = offered;
     offered = null;
+    if (saved) settleOffer(id, null, true);
+    else if (offers.has(id)) { // or its page is gone
+      // A no goes for all that wait.
+      lastNo = performance.now();
+      Array.from(offers.keys()).forEach(function (other) { settleOffer(other, null, false); });
+    }
+    if (saveDialog.open) saveDialog.close();
     clearTimeout(settle);
     saveText.replaceChildren();
     saveActions.replaceChildren();
     frame.inert = false;
     document.body.classList.remove("tools-asking");
     ask(); // it may have come due meanwhile
-  });
+    showOffer();
+  }
+  // Any dialog of this page: a file may have waited for it. The event of the save
+  // prompt matters for the Escape key only. After a button it comes late, when the
+  // prompt may show the next file already.
+  document.addEventListener("close", function (e) {
+    if (e.target === saveDialog && !saveDialog.open && offered !== null) endOffer(false);
+    else showOffer();
+  }, true);
 
   window.addEventListener("message", function (e) {
     if (e.source !== frame.contentWindow) return;
@@ -570,7 +587,7 @@ canvas of a hub with tool servers. */}}
       doc = d.doc;
       opening = [];
       offers.clear();
-      if (saveDialog.open) saveDialog.close();
+      if (offered !== null) endOffer(false);
     }
     if (d.op === "open") {
       opening.push(d.id);
@@ -578,7 +595,7 @@ canvas of a hub with tool servers. */}}
       return;
     }
     if (d.op === "offer") return offer(d.id, d.name);
-    if (d.op === "save") return showOffer(d.id, d.file);
+    if (d.op === "save") return takeFile(d.id, d.file);
     if (d.op === "withdraw") {
       if (d.id !== offered) offers.delete(d.id);
       return;

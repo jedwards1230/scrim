@@ -80,10 +80,12 @@
         send({ op: "offer", id: id, name: String(name) });
         Promise.resolve(data).then(function (d) {
           if (!pending[id]) return;
-          if (typeof d !== "string" && !(d instanceof Blob) && !(d instanceof ArrayBuffer) && !ArrayBuffer.isView(d)) {
-            throw failure({ code: "invalid_request", message: "a file is a Blob, bytes or text" });
-          }
-          send({ op: "save", id: id, file: d instanceof Blob ? d : new Blob([d]) });
+          var file = d;
+          try {
+            if (typeof d === "string" || d instanceof ArrayBuffer || ArrayBuffer.isView(d)) file = new Blob([d]);
+          } catch (err) { /* shared memory, which no Blob takes */ }
+          if (!(file instanceof Blob)) throw failure({ code: "invalid_request", message: "a file is a Blob, bytes or text" });
+          send({ op: "save", id: id, file: file });
         }).catch(function (err) {
           if (!pending[id]) return;
           delete pending[id];

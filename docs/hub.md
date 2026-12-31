@@ -1448,7 +1448,10 @@ save.onclick = async () => {
 scrim shows the name and size in its own window, over the hidden page. Nothing is saved
 until the viewer presses **Save**. Then the browser saves it like any download. `save`
 resolves to whether they pressed it, and not to what the browser did next. Offer the file
-right in the click, as above: data that takes longer goes in as a promise.
+right in the click, as above: data that takes longer goes in as a promise. A file that is
+ready while scrim shows another prompt waits for its turn. *Don't save* ends every file
+that waits, and `save` resolves to `false` for each. scrim can't stop the page's own work
+for them, so stop fetching once `save` has settled.
 
 scrim takes what a file name can't hold out of the name, and saves under the name it
 shows. The browser may still change it, for example to add a number. scrim doesn't look
@@ -1458,9 +1461,9 @@ A failed offer rejects with an `Error` whose `code` is one of these:
 
 | Code | Means |
 |---|---|
-| `needs_click` | The viewer hasn't clicked in the last few seconds, or just pressed *Don't save* |
+| `needs_click` | The viewer hasn't clicked in the last few seconds, or pressed *Don't save* less than 6 seconds ago |
 | `file_too_large` | Over 100 MiB |
-| `busy` | Another prompt is open, or 10 files are waiting |
+| `busy` | 10 files are waiting |
 | `invalid_request` | No name, one over 1,000 characters, or something that isn't text, bytes or a Blob |
 
 ### Trusted authors
