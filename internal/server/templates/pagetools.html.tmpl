@@ -517,7 +517,9 @@ canvas of a hub with tool servers. */}}
   }
   function offer(id, name) {
     if (typeof name !== "string" || !name || name.length > 1000) return refuseOffer(id, "invalid_request", "name the file");
-    if (!navigator.userActivation.isActive || performance.now() - lastNo < NO_MS) {
+    // An older browser that can't tell counts as no click.
+    var clicked = navigator.userActivation && navigator.userActivation.isActive;
+    if (!clicked || performance.now() - lastNo < NO_MS) {
       return refuseOffer(id, "needs_click", "offer a file when the viewer clicks something");
     }
     if (offers.size >= MAX_OFFERS) return refuseOffer(id, "busy", "too many files are waiting");

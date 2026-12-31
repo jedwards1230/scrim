@@ -22,7 +22,7 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 
 test.use({
   canvases: {
-    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "late"].map((id) => [id, files])),
+    ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "late", "older"].map((id) => [id, files])),
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -699,5 +699,18 @@ test("a file that comes right after Escape doesn't bring back the one before it"
     return dialog.open;
   })).toBe(false);
   await expect.poll(() => inFrame(page, "got")).toEqual([false, false]);
+  await expect(page.locator("#save-dialog")).toBeHidden();
+});
+
+test("a browser that can't tell a click refuses the file, instead of leaving the page waiting", async ({ hub, hubPage: page }) => {
+  await allowTools(page, hub, "older");
+  await expect(notes(page)).toHaveText("browser-person");
+  await page.evaluate(() => Object.defineProperty(navigator, "userActivation", { value: undefined }));
+  await inFrame(page, `ready.then((tools) => {
+    const b = document.createElement("button"); b.id = "go"; b.textContent = "Go"; document.body.append(b);
+    b.onclick = () => tools.save("a.txt", "1").then((v) => { window.got = v; }, (e) => { window.got = e.code; });
+  })`);
+  await page.frameLocator("#canvas-frame").locator("#go").click();
+  await expect.poll(() => inFrame(page, "window.got")).toBe("needs_click");
   await expect(page.locator("#save-dialog")).toBeHidden();
 });
