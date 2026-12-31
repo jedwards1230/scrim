@@ -110,6 +110,11 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodPost, operatorMigrationPath},
 		// The identity migration (#208).
 		{http.MethodPost, identityMigrationPath},
+		// Recently deleted: the local daemon deletes at once.
+		{http.MethodGet, "/deleted"},
+		{http.MethodGet, "/api/deleted-canvases"},
+		{http.MethodPost, "/api/deleted-canvases/abc/restore"},
+		{http.MethodDelete, "/api/deleted-canvases/abc"},
 		// Tool connections need an Accounts hub, and an operator who asked.
 		{http.MethodGet, "/api/tool-connections"},
 		{http.MethodPost, "/api/tool-connections/notes/check"},

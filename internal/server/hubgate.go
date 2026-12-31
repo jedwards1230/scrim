@@ -974,6 +974,21 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 		return
 	}
 
+	// Recently deleted. The handlers answer for an item that isn't the caller's as
+	// for one that never was. Restoring takes any credential the person has;
+	// removing for good takes the person, at the page that asks them.
+	if isDeletedPath(r.URL.Path) {
+		switch {
+		case !c.Authenticated():
+			writeNeedsLogin(w, http.StatusUnauthorized, "unauthorized: missing or invalid token")
+		case r.Method != http.MethodPost && (tok != nil || machineActor):
+			http.Error(w, "forbidden: deleting a canvas for good takes a browser session, on the Recently deleted page", http.StatusForbidden)
+		default:
+			next.ServeHTTP(w, r)
+		}
+		return
+	}
+
 	// Feedback also admits Commenters. The handler repeats authorization
 	// without link credentials under the same lock as grant changes.
 	if isCommentPath(r.URL.Path) && c.Authenticated() {
@@ -1258,6 +1273,9 @@ func (s *Server) admitSessionPlaneRead(w http.ResponseWriter, r *http.Request, c
 	http.Error(w, "unauthorized: login required", http.StatusUnauthorized)
 	return false
 }
+
+// isDeletedPath reports whether path is an item in Recently deleted.
+func isDeletedPath(path string) bool { return strings.HasPrefix(path, deletedPath+"/") }
 
 // isAgentConnPath reports whether path addresses the agent-connection endpoints
 // (GET /api/agent-connections, DELETE /api/agent-connections/{id}, POST

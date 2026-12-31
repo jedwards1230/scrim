@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"path/filepath"
 	"strings"
 	"sync"
 	"time"
@@ -111,6 +112,9 @@ type HubOptions struct {
 	// as whoever looks at it (pageauthors.go). Without them, a page reads only as
 	// a viewer who is its one author. Needs Tools.
 	PageAuthors []string
+	// DeletedRetention is how long a deleted canvas can be restored (trash.go).
+	// 0 deletes at once.
+	DeletedRetention time.Duration
 }
 
 // hubConfig is HubOptions after validation: PushToken/ReadToken carried
@@ -180,6 +184,8 @@ var errMissingPushToken = errors.New("hub: push token is required (--push-token 
 // equals the push token or the read token.
 var errAttestorNotDistinct = errors.New("hub: the attestor token must differ from the push token and the read token")
 
+var errNegativeRetention = errors.New("hub: the time to keep deleted canvases can't be negative (--deleted-retention or SCRIM_HUB_DELETED_RETENTION); 0 deletes at once")
+
 // NewHub returns a Server in hub mode: the same serving engine as New, plus
 // the push route and the CIDR/token gate in place of the default daemon's
 // capability-token middleware (see routes.go, hubgate.go). It fails closed
@@ -214,6 +220,9 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 		return nil, err
 	}
 
+	if opts.DeletedRetention < 0 {
+		return nil, errNegativeRetention
+	}
 	disabled, err := disabledCapabilities(opts.DisableCapabilities)
 	if err != nil {
 		return nil, err
@@ -434,6 +443,10 @@ func NewHub(cfg config.Config, opts HubOptions) (*Server, error) {
 	// it is safe to run on every startup. Best-effort: a write failure is logged
 	// (scrubbed) but never blocks the hub from serving, since enforcement already
 	// treats an empty owner as admin-owned (ownerOrAdmin).
+	// Interrupted deletes and restores are finished before it, so that it finds
+	// whole canvases only.
+	s.trash = openTrash(filepath.Join(cfg.Dir, trashDirName), opts.DeletedRetention)
+	s.settleAll()
 	s.migrateLegacyOwners()
 	s.checkPageAuthors()
 	s.reconcileAllPageTools()

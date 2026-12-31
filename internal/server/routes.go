@@ -115,6 +115,12 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("POST /api/canvases/{id}/grants", s.handleCreateGrant)
 		mux.HandleFunc("DELETE /api/canvases/{id}/grants/{grantRef}", s.handleDeleteGrant)
 
+		// Recently deleted (handlers_trash.go). The gate leaves who may see an
+		// item to the handlers, and keeps agents from removing one for good.
+		mux.HandleFunc("GET "+deletedPath, s.handleListDeleted)
+		mux.HandleFunc("POST "+deletedPath+"/{item}/restore", s.handleRestoreDeleted)
+		mux.HandleFunc("DELETE "+deletedPath+"/{item}", s.handlePurgeDeleted)
+
 		// Ownership recovery (#192): the admin moves one canvas to an account
 		// (transfer), or every admin-owned canvas to the configured operator
 		// account (the operator migration). Bare admin push token only: the
@@ -177,6 +183,9 @@ func (s *Server) routes() http.Handler {
 		// non-OIDC reader) reach it; it is NOT part of the machine API (an HTML
 		// page, like the index, so it stays out of api/openapi.yaml).
 		mux.HandleFunc("GET /tokens", s.handleTokensPage)
+		if s.oidcAuth != nil { // without sign-in, nobody owns anything in a browser
+			mux.HandleFunc("GET /deleted", s.handleDeletedPage)
+		}
 		// One saved version of a canvas, for its editors. Like __raw, the
 		// segment shadows a canvas file of that name.
 		mux.HandleFunc("GET /c/{id}/"+historyPathSegment+"/{name}", s.handleHistoryPage)

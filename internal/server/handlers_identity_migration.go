@@ -1,6 +1,7 @@
 package server
 
 import (
+	"cmp"
 	"errors"
 	"net/http"
 	"net/url"
@@ -19,6 +20,15 @@ const (
 	migrationDryRun = "dry_run"
 	migrationApply  = "apply"
 	migrationRevert = "revert"
+)
+
+// The kinds of record a subject is on, as the response and the pin ledger name
+// them. A deleted canvas goes by its item's ID, not by the canvas ID, which
+// another canvas may have by now.
+const (
+	kindCanvas  = "canvas"
+	kindDeleted = "deleted_canvas"
+	kindDevice  = "device"
 )
 
 // The fields a subject is recorded on, as the response names them.
@@ -61,10 +71,10 @@ func (c *subjectCounts) add(field string) {
 }
 
 // subjectChange is one subject the migration records (apply, dry run) or
-// removes (revert): on canvas id or device id, which field, the address it
-// qualifies and the subject.
+// removes (revert): on canvas, deleted canvas or device id, which field, the
+// address it qualifies and the subject.
 type subjectChange struct {
-	Kind    string `json:"kind"` // "canvas" | "device"
+	Kind    string `json:"kind"`
 	ID      string `json:"id"`
 	Field   string `json:"field"`
 	Address string `json:"address"`
@@ -85,8 +95,10 @@ type ambiguousRecord struct {
 // unresolvedAddress is one canvas owner or user-grant target whose address is
 // bound to no account.
 type unresolvedAddress struct {
-	Canvas  string `json:"canvas"`
-	Address string `json:"address"`
+	Canvas string `json:"canvas"`
+	// DeletedID is the item it is in Recently deleted.
+	DeletedID string `json:"deleted_id,omitempty"`
+	Address   string `json:"address"`
 }
 
 // unresolvedDevice is one live device with no subject whose owner address is
@@ -107,7 +119,7 @@ type unresolvedRecords struct {
 // identityMigrationFailure is one record the migration could not read or
 // write.
 type identityMigrationFailure struct {
-	Kind  string `json:"kind"` // "canvas" | "device" | "ledger" (the pin ledger could not be saved; no ID)
+	Kind  string `json:"kind"` // or "ledger" (the pin ledger could not be saved; no ID)
 	ID    string `json:"id"`
 	Error string `json:"error"`
 }
@@ -176,6 +188,8 @@ type identityMigrationResponse struct {
 // is a 409. An apply only records what access is already decided by: an
 // address with no subject is decided through its binding, which is what it
 // records. A ledger that cannot be read is a 503 before anything runs.
+// Canvases in Recently deleted are migrated like live ones: their owners can have
+// them back, so they too must not follow an address to somebody else.
 // There is no startup sweep: the operator runs it. One record failing does not
 // stop the rest; the response lists it and answers 500, and re-running
 // finishes the job (except for the unknown-field case above).
@@ -210,18 +224,12 @@ func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request)
 		writeJSONError(w, http.StatusServiceUnavailable, "the identity migration's pin ledger cannot be read")
 		return
 	}
-	infos, err := canvas.List(s.canvasesDir, s.metaDir)
-	if err != nil {
-		logging.Error(logging.CategoryHTTP, errors.New("identity migration: listing canvases failed"))
-		writeJSONError(w, http.StatusInternalServerError, "listing canvases failed")
-		return
-	}
-
 	m := &identityMigration{
 		s:      s,
 		dryRun: mode == migrationDryRun,
 		revert: mode == migrationRevert,
 		ledger: ledger,
+		seen:   map[string]bool{},
 	}
 	m.resp = identityMigrationResponse{
 		Mode:    mode,
@@ -234,18 +242,21 @@ func (s *Server) handleIdentityMigration(w http.ResponseWriter, r *http.Request)
 		Ambiguous: []ambiguousRecord{},
 		Failed:    []identityMigrationFailure{},
 	}
+	// Before the live ones are listed, for what is restored meanwhile.
+	m.deleted()
+	infos, err := canvas.List(s.canvasesDir, s.metaDir)
+	if err != nil {
+		logging.Error(logging.CategoryHTTP, errors.New("identity migration: listing canvases failed"))
+		writeJSONError(w, http.StatusInternalServerError, "listing canvases failed")
+		return
+	}
 	for _, info := range infos {
 		if err := m.canvas(info.ID); err != nil {
-			msg := "the canvas's metadata could not be read or written"
-			switch {
-			case errors.Is(err, canvas.ErrMetaUnknownFields):
-				msg = "the canvas's metadata has fields this version of scrim does not know; left unchanged"
-			case errors.Is(err, canvas.ErrReservedID):
-				msg = reservedNameFailure
-			}
-			m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "canvas", ID: info.ID, Error: msg})
+			m.failed(kindCanvas, info.ID, err)
 		}
 	}
+	// Once more, for what was deleted meanwhile.
+	m.deleted()
 	m.devices()
 	if !m.dryRun {
 		if err := m.ledger.save(); err != nil {
@@ -290,7 +301,22 @@ type identityMigration struct {
 	s              *Server
 	dryRun, revert bool
 	ledger         *pinLedger
+	seen           map[string]bool // the deleted canvases it has dealt with
 	resp           identityMigrationResponse
+}
+
+// failed reports a canvas, live or deleted, that err kept from being migrated.
+func (m *identityMigration) failed(kind, id string, err error) {
+	msg := "the canvas's metadata could not be read or written"
+	switch {
+	case errors.Is(err, canvas.ErrMetaUnknownFields):
+		msg = "the canvas's metadata has fields this version of scrim does not know; left unchanged"
+	case errors.Is(err, canvas.ErrReservedID):
+		msg = reservedNameFailure
+	case errors.Is(err, errTrashPending):
+		msg = err.Error() + "; re-run the migration"
+	}
+	m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: kind, ID: id, Error: msg})
 }
 
 // resolve returns the subject of the account address is bound to, and, when
@@ -327,8 +353,47 @@ type canvasField struct {
 	listUnresolved bool
 }
 
-// canvas migrates canvas id under its write lock. Everything it reports is
-// added only once its write (if any) has succeeded.
+// canvasRecord is a canvas's metadata as the migration has it: canvas id's under
+// metaDir, live, or in Recently deleted as item deletedID.
+type canvasRecord struct{ metaDir, id, deletedID string }
+
+func (r canvasRecord) kind() string {
+	if r.deletedID != "" {
+		return kindDeleted
+	}
+	return kindCanvas
+}
+
+// deleted migrates the canvases in Recently deleted that it hasn't yet, each
+// under the store's lock.
+func (m *identityMigration) deleted() {
+	m.s.settleAll()
+	for _, it := range m.s.trash.all() {
+		if m.seen[it.id] {
+			continue
+		}
+		m.seen[it.id] = true
+		if err := m.deletedItem(it.id); err != nil {
+			m.failed(kindDeleted, it.id, err)
+		}
+	}
+}
+
+func (m *identityMigration) deletedItem(id string) error {
+	t := m.s.trash
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	it := t.items[id]
+	if it == nil {
+		return nil // restored or gone meanwhile
+	}
+	if it.State != trashKept {
+		return errTrashPending
+	}
+	return m.update(canvasRecord{metaDir: it.metaDir(), id: it.Canvas, deletedID: id})
+}
+
+// canvas migrates canvas id under its write lock.
 func (m *identityMigration) canvas(id string) error {
 	unlock, err := m.s.lockAuthorized(identity.Claims{Admin: true}, identity.Manage, id)
 	if err != nil {
@@ -338,6 +403,13 @@ func (m *identityMigration) canvas(id string) error {
 	if !canvas.Exists(m.s.canvasesDir, id) {
 		return nil
 	}
+	return m.update(canvasRecord{metaDir: m.s.metaDir, id: id})
+}
+
+// update migrates one canvas's metadata. Everything it reports is added only once
+// its write (if any) has succeeded.
+func (m *identityMigration) update(rec canvasRecord) error {
+	kind, id := rec.kind(), cmp.Or(rec.deletedID, rec.id)
 	var (
 		counts, kept subjectCounts
 		changes      []subjectChange
@@ -377,7 +449,7 @@ func (m *identityMigration) canvas(id string) error {
 					kept.add(f.field)
 					continue
 				}
-				changes = append(changes, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: f.ref.Subject})
+				changes = append(changes, subjectChange{Kind: kind, ID: id, Field: f.field, Address: f.ref.Address, Subject: f.ref.Subject})
 				counts.add(f.field)
 				f.ref.Subject = ""
 				changed = true
@@ -386,11 +458,11 @@ func (m *identityMigration) canvas(id string) error {
 				// would record is adopted into the ledger (adopt), so a run whose
 				// ledger save failed does not leave its pins unguarded.
 				if bound && why == "" && f.ref.Subject == want {
-					adopted = append(adopted, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
+					adopted = append(adopted, subjectChange{Kind: kind, ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
 				}
 			case !bound:
 				if f.listUnresolved && f.ref.Address != "" && !isAdminOwner(f.ref.Address) {
-					u := unresolvedAddress{Canvas: id, Address: f.ref.Address}
+					u := unresolvedAddress{Canvas: rec.id, DeletedID: rec.deletedID, Address: f.ref.Address}
 					if f.field == fieldOwner {
 						owners = append(owners, u)
 					} else {
@@ -398,11 +470,11 @@ func (m *identityMigration) canvas(id string) error {
 					}
 				}
 			case why != "":
-				ambiguous = append(ambiguous, ambiguousRecord{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Reason: why})
-			case m.pinnedElsewhere("canvas", id, f.field, f.ref.Address, want):
-				ambiguous = append(ambiguous, ambiguousRecord{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Reason: ambiguousPinnedElsewhere})
+				ambiguous = append(ambiguous, ambiguousRecord{Kind: kind, ID: id, Field: f.field, Address: f.ref.Address, Reason: why})
+			case m.pinnedElsewhere(kind, id, f.field, f.ref.Address, want):
+				ambiguous = append(ambiguous, ambiguousRecord{Kind: kind, ID: id, Field: f.field, Address: f.ref.Address, Reason: ambiguousPinnedElsewhere})
 			default:
-				changes = append(changes, subjectChange{Kind: "canvas", ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
+				changes = append(changes, subjectChange{Kind: kind, ID: id, Field: f.field, Address: f.ref.Address, Subject: want})
 				counts.add(f.field)
 				f.ref.Subject = want
 				changed = true
@@ -415,7 +487,7 @@ func (m *identityMigration) canvas(id string) error {
 		}
 		return changed && !m.dryRun
 	}
-	if _, err := canvas.UpdateSubjects(m.s.metaDir, id, edit); err != nil {
+	if _, err := canvas.UpdateSubjects(rec.metaDir, rec.id, edit); err != nil {
 		return err
 	}
 	if resolveErr != nil {
@@ -498,11 +570,11 @@ func (m *identityMigration) devices() {
 	}
 	all, err := m.s.devices.All()
 	if err != nil {
-		m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "device", Error: "the device store could not be read"})
+		m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: kindDevice, Error: "the device store could not be read"})
 		return
 	}
 	fail := func(id string) {
-		m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: "device", ID: id, Error: "the device could not be read or written"})
+		m.resp.Failed = append(m.resp.Failed, identityMigrationFailure{Kind: kindDevice, ID: id, Error: "the device could not be read or written"})
 	}
 	one := subjectCounts{Devices: 1}
 	for _, d := range all {
@@ -520,7 +592,7 @@ func (m *identityMigration) devices() {
 				if changed, err := m.s.devices.Unpin(d.ID, d.PinnedSubject); err != nil {
 					fail(d.ID)
 				} else if changed {
-					change := []subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: d.PinnedSubject}}
+					change := []subjectChange{{Kind: kindDevice, ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: d.PinnedSubject}}
 					m.record(one, subjectCounts{}, change)
 					m.note(change)
 				}
@@ -530,7 +602,7 @@ func (m *identityMigration) devices() {
 		if d.OwnerSubject == "" && d.PinnedSubject != "" {
 			// Pinned already, perhaps by a run whose ledger save failed (see adopt).
 			if want, bound, why, err := m.resolve(d.OwnerEmail); err == nil && bound && why == "" && want == d.PinnedSubject {
-				m.adopt([]subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: want}})
+				m.adopt([]subjectChange{{Kind: kindDevice, ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: want}})
 			}
 			continue
 		}
@@ -538,16 +610,16 @@ func (m *identityMigration) devices() {
 			continue
 		}
 		want, bound, why, err := m.resolve(d.OwnerEmail)
-		change := []subjectChange{{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: want}}
+		change := []subjectChange{{Kind: kindDevice, ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Subject: want}}
 		switch {
 		case err != nil:
 			fail(d.ID)
 		case !bound:
 			m.resp.Unresolved.Devices = append(m.resp.Unresolved.Devices, unresolvedDevice{ID: d.ID, Name: d.Name, Address: d.OwnerEmail})
 		case why != "":
-			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: why})
-		case m.pinnedElsewhere("device", d.ID, fieldDevice, d.OwnerEmail, want):
-			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: "device", ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: ambiguousPinnedElsewhere})
+			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: kindDevice, ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: why})
+		case m.pinnedElsewhere(kindDevice, d.ID, fieldDevice, d.OwnerEmail, want):
+			m.resp.Ambiguous = append(m.resp.Ambiguous, ambiguousRecord{Kind: kindDevice, ID: d.ID, Field: fieldDevice, Address: d.OwnerEmail, Reason: ambiguousPinnedElsewhere})
 		case m.dryRun:
 			m.record(one, subjectCounts{}, change)
 		default:

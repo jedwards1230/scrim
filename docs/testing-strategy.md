@@ -181,6 +181,10 @@ old version while the live page still shows the new one. It then restores it and
 undoes that, checks that a restore stops when somebody published meanwhile, and
 that a phone fits the page.
 
+The recently deleted suite deletes canvases and restores them, also under another
+address when theirs is taken. It checks that only a confirmed delete is for good, where
+the focus goes when a card disappears, and that the page fits a phone.
+
 The comments app suite frames the app that `show_comments` opens the way a
 strict chat app does (scripts only, no network) and passes its tool calls to a
 real `scrim mcp` and hub. It checks replying, resolving and undoing, what a

@@ -8,6 +8,7 @@ package canvas
 
 import (
 	"bytes"
+	"cmp"
 	"crypto/rand"
 	"crypto/sha256"
 	"encoding/base64"
@@ -1174,24 +1175,25 @@ func readMeta(metaDir, id string) meta {
 }
 
 func readInfo(canvasesDir, metaDir, id string) Info {
-	dir := Dir(canvasesDir, id)
 	m, metaErr := readMetaStrict(metaDir, id) // the zero meta on error
-	icon := m.Icon
-	if icon == "" {
-		icon = DefaultIcon(id)
-	}
+	info := infoFrom(id, m)
+	info.Dir = Dir(canvasesDir, id)
+	info.ModTime = LastModified(info.Dir)
+	info.MetaErr = metaErr
+	return info
+}
+
+// infoFrom is the part of canvas id's Info that its record holds.
+func infoFrom(id string, m meta) Info {
 	return Info{
 		ID:            id,
 		Title:         m.Title,
 		Description:   m.Description,
-		Icon:          icon,
+		Icon:          cmp.Or(m.Icon, DefaultIcon(id)),
 		Color:         DefaultColor(id),
-		Dir:           dir,
-		ModTime:       LastModified(dir),
 		Owner:         m.owner(),
 		PreviousOwner: Ref{Subject: m.PreviousOwnerSubject, Address: m.PreviousOwner},
 		Grants:        m.grants(),
-		MetaErr:       metaErr,
 	}
 }
 

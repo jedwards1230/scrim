@@ -110,7 +110,20 @@ func (w *canvasWatcher) drainErrors() {
 	}
 }
 
+// dropTree forgets the watches below dir, which was moved away. They would follow
+// its directories and go on reporting them under the paths they had.
+func (w *canvasWatcher) dropTree(dir string) {
+	for _, path := range w.fsw.WatchList() {
+		if strings.HasPrefix(path, dir+string(os.PathSeparator)) {
+			_ = w.fsw.Remove(path) // best-effort: it may be gone already
+		}
+	}
+}
+
 func (w *canvasWatcher) handleEvent(ev fsnotify.Event) {
+	if ev.Op&fsnotify.Rename != 0 && filepath.Dir(ev.Name) == w.root {
+		w.dropTree(ev.Name)
+	}
 	if ev.Op&fsnotify.Create != 0 {
 		if fi, err := os.Stat(ev.Name); err == nil && fi.IsDir() {
 			_ = w.addTree(ev.Name) // new subdirectory: start watching it too

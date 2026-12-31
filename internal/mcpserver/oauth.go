@@ -650,6 +650,8 @@ var toolScopes = map[string]string{
 	"show_canvas":         scopeRead,
 	"show_comments":       scopeRead,
 	"comment_inbox":       scopeRead,
+	"list_deleted":        scopeRead,
+	"restore_deleted":     scopeWrite,
 	"post_comment":        scopeWrite,
 	"resolve_comment":     scopeWrite,
 	"reopen_comment":      scopeWrite,

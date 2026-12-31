@@ -147,7 +147,7 @@ func TestHubBackendRoundTrip(t *testing.T) {
 	}
 
 	// Remove, then List is empty.
-	if err := b.Remove(ctx, "c1"); err != nil {
+	if _, err := b.Remove(ctx, "c1"); err != nil {
 		t.Fatalf("Remove: %v", err)
 	}
 	list, err = b.List(ctx)

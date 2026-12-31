@@ -181,8 +181,10 @@ func (b *hubBackend) Add(ctx context.Context, id, title, description, icon strin
 	return wire.toInfo(b.linkBase()), nil
 }
 
-func (b *hubBackend) Remove(ctx context.Context, id string) error {
-	return b.doJSON(ctx, http.MethodDelete, "/api/canvases/"+url.PathEscape(id), nil, nil)
+func (b *hubBackend) Remove(ctx context.Context, id string) (apiclient.DeleteResponse, error) {
+	var out apiclient.DeleteResponse
+	err := b.doJSON(ctx, http.MethodDelete, "/api/canvases/"+url.PathEscape(id), nil, &out)
+	return out, err
 }
 
 func (b *hubBackend) Status(ctx context.Context) (StatusInfo, error) {

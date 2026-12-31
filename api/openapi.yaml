@@ -370,7 +370,12 @@ paths:
       operationId: deleteCanvas
       summary: Delete a canvas.
       description: >-
-        Moves the canvas's files aside and drops its shares, then deletes its files, snapshots and
+        On a hub that keeps deleted canvases (`--deleted-retention`, 30 days by default), the canvas
+        moves to Recently deleted and the response is `200`, saying until when it can be restored. It
+        is gone for everybody at once, and its id is free. A `500` says whether nothing was changed,
+        or the canvas was deleted and the hub is still moving what is left of it.
+        With a retention of 0 the canvas is gone for good and the response is `204`. The hub then
+        moves the canvas's files aside and drops its shares, then deletes its files, snapshots and
         stored data. If the shares cannot be dropped, the files are moved back, nothing is removed and
         the response is `500`. If the files, snapshots or stored
         data cannot be removed, or the metadata record, the response is `500`; retrying the delete
@@ -379,10 +384,107 @@ paths:
       parameters:
         - $ref: '#/components/parameters/CanvasId'
       responses:
+        '200':
+          description: Canvas deleted. It can be restored until the given time.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/DeleteResponse'
         '204':
-          description: Canvas deleted. No body.
+          description: Canvas deleted for good. No body.
         '400':
           $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/deleted-canvases:
+    get:
+      tags: [canvases]
+      operationId: listDeletedCanvases
+      summary: List the deleted canvases that can still be restored.
+      description: >-
+        The caller's own deleted canvases, newest first; the admin gets everybody's. Being shared on
+        a canvas, as an Editor too, shows nothing here.
+      responses:
+        '200':
+          description: The deleted canvases, possibly none.
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/DeletedCanvas'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+
+  /api/deleted-canvases/{item}/restore:
+    parameters:
+      - $ref: '#/components/parameters/DeletedItem'
+    post:
+      tags: [canvases]
+      operationId: restoreDeletedCanvas
+      summary: Restore a deleted canvas.
+      description: >-
+        Brings the canvas back with its files, snapshots, comments, stored data, owner and the people
+        and groups it was shared with. Share links stay off, and everybody is asked again before the
+        page reads tools for them. If another canvas has its id now the response is `409` and nothing
+        changes; name a free `id` to restore it under that one. A `500` says whether nothing was
+        changed, or the restore is unfinished. The hub then keeps trying, and it can be retried.
+      requestBody:
+        required: false
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                id:
+                  type: string
+                  description: The canvas id to restore it under. Without it, the one it had.
+      responses:
+        '200':
+          description: The restored canvas.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Canvas'
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          description: Another canvas has the id.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/deleted-canvases/{item}:
+    parameters:
+      - $ref: '#/components/parameters/DeletedItem'
+    delete:
+      tags: [canvases]
+      operationId: purgeDeletedCanvas
+      summary: Remove a deleted canvas for good.
+      description: >-
+        Cannot be undone. An unfinished restore of it is taken back first. Takes the owner's browser session, from the hub's own pages, or the admin
+        push token. A device token or a forwarded actor is `403`.
+      responses:
+        '204':
+          description: Gone for good. No body.
         '401':
           $ref: '#/components/responses/Unauthorized'
         '403':
@@ -1604,7 +1706,8 @@ paths:
         response is `500`, so re-running finishes the job. A canvas whose metadata has a field
         this version does not know is also listed under `failed`, in every mode, and is never
         rewritten, so no run drops that field; so is a canvas directory with a reserved name (see
-        `CreateCanvasRequest`). An apply records the pins it made in
+        `CreateCanvasRequest`). Canvases in Recently deleted are migrated as well, listed as
+        `deleted_canvas` by their `deleted_id`. An apply records the pins it made in
         `identity-migration.pins.json` under the meta dir (and adopts any account already recorded
         that it would pin); a later run lists a record it pinned
         to a different account than the address resolves to now (an older scrim dropped the pin)
@@ -3231,6 +3334,13 @@ components:
         Required for every writer while the destination has any Editor grant, optional otherwise.
         Missing required version returns 428; stale returns 409. Re-read and reconcile, never auto-retry.
       schema: {type: string}
+    DeletedItem:
+      name: item
+      in: path
+      required: true
+      description: The `deleted_id` from the delete response or the list, not the canvas id.
+      schema:
+        type: string
     CanvasId:
       name: id
       in: path
@@ -3427,6 +3537,25 @@ components:
             $ref: '#/components/schemas/Error'
 
   schemas:
+    DeleteResponse:
+      type: object
+      required: [deleted_id, restorable_until]
+      properties:
+        deleted_id: {type: string, description: "Names it in `/api/deleted-canvases/{item}`."}
+        restorable_until: {type: string, format: date-time}
+    DeletedCanvas:
+      type: object
+      required: [deleted_id, id, icon, color, deleted_at, restorable_until, size_bytes]
+      properties:
+        deleted_id: {type: string, description: "Names it in `/api/deleted-canvases/{item}`."}
+        id: {type: string, description: The canvas id it had. Another canvas may have it now.}
+        title: {type: string}
+        icon: {type: string}
+        color: {type: string}
+        owner: {type: string, description: Its owner. Only the admin is told.}
+        deleted_at: {type: string, format: date-time}
+        restorable_until: {type: string, format: date-time}
+        size_bytes: {type: integer, format: int64, description: What it takes on disk with its versions and data.}
     PostedCanvas:
       type: object
       description: The canvas a posted file is in. The fields are those of the push response.
@@ -3704,10 +3833,10 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device]
+                enum: [canvas, deleted_canvas, device]
               id:
                 type: string
-                description: The canvas id or device id.
+                description: The canvas id, the `deleted_id` of a deleted canvas, or the device id.
               field:
                 type: string
                 enum: [owner, previous_owner, grant_target, device]
@@ -3729,6 +3858,9 @@ components:
                 properties:
                   canvas:
                     type: string
+                  deleted_id:
+                    type: string
+                    description: Set for a canvas in Recently deleted.
                   address:
                     type: string
                 required: [canvas, address]
@@ -3739,6 +3871,9 @@ components:
                 properties:
                   canvas:
                     type: string
+                  deleted_id:
+                    type: string
+                    description: Set for a canvas in Recently deleted.
                   address:
                     type: string
                 required: [canvas, address]
@@ -3765,7 +3900,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device]
+                enum: [canvas, deleted_canvas, device]
               id:
                 type: string
               field:
@@ -3791,7 +3926,7 @@ components:
             properties:
               kind:
                 type: string
-                enum: [canvas, device, ledger]
+                enum: [canvas, deleted_canvas, device, ledger]
                 description: '`ledger`: the pin ledger could not be saved after an apply (no `id`).'
               id:
                 type: string

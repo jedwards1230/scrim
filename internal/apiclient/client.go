@@ -129,6 +129,29 @@ type CanvasGrant struct {
 	Pending bool `json:"pending,omitempty"`
 }
 
+// DeletedCanvas is a canvas in a hub's Recently deleted.
+type DeletedCanvas struct {
+	// DeletedID names it there. ID is the canvas ID it had, which may be in use
+	// again.
+	DeletedID string `json:"deleted_id"`
+	ID        string `json:"id"`
+	Title     string `json:"title,omitempty"`
+	Icon      string `json:"icon"`
+	Color     string `json:"color"`
+	// Owner is told only to the admin. Everybody else sees their own.
+	Owner           string    `json:"owner,omitempty"`
+	DeletedAt       time.Time `json:"deleted_at"`
+	RestorableUntil time.Time `json:"restorable_until"`
+	SizeBytes       int64     `json:"size_bytes"`
+}
+
+// DeleteResponse is a hub's answer to a delete that can be undone. Without the
+// time, the canvas is gone for good.
+type DeleteResponse struct {
+	DeletedID       string    `json:"deleted_id,omitzero"`
+	RestorableUntil time.Time `json:"restorable_until,omitzero"`
+}
+
 // ErrStatus is returned when the daemon responds with a non-2xx status.
 type ErrStatus struct {
 	Code int
@@ -184,6 +207,28 @@ func (c *Client) ListCanvases(ctx context.Context) ([]CanvasResponse, error) {
 // DeleteCanvas calls DELETE /api/canvases/<id>.
 func (c *Client) DeleteCanvas(ctx context.Context, id string) error {
 	return c.do(ctx, http.MethodDelete, "/api/canvases/"+url.PathEscape(id), nil, nil)
+}
+
+// ListDeleted calls a hub's GET /api/deleted-canvases.
+func (c *Client) ListDeleted(ctx context.Context) ([]DeletedCanvas, error) {
+	var resp []DeletedCanvas
+	if err := c.do(ctx, http.MethodGet, "/api/deleted-canvases", nil, &resp); err != nil {
+		return nil, err
+	}
+	return resp, nil
+}
+
+// RestoreDeleted has a hub bring back what ListDeleted calls deletedID, as canvas
+// id, or with "" as the one it was.
+func (c *Client) RestoreDeleted(ctx context.Context, deletedID, id string) (*CanvasResponse, error) {
+	body := struct {
+		ID string `json:"id,omitempty"`
+	}{id}
+	var resp CanvasResponse
+	if err := c.do(ctx, http.MethodPost, "/api/deleted-canvases/"+url.PathEscape(deletedID)+"/restore", body, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
 }
 
 // Stop calls POST /api/stop.

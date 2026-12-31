@@ -45,6 +45,11 @@ type indexData struct {
 	CanManage bool // at least one card has a Share and Delete menu
 	Hub       bool
 
+	// DeletedKept is how long the hub keeps a deleted canvas, for the question
+	// before deleting one; empty when it doesn't. Deleted links to those it has.
+	DeletedKept string
+	Deleted     bool
+
 	// OIDC is true only on a hub with OIDC active; it gates every identity
 	// affordance in the template (account menu, badges, share dialog).
 	OIDC bool
@@ -79,6 +84,8 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	data := indexData{Version: version.Short(), Hub: s.isHub(), OIDC: oidcActive}
 	if oidcActive {
 		data.Account = accountFrom(c)
+		data.DeletedKept = s.deletedKept()
+		data.Deleted = c.Authenticated() && (data.DeletedKept != "" || s.hasDeleted(c))
 	}
 
 	for _, info := range infos {

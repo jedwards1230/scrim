@@ -311,7 +311,7 @@ The complete intended contract. This is the lookup section.
 | `list` | List canvases and their URLs | yes |
 | `link [<id>]` | Print a canvas URL, or the gallery URL. **Never launches a browser** | yes |
 | `open [<id>] [--browser]` | Print the URL; launch a browser only with `--browser` or `SCRIM_OPEN_BROWSER` | yes |
-| `rm <id>` | Delete a canvas (via daemon if healthy, else directly) | no |
+| `rm <id>` | Delete a local canvas for good (via daemon if healthy, else directly) | no |
 | `snap <id> [--label L]` | Snapshot the canvas's current contents | no |
 | `snaps <id>` | List snapshots, newest first | no |
 | `revert <id> [<snap>]` | Restore from a snapshot (latest by default), safety-snapshotting first | no |
@@ -320,6 +320,7 @@ The complete intended contract. This is the lookup section.
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
 | `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove role grants (`share --role viewer|commenter|editor`). `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
+| `deleted [--hub URL]`, `restore <deleted-id> [--id NEW-ID] [--hub URL]` | List the canvases deleted from a hub that can still be restored; bring one back and print its URL (§7.8) | no (never touches the local daemon) |
 | `login --hub URL [--name N] [--no-browser] [--token-stdin] [--keep-old]` | Sign this machine in to a hub as a device of yours, revoking the one its earlier browser login made (§7.6) | no |
 | `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |
 | `push <id> --to URL [--token T] [--expected-version VERSION \| --watch]` | Tar a local canvas and push it to a hub. The token (`--token`, else `SCRIM_PUSH_TOKEN` unless the publish setting picked the hub, else the stored login) decides the owner; stdout is the URL, stderr the owner and who can see it | no (never touches the local daemon) |
@@ -345,6 +346,7 @@ Common to every local verb:
 `--attestor-token-file`/`SCRIM_ATTESTOR_TOKEN_FILE` or `--attestor-token`/`SCRIM_ATTESTOR_TOKEN`,
 `--mode`/`SCRIM_HUB_MODE`, `--operator-email`/`SCRIM_OPERATOR_EMAIL`,
 `--read-token`/`SCRIM_READ_TOKEN`, `--allow`/`SCRIM_HUB_ALLOW` (`127.0.0.0/8,::1/128`),
+`--deleted-retention`/`SCRIM_HUB_DELETED_RETENTION` (`720h`; `0` deletes at once),
 `--idle-timeout` (disabled), `--no-mdns` (on), the `--oidc-*` family (`issuer`, `client-id`,
 `client-secret`, `redirect-url`, `post-logout-redirect-url`, `scopes`, `session-secret`,
 `session-ttl`, `session-max-lifetime`, `secure-cookies`), and `--tool-servers-file`/
@@ -489,7 +491,9 @@ read. §6.1 freezes tool scopes at 1.0; these two defaults freeze with them.
 | `list` | read | List canvases |
 | `link` | read | Return a canvas or gallery URL. **Never launches a browser** |
 | `path` | read | On-disk directory (local mode only) |
-| `rm` | write | Remove a canvas (destructive) |
+| `rm` | write | Remove a canvas (destructive). On a hub with Recently deleted the result says until when it can be restored |
+| `list_deleted` | read | The deleted canvases that can still be restored (hub only) |
+| `restore_deleted` | write | Bring one back, under another id if its own is taken (hub only). No tool deletes one for good |
 | `status` | read | Daemon/hub status |
 | `snap` / `snaps` / `revert` | write / read / write | Snapshot, list, restore (revert is destructive, safety-snapshots first) |
 | `show_versions` | read | A canvas's snapshots, compared with now and restorable, shown to the person as an [MCP App](mcp.md#mcp-apps) in the chat if they can edit it (hub only) |
@@ -615,10 +619,16 @@ behavior. On the CLI, only exit code `3` is **(not built)** — today a rejected
 What the hub owes a canvas over time, independent of the archive/TTL features deferred in §13.4:
 
 - **Nothing is deleted without an explicit act.** No implicit expiry, no LRU eviction, no
-  reaping on disk pressure. A canvas that stops being pushed to stays served, verbatim, forever.
+  reaping on disk pressure, neither of live canvases nor of deleted ones. A canvas that stops being pushed to stays served, verbatim, forever.
 - **Deletion is owner-or-admin, and it is complete** — canvas bytes, metadata, grants, and
-  snapshots go together. There is no tombstone and no undelete; `snap` before `rm` is the
-  recovery story.
+  snapshots go together, for everyone at once, and the id is free.
+- **On a hub, a delete can be undone for 30 days** (owner decision, 2026-12-30, replacing "no
+  undelete"). The canvas waits in [Recently deleted](hub.md#recently-deleted), where only its
+  owner and the admin see it, and is then removed for good. A restore brings back everything
+  but share links and tool approvals, and never loses who wrote the page. The operator sets the
+  time (`--deleted-retention`; `0` turns it off). Agents may restore but not delete for good.
+  This is not the archive tier of §13.4, which stays deferred: nothing goes there that nobody
+  deleted. The local daemon has no such thing: its `rm` is final.
 - **A push replaces content, never identity.** Owner, grants, and snapshot history survive a
   re-push; the atomic swap means a reader sees the old canvas or the new one, never neither.
   *Descriptive* metadata is the exception and does not inherit that guarantee: title, description,

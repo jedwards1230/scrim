@@ -175,6 +175,14 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusInternalServerError, "deleting the canvas failed")
 			return
 		}
+		keep := s.trash.retention > 0
+		if gone && keep {
+			recovered, ok := s.recoverStranded(w, id)
+			if !ok {
+				return
+			}
+			gone = !recovered
+		}
 		if gone {
 			s.deleteLeftovers(w, r, id)
 			return
@@ -185,12 +193,17 @@ func (s *Server) handleDeleteCanvas(w http.ResponseWriter, r *http.Request) {
 			writeJSONError(w, http.StatusNotFound, "canvas not found: "+id)
 			return
 		}
+		if keep {
+			s.deleteToTrash(w, id)
+			return
+		}
 	}
 	s.finishDelete(w, id)
 }
 
-// finishDelete deletes canvas id and answers the DELETE: 204, or a 500 naming
-// what could not be removed.
+// finishDelete deletes canvas id for good and answers the DELETE: 204, or a 500
+// naming what could not be removed. A hub that keeps deleted canvases only comes
+// here for what is left of a delete that didn't (deleteLeftovers).
 //
 // On a hub the canvas's history and stored data go with it, in this order:
 // the record is first marked as deleting, which drops its shares; then the

@@ -243,6 +243,19 @@ func TestCmdHubModeFlag(t *testing.T) {
 	}
 }
 
+// TestCmdHubRefusesUnclearRetention: an operator who meant "delete at once" isn't
+// left with a hub that keeps everything.
+func TestCmdHubRefusesUnclearRetention(t *testing.T) {
+	isolateHubModeEnv(t)
+	for _, v := range []string{"0d", "30d", "never"} {
+		t.Setenv("SCRIM_HUB_DELETED_RETENTION", v)
+		var stdout, stderr bytes.Buffer
+		if got := cmdHub([]string{"--data", t.TempDir(), "--push-token", "tok", "--host", "127.0.0.1", "--port", takenPort(t)}, &stdout, &stderr); got != 2 || !strings.Contains(stderr.String(), "168h") {
+			t.Errorf("%q: %d, %q", v, got, stderr.String())
+		}
+	}
+}
+
 // TestCmdHubAnnouncesMode proves the startup output names the hub's mode. The
 // port is already taken, so the hub is built (and announces itself) and then
 // fails to bind instead of blocking the test.
