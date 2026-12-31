@@ -104,6 +104,7 @@ func instructions(local bool) string {
 		"It serves files at a URL that reloads as you write them. " + where + "\n\n" +
 		"Before you create or edit a canvas, read scrim's guide once per session. If your client lists the skill " + skill.Name +
 		" from this server, load that. Otherwise call the guide tool with no arguments, then pass file for each reference file it tells you to read. Don't do both.\n\n" +
+		"For embedded previews, prefer one document without nested frames or runtime imports of sibling JavaScript modules.\n\n" +
 		"Always put the canvas's URL in your reply to the user. Don't use scrim for an existing web project that has its own dev server."
 }
 

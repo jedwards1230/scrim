@@ -14,6 +14,13 @@ if those skills are available — this is a supplement, not a replacement.
   could be inlined. Exception: a canvas that's deliberately a dashboard for a
   live LAN/local service (e.g. visualizing homelab data) legitimately fetches
   from that service — that's the canvas's actual purpose, not a violation.
+- **Keep embedded previews useful.** Some viewers block nested iframes or
+  cannot resolve JavaScript imports of sibling files, even if the entry script
+  loads. Use sections, tabs, or dialogs in one document, and bundle JavaScript
+  into one entry script with no runtime imports of canvas modules. If the full
+  demo needs nested frames or other browser-only features, put a useful summary
+  or static preview in the outer document. In your reply, give the canvas URL
+  and tell the reader to open it in a full browser for the interactive version.
 - **The canvas runs in a sandboxed frame** (opaque origin, no
   `allow-same-origin`). Load the canvas's own files by **relative** URL
   (`fetch('data.json')`, `<img src="chart.png">`): those carry the frame's
