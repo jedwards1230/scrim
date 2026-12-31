@@ -637,6 +637,8 @@ test("a page can offer a file, and only the viewer saves it", async ({ hub, hubP
   await expect(dialog).toBeHidden();
   await button(page, "Close").click();
   await expect(dialog).toBeVisible();
+  await expect(save).toBeEnabled();
+  await expect(page.locator("#canvas-frame")).toBeHidden();
   await dialog.getByRole("button", { name: "Don’t save" }).click();
   await expect(dialog).toBeHidden();
   await expect.poll(got).toEqual([false]);

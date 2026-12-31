@@ -167,7 +167,7 @@ canvas of a hub with tool servers. */}}
   }
 
   // ---- Prompts.
-  var view = null, about = null, settle = null;
+  var view = null, about = null;
   function el(tag, cls, text) {
     var e = document.createElement(tag);
     if (cls) e.className = cls;
@@ -227,19 +227,24 @@ canvas of a hub with tool servers. */}}
     // On the dialog itself, so a key that was meant for the page presses nothing.
     dialog.focus();
   }
+  // Every prompt makes its own buttons, so a timer can't meet another prompt's.
   function settleMain(actions) {
-    clearTimeout(settle);
     actions.querySelectorAll(".btn-main").forEach(function (b) {
       b.disabled = true;
-      settle = setTimeout(function () { b.disabled = false; }, SETTLE_MS);
+      setTimeout(function () { b.disabled = false; }, SETTLE_MS);
     });
+  }
+  // uncover shows the canvas again. A dialog's close event comes late, when the other
+  // prompt may be open already.
+  function uncover() {
+    if (dialog.open || saveDialog.open) return;
+    frame.inert = false;
+    document.body.classList.remove("tools-asking");
   }
   function close() { if (dialog.open) dialog.close(); }
   dialog.addEventListener("close", function () {
-    clearTimeout(settle);
     view = about = null;
-    frame.inert = false;
-    document.body.classList.remove("tools-asking");
+    uncover();
   });
   dialog.addEventListener("cancel", function (e) {
     e.preventDefault();
@@ -561,11 +566,9 @@ canvas of a hub with tool servers. */}}
       Array.from(offers.keys()).forEach(function (other) { settleOffer(other, null, false); });
     }
     if (saveDialog.open) saveDialog.close();
-    clearTimeout(settle);
     saveText.replaceChildren();
     saveActions.replaceChildren();
-    frame.inert = false;
-    document.body.classList.remove("tools-asking");
+    uncover();
     ask(); // it may have come due meanwhile
     showOffer();
   }
