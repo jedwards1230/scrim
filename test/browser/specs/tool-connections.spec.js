@@ -178,6 +178,14 @@ test("adding a server takes its address, and the hub finds out the rest", async 
   await expect(dialog).toContainText("It answers without a sign-in.");
   await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("weather");
   await expect(dialog.getByLabel("Public client ID")).toBeHidden();
+  // A name cut short still ends as the hub wants it, and one that doesn't is refused here.
+  await address.fill("https://example.com/abcdefghij-abcdefghij-abcdefghij-ab-tools");
+  await next.click();
+  const name = dialog.getByLabel("Name", { exact: true });
+  await expect(name).toHaveValue("abcdefghij-abcdefghij-abcdefghij-ab");
+  expect(await name.evaluate((el) => el.checkValidity())).toBe(true);
+  await name.fill("notes-");
+  expect(await name.evaluate((el) => el.checkValidity())).toBe(false);
   await page.keyboard.press("Escape");
   await expect(dialog).toHaveCount(0);
 

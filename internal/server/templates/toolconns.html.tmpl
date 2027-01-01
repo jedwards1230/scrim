@@ -48,7 +48,7 @@
             <p id="tool-found" class="found"></p>
             <p class="field">
               <label for="tool-name">Name</label>
-              <input id="tool-name" type="text" name="name" required maxlength="40" pattern="[a-z0-9\-]{1,40}"
+              <input id="tool-name" type="text" name="name" required maxlength="40" pattern="[a-z0-9]([a-z0-9\-]*[a-z0-9])?"
                 autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tool-name-help">
               <small id="tool-name-help">Lowercase letters, numbers and hyphens. Pages ask for the server by this name.</small>
             </p>
@@ -179,7 +179,7 @@
       var generic = /^(mcp|sse|api|v\d+|www|)$/;
       var path = u.pathname.split("/").filter(function (part) { return !generic.test(part.toLowerCase()); });
       var hosts = u.hostname.split(".").slice(0, -1).filter(function (part) { return !generic.test(part); });
-      var base = (path.pop() || hosts.pop() || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "server";
+      var base = (path.pop() || hosts.pop() || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+/, "").slice(0, 36).replace(/-+$/, "") || "server";
       var name = base;
       for (var n = 2; taken.includes(name); n++) name = base + "-" + n;
       return name;
