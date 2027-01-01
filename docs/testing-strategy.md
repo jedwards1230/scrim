@@ -431,7 +431,9 @@ extended checks on PRs. Build starts alongside tests. The race run is split into
 two halves of `internal/server` and everything else, and each browser's suite into
 two Playwright shards; together the parts run every test. Race parts and coverage have
 separate caches for compiled packages; neither reuses test results. Coverage
-still counts cross-package calls. OpenAPI lint uses a checksum-pinned Vacuum
+still counts cross-package calls. The browser jobs restore the Ubuntu packages
+their browser needs from a cache that main saves, since the package mirror is
+sometimes too slow for the job's time limit. OpenAPI lint uses a checksum-pinned Vacuum
 release, not a source build.
 
 The eviction tests fill and overflow a 64-entry store with four slots per
