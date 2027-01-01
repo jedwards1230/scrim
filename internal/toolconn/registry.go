@@ -314,7 +314,8 @@ func (m *Manager) AddServer(c Caller, spec PersonalServer) error {
 	if err := m.admitChangeLocked(c, ""); err != nil {
 		return err
 	}
-	if _, ok := m.registry.accounts[c.Subject][srv.Name]; ok || m.operatorServer(srv.Name) != nil {
+	// Only an active suggestion or a personal registration reserves the name.
+	if m.registry.accounts[c.Subject][srv.Name].Personal != nil || m.operatorServer(srv.Name) != nil {
 		return ErrConflict
 	}
 	n := 0

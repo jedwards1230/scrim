@@ -57,6 +57,27 @@ func TestPersonalServersAreAccountScopedAndNeverReviveApproval(t *testing.T) {
 	}
 }
 
+func TestRetiredSuggestionReleasesItsAlias(t *testing.T) {
+	h, _, alice := oneSite(t)
+	h.cfg.AllowPersonalServers = true
+	h.start()
+	public := h.m.Available(alice.Subject)[0]
+	if err := h.m.RemoveServer(alice, "notes"); err != nil {
+		t.Fatal(err)
+	}
+	spec := PersonalServer{Name: "notes", URL: "https://notes.example.com/mcp", Auth: "none"}
+	wantErr(t, h.m.AddServer(alice, spec), ErrConflict)
+	h.cfg.Servers = nil
+	h.start()
+	if err := h.m.AddServer(alice, spec); err != nil {
+		t.Fatal(err)
+	}
+	all := h.m.Available(alice.Subject)
+	if len(all) != 1 || !all[0].Server.Personal || all[0].Stamp == public.Stamp {
+		t.Fatalf("new connector did not get a clean alias and grant identity: %+v", all)
+	}
+}
+
 func TestPausedPersonalServerKeepsItsAlias(t *testing.T) {
 	h, _, alice := oneSite(t)
 	operator := h.cfg.Servers
