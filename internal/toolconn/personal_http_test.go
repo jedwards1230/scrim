@@ -11,6 +11,7 @@ import (
 	"net/netip"
 	"net/url"
 	"testing"
+	"time"
 )
 
 func TestPersonalURLRequiresPublicHTTPS(t *testing.T) {
@@ -83,6 +84,42 @@ func TestPersonalDialRechecksAllAnswersBeforeConnecting(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestPersonalDialLeavesTimeForValidatedFallback(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), time.Second)
+	defer cancel()
+	budget, _ := ctx.Deadline()
+	d := publicDialer{
+		lookup: func(context.Context, string, string) ([]netip.Addr, error) {
+			return []netip.Addr{netip.MustParseAddr("2606:4700::1111"), netip.MustParseAddr("8.8.8.8")}, nil
+		},
+		dial: func(attempt context.Context, _, address string) (net.Conn, error) {
+			deadline, _ := attempt.Deadline()
+			switch address {
+			case "[2606:4700::1111]:443":
+				if !deadline.Before(budget) {
+					t.Error("the first address consumed the whole dial budget")
+				}
+				return nil, context.DeadlineExceeded
+			case "8.8.8.8:443":
+				if !deadline.Equal(budget) || attempt.Err() != nil {
+					t.Fatal("the final validated address did not get the time left")
+				}
+				client, peer := net.Pipe()
+				_ = peer.Close()
+				return client, nil
+			default:
+				t.Fatalf("dialed unvalidated address %q", address)
+				return nil, errPublicEndpoint
+			}
+		},
+	}
+	conn, err := d.dialContext(ctx, "tcp", "mcp.example.com:443")
+	if err != nil {
+		t.Fatal(err)
+	}
+	_ = conn.Close()
 }
 
 func TestPersonalHTTPSAuthenticatesOriginalHostAfterDialingLiteral(t *testing.T) {

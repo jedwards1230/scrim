@@ -183,9 +183,17 @@ func (d publicDialer) dialContext(ctx context.Context, network, address string) 
 			return nil, errPublicEndpoint
 		}
 	}
-	for _, ip := range ips {
+	deadline, _ := ctx.Deadline()
+	for i, ip := range ips {
+		// A stalled address gets only its share of the remaining dial budget.
+		attempt := ctx
+		done := func() {}
+		if remaining := len(ips) - i; remaining > 1 {
+			attempt, done = context.WithTimeout(ctx, time.Until(deadline)/time.Duration(remaining))
+		}
 		// No second DNS lookup: TLS still uses the request's original hostname.
-		conn, dialErr := d.dial(ctx, network, net.JoinHostPort(ip.Unmap().String(), port))
+		conn, dialErr := d.dial(attempt, network, net.JoinHostPort(ip.Unmap().String(), port))
+		done()
 		if dialErr == nil {
 			return conn, nil
 		}
