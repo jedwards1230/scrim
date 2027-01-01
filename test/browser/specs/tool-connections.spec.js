@@ -569,7 +569,8 @@ test("Connect signs in to scrim first where the browser has no key, and then goe
 
   // A sign-in that didn't happen is said, and doesn't go in circles.
   await forget();
-  await page.route("**/auth/login?*", (route) => route.fulfill({ status: 302, headers: { Location: "/tokens" } }));
+  // WebKit's driver can't answer with a redirect.
+  await page.route("**/auth/login?*", (route) => route.fulfill({ contentType: "text/html", body: '<script>location.replace("/tokens")</script>' }));
   await connect.click();
   await expect(result(page)).toContainText("The sign-in to scrim didn't finish, so notes isn't connected.");
   await expect(connect).toBeVisible();
