@@ -285,7 +285,7 @@ func TestPeopleAndServersNeverCross(t *testing.T) {
 	var wg sync.WaitGroup
 	for person, c := range people {
 		for name := range sites {
-			for range 6 {
+			for range maxAccountChecks / len(sites) {
 				wg.Go(func() {
 					for range 4 {
 						found, err := h.m.CheckTools(context.Background(), c, name)
@@ -333,10 +333,10 @@ func TestTabsRefreshOnce(t *testing.T) {
 	site.Set(func(k *toolconntest.Knobs) { k.Lifetime = 1 })
 	h.connect(alice, "notes")
 	var wg sync.WaitGroup
-	for range 20 {
+	for range maxAccountChecks {
 		wg.Go(func() {
 			if err := h.call(alice, "notes"); err != nil {
-				t.Errorf("a tab's call failed: %v", err)
+				t.Errorf("a tab's check failed: %v", err)
 			}
 		})
 	}
@@ -960,9 +960,13 @@ func TestSessionWorkIsCapped(t *testing.T) {
 			return false
 		}
 	})
+	call := func(c Caller, server string) error {
+		_, err := h.m.Call(t.Context(), c, server, "search", nil)
+		return err
+	}
 	results := make(chan error, maxSessionOps)
 	for i := range maxSessionOps {
-		go func() { results <- h.call(alice, "s"+strconv.Itoa(i)) }()
+		go func() { results <- call(alice, "s"+strconv.Itoa(i)) }()
 	}
 	for range maxSessionOps {
 		select {
@@ -971,9 +975,9 @@ func TestSessionWorkIsCapped(t *testing.T) {
 			t.Fatalf("a call within the cap ended with %v", err)
 		}
 	}
-	wantErr(t, h.call(alice, "s"+strconv.Itoa(maxSessionOps)), ErrBusy)
+	wantErr(t, call(alice, "s"+strconv.Itoa(maxSessionOps)), ErrBusy)
 	site.Set(func(k *toolconntest.Knobs) { k.Token = nil })
-	if err := h.call(bob, "s0"); err != nil {
+	if err := call(bob, "s0"); err != nil {
 		t.Errorf("somebody else's call: %v", err)
 	}
 	letGo()
@@ -982,7 +986,7 @@ func TestSessionWorkIsCapped(t *testing.T) {
 			t.Errorf("a call within the cap: %v", err)
 		}
 	}
-	if err := h.call(alice, "s"+strconv.Itoa(maxSessionOps)); err != nil {
+	if err := call(alice, "s"+strconv.Itoa(maxSessionOps)); err != nil {
 		t.Errorf("a call after the others: %v", err)
 	}
 }
