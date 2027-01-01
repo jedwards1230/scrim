@@ -948,8 +948,8 @@ paths:
         `409`). The source's metadata file is duplicated verbatim onto the copy, so every field it
         records comes across — authored title/description/icon, and the recorded `owner` and
         `grants` along with them (a derived default icon stays derived from the target's own id) —
-        except that an overwritten target keeps its own `owner`, and on a hub, when the source's
-        owner is not the target's or the target has an Editor grant, the target keeps its own `grants`
+        except that an overwritten or recovered target keeps its own `owner` and `labels`.
+        On a hub, when the owners differ or the target has an Editor grant, the target keeps its own `grants`
         and none of the source's come across. An existing target whose metadata cannot be read is
         `500`, left as it is. A source exceeding the copy size or
         file-count limit is `413`. Besides the bearer credentials every machine-API write takes,
@@ -1005,6 +1005,63 @@ paths:
           $ref: '#/components/responses/CopyConflict'
         '428':
           $ref: '#/components/responses/VersionRequired'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
+  /api/canvases/{id}/labels:
+    patch:
+      tags: [canvases]
+      operationId: updateCanvasLabels
+      summary: Add or remove labels on a hub canvas.
+      description: >-
+        Hub only. Requires Editor or stronger. Browser sessions must prove same origin.
+        Removals are applied before additions, atomically against the current label set.
+        Adding an existing label or removing an absent one has no effect. Labels do not
+        change the canvas's content version or create a snapshot.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+      requestBody:
+        required: true
+        description: Additions and removals. At least one list must be nonempty.
+        content:
+          application/json:
+            example: {add: [Needs review], remove: [Draft]}
+            schema:
+              type: object
+              properties:
+                add:
+                  type: array
+                  items: {$ref: '#/components/schemas/CanvasLabel'}
+                remove:
+                  type: array
+                  items: {$ref: '#/components/schemas/CanvasLabel'}
+      responses:
+        '200':
+          description: The resulting label set.
+          content:
+            application/json:
+              example: {labels: [Needs review]}
+              schema:
+                type: object
+                required: [labels]
+                properties:
+                  labels:
+                    type: array
+                    maxItems: 20
+                    items: {$ref: '#/components/schemas/CanvasLabel'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
         '413':
           $ref: '#/components/responses/PayloadTooLarge'
         '500':
@@ -3581,6 +3638,12 @@ components:
         version: {type: string, description: Current opaque canvas content version.}
         can_comment: {type: boolean}
         can_manage: {type: boolean}
+        can_edit_labels: {type: boolean, description: When true, the caller can apply label suggestions.}
+        labels:
+          type: array
+          description: Labels currently applied to the canvas, omitted when empty.
+          maxItems: 20
+          items: {$ref: '#/components/schemas/CanvasLabel'}
         threads:
           type: array
           items: {$ref: '#/components/schemas/CommentThread'}
@@ -3649,6 +3712,8 @@ components:
         version: {type: string, description: Canvas content version reviewed by this message.}
         created_at: {type: string, format: date-time}
         can_delete: {type: boolean}
+        suggested_label:
+          $ref: '#/components/schemas/CanvasLabel'
     CreateCommentRequest:
       type: object
       required: [body, version]
@@ -3656,6 +3721,10 @@ components:
         body: {type: string, maxLength: 8192, description: At most 8 KiB measured in UTF-8 bytes.}
         version: {type: string, description: Current canvas content version from listComments.}
         thread_id: {type: string, description: Root message ID for a reply. Omit to start a thread.}
+        suggested_label:
+          $ref: '#/components/schemas/CanvasLabel'
+          type: string
+          description: Optional recommendation only; it does not change the canvas's labels.
         anchor:
           $ref: '#/components/schemas/CommentAnchor'
         offer_assignment: {type: boolean, default: false, description: Let other Editors select this posting agent on this canvas. Requires an Editor device or OAuth agent on an Accounts hub.}
@@ -4032,6 +4101,13 @@ components:
         - sse_clients
         - active
 
+    CanvasLabel:
+      type: string
+      description: >-
+        Case-sensitive plain text, 1–48 Unicode characters after trimming, with at least one
+        visible character. Controls and invisible formatting are not allowed, except for
+        the joiners used in some scripts and emoji.
+      examples: [Needs review]
     Canvas:
       type: object
       description: One canvas, as returned by the canvas CRUD routes.
@@ -4042,6 +4118,11 @@ components:
           type: string
         description:
           type: string
+        labels:
+          type: array
+          description: Labels visible to anyone who can view this canvas. Omitted when empty or on a local daemon.
+          maxItems: 20
+          items: {$ref: '#/components/schemas/CanvasLabel'}
         icon:
           type: string
           description: Emoji glyph — the value given at creation, or a deterministic default derived from the id.
@@ -4084,8 +4165,8 @@ components:
         can_edit:
           type: boolean
           description: >-
-            `true` in a hub's list when the caller's role lets it change the canvas's files and
-            restore snapshots; otherwise omitted. A browser session still can't write files.
+            `true` in a hub's list when the caller's role lets it change canvas files or labels
+            and restore snapshots; otherwise omitted. Browser sessions cannot use the bearer-only file routes.
             Descriptive only: the hub checks again on every change. Additive.
       required:
         - id

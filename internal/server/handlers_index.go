@@ -5,6 +5,7 @@ import (
 	_ "embed"
 	"fmt"
 	"net/http"
+	"slices"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -28,6 +29,9 @@ type indexCanvas struct {
 	UpdatedAgo  string
 	SSEClients  int
 
+	Labels        []string
+	CanEditLabels bool // an Accounts hub browser session with Edit access
+
 	// The fields below are populated only under OIDC (see handleIndex); on a
 	// non-OIDC hub / the default daemon they are all zero, and the template's
 	// {{if $.OIDC}} guards mean they render nothing -- keeping that path's
@@ -40,10 +44,11 @@ type indexCanvas struct {
 }
 
 type indexData struct {
-	Canvases  []indexCanvas
-	Version   string
-	CanManage bool // at least one card has a Share and Delete menu
-	Hub       bool
+	Canvases      []indexCanvas
+	Version       string
+	CanManage     bool // at least one card has a Share and Delete menu
+	CanEditLabels bool // at least one card can open the label editor
+	Hub           bool
 
 	// DeletedKept is how long the hub keeps a deleted canvas, for the question
 	// before deleting one; empty when it doesn't. Deleted links to those it has.
@@ -82,6 +87,12 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 	oidcActive := s.oidcAuth != nil
 	c := claimsFrom(r.Context())
 	data := indexData{Version: version.Short(), Hub: s.isHub(), OIDC: oidcActive}
+	labelSession := s.HubMode() == HubModeAccounts && sessionIDFrom(r.Context()) != ""
+	timeFormat := time.RFC3339
+	if data.Hub {
+		timeFormat = time.RFC3339Nano
+		slices.SortStableFunc(infos, func(a, b canvas.Info) int { return b.ModTime.Compare(a.ModTime) })
+	}
 	if oidcActive {
 		data.Account = accountFrom(c)
 		data.DeletedKept = s.deletedKept()
@@ -96,9 +107,14 @@ func (s *Server) handleIndex(w http.ResponseWriter, r *http.Request) {
 			Icon:        info.Icon,
 			Color:       info.Color,
 			URL:         fmt.Sprintf("/c/%s/", info.ID),
-			UpdatedAt:   info.ModTime.UTC().Format(time.RFC3339),
+			UpdatedAt:   info.ModTime.UTC().Format(timeFormat),
 			UpdatedAgo:  relativeAge(time.Since(info.ModTime)),
 			SSEClients:  s.hub.canvasClientCount(info.ID),
+		}
+		if data.Hub {
+			ic.Labels = info.Labels
+			ic.CanEditLabels = labelSession && info.MetaErr == nil && c.Can(identity.Edit, ownerOrAdmin(info.Owner), info.Grants)
+			data.CanEditLabels = data.CanEditLabels || ic.CanEditLabels
 		}
 		if oidcActive {
 			decorateCanvasIdentity(&ic, info, c)

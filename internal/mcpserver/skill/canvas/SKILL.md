@@ -29,8 +29,8 @@ URL. Every write reloads the open tab, so the user watches the page change.
   setting is theirs to change.
 - **Hub** (there is a `canvas_capabilities` tool): canvases are on a shared
   server, each owned by a person and private until shared. The URL works wherever
-  the hub is reachable. Read `references/hub.md` before sharing, handling
-  comments, restoring versions, storing data, or editing with other writers.
+  the hub is reachable. Read `references/hub.md` before sharing, labeling,
+  handling comments, restoring versions, storing data, or editing with other writers.
 
 If tools answer that the machine isn't logged in, pass the message on to the user.
 Don't work around it with a local server or a local file.
@@ -90,5 +90,5 @@ saying it works there. A check in a full browser alone does not prove that.
 | Read | When |
 |---|---|
 | `references/canvas-design.md` | Before writing a page's HTML, CSS or JS |
-| `references/hub.md` | On a hub: sharing, comments, versions, stored data, pages that read tools, several writers. Also before `push` |
+| `references/hub.md` | On a hub: sharing, labels, comments, versions, stored data, pages that read tools, several writers. Also before `push` |
 | `references/cli.md` | When working from a shell, or the user asks about the `scrim` command |

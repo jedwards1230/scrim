@@ -102,6 +102,7 @@ type canvasWire struct {
 	Owner      string                `json:"owner"`
 	Visibility *apiclient.Visibility `json:"visibility"`
 	CanEdit    bool                  `json:"can_edit"`
+	Labels     []string              `json:"labels"`
 }
 
 func (c canvasWire) toInfo(linkBase string) CanvasInfo {
@@ -121,6 +122,7 @@ func (c canvasWire) toInfo(linkBase string) CanvasInfo {
 		Owner:      c.Owner,
 		Visibility: c.Visibility,
 		CanEdit:    c.CanEdit,
+		Labels:     c.Labels,
 	}
 }
 

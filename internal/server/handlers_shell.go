@@ -92,6 +92,7 @@ type shellData struct {
 	// OIDC, and to the admin token when the metadata cannot be read.
 	Role     string
 	Comments bool
+	Labels   []string
 	// CanHistory offers the saved versions, which only an editor may open.
 	// VersionLabels words the automatic ones, by operation.
 	CanHistory    bool
@@ -304,6 +305,9 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		OIDC:          s.oidcAuth != nil,
 		UpdatedAt:     info.ModTime.UTC().Format(time.RFC3339),
 		UpdatedAgo:    relativeAge(time.Since(info.ModTime)),
+	}
+	if data.Hub {
+		data.Labels = info.Labels
 	}
 	if blocked {
 		data.Blocked, data.BlockedMark, data.FrameToken = true, blockedShellMark(r, id), frameTok

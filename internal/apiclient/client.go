@@ -87,9 +87,10 @@ type StatusResponse struct {
 
 // CanvasResponse mirrors one canvas entry from /api/canvases.
 type CanvasResponse struct {
-	ID          string `json:"id"`
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
+	ID          string   `json:"id"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Labels      []string `json:"labels,omitempty"` // applied labels, hub only
 	// Icon and Color are always populated: Icon is either the custom value
 	// given at creation time or a deterministic default derived from ID,
 	// and Color is always derived from ID (see internal/canvas.DefaultIcon

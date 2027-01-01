@@ -307,6 +307,11 @@ func TestHubAdminCopyKeepsStrandedOwner(t *testing.T) {
 	s, ts := newHubTestServer(t, nil, "")
 	ownedCanvas(t, s, "bobs", "bob@example.com")
 	ownedCanvas(t, s, "stranded", "alice@example.com")
+	label := hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/stranded/labels", hubToken, []byte(`{"add":["Production"]}`))
+	_ = label.Body.Close()
+	if label.StatusCode != http.StatusOK {
+		t.Fatalf("label stranded target: HTTP %d", label.StatusCode)
+	}
 	versions := s.cfg.VersionsDir()
 	if _, err := snapshot.Create(canvas.Dir(s.canvasesDir, "stranded"), versions, "stranded", ""); err != nil {
 		t.Fatal(err)
@@ -319,8 +324,15 @@ func TestHubAdminCopyKeepsStrandedOwner(t *testing.T) {
 	if resp.StatusCode != http.StatusOK {
 		t.Fatalf("admin copy over a stranded canvas = %d, want 200", resp.StatusCode)
 	}
-	if owner, _, _ := canvas.LoadOwnerGrants(s.metaDir, "stranded"); owner.Address != "alice@example.com" {
-		t.Errorf("owner after the copy = %q, want alice's", owner)
+	info, err := canvas.Get(s.canvasesDir, s.metaDir, "stranded")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if info.Owner.Address != "alice@example.com" {
+		t.Errorf("owner after the copy = %q, want alice's", info.Owner)
+	}
+	if len(info.Labels) != 1 || info.Labels[0] != "Production" {
+		t.Errorf("recovered target labels = %q, want Production", info.Labels)
 	}
 	if got := snapshotsOf(t, versions, "stranded"); len(got) != 1 {
 		t.Errorf("the copy dropped the stranded canvas's snapshots: %+v", got)

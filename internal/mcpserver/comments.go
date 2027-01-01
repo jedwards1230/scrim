@@ -26,7 +26,7 @@ const commentsApp = "comments"
 func registerCommentTools(srv *mcp.Server, b *hubBackend) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_comments",
-		Description: "Read a hub canvas's review threads and current version. Includes resolved threads unless open_only is set. Compare each message's version with the current version. An optional HTML element anchor is valid only for the root message's reviewed version. " + feedbackWarning,
+		Description: "Read a hub canvas's review threads and current version, including optional suggested_label on messages. Includes resolved threads unless open_only is set. Compare each message's version with the current version. An optional HTML element anchor is valid only for the root message's reviewed version. " + feedbackWarning,
 		Annotations: toolAnnotations("list_comments", "List canvas comments", false, true),
 	}, b.handleListComments)
 	// The app hangs on a tool of its own. Agents call list_comments all the
@@ -46,7 +46,7 @@ func registerCommentTools(srv *mcp.Server, b *hubBackend) {
 	}, b.handleCommentInbox)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "post_comment",
-		Description: "Publish a plain-text hub comment or reply about the version you reviewed. Requires comment access. On conflict, re-read the thread and canvas before deciding whether to post. " + feedbackWarning,
+		Description: "Publish a plain-text hub comment or reply about the version you reviewed. Requires comment access. An optional suggested_label proposes a label without applying it. On conflict, re-read the thread and canvas before deciding whether to post. " + feedbackWarning,
 		Annotations: toolAnnotations("post_comment", "Post a canvas comment", false, false),
 	}, b.handlePostComment)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -109,13 +109,14 @@ type commentThread struct {
 		Acknowledged bool   `json:"acknowledged"`
 	} `json:"assignment,omitempty"`
 	Messages []struct {
-		ID        string `json:"id"`
-		Body      string `json:"body"`
-		Author    string `json:"author"`
-		Agent     string `json:"agent,omitempty"`
-		Version   string `json:"version"`
-		CreatedAt string `json:"created_at"`
-		CanDelete bool   `json:"can_delete"`
+		ID             string `json:"id"`
+		Body           string `json:"body"`
+		Author         string `json:"author"`
+		Agent          string `json:"agent,omitempty"`
+		Version        string `json:"version"`
+		CreatedAt      string `json:"created_at"`
+		CanDelete      bool   `json:"can_delete"`
+		SuggestedLabel string `json:"suggested_label,omitempty"`
 	} `json:"messages"`
 }
 
@@ -145,6 +146,7 @@ type postCommentInput struct {
 	Body            string `json:"body" jsonschema:"plain text to publish (up to 8 KiB)"`
 	ThreadID        string `json:"thread_id,omitempty" jsonschema:"root message id to reply to; omit to start a new thread"`
 	OfferAssignment bool   `json:"offer_assignment,omitempty" jsonschema:"explicit editor opt-in: let other editors of this canvas assign feedback to this agent while this message remains and the agent retains access; off by default"`
+	SuggestedLabel  string `json:"suggested_label,omitempty" jsonschema:"optional label to propose without applying it; 1 to 48 characters after trimming, case-sensitive, no control characters"`
 }
 
 type postCommentOutput struct {
@@ -238,6 +240,9 @@ func (b *hubBackend) handlePostComment(ctx context.Context, _ *mcp.CallToolReque
 	}
 	if in.OfferAssignment {
 		body["offer_assignment"] = true
+	}
+	if in.SuggestedLabel != "" {
+		body["suggested_label"] = in.SuggestedLabel
 	}
 	if err := b.canvasComments(ctx, in.ID, "", "", body, &out); err != nil {
 		return errorResult(err.Error()), postCommentOutput{}, nil

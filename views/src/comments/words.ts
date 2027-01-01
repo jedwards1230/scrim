@@ -47,7 +47,11 @@ const LINE_BREAK = /\r\n|[\n\r\v\f\u0085\u2028\u2029]/;
  * "> ", so a comment can't pass for the person's own words or for ours.
  */
 export function chatText(canvas: string, thread: Thread, quote: string, everyone: string[]): string {
-  const lines = thread.messages.flatMap((message) => `${byline(message, everyone)}: ${message.body}`.split(LINE_BREAK));
+  const lines = thread.messages.flatMap((message) => {
+    const reply = `${byline(message, everyone)}: ${message.body}`;
+    const details = message.suggestedLabel ? `${reply}\nSuggested label: ${message.suggestedLabel}` : reply;
+    return details.split(LINE_BREAK);
+  });
   // The page's name and the words on it come from the canvas, so they are quoted too.
   const flat = (text: string) => text.replace(new RegExp(LINE_BREAK, "g"), " ");
   if (quote) lines.unshift(flat(`Text on the canvas: "${quote}"`));

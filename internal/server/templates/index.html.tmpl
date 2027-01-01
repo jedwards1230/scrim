@@ -97,7 +97,7 @@
   }
   .card-btn:hover { border-color: var(--muted); }
   /* The share dialog's own styling is shared verbatim with the canvas shell. */
-{{if .CanManage}}{{template "share-css" .}}{{end}}{{if .Hub}}
+{{if or .CanManage .CanEditLabels}}{{template "share-css" .}}{{end}}{{if .Hub}}
 {{template "hub-header-css" .}}  .gallery, footer {
     width: min(100%, 78rem); padding-inline: var(--gutter); margin-inline: auto;
   }
@@ -111,14 +111,26 @@
   #gallery-status { color: var(--muted); font-size: 0.8rem; font-variant-numeric: tabular-nums; }
   .gallery-deleted { margin-left: auto; min-height: 2.25rem; border-radius: 0.4rem; line-height: 1.4rem; }
   .gallery-deleted:hover { background: var(--bg); }
-  .gallery-search { position: relative; width: min(100%, 19rem); }
-  .gallery-search svg { position: absolute; top: 50%; left: 0.7rem; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
-  .gallery-search input {
-    width: 100%; padding: 0.5rem 0.7rem 0.5rem 2.1rem;
-    font: inherit; color: var(--fg);
+  .gallery-filters {
+    display: flex; flex-wrap: wrap; align-items: end; gap: 0.65rem;
+    max-width: 100%; margin: 0 0 1rem;
+  }
+  .gallery-filters[hidden] { display: none; }
+  .gallery-field { display: grid; gap: 0.3rem; min-width: 0; }
+  .gallery-field label { color: var(--muted); font-size: 0.78rem; font-weight: 600; }
+  .gallery-search { position: relative; }
+  .gallery-query { flex: 1 1 14rem; max-width: 24rem; }
+  .gallery-select { flex: 0 1 11rem; }
+  .gallery-field input, .gallery-field select {
+    width: 100%; min-width: 0; min-height: 2.5rem; padding: 0.5rem 0.65rem;
+    font: inherit; font-size: 0.9rem; color: var(--fg);
     background: var(--card-bg); border: 1px solid var(--border); border-radius: 0.4rem;
   }
+  .gallery-search svg { position: absolute; top: 50%; left: 0.7rem; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
+  .gallery-search input { padding-left: 2.1rem; }
   .gallery-search input::placeholder { color: var(--muted); }
+  #gallery-clear-filters { min-height: 2.5rem; }
+  #gallery-clear-filters[hidden] { display: none; }
   .gallery .grid { max-width: none; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr)); gap: 0.9rem; }
   .gallery .card-wrap {
     --card-radius: 0.5rem;
@@ -155,7 +167,16 @@
   .gallery .card h2 { margin: 0 0 0.25rem; font-size: 1rem; line-height: 1.3; overflow-wrap: anywhere; }
   .gallery .card:hover h2, .gallery .card:focus-visible h2 { text-decoration: underline; text-underline-offset: 0.15em; }
   .gallery .card .desc { margin: 0 0 0.5rem; min-height: 0; font-size: 0.82rem; line-height: 1.4; overflow-wrap: anywhere; }
-  .gallery .card .desc:empty, .gallery .badges:empty { display: none; }
+  .gallery .card .desc:empty, .gallery .badges:empty, .gallery-labels:empty { display: none; }
+  .gallery-labels {
+    display: flex; flex-wrap: wrap; gap: 0.3rem; margin: 0.15rem 0 0.5rem;
+    padding: 0; list-style: none;
+  }
+  .gallery-label {
+    max-width: 100%; padding: 0.1rem 0.45rem; border: 1px solid var(--border);
+    border-radius: 999px; color: var(--fg); background: var(--bg);
+    font-size: 0.75rem; overflow-wrap: anywhere;
+  }
   .gallery .badges { align-items: center; gap: 0.2rem 0.45rem; margin: 0.2rem 0 0.45rem; color: var(--muted); font-size: 0.78rem; }
   .badges [hidden] { display: none; }
   .badges .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -190,10 +211,29 @@
   .empty p { margin: 0.45rem 0 0; line-height: 1.5; }
   .empty .btn { margin-top: 0.85rem; }
   .menu-item-danger, .share-error { color: light-dark(#b42318, #ff9589); }
+{{if .CanEditLabels}}
+  #gallery-label-dialog { max-height: calc(100% - 1.5rem); padding: clamp(0.8rem, 4vw, 1.25rem); }
+  #gallery-label-dialog .gallery-field { flex: 1; }
+  #gallery-label-dialog .btn { min-height: 2.5rem; }
+  #gallery-label-dialog .btn[aria-disabled="true"] { cursor: wait; opacity: 0.65; }
+  .label-form { display: flex; gap: 0.5rem; align-items: end; margin-top: 0.65rem; }
+  .label-form[hidden] { display: none; }
+  .label-dialog-list li { max-width: 100%; }
+  .label-dialog-list .gallery-label {
+    display: inline-flex; align-items: center; gap: 0.4rem; min-height: 2.5rem;
+    padding: 0.3rem 0.65rem; font: inherit; font-size: 0.85rem; text-align: start;
+  }
+  .label-dialog-list .gallery-label:hover { border-color: var(--muted); }
+  .label-remove-icon { flex: none; color: var(--muted); font-size: 1.1rem; }
+  .label-dialog-note { margin: 0; }
+  #gallery-label-status:not(:empty) { margin-top: 0.75rem; }
+{{end}}
   footer { max-width: none; margin-block: 1.75rem 0; }
   footer small { display: block; padding-block: 0.75rem; border-top: 1px solid var(--border); font-size: 0.78rem; }
   @media (max-width: 36rem) {
-    .gallery-search { width: 100%; }
+    .gallery-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    .gallery-query { grid-column: 1 / -1; max-width: none; }
+    #gallery-clear-filters { grid-column: 1 / -1; justify-self: start; }
     .gallery .grid { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.6rem; }
     .gallery .card-wrap { --card-padding: 0.55rem; }
     .gallery .card .desc { display: none; }
@@ -217,16 +257,34 @@
       <h1>Canvases</h1>
       {{if .Canvases}}<span id="gallery-status" role="status">{{len .Canvases}} {{if eq (len .Canvases) 1}}canvas{{else}}canvases{{end}}</span>{{end}}
     </div>
-    {{if .Deleted}}<a class="btn gallery-deleted" href="/deleted">Recently deleted</a>
-    {{end}}{{if .Canvases}}<div id="gallery-search" class="gallery-search" role="search" hidden>
-      <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
-      <input id="canvas-search" type="search" aria-label="Search canvases" placeholder="Search canvases&hellip;">
-    </div>{{end}}
+    {{if .Deleted}}<a class="btn gallery-deleted" href="/deleted">Recently deleted</a>{{end}}
   </div>
+  {{if .Canvases}}<div id="gallery-filters" class="gallery-filters" role="search" aria-label="Find canvases" hidden>
+    <div class="gallery-field gallery-query">
+      <label for="canvas-search">Search canvases</label>
+      <div class="gallery-search">
+        <svg width="17" height="17" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" aria-hidden="true"><circle cx="10.5" cy="10.5" r="6.5"/><path d="m16 16 4 4"/></svg>
+        <input id="canvas-search" type="search" placeholder="Title, description, ID, or owner">
+      </div>
+    </div>
+    <div class="gallery-field gallery-select">
+      <label for="canvas-label-filter">Label</label>
+      <select id="canvas-label-filter"></select>
+    </div>
+    <div class="gallery-field gallery-select">
+      <label for="canvas-sort">Sort by</label>
+      <select id="canvas-sort">
+        <option value="recent">Recently updated</option>
+        <option value="oldest">Oldest updated</option>
+        <option value="title">Title (A–Z)</option>
+      </select>
+    </div>
+    <button id="gallery-clear-filters" class="btn" type="button" aria-label="Clear gallery filters" hidden>Clear filters</button>
+  </div>{{end}}
 {{end}}{{if .Canvases}}
 <div class="grid">
   {{range .Canvases}}
-  {{if $.Hub}}<article class="card-wrap{{if .CanManage}} has-actions{{end}}">
+  {{if $.Hub}}<article class="card-wrap{{if or .CanManage .CanEditLabels}} has-actions{{end}}">
     <div class="card-preview">
       <iframe src="{{.URL}}?__scrim_preview" title="Preview of {{.Title}}" loading="lazy" inert aria-hidden="true" sandbox="" referrerpolicy="no-referrer" tabindex="-1"></iframe>
     </div>
@@ -241,6 +299,7 @@
       {{if .OwnerLabel}}<span class="by">by <bdi title="owner">{{.OwnerLabel}}</bdi></span>{{end}}
       {{if .CanManage}}<span data-shared="{{.ID}}"{{if not .Shared}} hidden{{end}}>Shared</span>{{end}}
     </div>{{end}}
+    {{if $.Hub}}<ul class="gallery-labels" role="list" aria-label="Canvas labels">{{range .Labels}}<li class="gallery-label"><bdi>{{.}}</bdi></li>{{end}}</ul>{{end}}
     <div class="meta">
       <time data-updated datetime="{{.UpdatedAt}}">Updated {{.UpdatedAgo}}</time>
       <span class="viewers{{if and $.Hub (gt .SSEClients 0)}} live{{end}}" data-viewers>
@@ -250,11 +309,12 @@
     </div>
     {{if $.Hub}}</div>{{end}}
   </a>
-  {{if .CanManage}}<div class="card-actions menu-wrap">
+  {{if or .CanManage .CanEditLabels}}<div class="card-actions menu-wrap">
     <button id="card-more-{{.ID}}" class="card-more" type="button" data-menu aria-expanded="false" aria-controls="card-menu-{{.ID}}" aria-label="Actions for {{.Title}}" title="Actions">{{template "more-icon"}}</button>
     <div id="card-menu-{{.ID}}" class="menu" aria-labelledby="card-more-{{.ID}}" hidden>
-      <button class="menu-item" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share&hellip;</button>
-      <button class="menu-item menu-item-danger" type="button" data-delete="{{.ID}}" data-title="{{.Title}}">Delete&hellip;</button>
+      {{if .CanEditLabels}}<button class="menu-item" type="button" data-edit-labels="{{.ID}}">Edit labels&hellip;</button>{{end}}
+      {{if .CanManage}}<button class="menu-item" type="button" data-share="{{.ID}}"{{if .Owned}} data-owned{{end}} data-title="{{.Title}}">Share&hellip;</button>
+      <button class="menu-item menu-item-danger" type="button" data-delete="{{.ID}}" data-title="{{.Title}}">Delete&hellip;</button>{{end}}
     </div>
   </div>{{end}}{{if $.Hub}}</article>{{end}}
   {{end}}
@@ -262,8 +322,8 @@
 {{if .Hub}}
   <div id="gallery-no-results" class="empty" hidden>
     <h2>No matching canvases</h2>
-    <p>Try a different title, description, ID, or owner.</p>
-    <button id="clear-canvas-search" class="btn" type="button">Clear search</button>
+    <p>Try a different search or label, or clear the filters to see all your canvases.</p>
+    <button id="gallery-clear-results" class="btn" type="button">Clear filters</button>
   </div>
 {{end}}{{else if .Hub}}
   <div class="empty">
@@ -275,46 +335,185 @@
 {{end}}{{if .Hub}}</main>{{end}}
 <footer>{{if .Hub}}<small>scrim &middot; {{.Version}}</small>{{else}}scrim {{.Version}}{{end}}</footer>
 {{if .CanManage}}
-{{template "share-dialog" .}}{{end}}
-<script>
+ {{template "share-dialog" .}}{{end}}{{if .CanEditLabels}}
+ <dialog id="gallery-label-dialog" aria-labelledby="gallery-label-title" aria-describedby="gallery-label-canvas">
+   <form class="dialog-head" method="dialog">
+     <h2 id="gallery-label-title">Edit labels</h2>
+     <button class="btn" value="close">Close</button>
+   </form>
+   <p id="gallery-label-canvas" class="share-summary"></p>
+   <section aria-labelledby="gallery-applied-title">
+     <h3 id="gallery-applied-title">On this canvas</h3>
+     <ul id="gallery-applied-labels" class="gallery-labels label-dialog-list" role="list" aria-labelledby="gallery-applied-title"></ul>
+     <p id="gallery-no-applied" class="muted label-dialog-note" hidden>No labels yet.</p>
+   </section>
+   <section aria-labelledby="gallery-add-title">
+     <h3 id="gallery-add-title">Add a label</h3>
+     <form id="gallery-reuse-label" class="label-form">
+       <div class="gallery-field">
+         <label for="gallery-existing-label">Existing label</label>
+         <select id="gallery-existing-label" required></select>
+       </div>
+       <button class="btn" type="submit">Reuse label</button>
+     </form>
+     <p id="gallery-no-reuse" class="muted label-dialog-note" hidden>No other labels from your visible canvases to reuse.</p>
+     <form id="gallery-create-label" class="label-form">
+       <div class="gallery-field">
+         <label for="gallery-new-label">New label</label>
+         <input id="gallery-new-label" type="text" aria-describedby="gallery-label-limit" autocomplete="off" required autofocus>
+       </div>
+       <button class="btn" type="submit">Create label</button>
+     </form>
+     <p id="gallery-label-limit" class="muted label-dialog-note">Up to 20 labels per canvas, 48 characters per label.</p>
+   </section>
+   <p id="gallery-label-status" class="muted label-dialog-note" role="status"></p>
+   <p id="gallery-label-error" class="share-error" role="alert" hidden></p>
+ </dialog>{{end}}
+ <script>
 {{template "theme-js" .}}
-{{template "menu-js" .}}{{if and .Hub .Canvases}}
+{{template "menu-js" .}}
 (function () {
+{{if and .Hub .Canvases}}
   var search = document.getElementById("canvas-search");
+  var labelFilter = document.getElementById("canvas-label-filter");
+  var sort = document.getElementById("canvas-sort");
+  var clearFilters = document.getElementById("gallery-clear-filters");
+  var clearResults = document.getElementById("gallery-clear-results");
   var status = document.getElementById("gallery-status");
   var empty = document.getElementById("gallery-no-results");
-  var cards = Array.from(document.querySelectorAll(".gallery .card"), function (link) {
+  var grid = document.querySelector(".gallery .grid");
+  var cards = new Map();
+  var labelSources = new Map();
+  var labelCatalog;
+  var labelRevision = 0;
+  var noLabels = [];
+  var textOrder = new Intl.Collator();
+  var labelPrefix = "label:";
+
+  grid.querySelectorAll(".card").forEach(function (link) {
+    var id = link.dataset.id;
     var owner = link.querySelector('[title="owner"]');
-    return {
-      element: link.parentElement,
-      // Cache searchable text once. Live ages, viewer counts, and sharing
-      // badges update independently of what the viewer typed.
-      text: [link.dataset.id, link.querySelector("h2").textContent,
-        link.querySelector(".desc").textContent, owner ? owner.textContent : ""].join(" ").toLowerCase()
-    };
+    var title = link.querySelector("h2").textContent;
+    var time = link.querySelector("[data-updated]");
+    var chips = link.querySelector(".gallery-labels");
+    var labels = Array.from(chips.querySelectorAll("bdi"), function (chip) { return chip.textContent; });
+    if (labels.length) labelSources.set(id, labels);
+    cards.set(id, {
+      id: id, title: title, element: link.parentElement, chips: chips,
+      time: time, updated: Date.parse(time.dateTime),
+      count: link.querySelector("[data-count]"), viewers: link.querySelector("[data-viewers]"),
+      // Search only content, not the age, viewer count or sharing badges.
+      text: [id, title, link.querySelector(".desc").textContent, owner ? owner.textContent : ""].join(" ").toLowerCase()
+    });
   });
+
+  function sameLabels(a, b) {
+    return a.length === b.length && a.every(function (label, i) { return label === b[i]; });
+  }
+
+  function labelText(label) {
+    var text = document.createElement("bdi");
+    text.textContent = label;
+    return text;
+  }
+
+  function setCanvasLabels(id, labels) {
+    if (sameLabels(labelSources.get(id) || noLabels, labels)) return false;
+    if (labels.length) labelSources.set(id, labels);
+    else labelSources.delete(id);
+    var card = cards.get(id);
+    if (card) {
+      card.chips.replaceChildren(...labels.map(function (label) {
+        var chip = document.createElement("li");
+        chip.className = "gallery-label";
+        chip.appendChild(labelText(label));
+        return chip;
+      }));
+    }
+    return true;
+  }
+
+  function updateCatalog() {
+    var labels = new Set(), filterable = new Set();
+    labelSources.forEach(function (applied, id) {
+      var onCard = cards.has(id);
+      applied.forEach(function (label) {
+        labels.add(label);
+        if (onCard) filterable.add(label);
+      });
+    });
+    var selected = labelFilter.value;
+    labelCatalog = Array.from(labels).sort(textOrder.compare);
+    labelFilter.replaceChildren(new Option("All labels", "all"), new Option("Unlabelled", "unlabelled"));
+    var group = document.createElement("optgroup");
+    group.label = "Canvas labels";
+    labelCatalog.forEach(function (label) {
+      if (filterable.has(label)) group.appendChild(new Option(label, labelPrefix + label));
+    });
+    // Don't quietly broaden a filter when the last card with its label changes.
+    if (selected.startsWith(labelPrefix) && !filterable.has(selected.slice(labelPrefix.length))) {
+      group.appendChild(new Option(selected.slice(labelPrefix.length), selected));
+    }
+    if (group.childElementCount) labelFilter.appendChild(group);
+    labelFilter.value = selected || "all";
+{{if .CanEditLabels}}
+    if (labelDialog.open) syncLabelDialog();
+{{end}}
+  }
+
   function filter() {
     var query = search.value.trim().toLowerCase();
     var terms = query ? query.split(/\s+/) : [];
+    var selected = labelFilter.value;
+    var selectedLabel = selected.slice(labelPrefix.length);
+    var filtered = !!query || selected !== "all";
     var count = 0;
     cards.forEach(function (card) {
-      var matches = terms.every(function (term) { return card.text.includes(term); });
+      var labels = labelSources.get(card.id) || noLabels;
+      var labelMatch = selected === "all" || (selected === "unlabelled" ? !labels.length : labels.includes(selectedLabel));
+      var matches = labelMatch && terms.every(function (term) { return card.text.includes(term); });
       card.element.hidden = !matches;
       if (matches) count++;
     });
+    clearFilters.hidden = !filtered;
+    clearResults.textContent = selected === "all" ? "Clear search" : "Clear filters";
     empty.hidden = count !== 0;
-    var label = count + (query ? (count === 1 ? " match" : " matches") : (count === 1 ? " canvas" : " canvases"));
+    var label = count + (filtered ? (count === 1 ? " match" : " matches") : (count === 1 ? " canvas" : " canvases"));
     if (status.textContent !== label) status.textContent = label;
   }
+
+  function sortCards() {
+    var order = sort.value;
+    var sorted = Array.from(cards.values()).sort(function (a, b) {
+      var primary = order === "title" ? textOrder.compare(a.title, b.title) :
+        order === "oldest" ? a.updated - b.updated : b.updated - a.updated;
+      return primary || (a.id < b.id ? -1 : a.id > b.id ? 1 : 0);
+    });
+    var next = grid.firstElementChild;
+    var focused = document.activeElement;
+    sorted.forEach(function (card) {
+      if (card.element === next) next = next.nextElementSibling;
+      // Where supported, moving a card preserves its loaded preview iframe.
+      else if (grid.moveBefore) grid.moveBefore(card.element, next);
+      else grid.insertBefore(card.element, next);
+    });
+    if (document.activeElement !== focused && grid.contains(focused)) focused.focus({ preventScroll: true });
+  }
+
   search.addEventListener("input", filter);
-  document.getElementById("clear-canvas-search").addEventListener("click", function () {
+  labelFilter.addEventListener("change", filter);
+  sort.addEventListener("change", sortCards);
+  function resetFilters() {
     search.value = "";
+    labelFilter.value = "all";
+    updateCatalog();
     filter();
     search.focus();
-  });
-  filter();
-{{if .CanManage}}
-{{template "delete-js" .}}
+  }
+  clearFilters.addEventListener("click", resetFilters);
+  clearResults.addEventListener("click", resetFilters);
+
+{{if or .CanManage .CanEditLabels}}
   // Close a card's menu once an item is picked. This runs before the item's own
   // handler (capture), with focus back on the button that opened the menu, so
   // the Share dialog later hands focus to something visible.
@@ -325,6 +524,9 @@
       menu.previousElementSibling.focus();
     }, true);
   });
+{{end}}
+{{if .CanManage}}
+{{template "delete-js" .}}
   document.querySelectorAll("[data-delete]").forEach(function (btn) {
     btn.addEventListener("click", function () {
       var element = btn.closest(".card-wrap");
@@ -334,9 +536,11 @@
       deleteCanvas(btn.dataset.delete, btn.dataset.title).then(function (deleted) {
         btn.disabled = false;
         if (!deleted) return;
-        cards = cards.filter(function (card) { return card.element !== element; });
-        if (!cards.length) { window.location.reload(); return; } // the server renders the empty gallery
+        cards.delete(btn.dataset.delete);
+        if (!cards.size) { window.location.reload(); return; } // the server renders the empty gallery
         element.remove();
+        labelRevision++;
+        if (labelSources.delete(btn.dataset.delete)) updateCatalog();
         filter();
         search.focus();
       }).catch(function (e) {
@@ -349,10 +553,152 @@
       });
     });
   });
-{{end}}  document.getElementById("gallery-search").hidden = false;
-})();
 {{end}}
-(function () {
+{{if .CanEditLabels}}
+  var labelDialog = document.getElementById("gallery-label-dialog");
+  var appliedList = document.getElementById("gallery-applied-labels");
+  var reuseForm = document.getElementById("gallery-reuse-label");
+  var existingLabel = document.getElementById("gallery-existing-label");
+  var createForm = document.getElementById("gallery-create-label");
+  var newLabel = document.getElementById("gallery-new-label");
+  var labelStatus = document.getElementById("gallery-label-status");
+  var labelError = document.getElementById("gallery-label-error");
+  var editing, appliedInDialog, choicesInDialog;
+
+  function setBusy(busy) {
+    labelDialog.querySelectorAll("form:not([method=dialog]) button, [data-remove-label]").forEach(function (button) {
+      if (busy) button.setAttribute("aria-disabled", "true");
+      else button.removeAttribute("aria-disabled");
+    });
+  }
+
+  function syncLabelDialog() {
+    var labels = labelSources.get(editing.id) || noLabels;
+    if (!sameLabels(appliedInDialog, labels)) {
+      var focused = document.activeElement;
+      var removing = focused.hasAttribute("data-remove-label");
+      var focusedIndex = removing ? appliedInDialog.indexOf(focused.dataset.removeLabel) : -1;
+      appliedInDialog = labels;
+      appliedList.replaceChildren(...labels.map(function (label) {
+        var item = document.createElement("li");
+        var button = document.createElement("button");
+        button.type = "button";
+        button.className = "btn gallery-label";
+        button.dataset.removeLabel = label;
+        button.setAttribute("aria-label", "Remove label: " + label);
+        var icon = document.createElement("span");
+        icon.className = "label-remove-icon";
+        icon.setAttribute("aria-hidden", "true");
+        icon.textContent = "×";
+        button.append(labelText(label), icon);
+        item.appendChild(button);
+        return item;
+      }));
+      if (removing) {
+        var index = labels.indexOf(focused.dataset.removeLabel);
+        if (index === -1) index = Math.min(focusedIndex, labels.length - 1);
+        (index >= 0 ? appliedList.children[index].firstElementChild : newLabel).focus();
+      }
+    }
+    document.getElementById("gallery-no-applied").hidden = labels.length !== 0;
+
+    var choices = labelCatalog.filter(function (label) { return !labels.includes(label); });
+    if (!sameLabels(choicesInDialog, choices)) {
+      choicesInDialog = choices;
+      var selected = existingLabel.value;
+      var placeholder = new Option("Choose a label", "");
+      placeholder.disabled = true;
+      existingLabel.replaceChildren(placeholder, ...choices.map(function (label) { return new Option(label, label); }));
+      existingLabel.value = choices.includes(selected) ? selected : "";
+    }
+    if (!choices.length && reuseForm.contains(document.activeElement)) newLabel.focus();
+    reuseForm.hidden = !choices.length;
+    document.getElementById("gallery-no-reuse").hidden = !!choices.length;
+    setBusy(editing.savingLabels);
+  }
+
+  function editLabels(btn) {
+    editing = cards.get(btn.dataset.editLabels);
+    document.getElementById("gallery-label-canvas").textContent = editing.title;
+    labelError.hidden = true;
+    labelStatus.textContent = editing.savingLabels ? "Saving labels…" : "";
+    newLabel.value = "";
+    existingLabel.value = "";
+    syncLabelDialog();
+    labelDialog.showModal();
+  }
+
+  function patchLabel(intent, label) {
+    var card = editing;
+    if (card.savingLabels) return;
+    card.savingLabels = true;
+    labelError.hidden = true;
+    labelStatus.textContent = "Saving labels…";
+    setBusy(true);
+    var change = {};
+    change[intent] = [label];
+    fetch("/api/canvases/" + encodeURIComponent(card.id) + "/labels", {
+      method: "PATCH", credentials: "same-origin",
+      headers: { "Content-Type": "application/json" }, body: JSON.stringify(change)
+    }).catch(function () {
+      throw new Error("Couldn't reach the hub. Check your connection and try again.");
+    }).then(async function (resp) {
+      if (resp.ok) return resp.json();
+      if (resp.status === 400) {
+        var problem = await resp.json();
+        throw new Error(problem.error);
+      }
+      if (resp.status === 403 || resp.status === 404) throw new Error("You can no longer edit labels on this canvas.");
+      throw new Error("Couldn't save labels (HTTP " + resp.status + "). Try again.");
+    }).then(function (result) {
+      if (!cards.has(card.id)) return;
+      // A poll started before this edit finished may still carry the old labels.
+      labelRevision++;
+      if (setCanvasLabels(card.id, result.labels)) {
+        updateCatalog();
+        filter();
+      }
+      if (labelDialog.open && editing === card) {
+        if (intent === "add" && newLabel.value === label) newLabel.value = "";
+        labelStatus.textContent = "Labels saved.";
+      }
+    }).catch(function (err) {
+      if (labelDialog.open && editing === card) {
+        labelStatus.textContent = "";
+        labelError.textContent = err.message;
+        labelError.hidden = false;
+      }
+    }).finally(function () {
+      card.savingLabels = false;
+      if (labelDialog.open && editing === card) setBusy(false);
+    });
+  }
+
+  appliedInDialog = choicesInDialog = noLabels;
+  document.querySelectorAll("[data-edit-labels]").forEach(function (btn) {
+    btn.addEventListener("click", function () { editLabels(btn); });
+  });
+  appliedList.addEventListener("click", function (event) {
+    var button = event.target.closest("[data-remove-label]");
+    if (button) patchLabel("remove", button.dataset.removeLabel);
+  });
+  reuseForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    patchLabel("add", existingLabel.value);
+  });
+  createForm.addEventListener("submit", function (event) {
+    event.preventDefault();
+    patchLabel("add", newLabel.value);
+  });
+  labelDialog.addEventListener("close", function () {
+    (editing.element.hidden ? search : editing.element.querySelector(".card-more")).focus();
+  });
+{{end}}
+  updateCatalog();
+  filter();
+  sortCards();
+  document.getElementById("gallery-filters").hidden = false;
+{{end}}
   // Live per-canvas SSE viewer counts, kept fresh by polling GET
   // /api/canvases -- the same endpoint apiclient.ListCanvases already
   // calls -- rather than opening a second, dashboard-wide SSE connection.
@@ -365,11 +711,49 @@
   var POLL_INTERVAL_MS = 3000;
 {{template "timefmt-js" .}}
   document.querySelectorAll("[data-updated]").forEach(function (el) { showAge(el, el.dateTime, "Updated "); });
+{{if and .Hub .Canvases}}
+  var pollSequence = 0, appliedPoll = 0;
+{{end}}
   function refresh() {
+{{if and .Hub .Canvases}}
+    var revision = labelRevision;
+    var poll = ++pollSequence;
+{{end}}
     fetch("/api/canvases", { credentials: "same-origin" })
-      .then(function (resp) { return resp.ok ? resp.json() : []; })
+      .then(function (resp) { return resp.ok ? resp.json() : null; })
       .then(function (canvases) {
-        (canvases || []).forEach(function (c) {
+        if (!canvases) return;
+{{if and .Hub .Canvases}}
+        if (poll <= appliedPoll) return;
+        appliedPoll = poll;
+        var labelled = revision === labelRevision ? new Set() : null;
+        var labelsChanged = false, agesChanged = false;
+        canvases.forEach(function (c) {
+          if (labelled && c.labels && c.labels.length) {
+            labelled.add(c.id);
+            labelsChanged = setCanvasLabels(c.id, c.labels) || labelsChanged;
+          }
+          var card = cards.get(c.id);
+          if (!card) return;
+          showAge(card.time, c.modified_at, "Updated ");
+          var updated = Date.parse(c.modified_at);
+          if (card.updated !== updated) {
+            card.updated = updated;
+            agesChanged = true;
+          }
+          card.count.textContent = c.sse_clients;
+          card.viewers.classList.toggle("live", c.sse_clients > 0);
+        });
+        if (labelled) labelSources.forEach(function (_, id) {
+          if (!labelled.has(id)) labelsChanged = setCanvasLabels(id, noLabels) || labelsChanged;
+        });
+        if (labelsChanged) {
+          updateCatalog();
+          filter();
+        }
+        if (agesChanged && sort.value !== "title") sortCards();
+{{else}}
+        canvases.forEach(function (c) {
           var card = document.querySelector('.card[data-id="' + CSS.escape(c.id) + '"]');
           if (!card) return;
           var countEl = card.querySelector("[data-count]");
@@ -378,6 +762,7 @@
           if (countEl) countEl.textContent = c.sse_clients;
           if (viewersEl) viewersEl.classList.toggle("live", c.sse_clients > 0);
         });
+{{end}}
       })
       .catch(function () {
         // The daemon may be mid-restart, or fetch itself unsupported/blocked;

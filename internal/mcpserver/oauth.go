@@ -674,6 +674,8 @@ var toolScopes = map[string]string{
 	// canvas storage (#201, hub mode only)
 	"set_canvas_data":    scopeWrite,
 	"delete_canvas_data": scopeWrite,
+	// canvas labels (hub mode only)
+	"update_canvas_labels": scopeWrite,
 }
 
 // requiredScope returns the scope a tool call requires, defaulting an unmapped

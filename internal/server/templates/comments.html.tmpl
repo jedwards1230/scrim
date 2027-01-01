@@ -49,12 +49,16 @@
   #comments-panel .comment-delete { font-size: 0.78rem; color: var(--muted); border-color: transparent; }
   #comments-panel .comment-delete:hover { border-color: var(--border); color: var(--fg); }
   #comments-panel .btn:disabled { opacity: 0.55; cursor: default; }
-  #comments-panel textarea, #comments-panel select {
+  #comments-panel textarea, #comments-panel select, #comment-suggested-label {
     background: var(--bg); color: var(--fg); font: inherit; border: 1px solid var(--border);
     padding: 0.45rem 0.55rem; border-radius: 0.5rem;
   }
   #comments-panel select { flex: 1; min-width: 0; }
   #comment-body { display: block; width: 100%; margin: 0.45rem 0; resize: vertical; }
+  #comment-label-options { margin-bottom: 0.55rem; }
+  #comment-label-options summary { cursor: pointer; }
+  #comment-suggested-label { display: block; width: 100%; margin-top: 0.35rem; }
+  .comment-suggestion { margin-top: 0.5rem; }
   #comment-label { font-weight: 600; flex: 1; min-width: 0; }
   #comment-location:not([hidden]), .comment-location {
     display: flex; width: 100%; gap: 0.45rem; justify-content: space-between;
@@ -70,7 +74,7 @@
     #comments-panel:not([hidden]) { grid-area: 2 / 1; z-index: 1; border-left: none; }
     .comments-open:not(.comment-inspecting) .frame { visibility: hidden; }
     .comment-inspecting #comments-panel:not([hidden]) { display: none; }
-    #comments-panel textarea, #comments-panel select { font-size: 1rem; }
+    #comments-panel textarea, #comments-panel select, #comment-suggested-label { font-size: 1rem; }
     #comments-panel .btn { min-height: 2.4rem; }
   }
 {{end}}
@@ -101,6 +105,11 @@
       <button class="btn" type="button" id="comment-clear-anchor">Remove element</button>
     </div>
     <textarea id="comment-body" rows="3" required placeholder="Add a comment…" aria-describedby="comment-version" aria-keyshortcuts="Control+Enter Meta+Enter"></textarea>
+    <details id="comment-label-options">
+      <summary class="comment-note">Suggest a label</summary>
+      <label class="comment-note" for="comment-suggested-label">Label name (optional)</label>
+      <input id="comment-suggested-label" type="text" dir="auto" maxlength="96" placeholder="e.g. Needs review">
+    </details>
     <div class="comment-row">
       <span id="comment-version" role="status"></span>
       <button class="btn" id="comment-submit" type="submit" title="Ctrl or ⌘ + Enter">Post comment</button>
@@ -113,7 +122,8 @@
 {{define "comments-js"}}(function () {
   var toggle = document.getElementById("comments-toggle");
   if (!toggle) return;
-  var base = "/api/canvases/" + encodeURIComponent({{.ID}}) + "/comments";
+  var canvasAPI = "/api/canvases/" + encodeURIComponent({{.ID}});
+  var base = canvasAPI + "/comments";
   var panel = document.getElementById("comments-panel");
   var close = document.getElementById("comments-close");
   var status = document.getElementById("comments-status");
@@ -123,6 +133,11 @@
   var label = document.getElementById("comment-label");
   var newThread = document.getElementById("comment-new");
   var body = document.getElementById("comment-body");
+  var labelOptions = document.getElementById("comment-label-options");
+  var suggestedLabel = document.getElementById("comment-suggested-label");
+  var canvasLabels = document.getElementById("canvas-menu-labels");
+  var canvasLabelList = canvasLabels.querySelector("ul");
+  var appliedLabels = new Set(Array.from(canvasLabelList.children, function (li) { return li.textContent; }));
   var version = document.getElementById("comment-version");
   var review = document.getElementById("comment-review");
   var submit = document.getElementById("comment-submit");
@@ -258,7 +273,8 @@
         endInspection("That element couldn’t be attached. Try picking again.");
         return;
       }
-      drafts.set("", { body: body.value, version: i.version, anchor: { page: a.page, selector: a.selector } });
+      drafts.set("", { body: body.value, suggestedLabel: suggestedLabel.value, version: i.version,
+        anchor: { page: a.page, selector: a.selector } });
       endInspection("", false);
       compose("");
     } else if (i.action === "show" && d.result === "shown") {
@@ -284,16 +300,20 @@
   clearAnchor.addEventListener("click", function () {
     var draft = drafts.get("");
     delete draft.anchor;
-    if (!draft.body) drafts.delete("");
+    if (!draft.body && !draft.suggestedLabel) drafts.delete("");
     updateComposer();
     body.focus();
   });
   function compose(id, keepFocus) {
     if (saving) return;
     endInspection("", false);
+    var switched = target !== id;
     target = id;
     var draft = drafts.get(id);
     body.value = draft ? draft.body : "";
+    suggestedLabel.value = draft && draft.suggestedLabel || "";
+    if (switched) labelOptions.open = !!suggestedLabel.value;
+    validateLabel();
     updateComposer();
     if (!keepFocus) body.focus();
   }
@@ -319,6 +339,7 @@
     submit.textContent = target ? "Post reply" : "Post comment";
     submit.disabled = saving || needsRefresh || picking || unavailable || stale || !draft || !draft.body.trim();
     body.readOnly = saving;
+    suggestedLabel.readOnly = saving;
     review.hidden = !stale || unavailable || !!anchor;
     review.disabled = saving || needsRefresh;
     version.className = stale || unavailable ? "comment-stale" : "comment-note";
@@ -330,17 +351,27 @@
     version.title = draft ? draft.version : data.version;
   }
 
-  body.addEventListener("input", function () {
+  function validateLabel() {
+    suggestedLabel.setCustomValidity(Array.from(suggestedLabel.value.trim()).length > 48 ? "Use at most 48 characters." : "");
+  }
+  function updateDraft() {
     var draft = drafts.get(target);
-    if (!body.value && !(draft && draft.anchor)) drafts.delete(target);
-    else if (draft) draft.body = body.value;
-    else drafts.set(target, { body: body.value, version: data.version });
+    var keep = body.value || suggestedLabel.value || draft && draft.anchor;
+    if (!keep) drafts.delete(target);
+    else {
+      if (!draft) drafts.set(target, draft = { version: data.version });
+      draft.body = body.value;
+      draft.suggestedLabel = suggestedLabel.value;
+    }
     if (target) {
       var reply = document.getElementById("comment-reply-" + target);
-      if (reply && !!draft !== !!body.value) reply.textContent = body.value ? "Resume reply" : "Reply";
+      if (reply) reply.textContent = keep ? "Resume reply" : "Reply";
     }
+    validateLabel();
     updateComposer();
-  });
+  }
+  body.addEventListener("input", updateDraft);
+  suggestedLabel.addEventListener("input", updateDraft);
   body.addEventListener("keydown", function (e) {
     if (e.key === "Enter" && (e.ctrlKey || e.metaKey) && !e.isComposing) {
       e.preventDefault();
@@ -360,6 +391,7 @@
     if (submit.disabled) return;
     var draft = drafts.get(target);
     var payload = { body: draft.body, version: draft.version };
+    if (draft.suggestedLabel && draft.suggestedLabel.trim()) payload.suggested_label = draft.suggestedLabel;
     if (target) payload.thread_id = target;
     else if (draft.anchor) payload.anchor = draft.anchor;
     change("", "POST", payload);
@@ -392,6 +424,16 @@
     var text = element("p", "", m.body);
     text.dir = "auto";
     box.append(by, meta, text);
+    if (m.suggested_label) {
+      var row = element("div", "comment-row comment-note comment-suggestion", "Suggested label:");
+      row.append(element("bdi", "", m.suggested_label));
+      if (appliedLabels.has(m.suggested_label)) row.append(element("span", "", "· Applied"));
+      else if (data.can_edit_labels) {
+        var apply = action("apply-label-" + m.id, "Apply label", function () { applyLabel(m.suggested_label, apply); });
+        row.append(apply);
+      }
+      box.append(row);
+    }
     return box;
   }
 
@@ -506,6 +548,7 @@
       if (request.signal.aborted) return;
       if (text !== lastResponse || needsRefresh) {
         data = JSON.parse(text);
+        syncLabels(data.labels || []);
         needsRefresh = false;
         render();
         lastResponse = text;
@@ -535,6 +578,48 @@
     pending = null;
   }
 
+  function syncLabels(labels) {
+    if (labels.length === appliedLabels.size && labels.every(function (name) { return appliedLabels.has(name); })) return;
+    appliedLabels = new Set(labels);
+    canvasLabels.hidden = !labels.length;
+    canvasLabelList.replaceChildren(...labels.map(function (value) {
+      var item = element("li", "", value);
+      item.dir = "auto";
+      return item;
+    }));
+  }
+
+  async function applyLabel(name, button) {
+    if (saving) return;
+    cancelRefresh();
+    refreshQueued = true;
+    saving = true;
+    button.disabled = true;
+    error.textContent = "";
+    updateComposer();
+    try {
+      var response = await fetch(canvasAPI + "/labels", {
+        method: "PATCH", redirect: "error", signal: AbortSignal.timeout(REQUEST_TIMEOUT_MS),
+        headers: { "Content-Type": "application/json" }, body: JSON.stringify({ add: [name] }),
+      });
+      var result = await response.json().catch(function () { return {}; });
+      if (!response.ok) {
+        error.textContent = result.error || "Couldn’t apply the label (HTTP " + response.status + ").";
+        return;
+      }
+      syncLabels(result.labels);
+      lastResponse = null; // the read may match the pre-write state if another editor updated it
+      render();
+    } catch (e) {
+      error.textContent = "Couldn’t confirm the label change. It’s safe to try applying it again.";
+    } finally {
+      saving = false;
+      button.disabled = false;
+      updateComposer();
+      if (refreshQueued) refresh();
+    }
+  }
+
   async function change(path, method, payload) {
     if (saving) return;
     endInspection("", false);
@@ -556,15 +641,19 @@
         reloadNoted = false; // another draft may still hold the reload
         if (!path) {
           drafts.delete(target);
-          body.value = "";
-          if (submit === document.activeElement) body.focus();
+          if (submit === document.activeElement || document.activeElement === suggestedLabel) body.focus();
+          body.value = suggestedLabel.value = "";
+          labelOptions.open = false;
+          validateLabel();
         }
       } else if (!path && response.status === 409) {
         // Don't let a failed readback make the previous version usable again.
         drafts.get(target).conflict = true;
         needsRefresh = true;
       } else {
-        error.textContent = "Couldn’t save this change (HTTP " + response.status + ").";
+        var result = await response.json().catch(function () { return {}; });
+        error.textContent = response.status === 400 && result.error ||
+          "Couldn’t save this change (HTTP " + response.status + ").";
       }
     } catch (e) {
       error.textContent = "Couldn’t confirm the change. Check the thread before trying again.";

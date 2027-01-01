@@ -71,6 +71,7 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodGet, "/api/canvases/foo/files"},
 		{http.MethodGet, "/api/canvases/foo/files/index.html"},
 		{http.MethodPost, "/api/canvases/foo/copy"},
+		{http.MethodPatch, "/api/canvases/foo/labels"},
 		{http.MethodGet, "/api/canvases/foo/snapshots"},
 		{http.MethodGet, "/api/canvases/foo/snapshots/bar/files/index.html"},
 		{http.MethodGet, "/api/openapi.yaml"},

@@ -209,6 +209,7 @@ type Info struct {
 	ID          string
 	Title       string
 	Description string
+	Labels      []string
 	// Icon is the canvas's emoji glyph: either an explicit value given at
 	// creation time, or a deterministic default derived from ID (see
 	// DefaultIcon) when none was given.
@@ -308,6 +309,7 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 		PreviousOwner:        existing.PreviousOwner,
 		PreviousOwnerSubject: existing.PreviousOwnerSubject,
 		Grants:               existing.Grants,
+		Labels:               existing.Labels,
 	}
 	m.setOwner(owner)
 	if existing.Owner != "" {
@@ -317,7 +319,7 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 	// grants) leaves no metadata file at all -- matching the pre-owner
 	// behavior, so a delete of such a canvas has nothing to remove.
 	if m.Title == "" && m.Description == "" && m.Icon == "" && m.Owner == "" && m.OwnerSubject == "" &&
-		m.PreviousOwner == "" && m.PreviousOwnerSubject == "" && len(m.Grants) == 0 {
+		m.PreviousOwner == "" && m.PreviousOwnerSubject == "" && len(m.Grants) == 0 && len(m.Labels) == 0 {
 		return dir, nil
 	}
 	if err := writeMeta(metaDir, id, m); err != nil {
@@ -357,14 +359,20 @@ var ErrMetaUnknownFields = errors.New("canvas metadata has fields this version d
 // grants, but one that exists and cannot be read or parsed is an error
 // wrapping ErrMetaUnreadable.
 func LoadOwnerGrants(metaDir, id string) (owner Ref, grants []Grant, err error) {
+	owner, grants, _, err = LoadOwnerGrantsAndLabels(metaDir, id)
+	return owner, grants, err
+}
+
+// LoadOwnerGrantsAndLabels reads access and labels from the same metadata record.
+func LoadOwnerGrantsAndLabels(metaDir, id string) (Ref, []Grant, []string, error) {
 	if err := ValidateID(id); err != nil {
-		return Ref{}, nil, err
+		return Ref{}, nil, nil, err
 	}
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
-		return Ref{}, nil, err
+		return Ref{}, nil, nil, err
 	}
-	return m.owner(), m.grants(), nil
+	return m.owner(), m.grants(), m.Labels, nil
 }
 
 // SetOwner writes canvas id's owner -- label and subject together, so a
@@ -914,8 +922,8 @@ func CopyMeta(metaDir, from, to string) error {
 // target: canvas from's metadata is carried onto to exactly as CopyMeta
 // carries it, except that to's owner is set to owner -- label and subject, so
 // a copy across owners never carries from's owner subject -- and to keeps its
-// own previous owner (that is to's history, not from's). It is ONE atomic write
-// under to's metadata lock, so there is never a moment when to is recorded
+// own previous owner and labels, including when its directory is stranded.
+// It is one atomic write under to's metadata lock, so to is never recorded
 // with from's owner, and a failure leaves to's previous metadata in place. A
 // source metadata file that exists but cannot be parsed is an error rather
 // than a silent reset to defaults, and so is target metadata that exists but
@@ -948,7 +956,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 			return fmt.Errorf("parsing canvas metadata %s: %w", from, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
-		// Source carries no metadata: the target keeps only its owner.
+		// Source carries no metadata; keep the target's own fields below.
 	default:
 		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
 	}
@@ -962,6 +970,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 	}
 	m.setOwner(owner)
 	m.PreviousOwner, m.PreviousOwnerSubject = cur.PreviousOwner, cur.PreviousOwnerSubject
+	m.Labels = cur.Labels
 	m.DeletingAt = nil
 	return writeMeta(metaDir, to, m)
 }
@@ -1027,8 +1036,9 @@ func UpdateSubjects(metaDir, id string, edit func(*Subjects) bool) (bool, error)
 }
 
 type meta struct {
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
 	// Icon is only populated here when explicitly given (e.g. `scrim add
 	// --icon`); an empty Icon means Info.Icon falls back to DefaultIcon(id).
 	Icon string `json:"icon,omitempty"`
@@ -1189,6 +1199,7 @@ func infoFrom(id string, m meta) Info {
 		ID:            id,
 		Title:         m.Title,
 		Description:   m.Description,
+		Labels:        m.Labels,
 		Icon:          cmp.Or(m.Icon, DefaultIcon(id)),
 		Color:         DefaultColor(id),
 		Owner:         m.owner(),

@@ -42,6 +42,10 @@
   white-space: pre-wrap;
 }
 
+.suggestion {
+  margin-top: 4px;
+}
+
 .warn {
   color: var(--warn);
 }
@@ -63,8 +67,18 @@
   display: none;
 }
 
-.actions input {
+.reply-box {
+  align-items: end;
+}
+
+.reply-box > input, .suggestion-field {
   flex: 1 1 200px;
+  min-width: 0;
+}
+
+.suggestion-field {
+  display: grid;
+  gap: 4px;
 }
 
 .status {
