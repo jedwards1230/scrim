@@ -21,7 +21,7 @@ const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><
 const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}}' };
 
 // Each worker has a hub of its own. Tests that share a canvas here must still
-// pass alone, since they may run in different workers.
+// pass alone and in any order, since they may run in different workers.
 test.describe.configure({ mode: "parallel" });
 test.use({
   canvases: {
