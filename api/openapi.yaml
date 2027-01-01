@@ -2158,6 +2158,70 @@ paths:
         '503':
           $ref: '#/components/responses/ToolSettingsUnavailable'
 
+  /api/tool-connections/inspect:
+    post:
+      tags: [tool-connections]
+      operationId: inspectToolServer
+      summary: Find out how people sign in at a remote MCP server.
+      description: >-
+        Has the hub contact a public HTTPS address, and the issuer it names, without a login.
+        Saves nothing and registers no client. Use the answer to fill in
+        `POST /api/tool-connections`. Needs a hub with `allow_personal_servers`, and the
+        top-level `settings_token` from the list.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/ToolSettingsToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                url:
+                  type: string
+                  format: uri
+                  maxLength: 2048
+                  example: https://mcp.example.com/mcp
+              required: [url]
+      responses:
+        '200':
+          description: What adding this address takes.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ToolServerInspection'
+        '400':
+          $ref: '#/components/responses/ToolSettingsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: The settings token is stale or the session ended. Reload before retrying.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: The session, the account or the hub already has as many checks under way as it may.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '502':
+          description: >-
+            There is no MCP server there, it or its issuer can't be reached, or it doesn't say how
+            people sign in. The error says which.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ToolSettingsUnavailable'
+
   /api/tool-connections/{server}:
     delete:
       tags: [tool-connections]
@@ -4687,6 +4751,11 @@ components:
           type: string
           description: The host the server runs on.
           example: notes.example.com
+        url:
+          type: string
+          format: uri
+          description: The server's MCP endpoint.
+          example: https://notes.example.com/mcp
         state:
           type: string
           enum: [no_sign_in, connected, disconnected, reconnect]
@@ -4707,7 +4776,28 @@ components:
         settings_token:
           type: string
           description: Send in `X-Scrim-Settings` when changing this server's registry entry or tool settings.
-      required: [name, host, state, personal, tools, settings_token]
+      required: [name, host, url, state, personal, tools, settings_token]
+    ToolServerInspection:
+      type: object
+      properties:
+        auth:
+          type: string
+          enum: [oauth, none]
+        issuer:
+          type: string
+          format: uri
+          description: The authorization server it names. Present only with `oauth`.
+        needs_client_id:
+          type: boolean
+          description: >-
+            The issuer registers no clients by itself, so a public client has to be registered
+            there by hand first.
+        problem:
+          type: string
+          description: >-
+            What the issuer lacks that a personal server needs. Present only if this server can't
+            be used as a personal one.
+      required: [auth, needs_client_id]
     ToolChoice:
       type: object
       properties:

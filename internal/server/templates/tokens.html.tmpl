@@ -7,57 +7,124 @@
 <style>
 {{template "hub-theme-css" .}}  * { box-sizing: border-box; }
   body { font-family: system-ui, sans-serif; margin: 0; background: var(--bg); color: var(--fg); }
-{{template "hub-header-css" .}}  main, footer { width: min(100%, 48rem); margin-inline: auto; padding-inline: var(--gutter); }
+{{template "hub-header-css" .}}  main, footer { width: min(100%, 64rem); margin-inline: auto; padding-inline: var(--gutter); }
   main { flex: 1 0 auto; padding-top: clamp(1rem, 3vw, 1.75rem); }
   .back { color: var(--muted); font-size: 0.82rem; font-weight: 600; text-decoration: none; }
   .back:hover { color: var(--fg); }
   h1 { margin: 0.5rem 0 1.5rem; font-size: clamp(1.45rem, 3vw, 2rem); letter-spacing: -0.035em; line-height: 1.15; }
   .btn {
-    display: inline-block; flex: none; min-height: 2.25rem; padding: 0.35rem 0.7rem;
+    display: inline-block; flex: none; min-height: 2.25rem; padding: 0.35rem 0.8rem;
     border: 1px solid var(--border); border-radius: 0.4rem; background: var(--card-bg); color: var(--fg);
     font: inherit; font-size: 0.82rem; text-decoration: none; cursor: pointer;
   }
   .btn:hover { background: var(--bg); border-color: var(--muted); }
-{{template "menu-css" .}}  section { margin-bottom: 2rem; }
-  h2 { font-size: 0.95rem; margin: 0 0 0.6rem; }
-  .card {
-    border: 1px solid var(--border); border-radius: 0.5rem;
-    padding: 0.85rem 1rem; background: var(--card-bg); margin-bottom: 0.6rem;
-  }
+  .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--card-bg); font-weight: 600; }
+  .btn.primary:hover { opacity: 0.88; }
+  .btn.quiet { border-color: transparent; background: none; color: var(--muted); }
+  .btn.quiet:hover { background: var(--accent-soft); color: var(--fg); }
+  .btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
+  .btn[hidden] { display: none; }
+{{template "menu-css" .}}  .layout { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 2.5rem; }
+  .page-nav { position: sticky; top: 1.5rem; align-self: start; display: grid; gap: 0.1rem; margin-left: -0.7rem; }
+  .page-nav a { padding: 0.4rem 0.7rem; border-radius: 0.4rem; color: var(--muted); font-size: 0.88rem; text-decoration: none; }
+  .page-nav a:hover { background: var(--accent-soft); color: var(--fg); }
+  section { margin-bottom: 2.75rem; scroll-margin-top: 1rem; }
+  h2 { font-size: 1.05rem; margin: 0 0 0.3rem; letter-spacing: -0.01em; }
+  h3 { font-size: 0.9rem; margin: 0 0 0.3rem; }
+  .section-head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .section-head h2 { margin: 0; }
+  .section-head + .note { margin-top: 0.3rem; }
+  /* One box per section, and a line between its rows. */
+  .panel { border: 1px solid var(--border); border-radius: 0.6rem; background: var(--card-bg); }
+  .panel > * { margin: 0; padding: 0.9rem 1.1rem; }
+  .panel > * + * { border-top: 1px solid var(--border); }
+  .panel > :focus-visible { outline-offset: -2px; border-radius: 0.6rem; }
+  #mint { margin: 0.75rem 0 0; }
   .mint-row { display: flex; flex-wrap: wrap; gap: 0.5rem; align-items: center; }
-  input[type="text"], input[type="email"] {
-    min-height: 2.25rem; padding: 0.4rem 0.55rem; border-radius: 0.4rem; font: inherit; font-size: 0.9rem;
+  input:not([type="checkbox"]), select {
+    min-height: 2.4rem; padding: 0.4rem 0.6rem; border-radius: 0.4rem; font: inherit; font-size: 0.9rem;
     border: 1px solid var(--border); background: var(--bg); color: var(--fg);
   }
+  input:focus-visible, select:focus-visible { outline-offset: 1px; }
   .mint-row input { flex: 1; min-width: 10rem; }
-  .token { display: flex; align-items: flex-start; justify-content: space-between; gap: 0.75rem; }
-  .token > div:first-child { flex: 1; min-width: 0; }
-  .token .name { font-weight: 600; overflow-wrap: anywhere; }
+  .token, .head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .token > div:first-child, .head > div:first-child { flex: 1; min-width: 0; }
+  .name { font-weight: 600; overflow-wrap: anywhere; }
   /* Recency leads: it's the one fact this page exists to surface, so it sits
      directly under the name in body-text weight, above the smaller detail. */
-  .token .lead { font-size: 0.88rem; margin-top: 0.2rem; }
-  .token .lead.never { color: var(--muted); }
-  .token .detail { font-size: 0.8rem; color: var(--muted); margin-top: 0.25rem; }
-  .token.revoked { opacity: 0.55; }
-  .pill { font-size: 0.7rem; border-radius: 999px; padding: 0.1rem 0.5rem; border: 1px solid var(--border); color: var(--muted); }
-  .badge {
-    font-size: 0.7rem; border-radius: 999px; padding: 0.1rem 0.5rem;
-    border: 1px solid var(--border); color: var(--muted);
-    margin-left: 0.4rem; white-space: nowrap;
+  .lead { font-size: 0.88rem; margin-top: 0.15rem; }
+  .lead.never { color: var(--muted); }
+  .detail { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; overflow-wrap: anywhere; }
+  .token.revoked .name, .token.revoked .lead { color: var(--muted); font-weight: 400; }
+  .pill, .badge {
+    font-size: 0.7rem; font-weight: 400; border-radius: 999px; padding: 0.1rem 0.5rem;
+    border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
   }
+  .badge { margin-left: 0.4rem; }
   .muted { color: var(--muted); font-size: 0.82rem; }
   .note { max-width: 42rem; line-height: 1.45; margin: 0 0 0.9rem; }
+  details.note { margin-top: 0.75rem; }
   #tool-result, #tool-list .note { font-size: 0.88rem; }
   #tool-result { outline: none; }
+  #tool-result.shown { padding: 0.6rem 0.8rem; border-radius: 0.4rem; background: var(--accent-soft); }
   #tool-result:not(.shown) { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
   #tool-result.failed { color: light-dark(#b42318, #ff9589); }
-  #tool-list .notice { margin-bottom: 0.9rem; }
   #tool-list .notice .note { margin-bottom: 0.5rem; }
-  #tool-list .detail { overflow-wrap: anywhere; }
+  .actions { display: flex; flex: none; gap: 0.25rem; }
+  .actions form { margin: 0; }
+  .status::before {
+    content: ""; display: inline-block; width: 0.5rem; height: 0.5rem; margin-right: 0.45rem;
+    border-radius: 50%; border: 1.5px solid var(--muted);
+  }
+  [data-state="connected"] .status::before, [data-state="no_sign_in"] .status::before {
+    border-color: transparent; background: light-dark(#2e7d4f, #6fc492);
+  }
+  [data-state="reconnect"] .status::before { border-color: transparent; background: light-dark(#b45309, #f0b45b); }
+  .url, .copy code { font: 0.8rem/1.45 ui-monospace, monospace; overflow-wrap: anywhere; }
+  .url { margin-top: 0.5rem; }
+  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.25rem; margin: 0.35rem 0 -0.35rem; }
+  .toolbar .detail { margin: 0 0.4rem 0 0; color: var(--fg); }
+  .toolbar .detail:empty { display: none; }
+  .toolbar .btn { padding-inline: 0.5rem; }
+  [aria-controls^="tools-of-"]::after { content: " \25be"; }
+  [aria-controls^="tools-of-"][aria-expanded="true"]::after { content: " \25b4"; }
+  .tools { margin-top: 0.5rem; }
+  .tools input[type="search"] { width: 100%; margin-top: 0.5rem; }
+  .choices {
+    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 0 1rem;
+    max-height: 20rem; margin-top: 0.5rem; overflow-y: auto;
+  }
+  .choices label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-size: 0.85rem; cursor: pointer; }
+  .choices label[hidden] { display: none; }
+  .choices label div { min-width: 0; overflow-wrap: anywhere; }
+  .choices input { flex: none; width: 1rem; height: 1rem; margin: 0 0 0 0.25rem; accent-color: var(--accent); }
+  dialog {
+    width: min(32rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); padding: 1.25rem; overflow-y: auto;
+    border: 1px solid var(--border); border-radius: 0.75rem; background: var(--card-bg); color: var(--fg);
+  }
+  dialog::backdrop { background: rgb(0 0 0 / 0.45); }
+  .field { display: grid; gap: 0.3rem; margin: 1rem 0 0; }
+  .field[hidden] { display: none; }
+  .field label, .field > span { font-size: 0.85rem; font-weight: 600; }
+  .field small { color: var(--muted); font-size: 0.78rem; line-height: 1.45; }
+  .found { margin: 1rem 0 0; padding: 0.6rem 0.8rem; border-radius: 0.4rem; background: var(--accent-soft); font-size: 0.88rem; overflow-wrap: anywhere; }
+  .copy { display: flex; align-items: center; justify-content: space-between; gap: 0.5rem; }
+  #tool-manual { margin-top: 1rem; font-size: 0.85rem; }
+  .dialog-actions { display: flex; justify-content: flex-end; gap: 0.5rem; margin-top: 1.25rem; }
   .disclosure { margin-top: 0.5rem; }
-  details.note summary { cursor: pointer; }
+  #revoked-list { margin-top: 0.6rem; }
+  summary { cursor: pointer; }
   details.note p { margin: 0.5rem 0 0; }
+  details.note .panel { margin-top: 0.5rem; color: var(--fg); font-size: 1rem; }
   .error { color: light-dark(#b42318, #ff9589); font-size: 0.82rem; margin-top: 0.5rem; }
+  .error:empty { display: none; }
+  @media (max-width: 52rem) {
+    .layout { display: block; }
+    .page-nav { position: static; display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1.75rem; }
+    .page-nav a { border: 1px solid var(--border); border-radius: 999px; }
+    /* Smaller text makes iOS zoom in on the field. */
+    input:not([type="checkbox"]), select { font-size: 1rem; }
+  }
   footer { margin-top: 1.75rem; }
   footer small { display: block; padding-block: 0.75rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.78rem; }
 </style>
@@ -66,68 +133,80 @@
 {{template "hub-header" .Account}}<main>
   <a class="back" href="/">&larr; Gallery</a>
   <h1>Devices &amp; access</h1>
-  <section id="sessions">
-    <h2>Browsers you're signed in from</h2>
-    <p class="muted note" id="session-note">
-      Signing one out takes effect on its next request. scrim records no IP addresses and no location.
-    </p>
-    <div id="session-list"><p class="muted">Loading&hellip;</p></div>
-    <div id="session-error" class="error" hidden></div>
-  </section>
-  <section id="agents">
-    <h2>Agents connected to your account</h2>
-    <p class="muted note" id="agent-note">Apps you let use scrim by signing in as you, named by their client ID.</p>
-    <div id="agent-list"><p class="muted">Loading&hellip;</p></div>
-    <div id="agent-error" class="error" hidden></div>
-    <details class="muted note">
-      <summary>What revoking an agent does</summary>
-      <p>
-        <strong>Revoking blocks that client here, immediately</strong>, and it stays blocked until you restore it on this page.
-        Only that one client registration is blocked: an app that registers again, for example after you
-        remove and re-add a connector, shows up here as a new connection, which you can revoke too.
-      </p>
-      <p>
-        It does <strong>not</strong> remove anything at your identity provider. To end that grant too, remove
-        scrim's authorization there. To cut a person off completely, disable them at the identity provider or
-        on this hub.
-      </p>
-    </details>
-  </section>
-{{if .ToolConnections}}{{template "tool-connections"}}{{end}}  <section id="access">
-    <h2>Devices that act as you</h2>
-    <p class="muted note">
-      A CLI, agent or MCP client with a device token. What it creates is yours, and it can do anything you can
-      until you revoke it. A device also stops working after 90 days unused, or a year after it was created.
-    </p>
-    <div id="token-list"><p class="muted">Loading&hellip;</p></div>
-    <div class="disclosure" id="revoked-wrap" hidden>
-      <button id="revoked-toggle" class="btn" type="button" aria-expanded="false" aria-controls="revoked-list">Show revoked and expired</button>
-      <div id="revoked-list" hidden></div>
-    </div>
-    <div id="token-error" class="error" hidden></div>
-  </section>
-  <section id="mint">
-    <h2>Add a device</h2>
-    <div class="card">
-{{- if .CanMint}}
-      <p class="muted note">
-        You'll <strong>sign in again</strong> to confirm it's you, then see the token once. Give each device its own.
-      </p>
-      <form id="mint-form" method="post" action="/tokens/mint">
-        <div class="mint-row">
-          <input id="mint-name" name="name" type="text" aria-label="Device name" placeholder="Device name (e.g. laptop CLI)">
-          <button id="mint-btn" class="btn" type="submit">Sign in again &amp; create</button>
-        </div>
-      </form>
-{{- else}}
-      <p class="muted note">
-        Creating a device token from the browser needs OIDC login, so that it can ask you to sign
-        in again first. This hub has none configured; the operator mints device tokens with the
-        admin push token (<code>POST /api/tokens</code>).
-      </p>
+  <div class="layout">
+  <nav class="page-nav" aria-label="On this page">
+{{- if .ToolConnections}}
+    <a href="#tool-connections">Tool connections</a>
 {{- end}}
-    </div>
-  </section>
+    <a href="#sessions">Browsers</a>
+    <a href="#agents">Agents</a>
+    <a href="#access">Devices</a>
+  </nav>
+  <div>
+{{if .ToolConnections}}{{template "tool-connections"}}{{end}}    <section id="sessions">
+      <h2>Browsers you're signed in from</h2>
+      <p class="muted note" id="session-note">
+        Signing one out takes effect on its next request. scrim records no IP addresses and no location.
+      </p>
+      <div id="session-list" class="panel"><p class="muted">Loading&hellip;</p></div>
+      <div id="session-error" class="error" hidden></div>
+    </section>
+    <section id="agents">
+      <h2>Agents connected to your account</h2>
+      <p class="muted note" id="agent-note">Apps you let use scrim by signing in as you, named by their client ID.</p>
+      <div id="agent-list" class="panel"><p class="muted">Loading&hellip;</p></div>
+      <div id="agent-error" class="error" hidden></div>
+      <details class="muted note">
+        <summary>What revoking an agent does</summary>
+        <p>
+          <strong>Revoking blocks that client here, immediately</strong>, and it stays blocked until you restore it on this page.
+          Only that one client registration is blocked: an app that registers again, for example after you
+          remove and re-add a connector, shows up here as a new connection, which you can revoke too.
+        </p>
+        <p>
+          It does <strong>not</strong> remove anything at your identity provider. To end that grant too, remove
+          scrim's authorization there. To cut a person off completely, disable them at the identity provider or
+          on this hub.
+        </p>
+      </details>
+    </section>
+    <section id="access">
+      <h2>Devices that act as you</h2>
+      <p class="muted note">
+        A CLI, agent or MCP client with a device token. What it creates is yours, and it can do anything you can
+        until you revoke it. A device also stops working after 90 days unused, or a year after it was created.
+      </p>
+      <div id="token-list" class="panel"><p class="muted">Loading&hellip;</p></div>
+      <div class="disclosure" id="revoked-wrap" hidden>
+        <button id="revoked-toggle" class="btn" type="button" aria-expanded="false" aria-controls="revoked-list">Show revoked and expired</button>
+        <div id="revoked-list" class="panel" hidden></div>
+      </div>
+      <div id="token-error" class="error" hidden></div>
+      <section id="mint" class="panel">
+      <div>
+        <h3>Add a device</h3>
+{{- if .CanMint}}
+        <p class="muted note">
+          You'll <strong>sign in again</strong> to confirm it's you, then see the token once. Give each device its own.
+        </p>
+        <form id="mint-form" method="post" action="/tokens/mint">
+          <div class="mint-row">
+            <input id="mint-name" name="name" type="text" aria-label="Device name" placeholder="Device name (e.g. laptop CLI)">
+            <button id="mint-btn" class="btn primary" type="submit">Sign in again &amp; create</button>
+          </div>
+        </form>
+{{- else}}
+        <p class="muted note">
+          Creating a device token from the browser needs OIDC login, so that it can ask you to sign
+          in again first. This hub has none configured; the operator mints device tokens with the
+          admin push token (<code>POST /api/tokens</code>).
+        </p>
+{{- end}}
+      </div>
+      </section>
+    </section>
+  </div>
+  </div>
 </main>
 <footer><small>scrim &middot; {{.Version}}</small></footer>
 <script>

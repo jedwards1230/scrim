@@ -57,11 +57,18 @@ func (*ToolError) Error() string { return "the tool reported an error" }
 
 // Fault is a tool server, or its authorization server, that did something the
 // hub can't work with or didn't answer. Its text is always one written here.
-type Fault struct{ text string }
+type Fault struct {
+	text string
+	// gap marks something a server's issuer lacks, which trying again or other
+	// settings don't change.
+	gap bool
+}
 
 func (f *Fault) Error() string { return f.text }
 
-func fault(text string) error { return &Fault{text} }
+func fault(text string) error { return &Fault{text: text} }
+
+func gap(text string) error { return &Fault{text: text, gap: true} }
 
 // reasons are the refusals of this package's own HTTP client. They come back
 // inside other errors, which can hold addresses and so are never passed on.
@@ -70,6 +77,9 @@ var (
 	errRedirect = fault("it redirected: list its final address")
 	errTooLarge = fault("its answer was too large")
 	errTimeout  = fault("it did not answer in time")
+
+	// errUndescribed is a server that has nothing where its metadata would be.
+	errUndescribed = fault("it does not describe its sign-in for this address")
 )
 
 // IsTooLarge and IsTimeout tell two Faults apart from the others.

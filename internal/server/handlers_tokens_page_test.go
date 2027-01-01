@@ -41,8 +41,8 @@ func TestAccessPageLeadsWithTheAccessList(t *testing.T) {
 	body := aliceAccessPage(t)
 
 	heading := strings.Index(body, "<h1>Devices &amp; access</h1>")
-	list := strings.Index(body, `<div id="token-list">`)
-	mint := strings.Index(body, `<section id="mint">`)
+	list := strings.Index(body, `<div id="token-list" class="panel">`)
+	mint := strings.Index(body, `<section id="mint" class="panel">`)
 	if heading < 0 || list < 0 || mint < 0 {
 		t.Fatalf("access page missing heading/list/mint section (heading=%d list=%d mint=%d)", heading, list, mint)
 	}
@@ -64,7 +64,7 @@ func TestAccessPageListsBrowserSessionsFirst(t *testing.T) {
 
 	for _, want := range []string{
 		`<section id="sessions">`,
-		`<div id="session-list">`,
+		`<div id="session-list" class="panel">`,
 		"Browsers you're signed in from",
 		"scrim records no IP addresses",
 		`fetch("/api/sessions"`,
@@ -85,8 +85,8 @@ func TestAccessPageListsBrowserSessionsFirst(t *testing.T) {
 		}
 	}
 
-	sessions := strings.Index(body, `<div id="session-list">`)
-	tokens := strings.Index(body, `<div id="token-list">`)
+	sessions := strings.Index(body, `<div id="session-list" class="panel">`)
+	tokens := strings.Index(body, `<div id="token-list" class="panel">`)
 	if sessions < 0 || tokens < 0 {
 		t.Fatalf("access page missing a list (sessions=%d tokens=%d)", sessions, tokens)
 	}
@@ -128,7 +128,7 @@ func TestAccessPageCollapsesRevoked(t *testing.T) {
 
 	for _, want := range []string{
 		`<button id="revoked-toggle" class="btn" type="button" aria-expanded="false" aria-controls="revoked-list">`,
-		`<div id="revoked-list" hidden>`,
+		`<div id="revoked-list" class="panel" hidden>`,
 		"Show revoked",
 	} {
 		if !strings.Contains(body, want) {
@@ -242,7 +242,7 @@ func TestAccessPageListsAgentConnections(t *testing.T) {
 
 	for _, want := range []string{
 		`<section id="agents">`,
-		`<div id="agent-list">`,
+		`<div id="agent-list" class="panel">`,
 		"Agents connected to your account",
 		`fetch("/api/agent-connections"`,
 		`name.textContent = a.client_id || "Unnamed client";`,
@@ -252,9 +252,9 @@ func TestAccessPageListsAgentConnections(t *testing.T) {
 		}
 	}
 
-	sessions := strings.Index(body, `<div id="session-list">`)
-	agents := strings.Index(body, `<div id="agent-list">`)
-	tokens := strings.Index(body, `<div id="token-list">`)
+	sessions := strings.Index(body, `<div id="session-list" class="panel">`)
+	agents := strings.Index(body, `<div id="agent-list" class="panel">`)
+	tokens := strings.Index(body, `<div id="token-list" class="panel">`)
 	if sessions < 0 || agents < 0 || tokens < 0 {
 		t.Fatalf("access page missing a list (sessions=%d agents=%d tokens=%d)", sessions, agents, tokens)
 	}

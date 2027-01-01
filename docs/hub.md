@@ -1336,9 +1336,14 @@ same-name suggestion does not replace them. Signing out while they are paused
 deletes the hub's copy of their logins. Revoke the grant at the provider if it
 also needs to end there.
 
-For a personal OAuth server, enter its issuer and either a public client ID
-registered with the exact callback shown by the hub, or leave the client ID
-empty if the issuer advertises Dynamic Client Registration for public clients.
+To add a personal server, a person pastes its address. The hub asks that address,
+without a login, how people sign in there, and shows the issuer it names before
+anything is saved. From then on only that issuer counts. If the issuer advertises
+Dynamic Client Registration for public clients, that is all. Otherwise the person
+registers a public client there with the exact callback the hub shows, and enters
+its ID. If the hub can't work it out, they can enter the issuer by hand. A server
+whose issuer lacks something in the next paragraph is refused here, with the
+reason. Many public services lack one of them today.
 Personal OAuth requires PKCE S256, an authorization response issuer (`iss`,
 RFC 9207), and an issuer-signed JWT access token whose only audience is the
 exact MCP URL. A personal entry cannot use opaque access tokens, a shared
@@ -1373,7 +1378,8 @@ metadata. Give the client only the access the user needs. `readOnlyHint` is the
 server's own word about a tool, not a permission boundary.
 
 **What a person sees.** The page calls the servers *services* and shows each one's
-`name`, host and how many of its tools the hub can use. *What connecting does* under
+`name`, full address and how many of its tools the hub can use. *Choose tools* turns
+single tools off and on. *What connecting does* under
 the list explains whose login is used and how to undo it. *Connect* goes to the
 server's sign-in and back. The
 connection works only in that browser, and ends when they disconnect, sign out,

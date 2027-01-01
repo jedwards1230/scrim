@@ -297,6 +297,7 @@ func TestToolConnectAndDisconnect(t *testing.T) {
 // toolRoutes are all of tool connections' routes.
 var toolRoutes = []struct{ method, path string }{
 	{http.MethodGet, "/api/tool-connections"},
+	{http.MethodPost, "/api/tool-connections/inspect"},
 	{http.MethodPost, "/api/tool-connections/notes/check"},
 	{http.MethodDelete, "/api/tool-connections/notes"},
 	{http.MethodPost, "/tool-connections/notes/connect"},
@@ -363,7 +364,7 @@ func TestToolChangesNeedTheHubsOwnPage(t *testing.T) {
 		},
 		"no word of it": func(h http.Header) { h.Del("Sec-Fetch-Site") },
 	} {
-		for _, route := range toolRoutes[1:4] {
+		for _, route := range toolRoutes[1:5] {
 			header := navigation()
 			change(header)
 			if resp := alice.do(route.method, route.path, header, false); resp.StatusCode != http.StatusForbidden {
@@ -372,7 +373,7 @@ func TestToolChangesNeedTheHubsOwnPage(t *testing.T) {
 		}
 	}
 	// Script, even on the hub's own origin, can neither start nor finish one.
-	for _, route := range toolRoutes[3:] {
+	for _, route := range toolRoutes[4:] {
 		if status, _ := alice.fetch(route.method, route.path); status != http.StatusForbidden {
 			t.Errorf("fetching %s = %d, want 403", route.path, status)
 		}

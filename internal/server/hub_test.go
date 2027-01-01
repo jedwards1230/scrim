@@ -118,6 +118,7 @@ func TestDefaultServerHasNoHubSurface(t *testing.T) {
 		{http.MethodDelete, "/api/deleted-canvases/abc"},
 		// Tool connections need an Accounts hub, and an operator who asked.
 		{http.MethodGet, "/api/tool-connections"},
+		{http.MethodPost, "/api/tool-connections/inspect"},
 		{http.MethodPost, "/api/tool-connections/notes/check"},
 		{http.MethodDelete, "/api/tool-connections/notes"},
 		{http.MethodPost, "/tool-connections/notes/connect"},
