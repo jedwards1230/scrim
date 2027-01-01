@@ -127,6 +127,7 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
 test("not now leaves placeholders, and can be taken back", async ({ hub, hubPage: page }) => {
   await page.goto(hub.canvasURL("later"));
   // Whichever comes first: another test may have connected already.
+  await expect(prompt(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(notes(page)).toHaveText("declined");
   await expect(prompt(page)).toBeHidden();
@@ -362,6 +363,7 @@ test("a tab from before the block is cut off, and loads again with it", async ({
   const token = await editor(hub, browser, page, "plain", "eve");
   await edit(hub, token, "plain", "scrim.json", files["scrim.json"]);
   await expect.poll(() => marked(page).catch(() => true), { timeout: 15_000 }).toBe(false);
+  await expect(prompt(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(notes(page)).toHaveText("declined");
   // The edit's own reload may still replace the frame.

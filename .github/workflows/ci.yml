@@ -23,7 +23,7 @@ jobs:
   # The race detector's run is in three jobs, since the tests in internal/server
   # run one at a time and take most of it. Its two halves use one pattern, as
   # -run and as -skip, so that every test is in exactly one of them. Move the
-  # letter if the halves drift apart.
+  # letter if one half comes to take much longer than the other.
   test:
     name: Test (${{ matrix.mode }})
     runs-on: ubuntu-latest
