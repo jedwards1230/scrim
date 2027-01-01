@@ -53,7 +53,7 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 	found := ToolCheck{Listed: len(srv.Tools)}
 	o := &op{place: place{c.Session, name}, subject: c.Subject, stamp: stamp, login: m.ConnectionID(c, name), check: true}
 	err = m.use(ctx, c, srv, o, limits{checkTimeout, maxListBytes}, func(o *op, session *mcp.ClientSession) error {
-		names := []string{}
+		names, reads := []string{}, []string{}
 		seen := 0
 		for tool, err := range session.Tools(o.ctx, nil) {
 			if err != nil {
@@ -65,17 +65,21 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 			readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
 			if validToolName(tool.Name) && (srv.DiscoverTools || readOnly && slices.Contains(srv.Tools, tool.Name)) {
 				names = append(names, tool.Name)
+				if readOnly {
+					reads = append(reads, tool.Name)
+				}
 			}
 		}
 		slices.Sort(names)
-		names = slices.Compact(names)
+		slices.Sort(reads)
+		names, reads = slices.Compact(names), slices.Compact(reads)
 		if len(names) > maxCatalogTools {
 			return errTooLarge
 		}
 		if srv.DiscoverTools {
 			found.Listed = len(names)
 		}
-		if err := m.publishCatalog(o, srv, names); err != nil {
+		if err := m.publishCatalog(o, srv, names, reads); err != nil {
 			return err
 		}
 		m.mu.Lock()
@@ -88,7 +92,7 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 		slices.SortFunc(found.Tools, func(a, b AvailableTool) int { return strings.Compare(a.Name, b.Name) })
 		found.Usable = nil
 		for _, tool := range found.Tools {
-			if tool.Enabled {
+			if tool.Mode != ModeBlock {
 				found.Usable = append(found.Usable, tool.Name)
 			}
 		}
@@ -98,16 +102,17 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 }
 
 // Call runs one tool as the caller and returns what it answered, as JSON: its
-// structured content, or {"content": [...]} for a tool that has none. The tool
-// has to be one the operator listed and one the server marks as only reading,
-// which is asked again for every call. The caller caps how many run at once.
+// structured content, or {"content": [...]} for a tool that has none. It has to be
+// one the caller lets run unasked, and one the server marks as only reading, which
+// is asked again for every call. The caller caps how many run at once.
 func (m *Manager) Call(ctx context.Context, c Caller, name, tool string, arguments json.RawMessage) (json.RawMessage, error) {
 	return m.CallWithConfirmation(ctx, c, name, tool, arguments, false)
 }
 
-// CallWithConfirmation enforces the latest account policy as well as the
-// authorization of the browser's own upstream login. For discovered tools the
-// shell must have confirmed this exact action and bound it to a single grant.
+// CallWithConfirmation enforces the account's settings as they are now, as well
+// as the authorization of the browser's own upstream login. For a tool that asks,
+// the shell must have confirmed this exact call. Whether confirmed or not, a call
+// that may change something is bound to a single grant and sent at most once.
 func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool string, args json.RawMessage, confirmed bool, permits ...CallPermit) (_ json.RawMessage, err error) {
 	m.mu.Lock()
 	srv, err := m.serverLocked(c.Subject, name)
@@ -117,21 +122,21 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 	}
 	e := m.entry(c.Subject, srv)
 	stamp, login := m.stamp(e, srv), m.connectionIDLocked(c, srv)
-	_, disabled := slices.BinarySearch(e.Disabled, tool)
-	allowed := slices.Contains(e.names(srv), tool) && !disabled
+	known, t := slices.Contains(e.names(srv), tool), e.option(srv, tool)
 	m.mu.Unlock()
-	if !allowed {
+	if !known || t.Mode == ModeBlock {
 		return nil, ErrUnknown
 	}
 	if len(permits) > 1 || len(permits) == 1 && (permits[0].Stamp != stamp ||
 		permits[0].ConnectionID != "" && permits[0].ConnectionID != login) {
 		return nil, ErrEnded
 	}
-	if srv.DiscoverTools {
+	action := t.Writes() || t.Mode == ModeAsk
+	if action {
 		if login == "" {
 			return nil, ErrNotConnected
 		}
-		if !confirmed || len(permits) != 1 || permits[0].ConnectionID != login {
+		if t.Mode == ModeAsk && !confirmed || len(permits) != 1 || permits[0].ConnectionID != login {
 			return nil, ErrConfirmation
 		}
 	}
@@ -146,7 +151,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 	dispatched := false
 	var dispatchErr error
 	err = m.use(ctx, c, srv, o, m.callLimits, func(o *op, session *mcp.ClientSession) error {
-		if err := listedTool(o.ctx, session, tool, !srv.DiscoverTools); err != nil {
+		if err := listedTool(o.ctx, session, tool, t.ReadOnly); err != nil {
 			return err
 		}
 		if len(permits) == 1 && permits[0].BeforeDispatch != nil {
@@ -164,7 +169,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 		}
 		answer, err = answerOf(result)
 		return err
-	}, func() bool { return dispatchErr != nil || srv.DiscoverTools && dispatched })
+	}, func() bool { return dispatchErr != nil || action && dispatched })
 	if dispatchErr != nil {
 		return nil, dispatchErr
 	}
@@ -175,7 +180,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 }
 
 // listedTool checks that this upstream login can still see the selected tool.
-// An old enumerated connector additionally relies on the upstream read hint.
+// What the person was told only reads must still be marked so.
 func listedTool(ctx context.Context, session *mcp.ClientSession, tool string, requireRead bool) error {
 	seen := 0
 	for t, err := range session.Tools(ctx, nil) {

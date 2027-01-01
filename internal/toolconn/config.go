@@ -44,10 +44,10 @@ type Server struct {
 	// URL is its MCP endpoint, over streamable HTTP. A login is only ever sent
 	// to exactly this address.
 	URL string `json:"url"`
-	// Tools is the operator's allowlist for a server in read-only mode.
+	// Tools is the operator's allowlist, for a server whose pages may only read.
 	Tools []string `json:"tools,omitempty"`
-	// DiscoverTools permits any tool that the person has discovered and
-	// enabled. Calls in this mode always need a separate confirmation.
+	// DiscoverTools offers every tool the server has for the person's login.
+	// Each person sets what runs, what asks and what is blocked (modes.go).
 	DiscoverTools bool `json:"discover_tools,omitempty"`
 	// Personal selects the restricted public network transport. It cannot be set
 	// through the operator configuration.

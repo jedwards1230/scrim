@@ -37,22 +37,22 @@ func TestPersonalServersAreAccountScopedAndNeverReviveApproval(t *testing.T) {
 	add(alice, "alice.example.com")
 	add(bob, "bob.example.com")
 	a1, b1 := find(alice), find(bob)
-	if a1.Server.Host() != "alice.example.com" || b1.Server.Host() != "bob.example.com" || a1.Stamp == b1.Stamp {
+	if a1.Server.Host() != "alice.example.com" || b1.Server.Host() != "bob.example.com" || a1.Consent == b1.Consent {
 		t.Fatal("personal endpoints are not isolated")
 	}
 	if err := h.m.RemoveServer(alice, "my-server"); err != nil {
 		t.Fatal(err)
 	}
-	if find(alice).Server != nil || find(bob).Stamp != b1.Stamp {
+	if find(alice).Server != nil || find(bob).Consent != b1.Consent {
 		t.Fatal("removal did not affect precisely one account")
 	}
 	add(alice, "alice.example.com")
 	a2 := find(alice)
-	if a2.Stamp == a1.Stamp {
+	if a2.Consent == a1.Consent {
 		t.Fatal("re-add revived the old approval")
 	}
 	h.start()
-	if find(alice).Stamp != a2.Stamp || find(bob).Stamp != b1.Stamp {
+	if find(alice).Consent != a2.Consent || find(bob).Consent != b1.Consent {
 		t.Fatal("account settings were not persisted")
 	}
 }
@@ -73,7 +73,7 @@ func TestRetiredSuggestionReleasesItsAlias(t *testing.T) {
 		t.Fatal(err)
 	}
 	all := h.m.Available(alice.Subject)
-	if len(all) != 1 || !all[0].Server.Personal || all[0].Stamp == public.Stamp {
+	if len(all) != 1 || !all[0].Server.Personal || all[0].Consent == public.Consent {
 		t.Fatalf("new connector did not get a clean alias and grant identity: %+v", all)
 	}
 }
@@ -94,7 +94,7 @@ func TestPausedPersonalServerKeepsItsAlias(t *testing.T) {
 	if len(h.m.Available(alice.Subject)) != 0 || len(h.m.Available(bob.Subject)) != 1 {
 		t.Fatal("paused alias must be unavailable only to the account reserving it")
 	}
-	wantErr(t, h.m.SetToolEnabled(alice, "notes", "search", false), ErrUnknown)
+	wantErr(t, h.m.SetToolMode(alice, "notes", "search", ModeBlock), ErrUnknown)
 	wantErr(t, h.m.RemoveServer(alice, "notes"), ErrUnknown)
 	_, err := h.m.CheckTools(t.Context(), alice, "notes")
 	wantErr(t, err, ErrUnknown)
@@ -136,7 +136,7 @@ func TestDismissingDefaultCannotReuseBrowserLogin(t *testing.T) {
 	}
 }
 
-func TestDiscoveredToolRequiresCurrentConfirmationAndEnabledSetting(t *testing.T) {
+func TestToolThatAsksRequiresCurrentConfirmation(t *testing.T) {
 	h, site, alice := oneSite(t)
 	h.cfg.Servers = slices.Clone(h.cfg.Servers)
 	h.cfg.Servers[0].Tools = nil
@@ -163,18 +163,18 @@ func TestDiscoveredToolRequiresCurrentConfirmationAndEnabledSetting(t *testing.T
 		return err
 	}
 	wantErr(t, run(false, p1), ErrConfirmation)
-	if err := h.m.SetToolEnabled(alice, "notes", "write", false); err != nil {
+	if err := h.m.SetToolMode(alice, "notes", "write", ModeBlock); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, run(true, p1), ErrUnknown)
 	rows, err := h.m.ConnectedServers(alice.Subject)
 	if err != nil || len(rows) != 1 || slices.Contains(rows[0].Tools, "write") {
-		t.Fatalf("disabled tool in agent discovery: %+v, %v", rows, err)
+		t.Fatalf("blocked tool in agent discovery: %+v, %v", rows, err)
 	}
 	if len(calls) != 0 {
 		t.Fatal("a refused action reached the server")
 	}
-	if err := h.m.SetToolEnabled(alice, "notes", "write", true); err != nil {
+	if err := h.m.SetToolMode(alice, "notes", "write", ""); err != nil {
 		t.Fatal(err)
 	}
 	wantErr(t, run(true, p1), ErrEnded)
@@ -191,7 +191,7 @@ func TestDiscoveredToolRequiresCurrentConfirmationAndEnabledSetting(t *testing.T
 
 func TestToolApprovalCannotSurviveModeChangeOrRegistryReset(t *testing.T) {
 	h, _, alice := oneSite(t)
-	stamp := func() string { return h.m.Available(alice.Subject)[0].Stamp }
+	stamp := func() string { return h.m.Available(alice.Subject)[0].Consent }
 	initial := stamp()
 	h.start()
 	if stamp() != initial {
@@ -204,7 +204,7 @@ func TestToolApprovalCannotSurviveModeChangeOrRegistryReset(t *testing.T) {
 	h.start()
 	discovered := stamp()
 	if discovered == initial {
-		t.Fatal("a changed confirmation policy preserved the old approval")
+		t.Fatal("offering every tool preserved the approval of a server that could only read")
 	}
 	if err := os.Remove(filepath.Join(h.dir, RegistryFileName)); err != nil {
 		t.Fatal(err)

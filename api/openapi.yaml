@@ -2328,11 +2328,12 @@ paths:
   /api/tool-connections/{server}/tools:
     put:
       tags: [tool-connections]
-      operationId: setConnectedToolEnabled
-      summary: Enable or disable a tool for the account.
+      operationId: setConnectedToolMode
+      summary: Set what the account's pages may do with a tool, or with a group of them.
       description: >-
-        Use the named server's settings token and a tool from that server's catalog.
-        Re-enabling a tool does not restore an old canvas approval.
+        Use the named server's settings token, and either `tool`, from that server's catalog, or
+        `group`. A tool without a setting of its own has its group's. Calls under way to that
+        server are stopped. Canvas approvals stay.
       security:
         - sessionCookie: []
       parameters:
@@ -2350,9 +2351,18 @@ paths:
                   type: string
                   minLength: 1
                   maxLength: 256
-                enabled:
-                  type: boolean
-              required: [tool, enabled]
+                group:
+                  type: string
+                  enum: [read, write]
+                  description: The tools the server marks as read-only, or all others.
+                mode:
+                  type: string
+                  enum: [allow, ask, block, '']
+                  description: As in `ToolMode`. Empty, for a `tool` only, has it follow its group again.
+              required: [mode]
+              oneOf:
+                - required: [tool]
+                - required: [group]
       responses:
         '204':
           description: Tool setting saved. No body.
@@ -2383,9 +2393,8 @@ paths:
       description: >-
         Has the hub call the server's `tools/list` with this browser's login if needed. For
         operator servers with a fixed list, the hub accepts only listed tools the server marks
-        read-only. Discovery-enabled servers, including every personal server, may offer actions
-        that require explicit confirmation before each call. Disabled tools remain visible here
-        so the account can enable them again.
+        read-only. Discovery-enabled servers, including every personal server, may offer tools that
+        change something too. Blocked tools are listed as well.
       security:
         - sessionCookie: []
       parameters:
@@ -2397,7 +2406,7 @@ paths:
           description: The server's name, as listed by GET /api/tool-connections.
       responses:
         '200':
-          description: The refreshed catalog and its enabled tool count.
+          description: The refreshed catalog, and how many of its tools aren't blocked.
           content:
             application/json:
               schema:
@@ -2437,12 +2446,12 @@ paths:
     get:
       tags: [tool-connections]
       operationId: listConnectedServers
-      summary: List the account's connected MCP servers and enabled tool names.
+      summary: List the account's connected MCP servers and the names of tools it hasn't blocked.
       description: >-
         Requires a device token or a verified forwarded OAuth actor for a known account. A bare
         admin token, a browser session or a request without an account's agent credential is
         refused. Lists no-sign-in servers and OAuth servers with a current login recorded for the
-        account. Returns catalog metadata only, not browser grants, client credentials, disabled
+        account. Returns catalog metadata only, not browser grants, client credentials, blocked
         tool names or an ability to use any browser's login. Contacts no upstream server.
         The corresponding `list_connected_servers` MCP tool requires `scrim:read` on OAuth clients.
       security:
@@ -2472,9 +2481,9 @@ paths:
       operationId: getPageTools
       summary: What tools a canvas may use and whether the caller allowed it.
       description: >-
-        The tools a canvas's `scrim.json` lists that the account currently has available and enabled,
-        with this browser's connection state and whether the caller allowed this version of the
-        page to use them. Contacts no server. Every route of this tag is registered only on a hub
+        The tools a canvas's `scrim.json` lists that the account currently has available and hasn't blocked,
+        with this browser's connection state and whether the caller allowed the page to use
+        them. Contacts no server. Every route of this tag is registered only on a hub
         with tool servers, takes only the browser session of someone who may view the canvas
         themselves, and answers `404` to anyone
         else, a visitor with a share link included. The admin push token, a user token and a forwarded
@@ -2509,9 +2518,10 @@ paths:
       operationId: allowPageTools
       summary: Let a canvas use tools as the caller.
       description: >-
-        Counts for the canvas's files, owner and tools and their servers' addresses as `question` names
-        them, until any of them changes other than by the caller's own edit. Does not confirm
-        individual actions. This and `DELETE` share a limit per person: 30 at
+        Counts for the canvas's owner and files and for these tools, as `question` names them. It lasts
+        through edits by the caller and by trusted authors, and until the canvas lists a tool that
+        isn't among them, or a tool's `readOnlyHint` or its server's address or login settings change.
+        Does not confirm individual actions. This and `DELETE` share a limit per person: 30 at
         once, and one every 2 seconds after that.
       security:
         - sessionCookie: []
@@ -2595,6 +2605,8 @@ paths:
         may be 6 calls of a person from one canvas, 12 of a person from all canvases, and 64 on the whole
         hub; a call counts until its answer has been read, which may take 5 minutes. A person may start 120 at once from one canvas
         and 2 a second after that, and 240 and 4 a second from all of them. Nothing of a result is stored.
+        A call to a tool in `writes` or `confirm` is sent to the server at most once. If the hub can't
+        tell what came of it, the answer has code `action_outcome_unknown`.
         For a tool marked in `confirm`, the first request does not call the server. It returns
         `409` `confirmation_required`. The shell shows the person the tool, endpoint and
         arguments; only after they confirm may the shell send the same frame and exact arguments
@@ -2646,8 +2658,8 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: >-
-            Not allowed by the person (`approve`), not listed or currently enabled for the account
-            (`not_listed`), not marked as only reading on a fixed-list server (`not_read_only`),
+            Not allowed by the person (`approve`), not listed, or not available to the account or blocked by it
+            (`not_listed`), not marked as only reading any more (`not_read_only`),
             missing a valid confirmation for the exact action (`declined`), on a page that may hold code from
             somebody who isn't a trusted author (`not_trusted`), or refused to this person's
             login by the server (`no_access`). Without a `code`, no browser session.
@@ -4774,10 +4786,19 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ToolChoice'
+        modes:
+          type: object
+          description: The account's settings for the server's two groups of tools.
+          properties:
+            read:
+              $ref: '#/components/schemas/ToolMode'
+            write:
+              $ref: '#/components/schemas/ToolMode'
+          required: [read, write]
         settings_token:
           type: string
           description: Send in `X-Scrim-Settings` when changing this server's registry entry or tool settings.
-      required: [name, host, url, state, personal, tools, settings_token]
+      required: [name, host, url, state, personal, tools, modes, settings_token]
     ToolServerInspection:
       type: object
       properties:
@@ -4804,13 +4825,21 @@ components:
       properties:
         name:
           type: string
-        enabled:
+        read_only:
           type: boolean
-          description: The account has not disabled this tool.
-        confirm:
-          type: boolean
-          description: Each call requires separate confirmation in the trusted canvas shell.
-      required: [name, enabled, confirm]
+          description: The server marked the tool as read-only when its tools were last listed.
+        mode:
+          $ref: '#/components/schemas/ToolMode'
+        own:
+          $ref: '#/components/schemas/ToolMode'
+          description: The tool's own setting. Absent if it has its group's.
+      required: [name, read_only, mode]
+    ToolMode:
+      type: string
+      enum: [allow, ask, block]
+      description: >-
+        What happens when a page the person allowed uses the tool: it runs, it runs once they
+        confirmed that call in the canvas shell, or it isn't there.
     ToolCheck:
       type: object
       properties:
@@ -4820,7 +4849,7 @@ components:
           example: 3
         usable:
           type: integer
-          description: How many tools in `tools` are enabled for the account.
+          description: How many tools in `tools` the account hasn't blocked.
           example: 2
         tools:
           type: array
@@ -4859,7 +4888,7 @@ components:
           type: array
           items:
             type: string
-          description: The account's enabled tool names, from the catalog known to the hub.
+          description: The names of the tools the account hasn't blocked, from the catalog known to the hub.
       required: [name, url, transport, auth, tools]
     PageTools:
       type: object
@@ -4884,18 +4913,23 @@ components:
                 items:
                   type: string
                 example: [search]
+              writes:
+                type: array
+                items:
+                  type: string
+                description: Subset of `tools` that aren't marked as read-only. Absent if there are none.
               confirm:
                 type: array
                 items:
                   type: string
-                description: Subset of `tools` whose calls require individual confirmation.
+                description: Subset of `tools` whose calls each ask the person first. Absent if there are none.
             required: [name, host, state, tools]
         approved:
           type: boolean
-          description: The caller allowed the page as it is now.
+          description: The caller allowed the page to use all of these tools.
         asked_before:
           type: boolean
-          description: The caller allowed the page before it changed, or as it is now.
+          description: The caller allowed the page before something changed, or allows it now.
         question:
           type: string
           description: Names what the caller would allow. Send it back to do so.

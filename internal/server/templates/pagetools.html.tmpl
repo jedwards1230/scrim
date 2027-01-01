@@ -25,6 +25,7 @@ canvas of a hub with tool servers. */}}
   .tools-dialog p { margin: 0 0 0.75rem; font-size: 0.92rem; line-height: 1.5; text-wrap: pretty; }
   .tools-dialog .small { color: var(--muted); font-size: 0.82rem; }
   .tools-dialog .small a { color: inherit; }
+  .tools-dialog .caution { color: light-dark(#92400e, #f0b45b); }
   .tools-dialog ul { list-style: none; margin: 0; padding: 0; }
   .tools-dialog svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   #tools-text > :last-child, #save-text > :last-child, #action-text > :last-child { margin-bottom: 0; }
@@ -467,9 +468,27 @@ canvas of a hub with tool servers. */}}
       .replace(/\b[A-Z](?=[a-z])/g, function (c) { return c.toLowerCase(); }).trim();
     return text ? text.charAt(0).toUpperCase() + text.slice(1) : tool;
   }
-  function names(tools) {
-    var ul = el("ul", "tools-names");
-    tools.forEach(function (tool) { var li = el("li"); li.append(el("bdi", "", tool)); ul.append(li); });
+  function has(list, tool) { return !!list && list.indexOf(tool) >= 0; }
+  function writes(s, tool) { return has(s.writes, tool); }
+  function asks(s, tool) { return has(s.confirm, tool); }
+  // count is how many of all servers' tools are so.
+  function count(is) {
+    return state.servers.reduce(function (n, s) { return n + s.tools.filter(function (tool) { return is(s, tool); }).length; }, 0);
+  }
+  function unasked(s, tool) { return writes(s, tool) && !asks(s, tool); }
+  // names are a server's tools in words, each with what it can do unless all only read.
+  function names(s) {
+    var ul = el("ul", "tools-names"), plain = !count(writes) && !count(asks);
+    s.tools.forEach(function (tool) {
+      var li = el("li");
+      li.append(el("bdi", "", readable(tool)));
+      if (!plain) {
+        var tag = el("span", "small", asks(s, tool) ? "asks you first" : writes(s, tool) ? "can make changes" : "only reads");
+        if (unasked(s, tool)) tag.classList.add("caution");
+        li.append(" ", tag);
+      }
+      ul.append(li);
+    });
     return ul;
   }
   // What the page reads, in words, and folded away under it the exact names.
@@ -480,7 +499,7 @@ canvas of a hub with tool servers. */}}
       var li = el("li"), head = el("div", "head"), code = el("ul");
       head.append(bold(s.name));
       if (withState) head.append(el("span", "", words[statusOf(s)]));
-      li.append(head, el("span", "small", s.host), names(s.tools.map(readable)));
+      li.append(head, el("span", "small", s.host), names(s));
       ul.append(li);
       s.tools.forEach(function (tool) { var name = el("li"); name.append(el("bdi", "", tool)); code.append(name); });
       exact.append(paragraph("", [bold(s.name), " at " + s.host]), code);
@@ -491,25 +510,33 @@ canvas of a hub with tool servers. */}}
     connect: "Not connected", approve: "Not allowed yet", declined: "You said not now", ready: "Ready",
     down: "Isn’t answering", no_access: "Doesn’t allow your login to do this"
   };
-  function hasActions() {
-    return state.servers.some(function (s) { return s.confirm && s.confirm.length; });
+  // power is the worst that the page can do there, by this person's settings.
+  function power() {
+    var free = count(unasked), all = count(function () { return true; });
+    if (free) {
+      return ["warning", "Can make changes without asking",
+        "Your settings let it change things with " + (free === all ? "these tools" : free + " of these tools") + " right away."];
+    }
+    if (count(writes)) return ["lock", "Asks before any change", "scrim shows you each such call first."];
+    return ["eye", "Read-only", "It can’t change anything there."];
   }
   function drawAllow() {
     var quoted = el("span", "quoted");
     quoted.append("“", el("bdi", "", pageTitle), "”");
-    titleEl.replaceChildren("Let ", quoted, (hasActions() ? " use tools on " : " read from ") +
+    titleEl.replaceChildren("Let ", quoted, (count(writes) ? " use tools on " : " read from ") +
       and(state.servers.map(function (s) { return s.name; })) + "?");
     titleEl.classList.toggle("long", titleEl.textContent.length > 90);
     linkEl.append.apply(linkEl, drawing("open", state.servers.map(initial)));
     textEl.append(paragraph("", ["It is "].concat(whose(), ".")));
-    if (state.asked_before) textEl.append(remark("changed", ["Something about this page changed since you allowed it."]));
+    if (state.asked_before) textEl.append(remark("changed", ["Something about this page or its tools changed since you allowed it."]));
     // Before the list, which may be long enough to scroll.
     textEl.append(facts([
       ["person", "As you", "It gets what you can see there."],
-      hasActions() ? ["lock", "Confirm each action", "Scrim asks before sending a call to a discovered tool."] :
-        ["eye", "Read-only", "It can’t change anything there."]
+      power()
     ]));
     textEl.append.apply(textEl, toolList(false));
+    textEl.append(paragraph("small", ["You’re asked this once. scrim asks again if the page wants another tool. What each tool may do is under ",
+      link("/tokens#tool-connections", "Devices & access"), "."]));
     trustEl.append(fact("warning", ["Its code will see what these tools return, and could try to send it elsewhere. ",
       state.owned ? bold("Allow it only if you trust everyone who can edit it.") :
         strong(["Allow it only if you trust ", owner(), " and everyone who can edit it."])]));
@@ -539,13 +566,13 @@ canvas of a hub with tool servers. */}}
     } else {
       if (state.servers.length) linkEl.append.apply(linkEl, drawing(state.approved ? "" : "open", state.servers.map(initial)));
       if (state.servers.length) {
-        var verb = hasActions() ? " use these tools" : " read";
+        var verb = count(writes) ? " use these tools" : " read";
         textEl.append(paragraph("", [(state.approved ? "You allowed this page to" : "This page wants to") + verb + ", as you:"]));
         textEl.append.apply(textEl, toolList(true));
       }
-      if (state.catalog_setup) textEl.append(paragraph("", ["Some tools this page names aren’t enabled for your account. Connect, enable, or refresh your own tools in ",
+      if (state.catalog_setup) textEl.append(paragraph("", ["Some tools this page names aren’t available to you: not connected, blocked, or not there. See ",
         link("/tokens#tool-connections", "Devices & access"), "."]));
-      textEl.append(paragraph("small", ["It is "].concat(whose(), ". Your logins are under ", link("/tokens#tool-connections", "Devices & access"), ".")));
+      textEl.append(paragraph("small", ["It is "].concat(whose(), ". Your logins, and what each tool may do, are under ", link("/tokens#tool-connections", "Devices & access"), ".")));
       if (state.own_only) {
         textEl.append(paragraph("", ["It works for you only. Others you share it with see none of their data, because the hub’s operator hasn’t listed you as a trusted author."]));
       }
@@ -611,7 +638,8 @@ canvas of a hub with tool servers. */}}
   function answer(call, error, result) {
     aborts.delete(call.abort);
     if (actionCall === call) actionCall = null;
-    if (call.confirmed && (error ? error.code === "action_outcome_unknown" : call.doc !== doc)) showUnknownOutcome();
+    acting.delete(call);
+    if (error ? error.code === "action_outcome_unknown" : call.confirmed && call.doc !== doc) showUnknownOutcome();
     if (call.doc !== doc) return;
     post(error ? { scrim: "tools-result", id: call.id, ok: false, error: error } :
       { scrim: "tools-result", id: call.id, ok: true, result: result });
@@ -655,14 +683,19 @@ canvas of a hub with tool servers. */}}
     }
   }
   function perform(call) {
+    if (call.abort.signal.aborted) { // while it waited, so nothing was sent
+      answer(call, { code: "ended", message: "the call was stopped" });
+      return Promise.resolve();
+    }
     aborts.add(call.abort);
     return sendCall(call, "", call.args).catch(function () {
-      answer(call, call.confirmed ? unknownOutcome : call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
+      answer(call, acting.has(call) ? unknownOutcome : call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
         { code: "unavailable", message: "the hub can’t be reached" });
     });
   }
   function sendCall(call, token, args) {
     if (token) call.confirmed = true;
+    if (token || call.acts) acting.add(call);
     return fetch(base + "/" + encodeURIComponent(call.server) + "/" + encodeURIComponent(call.tool), {
       method: "POST", credentials: "same-origin", cache: "no-store", signal: call.abort.signal,
       headers: { "Content-Type": "application/json" },
@@ -681,6 +714,8 @@ canvas of a hub with tool servers. */}}
         try { body = JSON.parse(text); } catch (e) { /* a proxy's */ }
         var code = body.code || (resp.status === 401 ? "login_required" : resp.status === 403 ? "forbidden" : "unavailable");
         if (resp.status === 409 && code === "confirmation_required" && !token) {
+          acting.delete(call);
+          if (actionCall !== call) refresh(true); // it has to ask since this was last looked up
           return confirmAction(call, body).then(function (confirmation) {
             if (call.abort.signal.aborted) return answer(call, { code: "ended", message: "the call was stopped" });
             if (!confirmation) return answer(call, { code: "declined", message: "the viewer didn’t confirm this action" });
@@ -690,13 +725,18 @@ canvas of a hub with tool servers. */}}
         if (code === "down" || code === "timeout") note(call.server, "down");
         if (code === "no_access") note(call.server, "no_access");
         if (["connect", "approve", "login_required", "not_found", "not_trusted", "ended"].indexOf(code) >= 0) refresh(true);
-        answer(call, token && !body.code ? unknownOutcome : { code: code, message: body.error || "HTTP " + resp.status });
+        // The hub turns these away before it looks at the call.
+        var refused = resp.status === 401 || resp.status === 403;
+        answer(call, acting.has(call) && !body.code && !refused ? unknownOutcome : { code: code, message: body.error || "HTTP " + resp.status });
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.
         if (code === "changed" && mayReload()) window.dispatchEvent(new Event("scrim-reload-frame"));
       });
     });
   }
+
+  // Calls that the hub may have sent on to change something, without an answer yet.
+  var acting = new Set();
 
   // ---- One action at a time, with no queue of confirmation prompts.
   var actionDialog = document.getElementById("action-dialog");
@@ -717,7 +757,7 @@ canvas of a hub with tool servers. */}}
   function actionCurrent(call) {
     if (off || !state || !state.approved || state.question !== call.question || call.doc !== doc || call.abort.signal.aborted) return false;
     var s = state.servers.find(function (s) { return s.name === call.server; });
-    return s && connected(s) && s.confirm && s.confirm.indexOf(call.tool) >= 0;
+    return s && connected(s) && asks(s, call.tool);
   }
   function confirmAction(call, body) {
     if (actionCall !== call || !actionCurrent(call) || call.abort.signal.aborted ||
@@ -1024,7 +1064,8 @@ canvas of a hub with tool servers. */}}
     if (d.args.length > MAX_ARGS) return refuse("arguments_too_large", "a call’s arguments may be at most 64 KiB");
     try { JSON.parse(d.args); } catch (err) { return refuse("invalid_request", "the arguments must be JSON"); }
     if (queue.length >= MAX_WAITING) return refuse("busy", "too many calls are waiting");
-    if (s.confirm && s.confirm.indexOf(call.tool) >= 0) {
+    call.acts = writes(s, call.tool); // also one that asks: that may have changed since this was looked up
+    if (asks(s, call.tool)) {
       if (actionCall || performance.now() - lastAction < ACTION_PAUSE_MS) return refuse("declined", "only one action can be asked for at a time");
       // A page can make its first proposal as it loads. After that, it must not
       // keep bringing the prompt back while the viewer isn't interacting.
@@ -1039,10 +1080,10 @@ canvas of a hub with tool servers. */}}
   });
 
   // ---- When to look again.
-  // A live reload must not hide the outcome of a confirmed request. Holding
-  // it lets the shell receive the content change and cancel the old call.
+  // A live reload must not hide the outcome of what may change something. Holding
+  // it lets the shell receive the content change, and the old call end.
   window.addEventListener("scrim-page-reload", function (e) {
-    if (actionCall && actionCall.confirmed) e.preventDefault();
+    if (acting.size) e.preventDefault();
   });
   window.addEventListener("scrim-content-change", function () {
     if (actionCall) actionCall.abort.abort();

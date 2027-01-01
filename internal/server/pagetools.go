@@ -50,16 +50,20 @@ type toolList map[string][]string
 
 func (l toolList) has(server, tool string) bool { return slices.Contains(l[server], tool) }
 
-// pageApproval is one person's leave for one canvas, as it was when they gave
-// it. Any part that no longer fits takes a new one.
+// pageApproval is one person's leave for one canvas to use some tools. It lasts
+// until the canvas wants another tool, or one of these becomes something else.
 type pageApproval struct {
 	Subject string `json:"subject"`
 	Canvas  string `json:"canvas"`
-	// Content is the canvas's contentMark, Owner its ownerMark.
+	// Content is the canvas's contentMark, Owner its ownerMark. An edit by someone
+	// the person trusts carries the content along (keepsApprovals).
 	Content string `json:"content"`
 	Owner   string `json:"owner"`
-	// Servers are the addresses, and Stamps bind the viewer's connector policy.
-	Tools   toolList          `json:"tools"`
+	// Writes are those of Tools that don't only read.
+	Tools  toolList `json:"tools"`
+	Writes toolList `json:"writes,omitempty"`
+	// Servers are the addresses, and Stamps name the viewer's connectors
+	// (toolconn.Offer's Consent). How a tool is set isn't part of this.
 	Servers map[string]string `json:"servers"`
 	Stamps  map[string]string `json:"stamps,omitempty"`
 	At      time.Time         `json:"approved_at"`
@@ -70,7 +74,8 @@ type pageApproval struct {
 // sameAs reports whether a and b allow the same.
 func (a pageApproval) sameAs(b pageApproval) bool {
 	return a.Subject == b.Subject && a.Canvas == b.Canvas && a.Content == b.Content && a.Owner == b.Owner &&
-		maps.EqualFunc(a.Tools, b.Tools, slices.Equal[[]string]) && maps.Equal(a.Servers, b.Servers) && maps.Equal(a.Stamps, b.Stamps)
+		maps.EqualFunc(a.Tools, b.Tools, slices.Equal[[]string]) && maps.EqualFunc(a.Writes, b.Writes, slices.Equal[[]string]) &&
+		maps.Equal(a.Servers, b.Servers) && maps.Equal(a.Stamps, b.Stamps)
 }
 
 // pageToolStore keeps the approvals, and the canvases that anybody ever approved.
@@ -181,6 +186,19 @@ func (p *pageToolStore) canvases() []string {
 	}
 	slices.Sort(ids)
 	return slices.Compact(ids)
+}
+
+// holding are those whose approval of canvas id is for this content.
+func (p *pageToolStore) holding(id, content string) []string {
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	var subjects []string
+	for key, a := range p.approvals {
+		if key[1] == id && a.Content == content && a.rev <= p.saved {
+			subjects = append(subjects, key[0])
+		}
+	}
+	return subjects
 }
 
 // subjects are those with an approval of canvas id or a call from it.
@@ -432,10 +450,12 @@ func (s *Server) declaredTools(id string) toolList {
 	return config.Tools
 }
 
-// offered intersects the declaration with this viewer's current enabled tools.
+// offered intersects the declaration with the tools this viewer has and doesn't
+// block.
 // Never look up a name in another account's catalog, even to explain an absence.
 func (s *Server) offered(subject string, declared toolList, st *pageToolState) {
-	st.tools, st.servers = toolList{}, map[string]string{}
+	st.tools, st.confirm, st.writes, st.servers = toolList{}, toolList{}, toolList{}, map[string]string{}
+	st.stamps, st.policies = map[string]string{}, map[string]string{}
 	if len(declared) == 0 {
 		return
 	}
@@ -445,24 +465,21 @@ func (s *Server) offered(subject string, declared toolList, st *pageToolState) {
 			continue
 		}
 		for _, tool := range offer.Tools {
-			if !tool.Enabled || !declared.has(name, tool.Name) {
+			if tool.Mode == toolconn.ModeBlock || !declared.has(name, tool.Name) {
 				continue
 			}
 			st.tools[name] = append(st.tools[name], tool.Name)
-			if tool.Confirm {
-				if st.confirm == nil {
-					st.confirm = toolList{}
-				}
+			if tool.Mode == toolconn.ModeAsk {
 				st.confirm[name] = append(st.confirm[name], tool.Name)
+			}
+			if tool.Writes() {
+				st.writes[name] = append(st.writes[name], tool.Name)
 			}
 		}
 		if tools := st.tools[name]; len(tools) > 0 {
 			slices.Sort(tools)
 			st.tools[name], st.servers[name] = slices.Compact(tools), offer.Server.URL
-			if st.stamps == nil {
-				st.stamps = map[string]string{}
-			}
-			st.stamps[name] = offer.Stamp
+			st.stamps[name], st.policies[name] = offer.Consent, offer.Stamp
 		}
 	}
 	for name, tools := range declared {
@@ -523,13 +540,15 @@ func ownerMark(owner canvas.Ref) string {
 	return "address:" + strings.ToLower(owner.Address)
 }
 
-// pageToolState is everything an approval is about, read at one moment.
+// pageToolState is how a canvas and one person's tools are at one moment.
 type pageToolState struct {
 	owner        canvas.Ref
 	tools        toolList
-	confirm      toolList          // offered tools that need per-call confirmation
+	confirm      toolList          // those of tools that ask before each call
+	writes       toolList          // those of tools that don't only read
 	servers      map[string]string // by name, the address of each in tools
-	stamps       map[string]string // by name, the current viewer's connector generation and policy
+	stamps       map[string]string // by name, which of the viewer's connectors it is
+	policies     map[string]string // by name, the same with their settings now
 	content      string
 	catalogSetup bool // the declaration also names tools that are not currently offered
 	// distrust is why the page may not read these tools as this person, or nil.
@@ -541,53 +560,70 @@ type pageToolState struct {
 
 // approval is what subject allows by saying yes to canvas id in this state.
 func (st pageToolState) approval(subject, id string) pageApproval {
-	return pageApproval{Subject: subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, Servers: st.servers, Stamps: st.stamps}
+	return pageApproval{Subject: subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, Writes: st.writes, Servers: st.servers, Stamps: st.stamps}
 }
 
-// approvedBy reports whether a is an approval of exactly this state.
+// approvedBy reports whether a covers this state: the same content and owner, and
+// no tool that the person didn't allow as what it is now. A page that wants fewer
+// tools than it did, or whose tools are partly gone or blocked, needs no new leave.
 func (st pageToolState) approvedBy(a pageApproval) bool {
-	return len(st.tools) > 0 && a.sameAs(st.approval(a.Subject, a.Canvas))
+	if len(st.tools) == 0 || a.Content != st.content || a.Owner != ownerMark(st.owner) {
+		return false
+	}
+	for server, tools := range st.tools {
+		if a.Servers[server] != st.servers[server] || a.Stamps[server] != st.stamps[server] {
+			return false
+		}
+		for _, tool := range tools {
+			if !a.Tools.has(server, tool) || a.Writes.has(server, tool) != st.writes.has(server, tool) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // question names the state in one string, so that a person's answer counts for
 // what they were shown and nothing newer. It names the person too: a tab may be
 // left open when somebody else signs in.
 func (st pageToolState) question(subject string) string {
-	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools, st.servers, st.stamps}) // strings only: can't fail
+	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools, st.writes, st.confirm, st.servers, st.stamps}) // strings only: can't fail
 	sum := sha256.Sum256(data)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }
 
-// keepsApproval is whose approval lasts through the change r is about to make to
-// canvas id: the person's own who makes it, if it holds now. Their device or
-// agent counts as them, since either acts on their account. The admin token has
-// no account, and a copy or a revert brings in files that may be anybody's.
-func (s *Server) keepsApproval(r *http.Request, id, operation string) string {
+// keepsApprovals are the people whose approval lasts through the change r is
+// about to make to canvas id: everyone's that holds now. Whoever makes it, their
+// device or agent is known then as the one who wrote it, so reconcilePageTools
+// ends the approval of everyone who has no reason to trust them. The admin token
+// is nobody, and a copy or a revert brings in files that may be anybody's.
+func (s *Server) keepsApprovals(r *http.Request, id, operation string) []string {
 	if s.pageTools == nil || s.tools == nil || operation == "copy" || operation == "revert" {
-		return ""
+		return nil
 	}
-	who, ok := s.reviewer(r)
-	if !ok {
-		return ""
+	if who, ok := s.reviewer(r); !ok || who.claims.Admin || who.claims.Account == "" {
+		return nil
 	}
-	a, ok := s.pageTools.approval(who.claims.Account, id)
-	if !ok {
-		return ""
+	content, err := s.contentMark(id)
+	if err != nil {
+		return nil
 	}
-	if content, err := s.contentMark(id); err != nil || content != a.Content {
-		return ""
-	}
-	return a.Subject
+	return s.pageTools.holding(id, content)
 }
 
-// carryApproval has subject's approval name the content that their own change
-// just made. A change to the tools or the owner still shows against it.
-func (s *Server) carryApproval(id, subject string) {
+// carryApprovals has subjects' approvals name the content that a change just
+// made. A new tool or another owner still shows against them.
+func (s *Server) carryApprovals(id string, subjects []string) {
+	if len(subjects) == 0 {
+		return
+	}
 	content, err := s.contentMark(id)
 	if err != nil { // no content fits none, so they are asked again
 		logging.Error(logging.CategoryConfig, fmt.Errorf("keeping a page tool approval: %w", fsCause(err)))
 	}
-	s.pageTools.carry(subject, id, content)
+	for _, subject := range subjects {
+		s.pageTools.carry(subject, id, content)
+	}
 }
 
 // reconcilePageTools ends the approvals and calls of everyone as whom canvas id's

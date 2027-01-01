@@ -214,11 +214,14 @@ func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, erro
 }
 
 type pageToolServer struct {
-	Name    string         `json:"name"`
-	Host    string         `json:"host"`
-	State   toolconn.State `json:"state"`
-	Tools   []string       `json:"tools"`
-	Confirm []string       `json:"confirm,omitempty"`
+	Name  string         `json:"name"`
+	Host  string         `json:"host"`
+	State toolconn.State `json:"state"`
+	Tools []string       `json:"tools"`
+	// Writes are those of Tools that don't only read, and Confirm those that ask
+	// before each call. The rest run as soon as the page is allowed.
+	Writes  []string `json:"writes,omitempty"`
+	Confirm []string `json:"confirm,omitempty"`
 }
 
 type pageToolsResponse struct {
@@ -281,7 +284,8 @@ func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id stri
 	for _, srv := range statuses {
 		if tools := st.tools[srv.Server.Name]; len(tools) > 0 {
 			out.Servers = append(out.Servers, pageToolServer{
-				Name: srv.Server.Name, Host: srv.Server.Host(), State: srv.State, Tools: tools, Confirm: st.confirm[srv.Server.Name],
+				Name: srv.Server.Name, Host: srv.Server.Host(), State: srv.State, Tools: tools,
+				Writes: st.writes[srv.Server.Name], Confirm: st.confirm[srv.Server.Name],
 			})
 		}
 	}
@@ -426,11 +430,14 @@ type pageToolGrant struct {
 	connection     string
 	approval       uint64
 	requireConfirm bool
+	// action is a call that may change something or that the person is asked about.
+	// It goes out at most once, under the login it was checked with.
+	action bool
 }
 
 // callPageTool rechecks the page's approval and connector policy before
-// starting a call and again before releasing the result. Confirmed actions
-// also need the same grant just before sending tools/call.
+// starting a call and again before releasing the result. An action also needs the
+// same grant just before sending tools/call.
 func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c identity.Claims, req pageToolRequest) (_ json.RawMessage, err error) {
 	caller, server, tool := s.toolCaller(r), r.PathValue("server"), r.PathValue("tool")
 	grant, err := s.mayCallPageTool(id, c, caller, server, tool, req.Frame)
@@ -479,7 +486,7 @@ func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c
 		return context.Cause(ctx)
 	}
 	permit := toolconn.CallPermit{Stamp: grant.stamp, ConnectionID: grant.connection}
-	if grant.requireConfirm {
+	if grant.action {
 		dispatched := false
 		permit.BeforeDispatch = func() error {
 			if err := recheck(); err != nil {
@@ -530,10 +537,11 @@ func (s *Server) mayCallPageTool(id string, c identity.Claims, caller toolconn.C
 		return pageToolGrant{}, errPageApprove
 	}
 	grant := pageToolGrant{
-		content: st.content, endpoint: st.servers[server], approval: a.rev, stamp: st.stamps[server],
+		content: st.content, endpoint: st.servers[server], approval: a.rev, stamp: st.policies[server],
 		requireConfirm: st.confirm.has(server, tool),
 	}
-	if grant.requireConfirm {
+	grant.action = grant.requireConfirm || st.writes.has(server, tool)
+	if grant.action {
 		grant.connection = s.tools.ConnectionID(caller, server)
 		if grant.connection == "" {
 			return pageToolGrant{}, toolconn.ErrNotConnected

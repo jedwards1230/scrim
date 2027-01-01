@@ -16,7 +16,7 @@ export const test = base.extend({
   canvases: [{}, { option: true, scope: "worker" }],
   // These canvases stay admin-owned; the browser gets a grant instead.
   hubRoles: [{}, { option: true, scope: "worker" }],
-  // The hub's tool servers, as {name: [tools]}; none, unless a spec sets them.
+  // The hub's tool servers, as {name: [tools] or "all"}; none, unless a spec sets them.
   hubTools: [{}, { option: true, scope: "worker" }],
   // Who it trusts as page authors besides the person, by name.
   hubAuthors: [[], { option: true, scope: "worker" }],

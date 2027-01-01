@@ -455,13 +455,21 @@ func TestApprovalLasts(t *testing.T) {
 			h.must("carol", http.MethodPatch, "/api/canvases/board/files/note.txt", `{"old_string":"one","new_string":"two"}`)
 		}, keeps},
 		{"her own next one", edit("carol"), keeps},
-		{"the owner's write", edit("alice"), asks},
-		{"another editor's write", edit("bob"), asks},
+		{"the owner's write", edit("alice"), keeps}, // both are authors she trusts
+		{"another editor's write", edit("bob"), keeps},
 		{"the admin token's write", edit("admin"), "not_trusted"}, // whoever held it
 		{"a push of hers", func() { h.push("carol", "board", "pushed") }, keeps},
-		{"her write on top of another's", func() { edit("bob")(); edit("carol")() }, asks},
+		{"a push of the owner's", func() { h.push("alice", "board", "pushed") }, keeps},
+		{"her write on top of another's", func() { edit("bob")(); edit("carol")() }, keeps},
+		{"another tool, by somebody else", func() { h.put("bob", "board", "scrim.json", `{"tools":{"notes":["search","other"]}}`) }, asks},
+		{"that tool taken out again", func() { h.put("bob", "board", "scrim.json", boardTools) }, keeps},
 		{"her own change of tools", func() { h.put("carol", "board", "scrim.json", `{"tools":{"notes":["search","other"]}}`) }, asks},
-		{"her own change back", func() { h.put("carol", "board", "scrim.json", boardTools) }, asks},
+		{"her own change back", func() { h.put("carol", "board", "scrim.json", boardTools) }, keeps},
+		{"a tool in and out and in again", func() {
+			for _, tools := range []string{`{}`, boardTools} {
+				h.put("alice", "board", "scrim.json", tools)
+			}
+		}, keeps},
 		{"her own revert", func() {
 			edit("carol")() // saves the version before it, with the same tools
 			var saved []struct{ Name string }

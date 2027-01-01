@@ -256,7 +256,7 @@ func TestToolConnectAndDisconnect(t *testing.T) {
 	var check toolCheckResponse
 	if status != http.StatusOK || json.Unmarshal([]byte(checkBody), &check) != nil ||
 		check.Listed != 2 || check.Usable != 1 || len(check.Tools) != 1 ||
-		check.Tools[0].Name != "search" || !check.Tools[0].Enabled {
+		check.Tools[0].Name != "search" || check.Tools[0].Mode != toolconn.ModeAllow || !check.Tools[0].ReadOnly {
 		t.Fatalf("check = %d %s", status, checkBody)
 	}
 	if status, _ := alice.fetch(http.MethodPost, "/api/tool-connections/tasks/check"); status != http.StatusConflict {

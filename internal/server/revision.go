@@ -32,8 +32,8 @@ var undoBytes int64 = 250 << 20
 type canvasChange struct {
 	id, base, result string
 	undo             snapshot.Entry
-	// keeps is whose page tool approval lasts through this change, "" for nobody.
-	keeps string
+	// keeps are those whose page tool approval lasts through this change.
+	keeps []string
 	// writer is the account that makes the change, "" if it is no person's, and
 	// writers who wrote the canvas once it is made (pageauthors.go).
 	writer  string
@@ -60,7 +60,7 @@ func (s *Server) startChangeWithUndo(w http.ResponseWriter, r *http.Request, id,
 	if base != "" {
 		before = readWriters(s.writersPath(id), base)
 	}
-	change := canvasChange{id: id, base: base, result: rand.Text(), keeps: s.keepsApproval(r, id, operation), writer: claimsFrom(r.Context()).Account}
+	change := canvasChange{id: id, base: base, result: rand.Text(), keeps: s.keepsApprovals(r, id, operation), writer: claimsFrom(r.Context()).Account}
 	change.writers = writersAfter(operation, before, change.writer)
 	if automatic || (base != "" && (operation == "copy" || operation == "revert")) {
 		label := "pre" + strings.TrimPrefix(operation, "file.")
@@ -149,9 +149,7 @@ func dropUndo(entry snapshot.Entry) {
 // swap must not put the old validator back onto the new bytes.
 func (s *Server) commitChange(w http.ResponseWriter, change canvasChange) bool {
 	saveWriters(s.writersPath(change.id), change.result, change.writers)
-	if change.keeps != "" {
-		s.carryApproval(change.id, change.keeps)
-	}
+	s.carryApprovals(change.id, change.keeps)
 	// Resolve a loss of trust first; it ends access rather than merely
 	// asking the frame to reload. Dispatch rechecks hold this canvas lock.
 	s.reconcilePageTools(change.id)

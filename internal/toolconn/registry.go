@@ -40,23 +40,20 @@ type PersonalServer struct {
 	ClientID string `json:"client_id,omitempty"`
 }
 
-// AvailableTool is an account's eligibility and confirmation rule for a tool.
-type AvailableTool struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-	Confirm bool   `json:"confirm"`
-}
-
-// Offer is a server's eligibility snapshot. A canvas binds consent to Stamp.
+// Offer is a server with an account's settings for its tools, at one moment.
 // Server is immutable and must not be changed by the caller.
 type Offer struct {
 	Server *Server
-	Stamp  string
-	Tools  []AvailableTool
+	// Consent names the connector that a person allows a page to use. It stays the
+	// same when they change their settings or the server its tools.
+	Consent string
+	// Stamp names the settings too, for one call.
+	Stamp string
+	Tools []AvailableTool
 }
 
-// CallPermit binds a canvas call to the policy it approved and optionally to
-// the browser login under which the exact action was confirmed.
+// CallPermit binds a canvas call to the settings it was checked under, and a
+// call that may change something also to the browser login it goes out with.
 type CallPermit struct {
 	Stamp          string
 	ConnectionID   string
@@ -64,7 +61,7 @@ type CallPermit struct {
 }
 
 // ConnectedServer is non-secret information for recreating one's own connector.
-// Tools are the enabled names last known to the hub, not a fresh upstream check.
+// Tools are the names, without the blocked ones, last known to the hub, not a fresh upstream check.
 type ConnectedServer struct {
 	Name      string   `json:"name"`
 	URL       string   `json:"url"`
@@ -80,7 +77,11 @@ type registryEntry struct {
 	Revision  string          `json:"revision,omitempty"`
 	Dismissed bool            `json:"dismissed,omitempty"`
 	Tools     []string        `json:"tools"` // nil is unchecked; an empty checked catalog stays empty
-	Disabled  []string        `json:"disabled,omitempty"`
+	Reads     []string        `json:"reads"` // those of Tools the server marks as only reading; nil is unknown
+	ReadMode  Mode            `json:"read_mode,omitempty"`
+	WriteMode Mode            `json:"write_mode,omitempty"`
+	Modes     map[string]Mode `json:"modes,omitempty"`    // of single tools
+	Disabled  []string        `json:"disabled,omitempty"` // only read, from before there were modes
 	server    *Server
 }
 
@@ -166,8 +167,8 @@ func (r *registry) load() error {
 		}
 		personal := 0
 		for alias, e := range entries {
-			if !serverName.MatchString(alias) || len(e.Tools) > maxCatalogTools || len(e.Disabled) > maxCatalogTools ||
-				!validCatalog(e.Tools) || !validCatalog(e.Disabled) {
+			if !serverName.MatchString(alias) || len(e.Tools) > maxCatalogTools || len(e.Reads) > maxCatalogTools ||
+				!validCatalog(e.Tools) || !e.validModes() {
 				return errCorrupt
 			}
 			if e.Personal != nil {
@@ -179,8 +180,8 @@ func (r *registry) load() error {
 				if err != nil {
 					return errCorrupt
 				}
-				entries[alias] = e
 			}
+			entries[alias] = e
 		}
 		if personal > maxAccountServers {
 			return errCorrupt
@@ -387,48 +388,6 @@ func (m *Manager) DismissedDefaults(c Caller) (map[string]string, error) {
 	return out, nil
 }
 
-// SetToolEnabled changes the account's tool selector. An old canvas grant does
-// not come back when a person re-enables a tool.
-func (m *Manager) SetToolEnabled(c Caller, name, tool string, enabled bool) error {
-	m.mu.Lock()
-	defer m.mu.Unlock()
-	if err := m.admitChangeLocked(c, name); err != nil {
-		return err
-	}
-	srv, err := m.serverLocked(c.Subject, name)
-	if err != nil {
-		return err
-	}
-	e := m.entry(c.Subject, srv)
-	if !slices.Contains(e.names(srv), tool) || !validToolName(tool) {
-		return ErrUnknown
-	}
-	idx, disabled := slices.BinarySearch(e.Disabled, tool)
-	if disabled != enabled {
-		return nil
-	}
-	e.Disabled = slices.Clone(e.Disabled)
-	if enabled {
-		e.Disabled = slices.Delete(e.Disabled, idx, idx+1)
-	} else {
-		if len(e.Disabled) >= maxCatalogTools {
-			// Retain dormant choices until they compete with a current
-			// revocation. Any tool rediscovered later requires new consent.
-			e.Disabled = slices.DeleteFunc(e.Disabled, func(n string) bool {
-				return !slices.Contains(e.names(srv), n)
-			})
-			idx, _ = slices.BinarySearch(e.Disabled, tool)
-		}
-		e.Disabled = slices.Insert(e.Disabled, idx, tool)
-	}
-	e.Revision = newEpoch()
-	if err := m.registry.put(c.Subject, name, &e, false); err != nil {
-		return err
-	}
-	m.cancelCalls(c.Subject, name)
-	return nil
-}
-
 func (e registryEntry) names(srv *Server) []string {
 	if srv.DiscoverTools {
 		return e.Tools
@@ -440,18 +399,30 @@ func (e registryEntry) options(srv *Server) []AvailableTool {
 	names := e.names(srv)
 	out := make([]AvailableTool, 0, len(names))
 	for _, name := range names {
-		_, disabled := slices.BinarySearch(e.Disabled, name)
-		out = append(out, AvailableTool{Name: name, Enabled: !disabled, Confirm: srv.DiscoverTools})
+		out = append(out, e.option(srv, name))
 	}
 	return out
 }
 
+// consent names the connector itself: who keeps this registry, where the
+// requests go, whose login goes along, and who says what its tools are. Adding a
+// server again, or taking back a dismissed one, makes another connector of it.
+func (m *Manager) consent(e registryEntry, srv *Server) string {
+	return digest(m.registry.epoch, srv.URL, srv.Issuer, srv.ClientID, strconv.FormatBool(srv.DiscoverTools), e.Identity)
+}
+
+// stamp names the connector with its tools and the account's settings for them.
 func (m *Manager) stamp(e registryEntry, srv *Server) string {
-	// A change in how a server handles actions always needs new consent,
-	// including when switching to an allowlist of the same tool names.
-	sum := sha256.Sum256(fields(m.registry.epoch, srv.URL, srv.Issuer, srv.ClientID,
-		strconv.FormatBool(srv.DiscoverTools), e.Revision))
+	return digest(m.consent(e, srv), e.Revision)
+}
+
+func digest(parts ...string) string {
+	sum := sha256.Sum256(fields(parts...))
 	return hex.EncodeToString(sum[:])
+}
+
+func (m *Manager) offer(e registryEntry, srv *Server) Offer {
+	return Offer{Server: srv, Consent: m.consent(e, srv), Stamp: m.stamp(e, srv), Tools: e.options(srv)}
 }
 
 // Available is the current account's catalog for canvas grants. A broken
@@ -472,13 +443,13 @@ func (m *Manager) availableLocked(subject string) []Offer {
 		srv := &m.servers[i]
 		e := entries[srv.Name]
 		if !e.Dismissed && e.server == nil {
-			out = append(out, Offer{srv, m.stamp(e, srv), e.options(srv)})
+			out = append(out, m.offer(e, srv))
 		}
 	}
 	if m.allowPersonal {
 		for _, e := range entries {
 			if e.server != nil {
-				out = append(out, Offer{e.server, m.stamp(e, e.server), e.options(e.server)})
+				out = append(out, m.offer(e, e.server))
 			}
 		}
 	}
@@ -516,7 +487,7 @@ func (m *Manager) ConnectedServers(subject string) ([]ConnectedServer, error) {
 		row := ConnectedServer{Name: srv.Name, URL: srv.URL, Transport: "streamable-http", Auth: auth, Issuer: srv.Issuer, Tools: []string{}}
 		e := m.entry(subject, srv)
 		for _, tool := range o.Tools {
-			if tool.Enabled && (srv.DiscoverTools || e.Tools == nil || slices.Contains(e.Tools, tool.Name)) {
+			if tool.Mode != ModeBlock && (srv.DiscoverTools || e.Tools == nil || slices.Contains(e.Tools, tool.Name)) {
 				row.Tools = append(row.Tools, tool.Name)
 			}
 		}
@@ -555,17 +526,19 @@ func (m *Manager) cancelCalls(subject, name string) {
 	}
 }
 
-func (m *Manager) publishCatalog(o *op, srv *Server, names []string) error {
+// publishCatalog saves the tools a server listed, and which of them only read.
+// Both are sorted.
+func (m *Manager) publishCatalog(o *op, srv *Server, names, reads []string) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	if o.over || o.ctx.Err() != nil || o.login != "" && srv.SignIn() && m.store.records[o.place].ID != o.login {
 		return ErrEnded
 	}
 	e := m.entry(o.subject, srv)
-	if e.Tools != nil && slices.Equal(e.Tools, names) {
+	if e.Tools != nil && slices.Equal(e.Tools, names) && (!srv.DiscoverTools || e.Reads != nil && slices.Equal(e.Reads, reads)) {
 		return nil
 	}
-	e.Tools = names
+	e.list(srv, names, reads)
 	if srv.DiscoverTools {
 		e.Revision = newEpoch()
 	}
