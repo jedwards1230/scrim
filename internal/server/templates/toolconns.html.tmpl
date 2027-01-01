@@ -5,9 +5,19 @@
         <button id="tool-add-open" class="btn" type="button" hidden>Add a server</button>
       </div>
       <p class="muted note">
-        Services your pages can use as you. The list and your tool choices follow your account. A sign-in works only in this browser.
+        Services your pages can use as you. The list follows your account; each sign-in works only in this browser.
       </p>
       <p id="tool-result" class="note" role="status" tabindex="-1"></p>
+      <div id="tool-bar" class="list-bar" hidden>
+        <span id="tool-count"></span>
+        <label>Sort by
+          <select id="tool-sort">
+            <option value="connected">Connected first</option>
+            <option value="name">Name</option>
+            <option value="recent">Recently connected</option>
+          </select>
+        </label>
+      </div>
       <div id="tool-list" class="panel"><p class="muted">Loading&hellip;</p></div>
       <details id="tool-dismissed-panel" class="muted note" hidden>
         <summary>Dismissed suggestions</summary>
@@ -18,9 +28,9 @@
         <p>
           <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
           The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
-          searching your notes. You can turn off the ones you don't want. Every call to a discovered tool asks for
-          confirmation before it runs. The hub may offer a short list of trusted read-only tools that do not need this
-          extra step.
+          searching your notes. Under <strong>Manage</strong> you can turn off the ones you don't want. Every call to a
+          discovered tool asks for confirmation before it runs. The hub may offer a short list of trusted read-only tools
+          that do not need this extra step.
         </p>
         <p>
           A canvas that lists such tools can show you what they return, using your connection. It asks you first, and
@@ -28,8 +38,8 @@
         </p>
         <p>
           <strong>Disconnect</strong> deletes the sign-in for this browser from the hub and asks the service to end it too.
-          <strong>Remove</strong> deletes a personal server from your account. <strong>Dismiss</strong> hides a hub
-          suggestion you aren't connected to; you can restore it under the list.
+          Also under <strong>Manage</strong>, <strong>Remove</strong> deletes a server you added from your account, and
+          <strong>Dismiss</strong> hides a hub suggestion you aren't connected to; you can restore it under the list.
         </p>
       </details>
       <dialog id="tool-add-dialog" aria-labelledby="tool-add-title">
@@ -102,6 +112,8 @@
     var resultEl = document.getElementById("tool-result");
     var dismissedPanel = document.getElementById("tool-dismissed-panel");
     var dismissedList = document.getElementById("tool-dismissed");
+    var bar = document.getElementById("tool-bar");
+    var sortBy = document.getElementById("tool-sort");
     var addSettingsToken = "";
     var loadVersion = 0;
     var api = "/api/tool-connections";
@@ -315,6 +327,7 @@
         try {
           await request(serverPath(name) + suffix, method, server.settings_token);
           delete usable[name];
+          delete opened[name];
           report(done);
           await loadTools();
           focusCard(name);
@@ -347,7 +360,7 @@
         "connected": "Connected to " + tool + ".",
         "denied": "The sign-in to " + tool + " was cancelled or refused. Nothing changed.",
         "expired": "That sign-in to " + tool + " can't be finished any more. Connect again to start a new one.",
-        "sign-in": "Connecting " + tool + " needs a fresh sign-in to scrim first.",
+        "sign-in": "Connecting " + tool + " needs a fresh sign-in to scrim first. Connect again to do both.",
         "failed": "Couldn't connect to " + tool + ". Try again in a few minutes. If it keeps failing, tell whoever runs this hub: its log says why."
       };
       var result = q.get("result");
@@ -439,11 +452,14 @@
 
     function drawChoices(el, server, tools) {
       var active = el.contains(document.activeElement) && document.activeElement.dataset.focus;
-      var view = opened[server.name] || (opened[server.name] = { open: false, filter: "", top: 0 });
+      var view = opened[server.name];
       el.replaceChildren();
-      el.hidden = !view.open || !tools.length;
-      el.toggle.hidden = !tools.length;
-      if (!tools.length) return;
+      if (!tools.length) {
+        var checked = Object.hasOwn(usable, server.name);
+        if (server.state === "disconnected" || server.state === "reconnect") el.appendChild(line("detail", "Connect to see its tools."));
+        else if (checked) el.appendChild(line("detail", "No tools to choose from."));
+        return;
+      }
       if (tools.some(function (tool) { return tool.confirm; })) {
         el.appendChild(line("detail", "Scrim asks you before a page runs any of these."));
       }
@@ -501,70 +517,114 @@
       if (active) focusCard(server.name, active);
     }
 
+    // ---- Connecting in a browser without a key
+    //
+    // A browser that signed in before the hub had tool servers has no key to
+    // keep a login with. Signing in to scrim again gives it one, and the provider
+    // mostly does that without asking. Which server to go on with waits in
+    // sessionStorage: an address saying it could come from any site.
+    var resumeKey = "scrim-connect";
+    var resumeFor = 5 * 60 * 1000;
+
+    function signInFirst(name) {
+      try { sessionStorage.setItem(resumeKey, JSON.stringify({ name: name, at: Date.now() })); } catch (e) {}
+      location.assign("/auth/login?return_to=" + encodeURIComponent(location.pathname));
+    }
+
+    // takeResume is the server to go on with, if any. It is given out once, so
+    // that a sign-in that brings no key can't go in circles.
+    function takeResume() {
+      try {
+        var kept = JSON.parse(sessionStorage.getItem(resumeKey));
+        sessionStorage.removeItem(resumeKey);
+        return kept && Math.abs(Date.now() - kept.at) < resumeFor ? kept.name : "";
+      } catch (e) { return ""; }
+    }
+
+    function resume(all) {
+      var name = takeResume();
+      var server = all.servers.find(function (t) { return t.name === name; });
+      if (!server || server.state === "connected" || server.state === "no_sign_in") return;
+      if (all.needs_sign_in) {
+        report("The sign-in to scrim didn't finish, so " + name + " isn't connected. Connect again to retry.", true);
+        return;
+      }
+      list.querySelector('[data-tool="' + CSS.escape(name) + '"] form').requestSubmit();
+    }
+
+    // ---- The order of the list
+    //
+    // It is worked out when the page opens, a server is added or somebody picks
+    // another one. In between rows stay where they are: one that moved after
+    // Disconnect would put another server's button under the pointer.
+    var order = [];
+    var servers = [];
+    var ranks = { connected: 0, no_sign_in: 0, reconnect: 1 };
+
+    function sortServers() {
+      var by = sortBy.value;
+      order = servers.slice().sort(function (a, b) {
+        var diff = 0;
+        if (by === "connected") diff = (ranks[a.state] ?? 2) - (ranks[b.state] ?? 2);
+        if (by === "recent") diff = (Date.parse(b.connected_at) || 0) - (Date.parse(a.connected_at) || 0);
+        return diff || a.name.localeCompare(b.name, undefined, { numeric: true });
+      }).map(function (t) { return t.name; });
+    }
+
+    function inOrder() {
+      if (servers.some(function (t) { return !order.includes(t.name); })) sortServers();
+      return servers.slice().sort(function (a, b) { return order.indexOf(a.name) - order.indexOf(b.name); });
+    }
+
+    try { sortBy.value = localStorage.getItem("scrim-tool-sort") || sortBy.value; } catch (e) {}
+    if (!sortBy.value) sortBy.value = "connected";
+    sortBy.addEventListener("change", function () {
+      try { localStorage.setItem("scrim-tool-sort", sortBy.value); } catch (e) {}
+      sortServers();
+      var cards = new Map(Array.from(list.querySelectorAll("[data-tool]"), function (el) { return [el.dataset.tool, el]; }));
+      order.forEach(function (name) { if (cards.has(name)) list.appendChild(cards.get(name)); });
+    });
+
     // problem is what went wrong with the last action on this card, if anything.
     function toolCard(t, needsSignIn, problem) {
+      var view = opened[t.name] || (opened[t.name] = { open: false, filter: "", top: 0 });
+      var on = t.state === "connected" || t.state === "no_sign_in";
       var card = document.createElement("div");
       card.className = "card tool";
       card.dataset.tool = t.name;
       card.dataset.state = t.state;
       card.tabIndex = -1;
-      var head = line("head", "");
-      var left = document.createElement("div");
-      left.appendChild(line("name", t.name));
+      var title = line("title", "");
+      var name = line("name", t.name);
+      if (t.personal) {
+        var badge = document.createElement("span");
+        badge.className = "badge";
+        badge.textContent = "Added by you";
+        name.appendChild(badge);
+      }
+      title.appendChild(name);
+      title.appendChild(line("url", t.url));
+      card.appendChild(title);
 
-      var lead = line("lead status", "Not connected");
+      var lead = line("status", "Not connected");
       if (t.state === "connected") {
         lead.textContent = "Connected " + relative(t.connected_at);
         lead.title = absolute(t.connected_at);
       } else if (t.state === "reconnect") {
-        lead.textContent = "Your sign-in there ended." + (needsSignIn ? "" : " Connect again to use it.");
+        lead.textContent = "Your sign-in ended. Connect again.";
       } else if (t.state === "no_sign_in") {
         lead.textContent = "Ready. It needs no sign-in.";
-      } else {
-        lead.classList.add("never");
       }
-      left.appendChild(lead);
-      head.appendChild(left);
-      var actions = line("actions", "");
-      head.appendChild(actions);
-      card.appendChild(head);
-      card.appendChild(line("url", t.url));
-      card.appendChild(line("detail", t.personal ? "Personal server" : "Suggested by the hub"));
-
-      var bar = line("toolbar", "");
       var known = t.tools || [];
-      var count = line("detail", known.length ? catalogText(known) : "");
+      var count = line("count", known.length ? catalogText(known) : "");
       count.dataset.usable = "";
-      bar.appendChild(count);
-      var choices = line("tools", "");
-      choices.id = "tools-of-" + t.name;
-      var toggle = choices.toggle = action("Choose tools", function () {
-        var open = opened[t.name].open = choices.hidden;
-        choices.hidden = !open;
-        toggle.setAttribute("aria-expanded", String(open));
-      });
-      toggle.classList.add("quiet");
-      toggle.setAttribute("aria-label", "Choose tools of " + t.name);
-      toggle.setAttribute("aria-controls", choices.id);
-      toggle.dataset.focus = "choose";
-      bar.appendChild(toggle);
-      card.appendChild(bar);
-      card.appendChild(choices);
-      drawChoices(choices, t, known);
-      toggle.setAttribute("aria-expanded", String(!choices.hidden));
-      if (t.state === "connected" || t.state === "no_sign_in") {
-        showUsable(count, choices, t);
-        var refresh = action("Refresh", function () {
-          queueCheck(count, choices, t);
-          nextCheck();
-        });
-        refresh.classList.add("quiet");
-        refresh.setAttribute("aria-label", "Refresh tools of " + t.name);
-        refresh.dataset.focus = "refresh";
-        bar.appendChild(refresh);
-      }
-      if (problem) card.appendChild(line("error", problem));
+      var meta = line("meta", "");
+      meta.appendChild(lead);
+      meta.appendChild(count);
+      card.appendChild(meta);
 
+      var actions = line("actions", "");
+      card.appendChild(actions);
       var btn = document.createElement("button");
       btn.className = "btn";
       if (t.state === "connected") {
@@ -579,19 +639,26 @@
           disconnect(t);
         }, { once: true });
         actions.appendChild(btn);
-      } else if (t.state !== "no_sign_in" && !needsSignIn) {
+      } else if (t.state !== "no_sign_in") {
         var form = document.createElement("form");
         form.method = "post";
         form.action = "/tool-connections/" + encodeURIComponent(t.name) + "/connect";
         btn.type = "submit";
-        btn.className = "btn primary";
+        btn.classList.add("accent");
         btn.textContent = "Connect";
         btn.setAttribute("aria-label", "Connect " + t.name);
         btn.dataset.focus = "connect";
         // The hub asks the server where to sign in first, which can take a while.
-        form.addEventListener("submit", function () {
-          lead.textContent = "Opening its sign-in…";
+        form.addEventListener("submit", function (e) {
           showResult(false);
+          if (needsSignIn) {
+            e.preventDefault();
+            lead.textContent = "Signing in to scrim first…";
+            say("Signing in to scrim first, then to " + t.name + "…");
+            signInFirst(t.name);
+            return;
+          }
+          lead.textContent = "Opening its sign-in…";
           say("Opening the sign-in to " + t.name + "…");
         });
         // The second half of a double click, which may have begun on Disconnect.
@@ -599,13 +666,44 @@
         form.appendChild(btn);
         actions.appendChild(form);
       }
+
+      var panel = line("manage", "");
+      panel.id = "manage-" + t.name;
+      panel.hidden = !view.open;
+      var toggle = action("Manage", function () {
+        view.open = panel.hidden;
+        panel.hidden = !view.open;
+        toggle.setAttribute("aria-expanded", String(view.open));
+      });
+      toggle.classList.add("quiet");
+      toggle.setAttribute("aria-label", "Manage " + t.name);
+      toggle.setAttribute("aria-controls", panel.id);
+      toggle.setAttribute("aria-expanded", String(view.open));
+      toggle.dataset.focus = "manage";
+      actions.appendChild(toggle);
+
+      var choices = line("tools", "");
+      drawChoices(choices, t, known);
+      panel.appendChild(choices);
+      var foot = line("manage-actions", "");
+      if (on) {
+        showUsable(count, choices, t);
+        var refresh = action("Refresh tools", function () {
+          queueCheck(count, choices, t);
+          nextCheck();
+        });
+        refresh.setAttribute("aria-label", "Refresh tools of " + t.name);
+        refresh.dataset.focus = "refresh";
+        foot.appendChild(refresh);
+      }
       // A suggestion in use is disconnected first, so that Dismiss never ends a login.
       if (t.personal || t.state !== "connected") {
-        var away = registryButton(t, t.personal ? "Remove" : "Dismiss", "DELETE", "/registry",
-          (t.personal ? "Removed " : "Dismissed ") + t.name + ".");
-        away.classList.add("quiet");
-        actions.prepend(away);
+        foot.appendChild(registryButton(t, t.personal ? "Remove" : "Dismiss", "DELETE", "/registry",
+          (t.personal ? "Removed " : "Dismissed ") + t.name + "."));
       }
+      panel.appendChild(foot);
+      if (problem) card.appendChild(line("error", problem));
+      card.appendChild(panel);
       return card;
     }
 
@@ -651,7 +749,7 @@
         })
         .catch(function () {
           if (requestVersion !== loadVersion) return;
-          addOpen.hidden = dismissedPanel.hidden = true;
+          addOpen.hidden = dismissedPanel.hidden = bar.hidden = true;
           var text = "Couldn't load your tool connections. Reload the page to try again.";
           list.replaceChildren(line("muted", text));
           showResult(false);
@@ -671,10 +769,12 @@
         dialog.close();
         opened = Object.create(null);
         usable = Object.create(null);
+        order = [];
         addSettingsToken = nextSettingsToken;
       }
       addOpen.hidden = !all || !all.allow_personal_servers;
       dismissedPanel.hidden = !all || !(all.dismissed || []).length;
+      bar.hidden = !all || all.servers.length < 2;
       dismissedList.replaceChildren();
       if (!all) {
         usable = Object.create(null);
@@ -696,11 +796,11 @@
         dismissedList.appendChild(row);
       });
       if (!all.servers.length) list.appendChild(line("muted", all.allow_personal_servers ? "No servers yet. Add one with its address." : "No servers yet."));
-      if (all.needs_sign_in && all.servers.some(function (t) { return t.state !== "no_sign_in"; })) {
-        list.appendChild(notice("To connect, you need a fresh sign-in to scrim. Sign out, sign in again, then come back here.",
-          action("Sign out of scrim", signOutHere)));
-      }
-      all.servers.forEach(function (t) {
+      servers = all.servers;
+      document.getElementById("tool-count").textContent = servers.filter(function (t) {
+        return t.state === "connected" || t.state === "no_sign_in";
+      }).length + " of " + servers.length + " ready to use";
+      inOrder().forEach(function (t) {
         var mine = ended && ended.name === t.name;
         var problem = mine ? problemOf(t, ended.status) : "";
         list.appendChild(toolCard(t, all.needs_sign_in, problem));
@@ -715,6 +815,7 @@
         focusCard(focus, card ? card.dataset.state === "connected" ? "disconnect" : "connect" : control);
       }
       nextCheck();
+      resume(all);
     }
 
     // What went wrong with a disconnect, by where it left t. The hub answers 503

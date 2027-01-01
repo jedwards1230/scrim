@@ -1378,8 +1378,9 @@ metadata. Give the client only the access the user needs. `readOnlyHint` is the
 server's own word about a tool, not a permission boundary.
 
 **What a person sees.** The page calls the servers *services* and shows each one's
-`name`, full address and how many of its tools the hub can use. *Choose tools* turns
-single tools off and on. *What connecting does* under
+`name`, full address and how many of its tools the hub can use. The list can be
+sorted, and the browser remembers how. *Manage* turns single tools off and on, and
+removes or dismisses a server. *What connecting does* under
 the list explains whose login is used and how to undo it. *Connect* goes to the
 server's sign-in and back. The
 connection works only in that browser, and ends when they disconnect, sign out,
@@ -1392,8 +1393,9 @@ hub can't open a login it hasn't used in the last few minutes unless that browse
 the one asking, so ending another browser's session may only delete the hub's copy.
 Enabling an account again doesn't bring its connections back.
 
-A browser that was signed in before the feature was turned on has no key yet: its
-person signs out and in again first. Set a fixed `--oidc-session-secret`, or every
+A browser that was signed in before the feature was turned on has no key yet.
+*Connect* there signs the person in to the hub again first, which mostly takes no
+typing, and then goes on to the server. Set a fixed `--oidc-session-secret`, or every
 restart signs everybody out and ends their connections.
 
 ### What is stored
