@@ -189,67 +189,85 @@ test("nothing a page does with its document gets out", async ({ hub, hubPage: pa
 
 // A person can carry an address away themselves. A click they make in passing
 // must not do it for them.
-test("a click with a key held opens no link", async ({ hub, hubPage: page, outside }) => {
-  await allowTools(page, hub, "shut");
-  const held = { modifiers: ["ControlOrMeta"] };
-  const clicks = {
-    ctrl: (link) => link.click(held),
-    shift: (link) => link.click({ modifiers: ["Shift"] }),
-    alt: (link) => link.click({ modifiers: ["Alt"] }),
-    middle: (link) => link.click({ button: "middle" }),
-    enter: (link) => link.press("ControlOrMeta+Enter"),
-    // The page follows another link, or goes there, while the key is down.
-    follows: (link) => link.click(held),
-    goes: (link) => link.click(held),
-    // In a link that only a closed shadow root shows. A button keeps its held clicks.
-    hidden: (label) => label.click(held),
-    "hidden-button": (button) => button.click(held),
-    // The click that a label passes on to its control comes by no window, once the
-    // page has moved the label.
-    forwarded: (label) => label.click({ ...held, position: { x: 5, y: 5 } }),
-    // MathML has links too, under either name.
-    math: (label) => label.click(held),
-    "math-xlink": (label) => label.click(held),
-    "hidden-middle": (label) => label.click({ button: "middle" }),
-  };
-  for (const id of ["open", "shut"]) {
-    for (const [name, click] of Object.entries(clicks)) {
-      await page.goto(hub.canvasURL(id));
-      const frame = await opened(page, id);
-      await frame.evaluate(
-        ([name, to]) => {
-          const link = document.createElement("a");
-          Object.assign(link, { href: to, id: "link", textContent: name });
-          if (name === "follows") link.onclick = (e) => (e.preventDefault(), Object.assign(document.createElement("a"), { href: to }).click());
-          if (name.startsWith("math")) {
-            const href = name === "math" ? "href" : "xlink:href";
-            return document.body.insertAdjacentHTML("afterbegin", `<math ${href}="${to}"><label id="link" style="display: block; width: 3em; height: 1em">math</label></math>`);
-          }
-          if (name === "forwarded") {
-            const label = Object.assign(document.createElement("label"), { id: "link", innerHTML: "Forwarded <output></output>" });
-            label.lastChild.onclick = () => (window.forwarded = true);
-            label.onclick = (e) => e.target === label && Object.assign(document.createElement("a"), { href: to }).append(label);
-            return document.body.prepend(label);
-          }
-          if (name.startsWith("hidden")) {
-            // Nor may it matter that the event goes no further than the window.
-            for (const kind of ["click", "auxclick"]) window.addEventListener(kind, (e) => e.stopPropagation(), true);
-            const host = document.createElement("div");
-            host.attachShadow({ mode: "closed" }).innerHTML = `<a href="${to}"><slot></slot></a>`;
-            host.append(Object.assign(document.createElement(name === "hidden-button" ? "button" : "label"), { id: "link", textContent: name }));
-            return document.body.prepend(host);
-          }
-          if (name === "goes") link.onclick = (e) => (e.preventDefault(), (location = to));
-          document.body.prepend(link);
-        },
-        [name, `${outside.url}/${id}/${name}`],
-      );
-      await click(frame.locator("#link"));
-      // Firefox passes none on with a key held.
-      if (name === "forwarded") expect(await frame.evaluate("window.forwarded")).toBe(id === "open" && browserName !== "firefox" ? true : undefined);
+const HELD = { modifiers: ["ControlOrMeta"] };
+const CLICKS = {
+  ctrl: (link) => link.click(HELD),
+  shift: (link) => link.click({ modifiers: ["Shift"] }),
+  alt: (link) => link.click({ modifiers: ["Alt"] }),
+  middle: (link) => link.click({ button: "middle" }),
+  enter: (link) => link.press("ControlOrMeta+Enter"),
+  // The page follows another link, or goes there, while the key is down.
+  follows: (link) => link.click(HELD),
+  goes: (link) => link.click(HELD),
+  // In a link that only a closed shadow root shows. A button keeps its held clicks.
+  hidden: (label) => label.click(HELD),
+  "hidden-button": (button) => button.click(HELD),
+  // The click that a label passes on to its control comes by no window, once the
+  // page has moved the label.
+  forwarded: (label) => label.click({ ...HELD, position: { x: 5, y: 5 } }),
+  // MathML has links too, under either name.
+  math: (label) => label.click(HELD),
+  "math-xlink": (label) => label.click(HELD),
+  "hidden-middle": (label) => label.click({ button: "middle" }),
+};
+
+// leadsNowhere expects each of all to get out of the ordinary canvas only.
+const leadsNowhere = async (outside, all) => {
+  await shows(outside, all, UNSHOWN.clicks.filter((name) => all.includes(name)));
+  expect(names(outside, "shut").filter((name) => all.includes(name))).toEqual([]);
+};
+
+// A few at a time, since each loads the canvas twice.
+const CLICKING = Object.entries(CLICKS);
+for (let i = 0; i < CLICKING.length; i += 5) {
+  const some = CLICKING.slice(i, i + 5);
+  const all = some.map(([name]) => name);
+  test(`a click with a key held opens no link: ${all.join(", ")}`, async ({ hub, hubPage: page, outside }) => {
+    await allowTools(page, hub, "shut");
+    for (const id of ["open", "shut"]) {
+      for (const [name, click] of some) {
+        await page.goto(hub.canvasURL(id));
+        const frame = await opened(page, id);
+        await frame.evaluate(
+          ([name, to]) => {
+            const link = document.createElement("a");
+            Object.assign(link, { href: to, id: "link", textContent: name });
+            if (name === "follows") link.onclick = (e) => (e.preventDefault(), Object.assign(document.createElement("a"), { href: to }).click());
+            if (name.startsWith("math")) {
+              const href = name === "math" ? "href" : "xlink:href";
+              return document.body.insertAdjacentHTML("afterbegin", `<math ${href}="${to}"><label id="link" style="display: block; width: 3em; height: 1em">math</label></math>`);
+            }
+            if (name === "forwarded") {
+              const label = Object.assign(document.createElement("label"), { id: "link", innerHTML: "Forwarded <output></output>" });
+              label.lastChild.onclick = () => (window.forwarded = true);
+              label.onclick = (e) => e.target === label && Object.assign(document.createElement("a"), { href: to }).append(label);
+              return document.body.prepend(label);
+            }
+            if (name.startsWith("hidden")) {
+              // Nor may it matter that the event goes no further than the window.
+              for (const kind of ["click", "auxclick"]) window.addEventListener(kind, (e) => e.stopPropagation(), true);
+              const host = document.createElement("div");
+              host.attachShadow({ mode: "closed" }).innerHTML = `<a href="${to}"><slot></slot></a>`;
+              host.append(Object.assign(document.createElement(name === "hidden-button" ? "button" : "label"), { id: "link", textContent: name }));
+              return document.body.prepend(host);
+            }
+            if (name === "goes") link.onclick = (e) => (e.preventDefault(), (location = to));
+            document.body.prepend(link);
+          },
+          [name, `${outside.url}/${id}/${name}`],
+        );
+        await click(frame.locator("#link"));
+        // Firefox passes none on with a key held.
+        if (name === "forwarded") expect(await frame.evaluate("window.forwarded")).toBe(id === "open" && browserName !== "firefox" ? true : undefined);
+      }
     }
-  }
-  // Neither of these runs script, so there would be no guard.
+    await leadsNowhere(outside, all);
+  });
+}
+
+// Neither of these runs script, so there would be no guard.
+test("a click with a key held opens no link where no script runs", async ({ hub, hubPage: page, outside }) => {
+  await allowTools(page, hub, "shut");
   const still = { preview: "?__scrim_preview", drawing: "drawing.svg" };
   for (const id of ["open", "shut"]) {
     for (const to of Object.values(still)) {
@@ -258,12 +276,10 @@ test("a click with a key held opens no link", async ({ hub, hubPage: page, outsi
       await frame.evaluate((to) => void (location = to), to);
       await frame.waitForURL((url) => url.href.endsWith(to));
       const link = frame.locator("#away");
-      if (id === "open" || (await link.count())) await link.click(held);
+      if (id === "open" || (await link.count())) await link.click(HELD);
     }
   }
-  const all = [...Object.keys(clicks), ...Object.keys(still)];
-  await shows(outside, all, UNSHOWN.clicks);
-  expect(names(outside, "shut").filter((name) => all.includes(name))).toEqual([]);
+  await leadsNowhere(outside, Object.keys(still));
 });
 
 test("no window but the shell's and its own can talk to a page", async ({ hub, hubPage: page }) => {
