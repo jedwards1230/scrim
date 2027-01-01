@@ -21,17 +21,69 @@ import (
 	"github.com/jedwards1230/scrim/internal/toolconn/toolconntest"
 )
 
-// discoverNotes offers every tool of notes. Calls to the ones listed need no
-// confirmation.
-func (h *pageHub) discoverNotes(listed ...string) {
+func (h *pageHub) discoverNotes() {
 	h.t.Helper()
 	for i := range h.cfg.Servers {
 		if srv := &h.cfg.Servers[i]; srv.Name == "notes" {
-			srv.DiscoverTools, srv.Tools = true, listed
+			srv.DiscoverTools, srv.Tools = true, nil
 		}
 	}
 	h.restart()
 }
+
+// discovered is discoverNotes with notes connected in alice's browser, its tools
+// listed, and her own settings of it changed to these.
+func (h *pageHub) discovered(settings ...string) {
+	h.t.Helper()
+	h.discoverNotes()
+	h.alice.mustConnect("notes", "alice")
+	h.alice.list()
+	h.alice.set(settings...)
+}
+
+// list has the hub ask notes for its tools.
+func (b *browser) list() {
+	b.h.t.Helper()
+	if status, body := b.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
+		b.h.t.Fatalf("refreshing catalog = %d %s", status, body)
+	}
+}
+
+func (b *browser) set(settings ...string) {
+	b.h.t.Helper()
+	for _, change := range settings {
+		if status, body := b.setting(http.MethodPut, "/tools", change); status != http.StatusNoContent {
+			b.h.t.Fatalf("setting %s = %d %s", change, status, body)
+		}
+	}
+}
+
+// setting sends a change of notes the way the account page does.
+func (b *browser) setting(method, suffix, request string) (int, string) {
+	b.h.t.Helper()
+	status, body := b.fetch(http.MethodGet, toolConnsPath)
+	var settings toolConnsResponse
+	if status != http.StatusOK || json.Unmarshal([]byte(body), &settings) != nil {
+		b.h.t.Fatalf("read settings = %d %s", status, body)
+	}
+	headers := http.Header{}
+	for _, server := range settings.Servers {
+		if server.Name == "notes" {
+			headers.Set(toolSettingsHeader, server.SettingsToken)
+		}
+	}
+	for _, server := range settings.Dismissed {
+		if server.Name == "notes" {
+			headers.Set(toolSettingsHeader, server.SettingsToken)
+		}
+	}
+	return b.send(method, toolConnsPath+"/notes"+suffix, request, headers)
+}
+
+const (
+	readsAsk  = `{"group":"read","mode":"ask"}`
+	writesRun = `{"group":"write","mode":"allow"}`
+)
 
 func (v *view) action(tool, args, token string, headers http.Header) (int, string) {
 	v.b.h.t.Helper()
@@ -53,7 +105,7 @@ func (v *view) propose(tool, args string) string {
 	return challenge.Token
 }
 
-func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
+func TestPageToolsThatAskRequireExactConfirmation(t *testing.T) {
 	h := newPageHub(t)
 	h.discoverNotes()
 	h.put("alice", "board", "scrim.json", `{"tools":{"notes":["search","write"]}}`)
@@ -69,9 +121,8 @@ func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
 		t.Fatalf("an undiscovered catalog was offered: %+v", state)
 	}
 	h.alice.mustConnect("notes", "alice")
-	if status, body := h.alice.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
-		t.Fatalf("refreshing catalog = %d %s", status, body)
-	}
+	h.alice.list()
+	h.alice.set(readsAsk)
 	if state := v.state(); len(state.Servers) != 1 || !slices.Equal(state.Servers[0].Tools, []string{"search", "write"}) ||
 		!slices.Contains(state.Servers[0].Confirm, "search") || !slices.Contains(state.Servers[0].Confirm, "write") {
 		t.Fatalf("discovered tools = %+v", state)
@@ -85,7 +136,7 @@ func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
 		}
 	}
 	before := len(h.notes.Requests("/mcp"))
-	token := v.propose("search", args) // read-only upstream annotations do not grant trust
+	token := v.propose("search", args)
 	if got := len(h.notes.Requests("/mcp")); got != before {
 		t.Fatalf("unconfirmed call contacted the tool server: %d new requests", got-before)
 	}
@@ -120,48 +171,26 @@ func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
 
 	token = v.propose("search", args)
 	question := v.state().Question
-	mutate := func(method, suffix, request string) (int, string) {
-		t.Helper()
-		status, body := h.alice.fetch(http.MethodGet, toolConnsPath)
-		var settings toolConnsResponse
-		if status != http.StatusOK || json.Unmarshal([]byte(body), &settings) != nil {
-			t.Fatalf("read settings = %d %s", status, body)
-		}
-		headers := http.Header{}
-		for _, server := range settings.Servers {
-			if server.Name == "notes" {
-				headers.Set(toolSettingsHeader, server.SettingsToken)
-			}
-		}
-		for _, server := range settings.Dismissed {
-			if server.Name == "notes" {
-				headers.Set(toolSettingsHeader, server.SettingsToken)
-			}
-		}
-		return h.alice.send(method, toolConnsPath+"/notes"+suffix, request, headers)
-	}
 	for _, step := range []struct {
 		body, code string
 	}{
-		{`{"tool":"search","enabled":false}`, "not_listed"},
-		{`{"tool":"search","enabled":true}`, "approve"},
+		{`{"tool":"search","mode":"block"}`, "not_listed"},
+		{`{"tool":"search","mode":""}`, "declined"}, // the page is still allowed, and the old confirmation void
 	} {
-		if status, body := mutate(http.MethodPut, "/tools", step.body); status != http.StatusNoContent {
+		if status, body := h.alice.setting(http.MethodPut, "/tools", step.body); status != http.StatusNoContent {
 			t.Fatalf("changing tool policy = %d %s", status, body)
 		}
 		want(v, "search", args, token, http.StatusForbidden, step.code)
 	}
-	if state := v.state(); state.Approved || state.Question == question {
-		t.Fatalf("re-enabling revived the old approval: %+v", state)
+	if state := v.state(); !state.Approved || state.Question != question {
+		t.Fatalf("her own settings ended what she allowed: %+v", state)
 	}
-	v.allow()
-	want(v, "search", args, token, http.StatusForbidden, "declined")
 	token = v.propose("search", args)
-	if status, body := mutate(http.MethodDelete, "/registry", ""); status != http.StatusNoContent {
+	if status, body := h.alice.setting(http.MethodDelete, "/registry", ""); status != http.StatusNoContent {
 		t.Fatalf("removing connector = %d %s", status, body)
 	}
 	want(v, "search", args, token, http.StatusForbidden, "not_listed")
-	if status, body := mutate(http.MethodPost, "/restore", ""); status != http.StatusNoContent {
+	if status, body := h.alice.setting(http.MethodPost, "/restore", ""); status != http.StatusNoContent {
 		t.Fatalf("restoring connector = %d %s", status, body)
 	}
 	h.alice.mustConnect("notes", "alice")
@@ -174,39 +203,98 @@ func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
 	}
 }
 
-func TestPageToolListedBesideDiscovered(t *testing.T) {
+// TestPageToolsFollowTheirSettings: a page is allowed once, and what its tools may
+// do without asking is up to whoever looks, at any time.
+func TestPageToolsFollowTheirSettings(t *testing.T) {
 	h := newPageHub(t)
-	h.discoverNotes("search")
+	h.discovered()
 	h.put("alice", "board", "scrim.json", `{"tools":{"notes":["search","write"]}}`)
-	h.alice.mustConnect("notes", "alice")
-	if status, body := h.alice.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
-		t.Fatalf("refreshing catalog = %d %s", status, body)
-	}
 	v := h.alice.open("/c/board/")
-	if state := v.state(); len(state.Servers) != 1 || !slices.Equal(state.Servers[0].Tools, []string{"search", "write"}) ||
-		!slices.Equal(state.Servers[0].Confirm, []string{"write"}) {
+	state := v.state()
+	if len(state.Servers) != 1 || !slices.Equal(state.Servers[0].Tools, []string{"search", "write"}) ||
+		!slices.Equal(state.Servers[0].Writes, []string{"write"}) || !slices.Equal(state.Servers[0].Confirm, []string{"write"}) {
 		t.Fatalf("state = %+v", state)
 	}
-	if status, body := v.action("search", `{}`, "", nil); status != http.StatusForbidden || codeOr(body) != "approve" {
-		t.Fatalf("before the page is allowed = %d %s", status, body)
+	first := state.Question
+	v.allow()
+	runs := func(tool string) {
+		t.Helper()
+		if status, body := v.action(tool, `{}`, "", nil); status != http.StatusOK {
+			t.Errorf("%s = %d %s", tool, status, body)
+		}
+	}
+	runs("search")
+	v.propose("write", `{}`)
+
+	h.alice.set(writesRun)
+	if now := v.state(); !now.Approved || now.Question == first || len(now.Servers[0].Confirm) != 0 || !slices.Equal(now.Servers[0].Writes, []string{"write"}) {
+		t.Errorf("with writing allowed: %+v", now)
+	}
+	runs("write")
+	if status, body := v.action("write", `{}`, "made-up", nil); status != http.StatusForbidden || codeOr(body) != "declined" {
+		t.Errorf("a confirmation nobody asked for = %d %s", status, body)
+	}
+
+	h.alice.set(`{"tool":"search","mode":"block"}`)
+	if now := v.state(); !now.Approved || !now.CatalogSetup || !slices.Equal(now.Servers[0].Tools, []string{"write"}) {
+		t.Errorf("with one tool blocked: %+v", now)
+	}
+	if status, body := v.action("search", `{}`, "", nil); status != http.StatusForbidden || codeOr(body) != "not_listed" {
+		t.Errorf("a blocked tool = %d %s", status, body)
+	}
+	h.alice.set(`{"tool":"search","mode":""}`)
+	runs("search")
+
+	// What was allowed as a tool that only reads isn't allowed as another.
+	h.notes.Set(func(k *toolconntest.Knobs) { k.Tools = map[string]bool{"search": false, "write": false, "more": true} })
+	if status, body := v.action("search", `{}`, "", nil); status != http.StatusForbidden || codeOr(body) != "not_read_only" {
+		t.Errorf("a tool that no longer only reads = %d %s", status, body)
+	}
+	h.alice.list()
+	if now := v.state(); now.Approved || !now.Asked {
+		t.Errorf("after a tool became another: %+v", now)
 	}
 	v.allow()
-	if status, body := v.action("search", `{}`, "", nil); status != http.StatusOK {
-		t.Fatalf("the listed tool = %d %s", status, body)
+	// A server with more tools changes nothing for a page that doesn't want them.
+	h.notes.Set(func(k *toolconntest.Knobs) {
+		k.Tools = map[string]bool{"search": false, "write": false, "another": true}
+	})
+	h.alice.list()
+	if now := v.state(); !now.Approved {
+		t.Errorf("after the server got another tool: %+v", now)
 	}
-	token := v.propose("write", `{}`)
-	if status, body := v.action("write", `{}`, token, nil); status != http.StatusOK {
-		t.Fatalf("the confirmed tool = %d %s", status, body)
+	// An answer is to the question as it was shown, settings and all.
+	shown := v.state().Question
+	h.alice.set(`{"group":"write","mode":"ask"}`)
+	if status, code := v.answer(shown); status != http.StatusConflict || code != "changed" {
+		t.Errorf("answering what was shown before = %d %s", status, code)
+	}
+}
+
+func TestToolSettingsRequests(t *testing.T) {
+	h := newPageHub(t)
+	h.discovered()
+	for body, want := range map[string]int{
+		readsAsk: http.StatusNoContent, `{"tool":"write","mode":"allow"}`: http.StatusNoContent,
+		`{"tool":"write","mode":""}`:            http.StatusNoContent,
+		`{"tool":"nothing","mode":"ask"}`:       http.StatusNotFound,
+		`{"tool":"write"}`:                      http.StatusBadRequest,
+		`{"mode":"ask"}`:                        http.StatusBadRequest,
+		`{"tool":"write","mode":"sometimes"}`:   http.StatusBadRequest,
+		`{"group":"all","mode":"ask"}`:          http.StatusBadRequest,
+		`{"group":"read","mode":""}`:            http.StatusBadRequest,
+		`{"tool":"write","enabled":true}`:       http.StatusBadRequest,
+		`{"tool":"a","group":"read","mode":""}`: http.StatusBadRequest,
+	} {
+		if status, answer := h.alice.setting(http.MethodPut, "/tools", body); status != want {
+			t.Errorf("%s = %d %s, want %d", body, status, answer, want)
+		}
 	}
 }
 
 func TestPageToolConfirmsNormalizedArguments(t *testing.T) {
 	h := newPageHub(t)
-	h.discoverNotes()
-	h.alice.mustConnect("notes", "alice")
-	if status, body := h.alice.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
-		t.Fatalf("refreshing catalog = %d %s", status, body)
-	}
+	h.discovered(readsAsk)
 	v := h.alice.open("/c/board/")
 	v.allow()
 	path := "/api/canvases/board/tools/notes/search"
@@ -259,24 +347,27 @@ func TestPageToolConfirmsNormalizedArguments(t *testing.T) {
 
 func TestPageToolEditAroundUpstreamDispatch(t *testing.T) {
 	for _, tc := range []struct {
-		name, block, code string
-		viaHub            bool
-		status            int
+		name, tool, block, code string
+		viaHub                  bool
+		status                  int
 	}{
-		{"disk edit caught at dispatch", "tools/list", "changed", false, http.StatusConflict},
-		{"hub edit cancels before dispatch", "tools/list", "changed", true, http.StatusConflict},
-		{"hub edit cancels after dispatch", "tools/call", "action_outcome_unknown", true, http.StatusFailedDependency},
+		{"disk edit caught at dispatch", "search", "tools/list", "changed", false, http.StatusConflict},
+		{"hub edit cancels before dispatch", "search", "tools/list", "changed", true, http.StatusConflict},
+		{"hub edit cancels after dispatch", "search", "tools/call", "action_outcome_unknown", true, http.StatusFailedDependency},
+		{"disk edit caught before an allowed write", "write", "tools/list", "changed", false, http.StatusConflict},
+		{"hub edit cancels before an allowed write", "write", "tools/list", "changed", true, http.StatusConflict},
+		{"hub edit cancels after an allowed write", "write", "tools/call", "action_outcome_unknown", true, http.StatusFailedDependency},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			h := newPageHub(t)
-			h.discoverNotes()
-			h.alice.mustConnect("notes", "alice")
-			if status, body := h.alice.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
-				t.Fatalf("refreshing catalog = %d %s", status, body)
-			}
+			h.discovered(readsAsk, writesRun)
+			h.put("alice", "board", "scrim.json", `{"tools":{"notes":["`+tc.tool+`"]}}`)
 			v := h.alice.open("/c/board/")
 			v.allow()
-			token := v.propose("search", `{}`)
+			token := ""
+			if tc.tool == "search" {
+				token = v.propose(tc.tool, `{}`)
+			}
 
 			release, blocked := make(chan struct{}), make(chan struct{}, 1)
 			unblock := sync.OnceFunc(func() { close(release) })
@@ -319,7 +410,7 @@ func TestPageToolEditAroundUpstreamDispatch(t *testing.T) {
 			}
 			done := make(chan response, 1)
 			go func() {
-				status, body := v.action("search", `{}`, token, nil)
+				status, body := v.action(tc.tool, `{}`, token, nil)
 				done <- response{status, codeOr(body)}
 			}()
 			select {
@@ -366,9 +457,7 @@ func TestPageOnlyOffersViewersDiscoveredTools(t *testing.T) {
 		person  string
 	}{{h.alice, "alice"}, {h.bob, "bob"}} {
 		b.browser.mustConnect("notes", b.person)
-		if status, body := b.browser.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
-			t.Fatalf("refreshing catalog = %d %s", status, body)
-		}
+		b.browser.list()
 	}
 	alice := h.alice.open("/c/board/")
 	if state := alice.state(); len(state.Servers) != 1 || !slices.Equal(state.Servers[0].Tools, []string{ownTool}) {

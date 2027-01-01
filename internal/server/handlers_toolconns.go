@@ -23,7 +23,7 @@ func (s *Server) registerToolConns(mux *http.ServeMux) {
 	mux.HandleFunc("POST "+toolConnsPath+"/inspect", s.handleInspectToolServer)
 	mux.HandleFunc("DELETE "+toolConnsPath+"/{server}/registry", s.handleRemoveToolServer)
 	mux.HandleFunc("POST "+toolConnsPath+"/{server}/restore", s.handleRestoreToolServer)
-	mux.HandleFunc("PUT "+toolConnsPath+"/{server}/tools", s.handleSetToolEnabled)
+	mux.HandleFunc("PUT "+toolConnsPath+"/{server}/tools", s.handleSetToolMode)
 	mux.HandleFunc("POST "+toolConnsPath+"/{server}/check", s.handleCheckToolConn)
 	mux.HandleFunc("DELETE "+toolConnsPath+"/{server}", s.handleDisconnectTool)
 	mux.HandleFunc("POST "+toolSignInPrefix+"{server}/connect", s.handleConnectTool)
@@ -38,10 +38,12 @@ type toolConnResponse struct {
 	Host string `json:"host"`
 	URL  string `json:"url"`
 	// State is one of toolconn's: no_sign_in, connected, disconnected, reconnect.
-	State         toolconn.State `json:"state"`
-	ConnectedAt   time.Time      `json:"connected_at,omitzero"`
-	Personal      bool           `json:"personal"`
-	Tools         []toolChoice   `json:"tools"`
+	State       toolconn.State           `json:"state"`
+	ConnectedAt time.Time                `json:"connected_at,omitzero"`
+	Personal    bool                     `json:"personal"`
+	Tools       []toolconn.AvailableTool `json:"tools"`
+	// Modes are the settings of the two groups of tools.
+	Modes         toolconn.Modes `json:"modes"`
 	SettingsToken string         `json:"settings_token"`
 }
 
@@ -89,30 +91,16 @@ func (s *Server) handleListToolConns(w http.ResponseWriter, r *http.Request) {
 	for _, st := range statuses {
 		out.Servers = append(out.Servers, toolConnResponse{
 			Name: st.Server.Name, Host: st.Server.Host(), URL: st.Server.URL, State: st.State, ConnectedAt: st.ConnectedAt,
-			Personal: st.Personal, Tools: toolChoices(st.Tools), SettingsToken: st.SettingsToken,
+			Personal: st.Personal, Tools: st.Tools, Modes: st.Modes, SettingsToken: st.SettingsToken,
 		})
 	}
 	writeJSON(w, http.StatusOK, out)
 }
 
-type toolChoice struct {
-	Name    string `json:"name"`
-	Enabled bool   `json:"enabled"`
-	Confirm bool   `json:"confirm"`
-}
-
-func toolChoices(tools []toolconn.AvailableTool) []toolChoice {
-	out := make([]toolChoice, 0, len(tools))
-	for _, t := range tools {
-		out = append(out, toolChoice(t))
-	}
-	return out
-}
-
 type toolCheckResponse struct {
-	Listed int          `json:"listed"`
-	Usable int          `json:"usable"`
-	Tools  []toolChoice `json:"tools"`
+	Listed int                      `json:"listed"`
+	Usable int                      `json:"usable"`
+	Tools  []toolconn.AvailableTool `json:"tools"`
 }
 
 func (s *Server) toolSettingsCaller(w http.ResponseWriter, r *http.Request) (toolconn.Caller, bool) {
@@ -179,23 +167,31 @@ func (s *Server) handleRestoreToolServer(w http.ResponseWriter, r *http.Request)
 	}
 }
 
-func (s *Server) handleSetToolEnabled(w http.ResponseWriter, r *http.Request) {
+// handleSetToolMode serves PUT /api/tool-connections/{server}/tools: what
+// happens when a page uses one tool, or a group of them.
+func (s *Server) handleSetToolMode(w http.ResponseWriter, r *http.Request) {
 	caller, ok := s.toolSettingsCaller(w, r)
 	if !ok {
 		return
 	}
 	var change struct {
-		Tool    string `json:"tool"`
-		Enabled *bool  `json:"enabled"`
+		Tool  string `json:"tool"`
+		Group string `json:"group"`
+		// Mode is "" to have a tool follow its group again.
+		Mode *toolconn.Mode `json:"mode"`
 	}
 	if !readToolJSON(w, r, &change) {
 		return
 	}
-	if change.Tool == "" || change.Enabled == nil {
-		writeToolError(w, toolconn.ErrInvalid)
-		return
+	server, err := r.PathValue("server"), toolconn.ErrInvalid
+	switch {
+	case change.Mode == nil || (change.Tool == "") == (change.Group == ""):
+	case change.Tool != "":
+		err = s.tools.SetToolMode(caller, server, change.Tool, *change.Mode)
+	case change.Group == "read" || change.Group == "write":
+		err = s.tools.SetGroupMode(caller, server, change.Group == "read", *change.Mode)
 	}
-	toolMutation(w, s.tools.SetToolEnabled(caller, r.PathValue("server"), change.Tool, *change.Enabled))
+	toolMutation(w, err)
 }
 
 func readToolJSON(w http.ResponseWriter, r *http.Request, dst any) bool {
@@ -224,7 +220,7 @@ func (s *Server) handleCheckToolConn(w http.ResponseWriter, r *http.Request) {
 		writeToolError(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, toolCheckResponse{Listed: found.Listed, Usable: len(found.Usable), Tools: toolChoices(found.Tools)})
+	writeJSON(w, http.StatusOK, toolCheckResponse{Listed: found.Listed, Usable: len(found.Usable), Tools: found.Tools})
 }
 
 // handleDisconnectTool serves DELETE /api/tool-connections/{server}. Not being

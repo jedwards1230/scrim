@@ -158,15 +158,15 @@ func TestApprovingAgainWritesNothing(t *testing.T) {
 	v.wants(`"person":"alice"`)
 }
 
-// TestWithdrawingBeatsAnEditUnderWay: a change keeps its author's approval, which
-// must not bring back one that they end meanwhile.
+// TestWithdrawingBeatsAnEditUnderWay: a change keeps approvals, which must not
+// bring back one that somebody ends meanwhile.
 func TestWithdrawingBeatsAnEditUnderWay(t *testing.T) {
 	h := newPageHub(t)
 	h.allowed(h.alice, "alice", "board")
 	if status := h.alice.withdraw("board"); status != http.StatusNoContent {
 		t.Fatal(status)
 	}
-	h.s.carryApproval("board", "alice") // the edit read that she had one before
+	h.s.carryApprovals("board", []string{"alice"}) // the edit read that she had one before
 	if ids := h.s.pageTools.approvedCanvases("alice"); len(ids) != 0 {
 		t.Errorf("approved = %v", ids)
 	}

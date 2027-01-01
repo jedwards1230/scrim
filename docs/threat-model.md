@@ -496,8 +496,10 @@ What it does **not** protect against:
   promise to wipe them.
 - **A stolen signed-in browser.** Whoever has both of its cookies is that person until
   the session ends. End it from another browser, which also ends its connections.
-- **A tool server that lies.** `readOnlyHint` is its own word. What limits a login is
-  the access the operator gave scrim's client at the provider.
+- **A tool server that lies.** `readOnlyHint` is its own word, and it decides whether a
+  tool starts as *Always allow* or *Always ask*
+  ([hub.md](hub.md#what-each-tool-may-do)). What limits a login is the access the operator
+  gave scrim's client at the provider.
 - **A login that more than one server accepts.** A tool server gets the person's login
   for it and can use that wherever else it is valid. The hub refuses one that says it
   is also for another listed server, but can't tell from an opaque token or from
@@ -541,7 +543,7 @@ is nothing in the browser to get around.
 - **The identity provider** says who somebody is. A provider that lets a person take over
   another's verified account gives them that person's trust.
 
-For those, the person is still asked before a page reads anything, and the page runs in the
+For those, the person is still asked once before a page uses any tool, and the page runs in the
 block below. Neither replaces the list: they depend on the person and on their browser.
 
 ## Pages that read tools may not pass it on
@@ -622,9 +624,11 @@ What it does **not** stop:
   or when the hub restarts.
 - **Small signals.** Viewers' use of storage counts toward a canvas's limits, and an
   owner sees who has the page open, so a page has a few bits to signal with.
-- **A tool that isn't read-only.** `readOnlyHint` is the server's own word. Without a
-  confirmation, a page reaches only tools the operator listed that also carry it, even
-  on a server whose other tools are discovered.
+- **A tool that isn't read-only.** `readOnlyHint` is the server's own word. What a tool
+  takes as its arguments can also carry data out, and a person who sets a server's
+  write/delete tools to *Always allow* lets every page they allowed do that unasked.
+- **A trusted author's later edits.** They ask nobody again, so an approval trusts
+  whatever those people, and their agents, make of the page next.
 - **A hub over plain HTTP** other than on localhost. Browsers ignore the header that
   cuts off the opening window there; the guard still ignores messages from it.
 - **An edit on the hub's disk that hides itself**, by keeping the file's size and time:

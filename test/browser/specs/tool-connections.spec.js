@@ -230,34 +230,9 @@ test("an answer about an address that was changed since is dropped", async ({ hu
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
-test("a list of tools says which ones run without a question", async ({ hub, browser }) => {
-  const page = await hub.signIn(browser, "mixed-tools-reader");
-  const tools = [
-    { name: "read_note", enabled: true, confirm: false },
-    { name: "write_note", enabled: true, confirm: true },
-  ];
-  try {
-    await page.route("**/api/tool-connections", async (route) => {
-      const response = await route.fetch();
-      const body = await response.json();
-      body.servers.find(({ name }) => name === "notes").tools = tools;
-      await route.fulfill({ response, json: body });
-    });
-    await page.goto(`${hub.url}/tokens`);
-    const card = page.locator('[data-tool="notes"]');
-    await expect(card).toContainText("2 tools");
-    await manage(card);
-    await expect(card).toContainText("except the ones marked “won't ask”");
-    await expect(card.locator("label", { hasText: "read_note" })).toContainText("won't ask");
-    await expect(card.locator("label", { hasText: "write_note" })).not.toContainText("won't ask");
-  } finally {
-    await page.context().close();
-  }
-});
-
 test("a long list of tools can be searched, and keeps its place", async ({ hub, browser }) => {
   const page = await hub.signIn(browser, "many-tools-reader");
-  const tools = Array.from({ length: 200 }, (_, i) => ({ name: `tool_${String(i + 1).padStart(3, "0")}`, enabled: true, confirm: true }));
+  const tools = Array.from({ length: 200 }, (_, i) => ({ name: `tool_${String(i + 1).padStart(3, "0")}`, read_only: false, mode: "ask", own: "" }));
   try {
     await page.route("**/api/tool-connections", async (route) => {
       const response = await route.fetch();
@@ -266,37 +241,51 @@ test("a long list of tools can be searched, and keeps its place", async ({ hub, 
       await route.fulfill({ response, json: body });
     });
     await page.route("**/api/tool-connections/notes/tools", async (route) => {
-      const { tool, enabled } = route.request().postDataJSON();
-      tools.find(({ name }) => name === tool).enabled = enabled;
+      const { tool, mode } = route.request().postDataJSON();
+      Object.assign(tools.find(({ name }) => name === tool), { mode: mode || "ask", own: mode });
       await route.fulfill({ status: 204 });
     });
     await page.goto(`${hub.url}/tokens`);
     const card = page.locator('[data-tool="notes"]');
     await expect(card).toContainText("200 tools");
-    await expect(card.getByRole("checkbox")).toHaveCount(0);
+    await expect(setting(card, "tool_200")).toBeHidden();
     await manage(card);
-    await expect(card.getByRole("checkbox")).toHaveCount(200);
-    const last = card.getByRole("checkbox", { name: "tool_200" });
-    await last.uncheck();
-    await expect(card).toContainText("200 tools, 1 turned off");
+    await expect(setting(card, "Write/delete tools on notes")).toHaveValue("ask");
+    await expect(card.getByRole("group")).not.toHaveAttribute("open");
+    await card.getByText("200 tools", { exact: true }).last().click();
+    const rows = card.locator(".choice:visible");
+    await expect(rows).toHaveCount(200);
+    const last = setting(card, "tool_200");
+    await last.focus();
+    await last.selectOption("Blocked");
+    await expect(card).toContainText("200 tools, 1 blocked");
+    await expect(card).toContainText("200 tools, 1 with its own setting");
+    await expect(last).toHaveValue("block");
     await expect(last).toBeFocused();
     await expect(last).toBeInViewport();
-    await last.check();
-    await expect(card).not.toContainText("turned off");
+    await last.selectOption("Same as group");
+    await expect(card).not.toContainText("blocked");
+    await card.getByText("200 tools", { exact: true }).last().click();
+    await expect(rows).toHaveCount(0);
+    // Searching opens the list, and ends with it as it was.
     await card.getByRole("searchbox").fill("_19");
-    await expect(card.getByRole("checkbox")).toHaveCount(10);
-    await card.getByRole("checkbox", { name: "tool_195" }).uncheck();
-    await expect(card).toContainText("200 tools, 1 turned off");
-    await expect(card.getByRole("checkbox")).toHaveCount(10);
-    await expect(card.getByRole("checkbox", { name: "tool_195" })).toBeFocused();
-    await expect(card.getByRole("checkbox", { name: "tool_195" })).not.toBeChecked();
+    await expect(rows).toHaveCount(10);
+    await setting(card, "tool_195").selectOption("Blocked");
+    await expect(card).toContainText("200 tools, 1 blocked");
+    await expect(rows).toHaveCount(10);
+    await expect(setting(card, "tool_195")).toHaveValue("block");
+    await card.getByRole("searchbox").fill("nothing like it");
+    await expect(setting(card, "Write/delete tools on notes")).toBeHidden();
+    await card.getByRole("searchbox").fill("");
+    await expect(setting(card, "Write/delete tools on notes")).toBeVisible();
+    await expect(rows).toHaveCount(0);
   } finally {
     await page.context().close();
     await hub.toolServer();
   }
 });
 
-test("agent discovery reflects enabled tools without giving the browser agent access", async ({ hub, browser }) => {
+test("agent discovery leaves out blocked tools without giving the browser agent access", async ({ hub, browser }) => {
   const page = await hub.signIn(browser, "connector-reader");
   try {
     const token = await hub.mintToken(page, "connector reader");
@@ -305,13 +294,13 @@ test("agent discovery reflects enabled tools without giving the browser agent ac
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
     await expect(result(page)).toHaveText("Connected to notes.");
     await manage(card);
-    const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
-    await expect(tool).toBeChecked();
-    await tool.uncheck();
-    await expect(result(page)).toHaveText("Disabled notes.search on notes.");
+    const tool = setting(card, "notes.search");
+    await expect(tool).toHaveValue("");
+    await tool.selectOption("Blocked");
+    await expect(result(page)).toHaveText("notes.search on notes: Blocked.");
     await page.reload();
     await manage(card);
-    await expect(tool).not.toBeChecked();
+    await expect(tool).toHaveValue("block");
 
     const api = `${hub.url}/api/connected-servers`;
     const resp = await fetch(api, { headers: { Authorization: `Bearer ${token}` } });
@@ -323,8 +312,8 @@ test("agent discovery reflects enabled tools without giving the browser agent ac
     expect((await page.request.get(api, { maxRedirects: 0 })).ok()).toBe(false);
     expect((await fetch(api, { headers: hub.auth(), redirect: "manual" })).ok).toBe(false);
 
-    await tool.check();
-    await expect(result(page)).toHaveText("Enabled notes.search on notes.");
+    await tool.selectOption("Same as group");
+    await expect(result(page)).toHaveText("notes.search on notes: Same as group.");
     const enabled = await fetch(api, { headers: { Authorization: `Bearer ${token}` } });
     expect((await enabled.json()).servers.find(({ name }) => name === "notes").tools).toContain("notes.search");
   } finally {
@@ -343,8 +332,8 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
     await expect(result(page)).toHaveText("Connected to notes.");
     await manage(card);
-    const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
-    await expect(tool).toBeChecked();
+    const tool = setting(card, "notes.search");
+    await expect(tool).toHaveValue("");
     await expect(card).toContainText("2 read-only tools");
 
     let hasOldCheck = false;
@@ -357,15 +346,15 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
     await card.getByRole("button", { name: "Refresh tools of notes" }).click();
     await expect.poll(() => hasOldCheck).toBe(true);
     await tool.focus();
-    await page.keyboard.press("Space");
-    await expect(result(page)).toHaveText("Disabled notes.search on notes.");
-    await expect(card).toContainText("1 read-only tool");
+    await tool.selectOption("Blocked");
+    await expect(result(page)).toHaveText("notes.search on notes: Blocked.");
+    await expect(card).toContainText("2 read-only tools, 1 blocked");
     const finished = page.waitForResponse("**/api/tool-connections/notes/check");
     release();
     await finished;
-    await expect(tool).not.toBeChecked();
+    await expect(tool).toHaveValue("block");
     await expect(tool).toBeFocused();
-    await expect(card).toContainText("1 read-only tool");
+    await expect(card).toContainText("2 read-only tools, 1 blocked");
   } finally {
     release();
     await page.context().close();
@@ -387,15 +376,15 @@ test("a tab refreshes tool counts when its signed-in account changes", async ({ 
     await other.goto(`${hub.url}/tokens`);
     await connect(other);
     await manage(notes(other));
-    await notes(other).getByRole("checkbox", { name: "notes.search", exact: true }).uncheck();
-    await expect(notes(other)).toContainText("1 read-only tool");
+    await notes(other).getByRole("combobox", { name: "notes.search", exact: true }).selectOption("Blocked");
+    await expect(notes(other)).toContainText("2 read-only tools, 1 blocked");
 
     await page.context().addCookies(await other.context().cookies());
     await page.bringToFront();
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
-    await expect(notes(page)).toContainText("1 read-only tool");
+    await expect(notes(page)).toContainText("2 read-only tools, 1 blocked");
     await manage(notes(page));
-    await expect(notes(page).getByRole("checkbox", { name: "notes.search", exact: true })).not.toBeChecked();
+    await expect(setting(notes(page), "notes.search")).toHaveValue("block");
   } finally {
     await page.context().close();
     await other?.context().close();
@@ -439,6 +428,8 @@ test("an answer that isn't the hub's own JSON reads as an error, not as a parser
 });
 
 const manage = (card) => card.getByRole("button", { name: "Manage" }).click();
+// setting is the choice for a tool, or for a whole group of them.
+const setting = (card, name) => card.getByRole("combobox", { name, exact: true });
 const result = (page) => page.locator("#tool-connections").getByRole("status");
 
 test("coming back from a sign-in lands on its result, however late the other lists load", async ({ hub, hubPage: page }) => {

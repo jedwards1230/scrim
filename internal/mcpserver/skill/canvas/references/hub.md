@@ -7,9 +7,9 @@ The owner is whoever the server's credential belongs to. `add`, `copy_canvas`,
 `canvas_capabilities` says what this connection may read and write.
 
 Before authoring a canvas that calls MCP tools, use `list_connected_servers`
-to see the account's available endpoint aliases and enabled tool names. List
-only the tools the canvas needs in `scrim.json`; the viewer must approve them
-and confirm calls to discovered tools separately. If publishing a connector
+to see the account's available endpoint aliases and tool names. List
+only the tools the canvas needs in `scrim.json`; each viewer allows the page to
+use them once, and may have to confirm calls that change something. If publishing a connector
 into another harness, use the reported URL and transport, and ask the viewer
 to sign in there. The tool never returns the viewer's login or a client secret.
 
@@ -108,20 +108,20 @@ edit or publish.
 
 A page can call an operator suggestion or the viewer's own MCP server, with the
 viewer's access. Only on a hub with sign-in. Don't ask for credentials or grant
-access yourself: Scrim asks each viewer in the browser. Operator allowlists can
-offer immediate reads. A discovered tool, even a read, needs separate approval
-for every call.
+access yourself: Scrim asks each viewer in the browser, once per page. After that,
+what a tool may do is the viewer's own setting: it runs, scrim asks before each call,
+or it is blocked. Unless they changed it, tools marked read-only run and all others ask.
 
-1. Use `list_connected_servers` to discover aliases and enabled tools. List only
+1. Use `list_connected_servers` to discover aliases and tools. List only
    the ones the page needs in `scrim.json`, beside `index.html`:
 
    ```json
    { "tools": { "notes": ["search_notes"] } }
    ```
 
-2. Draw a placeholder for every status. For tools that need confirmation,
-   run one call per user click rather than from `onStatus`. A second action
-   needs another click and must wait at least six seconds after the last prompt:
+2. Draw a placeholder for every status. Read from `onStatus` if you like, but run
+   a tool that changes something once per user click. Where scrim asks first, a second
+   action needs another click, at least six seconds after the last prompt:
 
    ```js
    const tools = await scrim.use("tools"); // rejects where there are none
@@ -170,7 +170,8 @@ its status is `not_trusted` for them. So share such a page to view or comment, n
 someone else wrote part of it, review its files and `push` all of them for the user, or make
 a new canvas if you have no `push`.
 
-Changing the page asks every other viewer to allow it again, so batch your edits.
+An edit by someone trusted asks nobody again. Listing another tool in `scrim.json` asks
+every viewer again, so decide on the tools first.
 
 ## Stored data
 

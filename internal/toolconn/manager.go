@@ -266,6 +266,7 @@ type Status struct {
 	ConnectedAt   time.Time
 	Personal      bool
 	Tools         []AvailableTool
+	Modes         Modes
 	SettingsToken string
 }
 
@@ -281,12 +282,14 @@ func (m *Manager) List(c Caller) ([]Status, error) {
 	out := make([]Status, 0, len(offers))
 	for _, offer := range offers {
 		srv := offer.Server
-		st := Status{Server: srv, State: StateDisconnected, Personal: srv.Personal, Tools: offer.Tools, SettingsToken: m.settingsToken(c, srv.Name)}
+		e := m.entry(c.Subject, srv)
+		st := Status{Server: srv, State: StateDisconnected, Personal: srv.Personal, Tools: offer.Tools, Modes: e.groups(),
+			SettingsToken: m.settingsToken(c, srv.Name)}
 		r, ok := m.store.records[place{c.Session, srv.Name}]
 		switch {
 		case !srv.SignIn():
 			st.State = StateOpen
-		case !ok || r.Subject != c.Subject || r.Connector != m.entry(c.Subject, srv).Identity:
+		case !ok || r.Subject != c.Subject || r.Connector != e.Identity:
 		case !c.Key.ok || !m.opens(c.Key, r, srv):
 			st.State = StateReconnect
 		default:

@@ -102,15 +102,18 @@
   .manage[hidden] { display: none; }
   .manage-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
   .tools input[type="search"] { width: 100%; margin-top: 0.5rem; }
-  .choices {
-    display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 0 1rem;
-    max-height: 20rem; margin-top: 0.5rem; overflow-y: auto;
-  }
-  .choices label { display: flex; align-items: center; gap: 0.5rem; min-height: 2rem; font-size: 0.85rem; cursor: pointer; }
-  .choices label[hidden] { display: none; }
-  .choices label div { min-width: 0; overflow-wrap: anywhere; }
-  .choices label .free { flex: none; margin-left: auto; color: var(--muted); font-size: 0.75rem; }
-  .choices input { flex: none; width: 1rem; height: 1rem; margin: 0 0 0 0.25rem; accent-color: var(--accent); }
+  .group { margin-top: 0.75rem; padding: 0.6rem 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; }
+  .group[hidden] { display: none; }
+  .group-head, .choice { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .group-title { font-size: 0.88rem; font-weight: 600; }
+  .group details { margin-top: 0.35rem; font-size: 0.82rem; }
+  .group summary { color: var(--muted); }
+  .caution { margin-top: 0.4rem; color: light-dark(#92400e, #f0b45b); font-size: 0.82rem; }
+  .tools .group select { flex: none; width: 10.2em; min-height: 2.1rem; padding-block: 0.15rem; font-size: 0.82rem; }
+  .choices { max-height: 20rem; margin-top: 0.35rem; overflow-y: auto; }
+  .choice { min-height: 2.6rem; }
+  .choice[hidden] { display: none; }
+  .choice div { min-width: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
   dialog {
     width: min(32rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); padding: 1.25rem; overflow-y: auto;
     border: 1px solid var(--border); border-radius: 0.75rem; background: var(--card-bg); color: var(--fg);
@@ -136,7 +139,7 @@
     .page-nav { position: static; display: flex; flex-wrap: wrap; gap: 0.4rem; margin: 0 0 1.75rem; }
     .page-nav a { border: 1px solid var(--border); border-radius: 999px; }
     /* Smaller text makes iOS zoom in on the field. */
-    input:not([type="checkbox"]), select { font-size: 1rem; }
+    input:not([type="checkbox"]), select, .tools .group select { font-size: 1rem; }
   }
   @media (max-width: 36rem) {
     .tool > .actions { grid-area: 1 / 2; }

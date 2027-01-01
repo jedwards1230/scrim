@@ -84,8 +84,6 @@ hub:
   #     client_id: scrim
   #     client_secret_file: /etc/scrim/tool-secrets/NOTES_CLIENT_SECRET
   #     tools: [search_notes, read_note]
-  # `discover_tools: true` also offers the server's other tools; each call to one
-  # of those asks the person first.
   toolServers: []
   # Allow each account to register remote public HTTPS MCP servers from the UI.
   # Also enables Tool connections when toolServers is empty.

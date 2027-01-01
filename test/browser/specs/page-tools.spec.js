@@ -172,7 +172,7 @@ test("each person sees their own data on a shared page, and a link shows none", 
   for (const other of [ana, ...visitors]) await other.context().close();
 });
 
-test("someone else's edit asks again, and one's own doesn't", async ({ hub, hubPage: page, browser }) => {
+test("an edit doesn't ask again, until the page wants another tool", async ({ hub, hubPage: page, browser }) => {
   await allowTools(page, hub, "edits");
   const cleo = await editor(hub, browser, page, "edits", "cleo");
   const own = await page.context().newPage();
@@ -185,8 +185,15 @@ test("someone else's edit asks again, and one's own doesn't", async ({ hub, hubP
   await expect(notes(page)).toHaveText("browser-person");
   await expect(prompt(page)).toBeHidden();
 
+  // Nor does one by an author the hub trusts.
   await edit(hub, cleo, "edits", "index.html", edited("Cleo's beds"));
-  await expect(prompt(page)).toContainText("Something about this page changed since you allowed it.");
+  await expect(page.frameLocator("#canvas-frame").locator("h1")).toHaveText("Cleo's beds");
+  await expect(notes(page)).toHaveText("browser-person");
+  await expect(prompt(page)).toBeHidden();
+
+  await edit(hub, cleo, "edits", "scrim.json", '{"tools":{"notes":["search","list"]}}');
+  await expect(prompt(page)).toContainText("Something about this page or its tools changed since you allowed it.");
+  await expect(prompt(page).locator(".tools-cards bdi")).toHaveText(["notes", "List", "Search"]);
   await button(page, "Not now").click();
   await expect(notes(page)).toHaveText("declined");
 });
@@ -456,7 +463,7 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
     let needsApproval = false;
     await page.route("**/api/canvases/action/tools", (route) => route.fulfill({
       json: { ...UNASKED, approved: !needsApproval, question: needsApproval ? "updated-question" : UNASKED.question,
-        servers: [{ ...UNASKED.servers[0], confirm: ["search"] }] },
+        servers: [{ ...UNASKED.servers[0], writes: ["search"], confirm: ["search"] }] },
     }));
     const requests = [];
     await page.route("**/api/canvases/action/tools/notes/search", (route) => {
@@ -532,22 +539,6 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
   });
 }
 
-test("the prompt names the tools that run without a question", async ({ hub, hubPage: page }) => {
-  let confirm = ["write"];
-  await page.route("**/api/canvases/action/tools", (route) => route.fulfill({
-    json: { ...UNASKED, question: confirm.join(), servers: [{ ...UNASKED.servers[0], tools: ["search", "write"], confirm }] },
-  }));
-  await page.goto(hub.canvasURL("action"));
-  const dialog = page.getByRole("dialog");
-  await expect(dialog).toContainText("Scrim asks before every call, except to Search, which only reads.");
-  await dialog.getByText("Exact tool names").click();
-  await expect(dialog.getByRole("listitem").filter({ hasText: "won’t ask" })).toHaveText("search (won’t ask)");
-  confirm = ["search", "write"];
-  await page.reload();
-  await expect(dialog).toContainText("Scrim asks before every call.");
-  await expect(dialog).not.toContainText("won’t ask");
-});
-
 // The approval covers these names and hosts, so the words and the fold hide none of it,
 // and no list is long enough to push what matters away from Allow.
 for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320, height: 256 } })) {
@@ -567,7 +558,7 @@ for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320,
     await expect(dialog).toHaveAccessibleName("Let “hiccup” read from notes, workshop, calendar and recipes?");
     // What a screen reader says by itself is the whole story too.
     for (const said of [
-      "a page by Ana <b>Reyes</b> (ana@example.com)", "Something about this page changed since you allowed it.",
+      "a page by Ana <b>Reyes</b> (ana@example.com)", "Something about this page or its tools changed since you allowed it.",
       "As you", "It can’t change anything there.", "tools.example.com", long, "Read note", "could try to send it elsewhere",
       "Allow it only if you trust Ana <b>Reyes</b> (ana@example.com) and everyone who can edit it.",
     ]) await expect(dialog).toHaveAccessibleDescription(new RegExp(said.replace(/[.()]/g, "\\$&")));

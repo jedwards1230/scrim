@@ -216,7 +216,8 @@ export class LocalDaemon extends Server {
 
 export class Hub extends Server {
   // tools lists the remote MCP servers people can connect to here, as
-  // {name: [tools]}. They are all the fake provider's one server, which has the
+  // {name: [tools]}, or {name: "all"} to offer whatever is there, including
+  // "write", which isn't read-only. They are all the fake provider's one server, which has the
   // read-only tools of the first. With proxied, hub.proxy stands in front and
   // knows every request. authors are the trusted page authors besides the person.
   async start(browser, roles = {}, tools = {}, proxied = false, authors = []) {
@@ -278,7 +279,7 @@ export class Hub extends Server {
       return path.join(this.root, name);
     };
     const client = { issuer, client_id: "scrim-tools", client_secret_file: write("client-secret", TOOL_CLIENT_SECRET) };
-    const servers = Object.entries(tools).map(([name, tools]) => ({ name, url, tools, ...client }));
+    const servers = Object.entries(tools).map(([name, tools]) => ({ name, url, ...(tools === "all" ? { discover_tools: true } : { tools }), ...client }));
     return [
       ...["--tool-servers-file", write("tool-servers.json", JSON.stringify({ servers, allow_personal_servers: true }))],
       ...["--tool-secret-file", write("tool-secret", "browser-test-tool-secret-0123456789")],

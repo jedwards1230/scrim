@@ -28,13 +28,16 @@
         <p>
           <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
           The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
-          searching your notes. Under <strong>Manage</strong> you can turn off the ones you don't want. Every call to a
-          discovered tool asks for confirmation before it runs. The hub may offer a short list of trusted read-only tools
-          that do not need this extra step.
+          searching your notes.
         </p>
         <p>
-          A canvas that lists such tools can show you what they return, using your connection. It asks you first, and
-          everyone who opens it sees only their own.
+          A page that wants some of these tools asks you the first time you open it. After that it can use them, and asks
+          again only if it wants another one. Everyone who opens it uses their own connection and sees only their own data.
+        </p>
+        <p>
+          Under <strong>Manage</strong> you choose what those pages can do. Tools the service marks as read-only run right
+          away, and for all others scrim asks you before every call. You can change that for a whole group or for one tool,
+          and block the ones you don't want.
         </p>
         <p>
           <strong>Disconnect</strong> deletes the sign-in for this browser from the hub and asks the service to end it too.
@@ -375,7 +378,8 @@
     })();
 
     // Checks run a few at a time: the hub takes only so many from one browser at
-    // once. A result is kept, so that drawing the list again doesn't ask again.
+    // once. What a check found is kept, so that drawing the list again doesn't ask
+    // again: which tools are there, and how many of the hub's list can't be used.
     var maxChecks = 6;
     var checking = 0;
     var waiting = [];
@@ -387,14 +391,6 @@
         checking++;
         waiting.shift()().finally(function () { checking--; nextCheck(); });
       }
-    }
-
-    function showUsable(el, choices, t) {
-      if (Object.hasOwn(usable, t.name)) {
-        el.textContent = usable[t.name];
-        return;
-      }
-      queueCheck(el, choices, t);
     }
 
     function queueCheck(el, choices, t) {
@@ -421,9 +417,8 @@
             if (!resp.ok || body.listed === undefined) throw new Error(body.error || "HTTP " + resp.status);
             if (!el.isConnected || version !== loadVersion) return;
             var catalog = body.tools || [];
-            usable[t.name] = el.textContent = t.personal || catalog.some(function (tool) { return tool.confirm; })
-              ? catalogText(catalog, body.listed - catalog.length)
-              : toolsText(body.usable, body.listed - catalog.length, catalog.length - body.usable);
+            usable[t.name] = { names: new Set(catalog.map(function (tool) { return tool.name; })), others: body.listed - catalog.length };
+            el.textContent = countText(catalog, usable[t.name].others);
             drawChoices(choices, t, catalog);
           });
         })
@@ -432,24 +427,53 @@
         });
     }
 
-    function catalogText(tools, missing) {
-      if (!tools.length) return "No tools found.";
-      var off = tools.filter(function (tool) { return !tool.enabled; }).length;
-      return tools.length + (tools.length === 1 ? " tool" : " tools") + (off ? ", " + off + " turned off" : "") +
-        (missing ? ". " + missing + " more can't be used: missing there or not marked read-only." : "");
-    }
+    function plural(n, what) { return n + " " + what + (n === 1 ? "" : "s"); }
 
-    function toolsText(count, others, disabled) {
-      if (!count && !disabled) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
-      var text = count + (count === 1 ? " read-only tool" : " read-only tools");
-      if (disabled) text += " enabled. " + disabled + " disabled";
-      if (!others) return text;
-      return text + ". " + others + " more can't be used: missing there or not marked read-only.";
+    // countText says what is there. Without others, nobody has looked this time, so
+    // it doesn't vouch for the tools.
+    function countText(tools, others) {
+      if (!tools.length) {
+        return others ? "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub." : "No tools found.";
+      }
+      var reads = others !== undefined && tools.every(function (tool) { return tool.read_only; });
+      var blocked = tools.filter(function (tool) { return tool.mode === "block"; }).length;
+      return plural(tools.length, reads ? "read-only tool" : "tool") + (blocked ? ", " + blocked + " blocked" : "") +
+        (others ? ". " + others + " more can't be used: missing there or not marked read-only." : "");
     }
 
     // What a person opened, typed or scrolled to in a server's tools, which
     // drawing the list again keeps.
     var opened = Object.create(null);
+
+    var modes = { allow: "Always allow", ask: "Always ask", block: "Blocked" };
+
+    // modeSelect is a choice of these options, by value. change saves a pick; an
+    // answer that doesn't come, or is no, puts the old one back.
+    function modeSelect(server, focus, label, options, value, change, done) {
+      var select = document.createElement("select");
+      select.dataset.focus = focus;
+      select.setAttribute("aria-label", label);
+      options.forEach(function (o) { select.add(new Option(o[1], o[0])); });
+      select.value = value;
+      select.addEventListener("change", async function () {
+        if (select.getAttribute("aria-disabled") === "true") {
+          select.value = value;
+          return;
+        }
+        select.setAttribute("aria-disabled", "true");
+        try {
+          await request(serverPath(server.name) + "/tools", "PUT", server.settings_token, Object.assign({ mode: select.value }, change));
+          report(done + ": " + select.selectedOptions[0].textContent + ".");
+          await loadTools();
+        } catch (err) {
+          select.value = value;
+          report("Couldn't change that setting: " + err.message + ".", true);
+        } finally {
+          select.removeAttribute("aria-disabled");
+        }
+      });
+      return select;
+    }
 
     function drawChoices(el, server, tools) {
       var active = el.contains(document.activeElement) && document.activeElement.dataset.focus;
@@ -461,14 +485,7 @@
         else if (checked) el.appendChild(line("detail", "No tools to choose from."));
         return;
       }
-      var asks = tools.some(function (tool) { return tool.confirm; });
-      var mixed = asks && tools.some(function (tool) { return !tool.confirm; });
-      if (asks) {
-        el.appendChild(line("detail", mixed ? "Scrim asks you before a page runs any of these, except the ones marked “won't ask”."
-          : "Scrim asks you before a page runs any of these."));
-      }
-      var rows = document.createElement("div");
-      rows.className = "choices";
+      el.appendChild(line("detail", "What pages you've allowed can do here. These settings are yours alone."));
       if (tools.length > 12) {
         var filter = document.createElement("input");
         filter.type = "search";
@@ -476,50 +493,70 @@
         filter.value = view.filter;
         filter.dataset.focus = "filter";
         filter.setAttribute("aria-label", "Find a tool on " + server.name);
-        filter.addEventListener("input", function () { view.filter = filter.value; narrow(); });
+        filter.addEventListener("input", function () { view.filter = filter.value; groups.forEach(narrow); });
         el.appendChild(filter);
       }
-      function narrow() {
-        var want = tools.length > 12 ? view.filter.trim().toLowerCase() : "";
-        Array.from(rows.children).forEach(function (row) { row.hidden = !row.textContent.toLowerCase().includes(want); });
-      }
-      el.appendChild(rows);
-      tools.forEach(function (tool) {
-        var row = document.createElement("label");
-        var check = document.createElement("input");
-        check.type = "checkbox";
-        check.dataset.focus = "tool:" + tool.name;
-        check.checked = tool.enabled;
-        row.appendChild(check);
-        row.appendChild(line("", tool.name));
-        if (mixed && !tool.confirm) row.appendChild(line("free", "won't ask"));
-        rows.appendChild(row);
-        check.addEventListener("change", async function () {
-          if (check.getAttribute("aria-disabled") === "true") {
-            check.checked = !check.checked;
-            return;
-          }
-          var enabled = check.checked;
-          check.setAttribute("aria-disabled", "true");
-          try {
-            await request(serverPath(server.name) + "/tools", "PUT", server.settings_token, { tool: tool.name, enabled: enabled });
-            report((enabled ? "Enabled " : "Disabled ") + tool.name + " on " + server.name + ".");
-            delete usable[server.name];
-            await loadTools();
-          } catch (err) {
-            check.checked = !enabled;
-            report("Couldn't change that tool: " + err.message + ".", true);
-          } finally {
-            check.removeAttribute("aria-disabled");
-          }
-        });
+      var groups = [["read", "Read-only tools", true], ["write", "Write/delete tools", false]].map(function (g) {
+        return drawGroup(server, view, g[0], g[1], tools.filter(function (tool) { return tool.read_only === g[2]; }));
+      }).filter(Boolean);
+      groups.forEach(function (group) {
+        el.appendChild(group.box);
+        narrow(group);
       });
-      narrow();
       // Only an element in the page can scroll, and a new card isn't yet.
-      var top = view.top;
-      requestAnimationFrame(function () { rows.scrollTop = top; });
-      rows.addEventListener("scroll", function () { if (rows.isConnected) view.top = rows.scrollTop; });
+      requestAnimationFrame(function () { groups.forEach(function (group) { group.rows.scrollTop = view[group.key].top; }); });
       if (active) focusCard(server.name, active);
+
+      // narrow shows the tools that match what was typed, also in a closed list.
+      function narrow(group) {
+        var want = tools.length > 12 ? view.filter.trim().toLowerCase() : "";
+        var some = false;
+        Array.from(group.rows.children).forEach(function (row) {
+          row.hidden = !row.dataset.name.includes(want);
+          some = some || !row.hidden;
+        });
+        group.box.hidden = !some;
+        group.list.open = want ? some : view[group.key].open;
+      }
+    }
+
+    // drawGroup is the tools of a server that only read, or the others: one
+    // setting for all of them, and a list to set single ones.
+    function drawGroup(server, view, key, title, tools) {
+      if (!tools.length) return null;
+      var place = view[key] || (view[key] = { open: tools.length <= 12, top: 0 });
+      var mode = server.modes[key];
+      var box = line("group", "");
+      var head = line("group-head", "");
+      head.appendChild(line("group-title", title));
+      head.appendChild(modeSelect(server, "group:" + key, title + " on " + server.name, Object.entries(modes), mode, { group: key }, title + " on " + server.name));
+      box.appendChild(head);
+      var free = tools.filter(function (tool) { return tool.mode === "allow"; }).length;
+      if (key === "write" && free) {
+        box.appendChild(line("caution", "Pages you've allowed can change and delete things here with " +
+          (free === tools.length ? free === 1 ? "this tool" : "these tools" : free + " of these tools") + " without asking you."));
+      }
+      var own = tools.filter(function (tool) { return tool.own; }).length;
+      var list = document.createElement("details");
+      var summary = document.createElement("summary");
+      summary.dataset.focus = "list:" + key;
+      summary.textContent = plural(tools.length, "tool") + (own ? ", " + own + " with " + (own === 1 ? "its" : "their") + " own setting" : "");
+      list.appendChild(summary);
+      // A click, and not the filter, says whether to keep it open.
+      summary.addEventListener("click", function () { place.open = !list.open; });
+      var rows = line("choices", "");
+      tools.forEach(function (tool) {
+        var row = line("choice", "");
+        row.dataset.name = tool.name.toLowerCase();
+        row.appendChild(line("", tool.name));
+        row.appendChild(modeSelect(server, "tool:" + tool.name, tool.name, [["", "Same as group"]].concat(Object.entries(modes)),
+          tool.own || "", { tool: tool.name }, tool.name + " on " + server.name));
+        rows.appendChild(row);
+      });
+      rows.addEventListener("scroll", function () { if (rows.isConnected) place.top = rows.scrollTop; });
+      list.appendChild(rows);
+      box.appendChild(list);
+      return { key: key, box: box, list: list, rows: rows };
     }
 
     // ---- Connecting in a browser without a key
@@ -592,7 +629,7 @@
 
     // problem is what went wrong with the last action on this card, if anything.
     function toolCard(t, needsSignIn, problem) {
-      var view = opened[t.name] || (opened[t.name] = { open: false, filter: "", top: 0 });
+      var view = opened[t.name] || (opened[t.name] = { open: false, filter: "" });
       var on = t.state === "connected" || t.state === "no_sign_in";
       var card = document.createElement("div");
       card.className = "card tool";
@@ -620,8 +657,9 @@
       } else if (t.state === "no_sign_in") {
         lead.textContent = "Ready. It needs no sign-in.";
       }
-      var known = t.tools || [];
-      var count = line("count", known.length ? catalogText(known) : "");
+      var found = on && usable[t.name];
+      var known = t.tools.filter(function (tool) { return !found || found.names.has(tool.name); });
+      var count = line("count", found || known.length ? countText(known, found ? found.others : undefined) : "");
       count.dataset.usable = "";
       var meta = line("meta", "");
       meta.appendChild(lead);
@@ -692,7 +730,7 @@
       panel.appendChild(choices);
       var foot = line("manage-actions", "");
       if (on) {
-        showUsable(count, choices, t);
+        if (!found) queueCheck(count, choices, t);
         var refresh = action("Refresh tools", function () {
           queueCheck(count, choices, t);
           nextCheck();

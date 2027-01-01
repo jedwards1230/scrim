@@ -1278,7 +1278,7 @@ In **Devices & access → Tool connections**, people connect to remote
 [MCP](https://modelcontextprotocol.io) servers with **their own login**.
 The operator can suggest servers; each account can dismiss or restore those,
 and, on a hub that allows it, add private servers of its own. The entries and
-enabled-tool settings belong to the account. The actual OAuth logins still
+[what their tools may do](#what-each-tool-may-do) belong to the account. The actual OAuth logins still
 belong to one browser session. Removing an entry ends its connections in all
 browsers and invalidates its canvas approvals, even if it is added again.
 
@@ -1318,8 +1318,8 @@ an Open hub refuses to start. Two files turn it on:
 |---|---|
 | `name` | What people see and the log says: lowercase letters, digits and hyphens. A connection is tied to it, so a renamed server has to be connected again |
 | `url` | The server's MCP endpoint, over streamable HTTP. HTTPS, except on loopback |
-| `tools` | An operator allowlist for immediate reads, which run without a confirmation. A name counts as usable only if the server also marks it read-only (`readOnlyHint`) |
-| `discover_tools` | `true` also offers every other tool the viewer's login can use. Each call to one of those needs separate confirmation, regardless of its annotations. Without `tools` beside it, that is every call |
+| `tools` | The only tools to offer. A name counts as usable only if the server also marks it read-only (`readOnlyHint`) |
+| `discover_tools` | Use `true` instead of `tools` to offer every tool the viewer's login can use there, also those that change or delete things. What they may do is up to [each person](#what-each-tool-may-do) |
 | `issuer` | The one authorization server that may issue logins for it, exactly as its metadata spells it. Its sign-in, token and revocation endpoints must be on that same host, or connecting is refused |
 | `client_id`, `client_secret_file` | scrim's registration there. Leave the secret out for a public client |
 | `auth` | `"none"` for a server without sign-in; it then takes no `issuer` or client |
@@ -1372,12 +1372,6 @@ it can't tell, so there it is up to the provider and the servers. Servers on the
 same scheme, host and port count as one, because one gateway serves them all and
 sees every login anyway.
 
-**To let most tools ask and a few not**, set both `tools` and `discover_tools`. List
-only tools whose answers you'd let an allowed page fetch unasked. The hub checks the
-read-only mark again at every call, and a listed tool that loses it can't be used at
-all until you take it off the list. Changing the list on such a server, or switching
-`discover_tools`, makes people allow their pages again. So does a changed catalog.
-
 The hub never asks for `offline_access` and never asks for more access when a
 call is refused. It asks for the scopes the server names in its challenge or
 metadata. Give the client only the access the user needs. `readOnlyHint` is the
@@ -1385,8 +1379,8 @@ server's own word about a tool, not a permission boundary.
 
 **What a person sees.** The page calls the servers *services* and shows each one's
 `name`, full address and how many of its tools the hub can use. The list can be
-sorted, and the browser remembers how. *Manage* turns single tools off and on, and
-removes or dismisses a server. *What connecting does* under
+sorted, and the browser remembers how. *Manage* sets [what its tools may
+do](#what-each-tool-may-do), and removes or dismisses a server. *What connecting does* under
 the list explains whose login is used and how to undo it. *Connect* goes to the
 server's sign-in and back. The
 connection works only in that browser, and ends when they disconnect, sign out,
@@ -1403,6 +1397,34 @@ A browser that was signed in before the feature was turned on has no key yet.
 *Connect* there signs the person in to the hub again first, which mostly takes no
 typing, and then goes on to the server. Set a fixed `--oidc-session-secret`, or every
 restart signs everybody out and ends their connections.
+
+### What each tool may do
+
+Under *Manage*, each server's tools are in two groups: **Read-only tools**, which the
+server marks as such (`readOnlyHint`), and **Write/delete tools**, which are all others.
+A person sets each group, and can give any single tool a setting of its own:
+
+| Setting | When a page that the person allowed uses the tool |
+|---|---|
+| *Always allow* | It runs. The start for read-only tools |
+| *Always ask* | scrim shows the person that call, with its arguments, and runs it once if they say so. The start for write/delete tools |
+| *Blocked* | Nothing. Pages are told that the tool isn't there |
+
+The settings belong to the account, count in all its browsers, and are never anybody
+else's. A new one counts from the next call, and stops the calls under way to that
+server. It doesn't make a page that the person allowed ask for leave again, so a page
+allowed while its changes had to be confirmed makes them unasked once the person sets
+those tools to *Always allow*.
+
+The hub learns what is there, and what only reads, when it lists the server's tools: as
+somebody opens **Devices & access** or presses *Refresh tools*. A tool that came later
+gets its group's setting. One that is gone, or that isn't marked as read-only any more,
+loses an *Always allow* of its own, and keeps any other setting. Until the first list, a
+tool from before the hub had groups counts as one that writes. A tool that counts as
+read-only has to be marked so at the moment of the call too, or the call is refused.
+
+**Before going back to a scrim version without these settings**, know that it doesn't
+read them: a tool that was blocked here is on again there, and asks before each call.
 
 ### What is stored
 
@@ -1436,12 +1458,10 @@ A page lists what it reads in a file `scrim.json` beside its `index.html`:
 { "tools": { "notes": ["search_notes", "read_note"] } }
 ```
 
-A viewer must enable the requested tools in their own catalog, have access
-at the server and approve the canvas's exact tool list. Disabling or
-re-enabling a tool invalidates the previous approval. The tools an operator
-listed run without a question, and only while the server marks them read-only.
-Any other tool requires a one-time confirmation in the hub shell showing the
-endpoint, tool, and arguments. A canvas without a tool list is served exactly as before.
+A page gets the tools on its list that the viewer has connected and not blocked, once
+the viewer has allowed the page to use them. [Each person's own
+settings](#what-each-tool-may-do) say which of them run right away and which scrim asks
+about before every call. A canvas without a tool list is served exactly as before.
 All of the page's code still has to be from the viewer or from
 [trusted authors](#trusted-authors).
 
@@ -1463,8 +1483,9 @@ search.addEventListener("click", async () => {
 ```
 
 `call` resolves to the tool's structured result, or to `{content: [...]}` with its
-MCP content if it has none. For discovered tools, let the viewer start each call
-with a click; don't auto-retry a declined or uncertain action. `onStatus` calls
+MCP content if it has none. Any call may bring up scrim's question to the viewer, so let
+them start one that changes something with a click, and don't retry a declined or
+uncertain one by itself. `onStatus` calls
 back at once and after every change,
 and returns a function that stops it. The class `scrim-placeholder` makes an
 element a quiet box with a dashed border, to say what is missing in. The page's own
@@ -1486,11 +1507,11 @@ A failed call rejects with an `Error` whose `code` is a status above other than
 | Code | Means |
 |---|---|
 | `login_required` | Not signed in to the hub |
-| `not_listed`, `not_read_only` | The page or the operator doesn't list the tool, or its server doesn't mark it read-only |
+| `not_listed`, `not_read_only` | The page or the operator doesn't list the tool, the viewer has blocked it or doesn't have it, or its server doesn't mark it read-only any more |
 | `tool_error` | The tool itself failed; `message` has up to 4 KiB of its text |
 | `invalid_request`, `arguments_too_large` | The arguments aren't an object, or are over 64 KiB |
 | `result_too_large`, `timeout` | Over 8 MiB, or over 60 seconds |
-| `action_outcome_unknown` | A confirmed action may have reached the server, but Scrim cannot report the result. Check the service before retrying. |
+| `action_outcome_unknown` | A call that may change something, or that the viewer confirmed, may have reached the server, but scrim can't tell what came of it. Check the service before trying again |
 | `busy`, `rate_limited` | Too many calls: see the limits below |
 | `changed` | The page was edited since it loaded; scrim loads it again |
 | `ended` | Access, the connection or the approval ended while the call ran |
@@ -1607,8 +1628,8 @@ What this doesn't cover is in the
 ### Who sees what
 
 scrim asks a person two things, in its own window over the hidden page: to connect
-their login (once per browser and server), and to allow this page to read, naming
-its owner and every tool. *Not now* holds until that tab closes. The **Tools**
+their login (once per browser and server), and to allow this page, naming
+its owner and every tool, and whether it could change anything without asking. *Not now* holds until that tab closes. The **Tools**
 button in the canvas's bar opens both again, and *Stop allowing* there ends an
 approval at once.
 
@@ -1617,10 +1638,20 @@ The prompt names tools in words made from their names, so `read_note` is "Read n
 titles that a server gives its tools: an approval doesn't cover those, and a server can
 change them at any time.
 
-An approval is one person's, for one canvas as it is. scrim asks again when someone
-else changed the files, or it can't tell who did; when the page's tools, a server's
-address or its owner change; and after a revert. A person's own edits, from any of their devices or
-agents, don't ask that person again. A copy starts without approvals. Losing
+An approval is one person's, for one canvas and the tools it listed. scrim asks once, and
+again only when:
+
+- the page wants a tool that the person hasn't allowed it, or one of its tools isn't
+  marked read-only any more, or is now;
+- a server's address or login settings changed, or it was removed and added again;
+- the canvas has another owner, or was taken back to an older version;
+- its files changed and the hub can't tell who did it: with the admin push token, or on
+  its disk.
+
+An edit by the person or by a [trusted author](#trusted-authors), from any of their
+devices or agents, asks nobody again. One by anybody else ends the page's use of tools, as
+above. Nor does it matter that a server got or lost other tools, or that the person
+changed a tool's setting. A copy starts without approvals. Losing
 access to the canvas ends them, also through a group (once the person signs in
 again), and so does disabling the account. They last through a restart.
 

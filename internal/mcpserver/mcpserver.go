@@ -199,7 +199,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 	}, s.handleList)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list_connected_servers",
-		Description: "List MCP servers available to your Scrim account and their enabled tool names. Use the returned server and tool names when authoring canvas tool requests. Does not call the servers or expose credentials. Requires a Scrim hub and your own device token or agent sign-in.",
+		Description: "List MCP servers available to your Scrim account and the names of their tools, except blocked ones. Use the returned server and tool names when authoring canvas tool requests. Does not call the servers or expose credentials. Requires a Scrim hub and your own device token or agent sign-in.",
 		Annotations: toolAnnotations("list_connected_servers", "List connected servers", false, true),
 	}, s.handleListConnectedServers)
 	mcp.AddTool(srv, &mcp.Tool{

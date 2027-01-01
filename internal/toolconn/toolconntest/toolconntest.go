@@ -81,6 +81,9 @@ type Knobs struct {
 	Answer func(ctx context.Context, person, tool string, arguments json.RawMessage) (*mcp.CallToolResult, error)
 	// Serve, if set, may answer any request first.
 	Serve func(w http.ResponseWriter, r *http.Request) (answered bool)
+	// Tools, if set, are the tools instead, and whether each is marked as only
+	// reading.
+	Tools map[string]bool
 	// NoSignIn serves the tools to anyone.
 	NoSignIn bool
 }
@@ -115,6 +118,12 @@ func StartAt(toolsAddr, loginAddr string, readOnly ...string) *Site {
 	s.mcp = mcp.NewStreamableHTTPHandler(func(r *http.Request) *mcp.Server {
 		server := mcp.NewServer(&mcp.Implementation{Name: "toolconntest", Version: "1"}, nil)
 		person, _ := r.Context().Value(personKey{}).(string)
+		if tools := s.current().Tools; tools != nil {
+			for name, readOnly := range tools {
+				add(server, person, name, readOnly)
+			}
+			return server
+		}
 		for _, name := range readOnly {
 			add(server, person, name, true)
 		}
