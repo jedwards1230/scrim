@@ -28,7 +28,7 @@ test.use({
       "index.html": `<!doctype html><title>Tools</title><button>Ask</button><button data-long>Ask with details</button><p id="notes"></p><script>
         document.querySelectorAll("button").forEach((button) => button.onclick = async () => {
           const tools = await scrim.use("tools");
-          const args = { q: "<img data-fake>" };
+          const args = { q: "<img data-fake>", tag: "sample\\u034f" };
           if (button.hasAttribute("data-long")) args.records = Array.from({ length: 70 }, (_, i) => "Fixture note " + (i + 1));
           try { notes.textContent = (await tools.call("notes", "search", args)).person; }
           catch (err) { notes.textContent = err.code; }
@@ -464,6 +464,7 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen"]
     await expect(dialog).toContainText(endpoint);
     await expect(dialog).toContainText("Tool: search");
     await expect(dialog.locator("pre")).toContainText('"q": "<img data-fake>"');
+    await expect(dialog.locator("pre")).toContainText('"tag": "sample\\u034f"');
     await expect(dialog.locator("[data-fake]")).toHaveCount(0);
     await expect(page.locator("#canvas-frame")).toBeHidden();
     await page.clock.runFor(700);

@@ -4774,11 +4774,14 @@ components:
           type: string
           format: uri
           description: The MCP endpoint the shell displays before asking for confirmation.
+        arguments:
+          type: string
+          description: Hub-normalized JSON of the tool arguments, displayed before approval and sent back with the token.
         expires_ms:
           type: integer
           description: The token's validity window in milliseconds.
           example: 45000
-      required: [code, token, endpoint, expires_ms]
+      required: [code, token, endpoint, arguments, expires_ms]
     PageToolError:
       type: object
       properties:

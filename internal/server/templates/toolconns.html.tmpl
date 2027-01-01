@@ -277,12 +277,14 @@
     }
 
     function drawChoices(el, server, tools) {
+      var active = el.contains(document.activeElement) && document.activeElement.dataset.focus;
       el.replaceChildren();
       tools.forEach(function (tool) {
         var row = document.createElement("div");
         var label = document.createElement("label");
         var check = document.createElement("input");
         check.type = "checkbox";
+        check.dataset.focus = "tool:" + tool.name;
         check.checked = tool.enabled;
         label.appendChild(check);
         label.appendChild(document.createTextNode(" " + tool.name));
@@ -309,6 +311,7 @@
           }
         });
       });
+      if (active) focusCard(server.name, active);
     }
 
     // problem is what went wrong with the last action on this card, if anything.
@@ -317,6 +320,7 @@
       card.className = "card token";
       card.dataset.tool = t.name;
       card.dataset.state = t.state;
+      card.tabIndex = -1;
       var left = document.createElement("div");
       left.appendChild(line("name", t.name));
 
@@ -347,6 +351,7 @@
           nextCheck();
         });
         refresh.setAttribute("aria-label", "Refresh tools for " + t.name);
+        refresh.dataset.focus = "refresh";
         left.appendChild(refresh);
       }
       if (problem) left.appendChild(line("error", problem));
@@ -361,6 +366,7 @@
         btn.type = "button";
         btn.textContent = "Disconnect";
         btn.setAttribute("aria-label", "Disconnect " + t.name);
+        btn.dataset.focus = "disconnect";
         btn.addEventListener("click", function () {
           // Not disabled, which would take the keyboard's place on the page away.
           btn.setAttribute("aria-disabled", "true");
@@ -375,6 +381,7 @@
         btn.type = "submit";
         btn.textContent = "Connect";
         btn.setAttribute("aria-label", "Connect " + t.name);
+        btn.dataset.focus = "connect";
         // The hub asks the server where to sign in first, which can take a while.
         form.addEventListener("submit", function () {
           lead.textContent = "Opening its sign-in…";
@@ -408,11 +415,11 @@
       return el;
     }
 
-    // focusCard puts the keyboard on name's button, or else just before the list.
-    function focusCard(name) {
+    // Never move keyboard focus onto a destructive action after a redraw.
+    function focusCard(name, control) {
       var card = list.querySelector('[data-tool="' + CSS.escape(name) + '"]');
-      var button = card && (card.querySelector(":scope > div:last-child button") || card.querySelector("button"));
-      (button || resultEl).focus({ preventScroll: true });
+      var same = card && control && card.querySelector('[data-focus="' + CSS.escape(control) + '"]');
+      (same || card || resultEl).focus({ preventScroll: true });
     }
 
     // loadTools draws the list. ended is {name, status} after a disconnect: which
@@ -439,6 +446,7 @@
     function draw(all, ended) {
       var focused = list.contains(document.activeElement) && document.activeElement.closest("[data-tool]");
       var focus = ended ? ended.name : focused && focused.dataset.tool;
+      var control = focused && document.activeElement.dataset.focus;
       waiting = [];
       var nextSettingsToken = all ? all.settings_token : "";
       if (addSettingsToken !== nextSettingsToken) {
@@ -478,7 +486,12 @@
         showResult(false);
         say(problem ? t.name + ": " + problem : "Disconnected from " + t.name + ".");
       });
-      if (focus) focusCard(focus);
+      if (focus) {
+        // A deliberate disconnect may leave Disconnect to retry, or Connect.
+        // An unrelated redraw restores only the same control or the card.
+        var card = ended && list.querySelector('[data-tool="' + CSS.escape(focus) + '"]');
+        focusCard(focus, card ? card.dataset.state === "connected" ? "disconnect" : "connect" : control);
+      }
       nextCheck();
     }
 

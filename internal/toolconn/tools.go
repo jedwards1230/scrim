@@ -51,7 +51,7 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 	}
 	defer m.timed(ctx, name, "listing its tools", &err)()
 	found := ToolCheck{Listed: len(srv.Tools)}
-	o := &op{place: place{c.Session, name}, subject: c.Subject, stamp: stamp, login: m.ConnectionID(c, name)}
+	o := &op{place: place{c.Session, name}, subject: c.Subject, stamp: stamp, login: m.ConnectionID(c, name), check: true}
 	err = m.use(ctx, c, srv, o, limits{checkTimeout, maxListBytes}, func(o *op, session *mcp.ClientSession) error {
 		names := []string{}
 		seen := 0

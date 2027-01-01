@@ -72,6 +72,45 @@ func newHub(t *testing.T, sites map[string]*toolconntest.Site) *hub {
 	return h
 }
 
+func TestCatalogCapacitySharedAcrossSessions(t *testing.T) {
+	h, _, alice := oneSite(t)
+	ctx := t.Context()
+	srv, stamp, err := h.m.server(alice.Subject, "notes")
+	if err != nil {
+		t.Fatal(err)
+	}
+	permit := func(c Caller) *op {
+		t.Helper()
+		active, err := h.m.start(ctx, &op{place: place{c.Session, "notes"}, subject: c.Subject, stamp: stamp, check: true}, srv, time.Minute)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { h.m.finish(active) })
+		return active
+	}
+	const notes = "notes"
+	var first *op
+	for i := range maxAccountChecks {
+		held := permit(h.signIn("alice-"+strconv.Itoa(i), alice.Subject))
+		if i == 0 {
+			first = held
+		}
+	}
+	if _, err := h.m.CheckTools(ctx, alice, notes); !errors.Is(err, ErrBusy) {
+		t.Fatalf("next session on saturated account: %v", err)
+	}
+	for i := maxAccountChecks; i < maxHubChecks; i++ {
+		c := "other-" + strconv.Itoa(i)
+		permit(h.signIn(c, c))
+	}
+	bob := h.signIn("bob-browser", "bob")
+	if _, err := h.m.CheckTools(ctx, bob, notes); !errors.Is(err, ErrBusy) {
+		t.Fatalf("new account on saturated hub: %v", err)
+	}
+	h.m.finish(first)
+	permit(bob)
+}
+
 func startSite(t *testing.T) *toolconntest.Site {
 	t.Helper()
 	site := toolconntest.Start("search")

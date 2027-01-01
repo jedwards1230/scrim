@@ -772,7 +772,7 @@ canvas of a hub with tool servers. */}}
     function literal(text) {
       // Make invisible/control characters visible without parsing or rounding any
       // of the JSON. Text nodes can't interpret even deliberately hostile HTML.
-      return text.replace(/[^\S \n\r\t]|[\p{Cc}\p{Cf}]/gu, function (ch) {
+      return text.replace(/[^\S \n\r\t]|[\p{Cc}\p{Cf}\p{Default_Ignorable_Code_Point}]/gu, function (ch) {
         if (/[\r\n\t]/.test(ch)) return ch;
         return ch.split("").map(function (unit) { return "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"); }).join("");
       });

@@ -30,6 +30,10 @@ const (
 	// always for something that is. The Devices & access page asks for a few
 	// servers at a time (toolconns.html.tmpl), so several tabs fit.
 	maxSessionOps = 32
+	// Bound upstream catalog work across all sessions, and leave room for
+	// other accounts when one account has several browsers or tabs.
+	maxAccountChecks = 8
+	maxHubChecks     = 24
 	// idleTTL is how long an opened grant stays in memory after its last use.
 	idleTTL = 5 * time.Minute
 	// refreshEarly renews a login this long before it ends.
@@ -106,6 +110,7 @@ type op struct {
 	// renews is a refresh, which doesn't count towards maxSessionOps.
 	renews    bool
 	call      bool
+	check     bool
 	stamp     string
 	login     string
 	connector string
@@ -324,18 +329,27 @@ func (m *Manager) start(ctx context.Context, o *op, srv *Server, timeout time.Du
 			return nil, ErrEnded
 		}
 	}
-	busy := 0
-	for other := range m.ops {
-		if other.session == o.session && !other.renews {
-			busy++
+	busy, accountChecks, hubChecks := 0, 0, 0
+	if !o.renews {
+		for other := range m.ops {
+			if other.session == o.session && !other.renews {
+				busy++
+			}
+			if o.check && other.check {
+				hubChecks++
+				if other.subject == o.subject {
+					accountChecks++
+				}
+			}
+		}
+		if busy >= maxSessionOps || accountChecks >= maxAccountChecks || hubChecks >= maxHubChecks {
+			m.mu.Unlock()
+			o.cancel()
+			return nil, ErrBusy
 		}
 	}
 	m.ops[o] = struct{}{}
 	m.mu.Unlock()
-	if busy >= maxSessionOps && !o.renews {
-		m.finish(o)
-		return nil, ErrBusy
-	}
 	until, live, err := m.live(o.session, o.subject)
 	if err != nil {
 		m.finish(o)

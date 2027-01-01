@@ -161,13 +161,15 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
     }, { times: 1 });
     await card.getByRole("button", { name: "Refresh tools" }).click();
     await expect.poll(() => hasOldCheck).toBe(true);
-    await tool.uncheck();
+    await tool.focus();
+    await page.keyboard.press("Space");
     await expect(result(page)).toHaveText("Disabled notes.search on notes.");
     await expect(card).toContainText("1 read-only tool");
     const finished = page.waitForResponse("**/api/tool-connections/notes/check");
     release();
     await finished;
     await expect(tool).not.toBeChecked();
+    await expect(tool).toBeFocused();
     await expect(card).toContainText("1 read-only tool");
   } finally {
     release();
