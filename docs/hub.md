@@ -102,9 +102,10 @@ viewer, can also see its labels in the title menu.
 
 On an Accounts hub, Owners and Editors can edit labels from the gallery.
 Choose an existing label drawn only from canvases you can see, or type a new
-one. Names are case-sensitive and limited to 48 characters; a canvas can
-carry up to 20 labels. Labels belong to the canvas, not a content version:
-pushing files or restoring an earlier version does not change them.
+one. Names are case-sensitive and limited to 48 characters of visible text;
+a canvas can carry up to 20 labels. Labels belong to the canvas, not a
+content version: pushing files, restoring an earlier version or copying over
+a canvas keeps its existing labels. Duplicating to a new canvas copies them.
 
 Commenters can suggest a label when posting or replying. A suggestion is
 part of the comment, not an applied label. An Editor can select **Apply label**

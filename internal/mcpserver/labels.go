@@ -14,7 +14,7 @@ import (
 func registerLabelTool(srv *mcp.Server, b *hubBackend) {
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "update_canvas_labels",
-		Description: "Add or remove labels on a hub canvas and return its current labels. Requires edit access. Use list to discover labels on canvases visible to you, or add a new one by name. Labels are case-sensitive plain text, trimmed, 1 to 48 characters, with no control characters. A canvas can have up to 20 labels.",
+		Description: "Add or remove labels on a hub canvas and return its current labels. Requires edit access. Use list to discover labels on canvases visible to you, or add a new one by name. Labels are case-sensitive plain text, 1 to 48 characters after trimming, with visible text and no controls or directional formatting. A canvas can have up to 20 labels.",
 		Annotations: toolAnnotations("update_canvas_labels", "Update canvas labels", true, true),
 	}, b.handleUpdateCanvasLabels)
 }

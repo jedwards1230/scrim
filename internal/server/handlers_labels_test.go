@@ -82,8 +82,13 @@ func TestCanvasLabelUpdatesAreAtomicAndSeparateFromFiles(t *testing.T) {
 	if got := add(`{"add":[" 🚀 ","🚀","Draft","draft"]}`, 200); !slices.Equal(got, []string{"Draft", "draft", "🚀"}) {
 		t.Fatalf("normalized labels: %q", got)
 	}
-	add(`{"remove":["Draft"],"add":["\u0000"]}`, 400)
-	add(`{"add":["   "]}`, 400)
+	for _, label := range []string{`\u0000`, `  `, `\u200b`, `Draft\u200b`, `Draft\ufeff`, `\u202eDraft`, `Draft\u2028`, `\u200c\u200d`, `\u0301`} {
+		add(`{"remove":["Draft"],"add":["`+label+`"]}`, 400)
+	}
+	if got := add(`{"add":["👩\u200d💻","می\u200cروم"]}`, 200); !slices.Contains(got, "👩\u200d💻") || !slices.Contains(got, "می\u200cروم") {
+		t.Fatalf("labels lost joiners used in writing and emoji: %q", got)
+	}
+	add(`{"remove":["👩\u200d💻","می\u200cروم"]}`, 200)
 	add(fmt.Sprintf(`{"add":[%q]}`, strings.Repeat("界", 49)), 400)
 	add(fmt.Sprintf(`{"add":[%q]}`, strings.Repeat("x", 33<<10)), 413)
 	if got := add(fmt.Sprintf(`{"remove":["draft"],"add":[%q]}`, strings.Repeat("界", 48)), 200); !slices.Equal(got, []string{"Draft", strings.Repeat("界", 48), "🚀"}) {

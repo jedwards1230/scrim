@@ -123,7 +123,18 @@ test.describe("Accounts hub gallery labels", () => {
     const ownerDialog = await editLabels(page, "roadmap");
     const draft = ownerDialog.getByRole("textbox", { name: "New label" });
     await expect(draft).toBeFocused();
-    await ownerDialog.getByRole("combobox", { name: "Existing label" }).selectOption({ label: "Operations" });
+    const existing = ownerDialog.getByRole("combobox", { name: "Existing label" });
+    // A new share reaches the reuse catalog on the next poll, but the
+    // gallery only renders its card after reload.
+    await hub.grantPerson("private", "viewer");
+    try {
+      await expect(existing.locator("option").filter({ hasText: "Finance only" })).toHaveCount(1);
+      await expect(card(page, "private")).toHaveCount(0);
+      await expect(page.locator("#canvas-label-filter option").filter({ hasText: "Finance only" })).toHaveCount(0);
+    } finally {
+      await hubRequest(hub, "/private/grants/person%40browser.example?kind=user", "DELETE");
+    }
+    await existing.selectOption({ label: "Operations" });
     await ownerDialog.getByRole("button", { name: "Reuse label" }).click();
     await expect(ownerDialog.getByRole("button", { name: "Remove label: Operations" })).toBeVisible();
     await page.keyboard.press("Escape");

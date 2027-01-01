@@ -305,7 +305,14 @@ func TestCommentVersionLifecycleAndFailures(t *testing.T) {
 	for _, tc := range []struct {
 		body string
 		want int
-	}{{`{invalid`, 400}, {`{"body":" "}`, 400}, {`{"body":"` + strings.Repeat("é", 4097) + `","version":"v"}`, 413}, {strings.Repeat("x", 65537), 413}, {`{"body":"outdated","version":"` + before.Version + `"}`, 409}} {
+	}{
+		{`{invalid`, 400},
+		{`{"body":" "}`, 400},
+		{`{"body":"` + strings.Repeat("é", 4097) + `","version":"v"}`, 413},
+		{strings.Repeat("x", 65537), 413},
+		{`{"body":"outdated","version":"` + before.Version + `"}`, 409},
+		{`{"body":"suggestion","version":"` + p.Version + `","suggested_label":"Draft\u200b"}`, 400},
+	} {
 		mustStatus(t, "bad post", f.owner.do(t, s, "POST", target, tc.body), tc.want)
 	}
 	mustStatus(t, "transfer", f.admin.do(t, s, "POST", "/api/canvases/other/transfer", `{"to":"carol@example.com"}`), 200)

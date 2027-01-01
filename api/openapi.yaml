@@ -948,8 +948,8 @@ paths:
         `409`). The source's metadata file is duplicated verbatim onto the copy, so every field it
         records comes across — authored title/description/icon, and the recorded `owner` and
         `grants` along with them (a derived default icon stays derived from the target's own id) —
-        except that an overwritten target keeps its own `owner`, and on a hub, when the source's
-        owner is not the target's or the target has an Editor grant, the target keeps its own `grants`
+        except that an overwritten or recovered target keeps its own `owner` and `labels`.
+        On a hub, when the owners differ or the target has an Editor grant, the target keeps its own `grants`
         and none of the source's come across. An existing target whose metadata cannot be read is
         `500`, left as it is. A source exceeding the copy size or
         file-count limit is `413`. Besides the bearer credentials every machine-API write takes,
@@ -3639,6 +3639,11 @@ components:
         can_comment: {type: boolean}
         can_manage: {type: boolean}
         can_edit_labels: {type: boolean, description: When true, the caller can apply label suggestions.}
+        labels:
+          type: array
+          description: Labels currently applied to the canvas, omitted when empty.
+          maxItems: 20
+          items: {$ref: '#/components/schemas/CanvasLabel'}
         threads:
           type: array
           items: {$ref: '#/components/schemas/CommentThread'}
@@ -4098,7 +4103,10 @@ components:
 
     CanvasLabel:
       type: string
-      description: Case-sensitive plain text, 1–48 Unicode characters after trimming, with no control characters.
+      description: >-
+        Case-sensitive plain text, 1–48 Unicode characters after trimming, with at least one
+        visible character. Controls and invisible formatting are not allowed, except for
+        the joiners used in some scripts and emoji.
       examples: [Needs review]
     Canvas:
       type: object

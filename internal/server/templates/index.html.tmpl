@@ -434,18 +434,24 @@
   }
 
   function updateCatalog() {
-    var labels = new Set();
-    labelSources.forEach(function (applied) {
-      applied.forEach(function (label) { labels.add(label); });
+    var labels = new Set(), filterable = new Set();
+    labelSources.forEach(function (applied, id) {
+      var onCard = cards.has(id);
+      applied.forEach(function (label) {
+        labels.add(label);
+        if (onCard) filterable.add(label);
+      });
     });
     var selected = labelFilter.value;
     labelCatalog = Array.from(labels).sort(textOrder.compare);
     labelFilter.replaceChildren(new Option("All labels", "all"), new Option("Unlabelled", "unlabelled"));
     var group = document.createElement("optgroup");
     group.label = "Canvas labels";
-    labelCatalog.forEach(function (label) { group.appendChild(new Option(label, labelPrefix + label)); });
-    // Don't quietly broaden a filter when the last canvas with its label changes.
-    if (selected.startsWith(labelPrefix) && !labels.has(selected.slice(labelPrefix.length))) {
+    labelCatalog.forEach(function (label) {
+      if (filterable.has(label)) group.appendChild(new Option(label, labelPrefix + label));
+    });
+    // Don't quietly broaden a filter when the last card with its label changes.
+    if (selected.startsWith(labelPrefix) && !filterable.has(selected.slice(labelPrefix.length))) {
       group.appendChild(new Option(selected.slice(labelPrefix.length), selected));
     }
     if (group.childElementCount) labelFilter.appendChild(group);

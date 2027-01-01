@@ -548,6 +548,7 @@
       if (request.signal.aborted) return;
       if (text !== lastResponse || needsRefresh) {
         data = JSON.parse(text);
+        syncLabels(data.labels || []);
         needsRefresh = false;
         render();
         lastResponse = text;
@@ -577,6 +578,17 @@
     pending = null;
   }
 
+  function syncLabels(labels) {
+    if (labels.length === appliedLabels.size && labels.every(function (name) { return appliedLabels.has(name); })) return;
+    appliedLabels = new Set(labels);
+    canvasLabels.hidden = !labels.length;
+    canvasLabelList.replaceChildren(...labels.map(function (value) {
+      var item = element("li", "", value);
+      item.dir = "auto";
+      return item;
+    }));
+  }
+
   async function applyLabel(name, button) {
     if (saving) return;
     cancelRefresh();
@@ -595,13 +607,8 @@
         error.textContent = result.error || "Couldn’t apply the label (HTTP " + response.status + ").";
         return;
       }
-      appliedLabels = new Set(result.labels);
-      canvasLabels.hidden = !appliedLabels.size;
-      canvasLabelList.replaceChildren(...result.labels.map(function (value) {
-        var item = element("li", "", value);
-        item.dir = "auto";
-        return item;
-      }));
+      syncLabels(result.labels);
+      lastResponse = null; // the read may match the pre-write state if another editor updated it
       render();
     } catch (e) {
       error.textContent = "Couldn’t confirm the label change. It’s safe to try applying it again.";
@@ -644,7 +651,9 @@
         drafts.get(target).conflict = true;
         needsRefresh = true;
       } else {
-        error.textContent = "Couldn’t save this change (HTTP " + response.status + ").";
+        var result = await response.json().catch(function () { return {}; });
+        error.textContent = response.status === 400 && result.error ||
+          "Couldn’t save this change (HTTP " + response.status + ").";
       }
     } catch (e) {
       error.textContent = "Couldn’t confirm the change. Check the thread before trying again.";

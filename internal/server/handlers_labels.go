@@ -13,6 +13,8 @@ import (
 	"github.com/jedwards1230/scrim/internal/logging"
 )
 
+const labelNameError = "labels must have 1–48 characters, include visible text, and have no control or directional formatting characters"
+
 func isLabelPath(path string) bool {
 	rest, ok := strings.CutPrefix(path, "/api/canvases/")
 	if !ok {
@@ -57,14 +59,17 @@ func (s *Server) handleUpdateCanvasLabels(w http.ResponseWriter, r *http.Request
 		writeJSONError(w, http.StatusNotFound, "canvas not found")
 		return
 	}
-	labels, err := canvas.UpdateLabels(s.metaDir, id, in.Add, in.Remove)
+	labels, changed, err := canvas.UpdateLabels(s.metaDir, id, in.Add, in.Remove)
 	switch {
 	case errors.Is(err, canvas.ErrInvalidLabel):
-		writeJSONError(w, http.StatusBadRequest, "labels must be 1–48 characters without control characters, with up to 20 labels per canvas")
+		writeJSONError(w, http.StatusBadRequest, labelNameError+"; a canvas can have at most 20 labels")
 	case err != nil:
 		logging.Error(logging.CategoryHTTP, fsCause(err))
 		writeJSONError(w, http.StatusInternalServerError, "updating labels failed")
 	default:
+		if changed && s.HubMode() == HubModeAccounts {
+			s.hub.notifyComments(id)
+		}
 		if labels == nil {
 			labels = []string{}
 		}

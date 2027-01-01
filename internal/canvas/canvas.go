@@ -359,14 +359,20 @@ var ErrMetaUnknownFields = errors.New("canvas metadata has fields this version d
 // grants, but one that exists and cannot be read or parsed is an error
 // wrapping ErrMetaUnreadable.
 func LoadOwnerGrants(metaDir, id string) (owner Ref, grants []Grant, err error) {
+	owner, grants, _, err = LoadOwnerGrantsAndLabels(metaDir, id)
+	return owner, grants, err
+}
+
+// LoadOwnerGrantsAndLabels reads access and labels from the same metadata record.
+func LoadOwnerGrantsAndLabels(metaDir, id string) (Ref, []Grant, []string, error) {
 	if err := ValidateID(id); err != nil {
-		return Ref{}, nil, err
+		return Ref{}, nil, nil, err
 	}
 	m, err := readMetaStrict(metaDir, id)
 	if err != nil {
-		return Ref{}, nil, err
+		return Ref{}, nil, nil, err
 	}
-	return m.owner(), m.grants(), nil
+	return m.owner(), m.grants(), m.Labels, nil
 }
 
 // SetOwner writes canvas id's owner -- label and subject together, so a
@@ -916,8 +922,8 @@ func CopyMeta(metaDir, from, to string) error {
 // target: canvas from's metadata is carried onto to exactly as CopyMeta
 // carries it, except that to's owner is set to owner -- label and subject, so
 // a copy across owners never carries from's owner subject -- and to keeps its
-// own previous owner (that is to's history, not from's). It is ONE atomic write
-// under to's metadata lock, so there is never a moment when to is recorded
+// own previous owner and labels, including when its directory is stranded.
+// It is one atomic write under to's metadata lock, so to is never recorded
 // with from's owner, and a failure leaves to's previous metadata in place. A
 // source metadata file that exists but cannot be parsed is an error rather
 // than a silent reset to defaults, and so is target metadata that exists but
@@ -950,7 +956,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 			return fmt.Errorf("parsing canvas metadata %s: %w", from, err)
 		}
 	case errors.Is(err, os.ErrNotExist):
-		// Source carries no metadata: the target keeps only its owner.
+		// Source carries no metadata; keep the target's own fields below.
 	default:
 		return fmt.Errorf("reading canvas metadata %s: %w", from, err)
 	}
@@ -964,6 +970,7 @@ func CopyMetaKeepOwner(metaDir, from, to string, owner Ref, keepTargetGrants fun
 	}
 	m.setOwner(owner)
 	m.PreviousOwner, m.PreviousOwnerSubject = cur.PreviousOwner, cur.PreviousOwnerSubject
+	m.Labels = cur.Labels
 	m.DeletingAt = nil
 	return writeMeta(metaDir, to, m)
 }

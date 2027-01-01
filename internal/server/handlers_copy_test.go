@@ -3,6 +3,7 @@ package server
 import (
 	"io"
 	"net/http"
+	"slices"
 	"testing"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -22,6 +23,12 @@ func TestHubCopyCanvas(t *testing.T) {
 	} {
 		r := hubDo(t, http.MethodPut, ts.URL+"/api/canvases/src/files/"+f.path, hubToken, []byte(f.body))
 		_ = r.Body.Close()
+	}
+
+	label := hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/src/labels", hubToken, []byte(`{"add":["Source label"]}`))
+	_ = label.Body.Close()
+	if label.StatusCode != http.StatusOK {
+		t.Fatalf("label src: HTTP %d", label.StatusCode)
 	}
 
 	copyResp := hubDo(t, http.MethodPost, ts.URL+"/api/canvases/src/copy", hubToken, []byte(`{"to":"dst"}`))
@@ -51,6 +58,9 @@ func TestHubCopyCanvas(t *testing.T) {
 	if info.Title != "Original" {
 		t.Errorf("dst title = %q, want Original (metadata copied)", info.Title)
 	}
+	if !slices.Equal(info.Labels, []string{"Source label"}) {
+		t.Errorf("new copy's labels = %q, want source labels", info.Labels)
+	}
 
 	// Copy onto an existing target without overwrite -> 409.
 	conflict := hubDo(t, http.MethodPost, ts.URL+"/api/canvases/src/copy", hubToken, []byte(`{"to":"dst"}`))
@@ -74,6 +84,13 @@ func TestHubCopyCanvasOverwriteSnapshotsTarget(t *testing.T) {
 	_ = w.Body.Close()
 	w = hubDo(t, http.MethodPut, ts.URL+"/api/canvases/dst/files/index.html", hubToken, []byte("TARGET-OLD"))
 	_ = w.Body.Close()
+	for id, label := range map[string]string{"src": "Draft", "dst": "Production"} {
+		r := hubDo(t, http.MethodPatch, ts.URL+"/api/canvases/"+id+"/labels", hubToken, []byte(`{"add":["`+label+`"]}`))
+		_ = r.Body.Close()
+		if r.StatusCode != http.StatusOK {
+			t.Fatalf("label %s: HTTP %d", id, r.StatusCode)
+		}
+	}
 
 	over := hubDo(t, http.MethodPost, ts.URL+"/api/canvases/src/copy", hubToken, []byte(`{"to":"dst","overwrite":true}`))
 	ob, _ := io.ReadAll(over.Body)
@@ -88,6 +105,10 @@ func TestHubCopyCanvasOverwriteSnapshotsTarget(t *testing.T) {
 	_ = got.Body.Close()
 	if string(gb) != "SOURCE" {
 		t.Errorf("dst after overwrite = %q, want SOURCE", gb)
+	}
+	info, err := canvas.Get(s.canvasesDir, s.metaDir, "dst")
+	if err != nil || !slices.Equal(info.Labels, []string{"Production"}) {
+		t.Fatalf("overwritten canvas labels = %q, %v; want the target's Production label", info.Labels, err)
 	}
 
 	// A precopy snapshot of the old target content exists.
