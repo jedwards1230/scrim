@@ -126,7 +126,7 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
 
 test("not now leaves placeholders, and can be taken back", async ({ hub, hubPage: page }) => {
   await page.goto(hub.canvasURL("later"));
-  // Whichever comes first: another test may have connected already.
+  // It asks to connect, or only to allow when another test here has connected.
   await expect(prompt(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(notes(page)).toHaveText("declined");
