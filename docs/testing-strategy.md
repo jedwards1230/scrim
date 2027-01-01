@@ -427,7 +427,9 @@ skips and fails when `CI` is set and anything was skipped.
 | Nightly (06:23 UTC) | Also repeated watcher races, 30 seconds of JSON normalization fuzzing, and `make bench` |
 
 The CI gate requires success from every job except the deliberately omitted
-extended checks on PRs. Build starts alongside tests. Race and coverage have
+extended checks on PRs. Build starts alongside tests. The race run is split into
+two halves of `internal/server` and everything else, and the Chromium suite into
+two Playwright shards; together the parts run every test. Race parts and coverage have
 separate caches for compiled packages; neither reuses test results. Coverage
 still counts cross-package calls. OpenAPI lint uses a checksum-pinned Vacuum
 release, not a source build.

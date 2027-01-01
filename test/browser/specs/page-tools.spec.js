@@ -20,6 +20,9 @@ const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><
 </script>`;
 const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}}' };
 
+// Each worker has a hub of its own. Tests that share a canvas here must still
+// pass alone, since they may run in different workers.
+test.describe.configure({ mode: "parallel" });
 test.use({
   canvases: {
     ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "sheet", "late", "older"].map((id) => [id, files])),
