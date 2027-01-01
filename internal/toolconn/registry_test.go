@@ -213,7 +213,8 @@ func TestCheckedEmptyToolCatalogSurvivesRestart(t *testing.T) {
 }
 
 func TestToolGrantQuotaIsPerAccount(t *testing.T) {
-	s := openStore(t.TempDir())
+	dir := t.TempDir()
+	s := openStore(dir)
 	recordFor := func(subject, id string, size int) record {
 		return record{Subject: subject, ID: id, Session: id, Server: "notes", Sealed: make([]byte, size)}
 	}
@@ -221,6 +222,18 @@ func TestToolGrantQuotaIsPerAccount(t *testing.T) {
 		t.Fatal(err)
 	}
 	wantErr(t, s.put(recordFor("alice", "a2", 5)), ErrBusy)
+	rotated := recordFor("alice", "a1", maxAccountGrantBytes+1)
+	rotated.Sealed[0] = 1
+	if err := s.put(rotated); err != nil {
+		t.Fatal(err)
+	}
+	s = openStore(dir)
+	if saved := s.records[rotated.place()]; !slices.Equal(saved.Sealed, rotated.Sealed) {
+		t.Fatal("renewed grant was not saved before restart")
+	}
+	replacement := rotated
+	replacement.ID = "new-login"
+	wantErr(t, s.put(replacement), ErrBusy)
 	if err := s.put(recordFor("bob", "b1", 5)); err != nil {
 		t.Fatal(err)
 	}

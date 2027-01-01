@@ -117,22 +117,28 @@ func (s *store) put(r record) error {
 	if s.err != nil {
 		return s.err
 	}
-	bytes := len(r.Sealed)
-	for p, other := range s.records {
-		if other.Subject == r.Subject && p != r.place() {
-			bytes += len(other.Sealed)
+	key := r.place()
+	old, had := s.records[key]
+	// Admit new logins against the account budget, but never strand a
+	// refresh token that the issuer has already rotated. Renewals still have
+	// the individual response limit and the store-wide file ceiling.
+	if !had || old.ID != r.ID || old.Subject != r.Subject {
+		bytes := len(r.Sealed)
+		for p, other := range s.records {
+			if other.Subject == r.Subject && p != key {
+				bytes += len(other.Sealed)
+			}
+		}
+		if bytes > maxAccountGrantBytes {
+			return ErrBusy
 		}
 	}
-	if bytes > maxAccountGrantBytes {
-		return ErrBusy
-	}
-	old, had := s.records[r.place()]
-	s.records[r.place()] = r
+	s.records[key] = r
 	if err := s.save(); err != nil {
 		if had {
-			s.records[r.place()] = old
+			s.records[key] = old
 		} else {
-			delete(s.records, r.place())
+			delete(s.records, key)
 		}
 		s.dirty = true // the file may have changed all the same
 		return err
