@@ -362,7 +362,7 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 		Refresh   string      `json:"refresh_token"` //nolint:gosec // G117: as above
 		ExpiresIn json.Number `json:"expires_in"`
 	}
-	if json.Unmarshal(body, &got) != nil || len(got.Refresh) > maxTokenBytes {
+	if json.Unmarshal(body, &got) != nil || (srv.Personal && len(got.Refresh) > maxTokenBytes) {
 		if personalRefresh {
 			return token{}, errGrantOver // reject replay after an unreadable accepted refresh
 		}
@@ -375,7 +375,7 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 	if personalRefresh {
 		pending = token{Refresh: got.Refresh, Resource: resource, ClientID: is.clientID}
 	}
-	if got.Access == "" || len(got.Access) > maxTokenBytes || !strings.EqualFold(got.Type, "Bearer") {
+	if got.Access == "" || (srv.Personal && len(got.Access) > maxTokenBytes) || !strings.EqualFold(got.Type, "Bearer") {
 		return pending, fault("its issuer did not give a login scrim can use")
 	}
 	t := token{Access: got.Access, Refresh: got.Refresh, Resource: resource}

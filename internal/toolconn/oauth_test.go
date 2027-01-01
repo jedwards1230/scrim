@@ -431,6 +431,39 @@ func TestLoginMeantForSomethingElse(t *testing.T) {
 	}
 }
 
+func TestOperatorLargeAccessTokenConnectsAndRenews(t *testing.T) {
+	h, site, alice := oneSite(t)
+	setToken := func(claim string) {
+		site.Set(func(k *toolconntest.Knobs) {
+			k.Lifetime = 1
+			k.AccessToken = func(resource string) string {
+				return jwt(`{"aud":"` + resource + `","groups":["` + strings.Repeat(claim, maxTokenBytes) + `"]}`)
+			}
+		})
+	}
+	setToken("a")
+	h.connect(alice, "notes")
+	if err := h.call(alice, "notes"); err != nil {
+		t.Fatal(err)
+	}
+	for _, next := range []string{"b", "c"} {
+		h.start()
+		setToken(next)
+		if err := h.call(alice, "notes"); err != nil {
+			t.Fatalf("could not use rotated operator login: %v", err)
+		}
+	}
+	refreshes := 0
+	for _, request := range site.Requests("/token") {
+		if request.Form.Get("grant_type") == "refresh_token" {
+			refreshes++
+		}
+	}
+	if refreshes < 2 {
+		t.Fatalf("expected rotating refresh tokens to be used after restart; got %d refreshes", refreshes)
+	}
+}
+
 // captureStd collects what libraries write to the standard logger.
 func captureStd(t *testing.T) *syncBuffer {
 	t.Helper()
