@@ -20,6 +20,7 @@ import (
 func (s *Server) registerToolConns(mux *http.ServeMux) {
 	mux.HandleFunc("GET "+toolConnsPath, s.handleListToolConns)
 	mux.HandleFunc("POST "+toolConnsPath, s.handleAddToolServer)
+	mux.HandleFunc("POST "+toolConnsPath+"/inspect", s.handleInspectToolServer)
 	mux.HandleFunc("DELETE "+toolConnsPath+"/{server}/registry", s.handleRemoveToolServer)
 	mux.HandleFunc("POST "+toolConnsPath+"/{server}/restore", s.handleRestoreToolServer)
 	mux.HandleFunc("PUT "+toolConnsPath+"/{server}/tools", s.handleSetToolEnabled)
@@ -35,6 +36,7 @@ const toolSettingsHeader = "X-Scrim-Settings"
 type toolConnResponse struct {
 	Name string `json:"name"`
 	Host string `json:"host"`
+	URL  string `json:"url"`
 	// State is one of toolconn's: no_sign_in, connected, disconnected, reconnect.
 	State         toolconn.State `json:"state"`
 	ConnectedAt   time.Time      `json:"connected_at,omitzero"`
@@ -86,7 +88,7 @@ func (s *Server) handleListToolConns(w http.ResponseWriter, r *http.Request) {
 	slices.SortFunc(out.Dismissed, func(a, b dismissedToolConn) int { return strings.Compare(a.Name, b.Name) })
 	for _, st := range statuses {
 		out.Servers = append(out.Servers, toolConnResponse{
-			Name: st.Server.Name, Host: st.Server.Host(), State: st.State, ConnectedAt: st.ConnectedAt,
+			Name: st.Server.Name, Host: st.Server.Host(), URL: st.Server.URL, State: st.State, ConnectedAt: st.ConnectedAt,
 			Personal: st.Personal, Tools: toolChoices(st.Tools), SettingsToken: st.SettingsToken,
 		})
 	}
@@ -138,6 +140,31 @@ func (s *Server) handleAddToolServer(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	toolMutation(w, s.tools.AddServer(caller, spec))
+}
+
+// handleInspectToolServer finds out how people sign in at an address somebody
+// means to add. It uses POST because it makes the hub contact that address.
+func (s *Server) handleInspectToolServer(w http.ResponseWriter, r *http.Request) {
+	if !s.tools.PersonalServersEnabled() {
+		writeJSONError(w, http.StatusForbidden, "this hub does not allow personal servers")
+		return
+	}
+	caller, ok := s.toolSettingsCaller(w, r)
+	if !ok {
+		return
+	}
+	var ask struct {
+		URL string `json:"url"`
+	}
+	if !readToolJSON(w, r, &ask) {
+		return
+	}
+	found, err := s.tools.Inspect(r.Context(), caller, ask.URL)
+	if err != nil {
+		writeToolError(w, err)
+		return
+	}
+	writeJSON(w, http.StatusOK, found)
 }
 
 func (s *Server) handleRemoveToolServer(w http.ResponseWriter, r *http.Request) {
@@ -264,7 +291,9 @@ func backToTools(w http.ResponseWriter, r *http.Request, server, id string, err 
 		result = "sign-in"
 	}
 	q := url.Values{"tool": {server}, "result": {result}}
-	to := "/tokens?" + q.Encode() + "#tool-connections"
+	// No fragment: the page goes to the result itself, and a browser that goes
+	// to a fragment later takes the keyboard's place away again.
+	to := "/tokens?" + q.Encode()
 	if id != "" {
 		to = "/c/" + id + "/?" + q.Encode()
 	}

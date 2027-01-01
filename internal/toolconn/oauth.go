@@ -47,29 +47,19 @@ func (m *Manager) resourceOf(ctx context.Context, srv *Server) (resource string,
 	if srv.Personal && srv.Issuer == "" {
 		return "", nil, fault("list its OAuth issuer before connecting")
 	}
-	client := m.metadataClient(srv, srv.origin)
-	metadataURL, challenged, err := m.challenge(ctx, srv)
+	said, err := m.challenge(ctx, srv)
 	if err != nil {
 		return "", nil, err
 	}
-	var prm *oauthex.ProtectedResourceMetadata
-	for _, at := range metadataPlaces(srv, metadataURL) {
-		if prm, err = oauthex.GetProtectedResourceMetadata(ctx, at.url, at.resource, client); err == nil {
-			break
-		}
-	}
+	prm, err := m.resourceMetadata(ctx, srv, said.metadataURL)
 	if err != nil {
-		var known *Fault
-		if errors.As(err, &known) || ctx.Err() != nil {
-			return "", nil, reach(err)
-		}
-		return "", nil, fault("it does not describe its sign-in for this address")
+		return "", nil, err
 	}
 	if !slices.Contains(prm.AuthorizationServers, srv.Issuer) {
 		return "", nil, fault("it does not name the listed issuer")
 	}
-	if challenged != nil {
-		scopes = challenged
+	if said.scopes != nil {
+		scopes = said.scopes
 	} else if !srv.Personal {
 		// Operator suggestions keep their existing provider-specific defaults.
 		// A personal server's supported scopes are not all required scopes.
@@ -80,37 +70,63 @@ func (m *Manager) resourceOf(ctx context.Context, srv *Server) (resource string,
 	return prm.Resource, scopes, nil
 }
 
+// resourceMetadata reads srv's description of its sign-in, at the address it
+// gave or else at the standard places.
+func (m *Manager) resourceMetadata(ctx context.Context, srv *Server, at string) (prm *oauthex.ProtectedResourceMetadata, err error) {
+	client := m.metadataClient(srv, srv.origin)
+	for _, at := range metadataPlaces(srv, at) {
+		if prm, err = oauthex.GetProtectedResourceMetadata(ctx, at.url, at.resource, client); err == nil {
+			return prm, nil
+		}
+	}
+	var known *Fault
+	if errors.As(err, &known) || ctx.Err() != nil {
+		return nil, reach(err)
+	}
+	return nil, fault("it does not describe its sign-in for this address")
+}
+
+// answer is what a server said to a request without a login.
+type answer struct {
+	status      int
+	page        bool // a web page, which no MCP server answers with
+	metadataURL string
+	scopes      []string
+}
+
 // challenge makes one request without a login to see what the server asks for.
 // A server that doesn't say is not an error: its metadata has standard places.
-func (m *Manager) challenge(ctx context.Context, srv *Server) (metadataURL string, scopes []string, err error) {
+func (m *Manager) challenge(ctx context.Context, srv *Server) (answer, error) {
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, srv.URL, strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"ping"}`))
 	if err != nil {
-		return "", nil, reach(err)
+		return answer{}, reach(err)
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	resp, err := m.credentialClient(srv, srv.origin).Do(req)
 	if err != nil {
-		return "", nil, reach(err)
+		return answer{}, reach(err)
 	}
 	_ = resp.Body.Close()
+	said := answer{status: resp.StatusCode, page: strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")}
 	if resp.StatusCode != http.StatusUnauthorized {
-		return "", nil, nil
+		return said, nil
 	}
 	challenges, err := oauthex.ParseWWWAuthenticate(resp.Header.Values("WWW-Authenticate"))
 	if err != nil {
-		return "", nil, nil
+		return said, nil //nolint:nilerr // the standard places are left
 	}
 	for _, c := range challenges {
 		if c.Scheme != "bearer" {
 			continue
 		}
 		if scope, ok := c.Params["scope"]; ok {
-			scopes = strings.Fields(scope)
+			said.scopes = strings.Fields(scope)
 		}
-		return c.Params["resource_metadata"], scopes, nil
+		said.metadataURL = c.Params["resource_metadata"]
+		return said, nil
 	}
-	return "", nil, nil
+	return said, nil
 }
 
 type metadataPlace struct{ url, resource string }

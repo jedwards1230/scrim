@@ -111,6 +111,7 @@ type op struct {
 	renews    bool
 	call      bool
 	check     bool
+	inspects  bool // looks at an address that is no server of the account's yet
 	stamp     string
 	login     string
 	connector string
@@ -318,7 +319,7 @@ func (m *Manager) start(ctx context.Context, o *op, srv *Server, timeout time.Du
 	m.mu.Lock()
 	current, err := m.serverLocked(o.subject, o.server)
 	e := m.entry(o.subject, srv)
-	if err != nil || current != srv || o.stamp != "" && o.stamp != m.stamp(e, srv) {
+	if !o.inspects && (err != nil || current != srv) || o.stamp != "" && o.stamp != m.stamp(e, srv) {
 		m.mu.Unlock()
 		o.cancel()
 		return nil, ErrEnded

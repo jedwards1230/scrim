@@ -479,6 +479,11 @@ What that protects against:
   responses are limited in size and time, and an answer that names another issuer is
   refused. The hub sends no server scrim's own sign-in, or the login it holds for
   another server.
+- **An address somebody pastes.** Where personal servers are allowed, the hub contacts
+  it, and the issuer it names, before it is saved. Both must be public HTTPS, checked
+  again when the name resolves. The request carries no login, counts against the same
+  limits as other checks, and the answer shown is the issuer or one of a fixed set of
+  reasons, never the server's own text.
 - **Another site.** Only a click on the hub's own page starts a sign-in at a tool
   server, and only the browser session that started one can finish it, once. Another
   site can't end somebody's connections by signing them in to the hub again either.

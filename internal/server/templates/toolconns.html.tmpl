@@ -1,62 +1,95 @@
 {{/* The "Tool connections" section of Devices & access (tokens.html.tmpl). */}}
-{{define "tool-connections"}}  <section id="tool-connections">
-    <h2>Tool connections</h2>
-    <p class="muted note">
-      Use the hub's suggestions or add your own servers if the hub allows it. Your servers and tool choices belong to your Scrim account.
-      If a server needs sign-in, that sign-in works only in this browser and ends when you disconnect or sign out here.
-    </p>
-    <p id="tool-result" class="note" role="status" tabindex="-1"></p>
-    <div id="tool-list"><p class="muted">Loading&hellip;</p></div>
-    <details id="tool-add-panel" class="note" hidden>
-      <summary>Add a server</summary>
-      <form id="tool-add">
-        <p><label for="tool-name">Server name</label><br>
-          <input id="tool-name" type="text" name="name" required maxlength="40" pattern="[a-z0-9\-]{1,40}"
-            placeholder="my-notes" aria-describedby="tool-name-help"><br>
-          <small id="tool-name-help">Lowercase letters, numbers and hyphens.</small></p>
-        <p><label for="tool-url">MCP endpoint URL</label><br>
-          <input id="tool-url" type="text" name="url" required inputmode="url" placeholder="https://example.com/mcp"></p>
-        <p><label for="tool-auth">Authentication</label><br>
-          <select id="tool-auth" name="auth">
-            <option value="oauth" selected>OAuth sign-in</option>
-            <option value="none">No sign-in</option>
-          </select></p>
-        <fieldset id="tool-oauth">
-          <legend>OAuth setup</legend>
-          <p><label for="tool-issuer">Authorization server issuer URL</label><br>
-            <input id="tool-issuer" type="text" name="issuer" required inputmode="url" placeholder="https://auth.example.com"></p>
-          <p><label for="tool-client">Public client ID (optional)</label><br>
-            <input id="tool-client" type="text" name="client_id" aria-describedby="tool-client-help"><br>
-            <small id="tool-client-help">Leave blank if the issuer supports dynamic public client registration.
-              Personal OAuth requires PKCE (S256) and a signed access token for this exact endpoint. Scrim does not accept client secrets.</small></p>
-          <p>Redirect URI for manual registration: <code id="tool-callback" style="overflow-wrap:anywhere"></code></p>
-        </fieldset>
-        <p><button type="submit" class="btn">Add server</button></p>
-      </form>
-    </details>
-    <details id="tool-dismissed-panel" class="note" hidden>
-      <summary>Dismissed suggestions</summary>
-      <div id="tool-dismissed"></div>
-    </details>
-    <details class="muted note">
-      <summary>What connecting does</summary>
-      <p>
-        <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
-        The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
-        searching your notes. You can disable tools below. Every call to a discovered tool asks for confirmation before
-        it runs. The hub may offer a short list of trusted read-only tools that do not need this extra step.
+{{define "tool-connections"}}    <section id="tool-connections">
+      <div class="section-head">
+        <h2>Tool connections</h2>
+        <button id="tool-add-open" class="btn" type="button" hidden>Add a server</button>
+      </div>
+      <p class="muted note">
+        Services your pages can use as you. The list and your tool choices follow your account. A sign-in works only in this browser.
       </p>
-      <p>
-        A canvas that lists such tools can show you what they return, using your connection. It asks you first, and
-        everyone who opens it sees only their own.
-      </p>
-      <p>
-        <strong>Disconnect</strong> deletes the sign-in for this browser from the hub and asks the service to end it too.
-        <strong>Remove</strong> deletes a personal server from your account. <strong>Dismiss</strong> hides a hub
-        suggestion for your account; you can restore it below.
-      </p>
-    </details>
-  </section>
+      <p id="tool-result" class="note" role="status" tabindex="-1"></p>
+      <div id="tool-list" class="panel"><p class="muted">Loading&hellip;</p></div>
+      <details id="tool-dismissed-panel" class="muted note" hidden>
+        <summary>Dismissed suggestions</summary>
+        <div id="tool-dismissed" class="panel"></div>
+      </details>
+      <details class="muted note">
+        <summary>What connecting does</summary>
+        <p>
+          <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
+          The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
+          searching your notes. You can turn off the ones you don't want. Every call to a discovered tool asks for
+          confirmation before it runs. The hub may offer a short list of trusted read-only tools that do not need this
+          extra step.
+        </p>
+        <p>
+          A canvas that lists such tools can show you what they return, using your connection. It asks you first, and
+          everyone who opens it sees only their own.
+        </p>
+        <p>
+          <strong>Disconnect</strong> deletes the sign-in for this browser from the hub and asks the service to end it too.
+          <strong>Remove</strong> deletes a personal server from your account. <strong>Dismiss</strong> hides a hub
+          suggestion you aren't connected to; you can restore it under the list.
+        </p>
+      </details>
+      <dialog id="tool-add-dialog" aria-labelledby="tool-add-title">
+        <form id="tool-add" novalidate>
+          <div class="section-head">
+            <h2 id="tool-add-title">Add a server</h2>
+            <button id="tool-add-close" class="btn quiet" type="button">Cancel</button>
+          </div>
+          <p class="field">
+            <label for="tool-url">Server address</label>
+            <input id="tool-url" type="text" name="url" required maxlength="2048" inputmode="url" autocomplete="off" autocapitalize="none"
+              spellcheck="false" placeholder="https://example.com/mcp" aria-describedby="tool-url-help">
+            <small id="tool-url-help">A remote MCP server on public HTTPS. The service's documentation lists its address.</small>
+          </p>
+          <div id="tool-add-more" hidden>
+            <p id="tool-found" class="found"></p>
+            <p class="field">
+              <label for="tool-name">Name</label>
+              <input id="tool-name" type="text" name="name" required maxlength="40" pattern="[a-z0-9\-]{1,40}"
+                autocomplete="off" autocapitalize="none" spellcheck="false" aria-describedby="tool-name-help">
+              <small id="tool-name-help">Lowercase letters, numbers and hyphens. Pages ask for the server by this name.</small>
+            </p>
+            <div id="tool-register" hidden>
+              <p class="field">
+                <label for="tool-client">Public client ID</label>
+                <input id="tool-client" type="text" name="client_id" maxlength="500" autocomplete="off" autocapitalize="none" spellcheck="false"
+                  aria-describedby="tool-client-help">
+                <small id="tool-client-help"></small>
+              </p>
+              <div class="field">
+                <span>Redirect URI to register there</span>
+                <div class="copy"><code id="tool-callback"></code><button id="tool-callback-copy" class="btn" type="button">Copy</button></div>
+              </div>
+            </div>
+            <details id="tool-manual">
+              <summary>Sign-in settings</summary>
+              <p class="field">
+                <label for="tool-auth">Authentication</label>
+                <select id="tool-auth" name="auth">
+                  <option value="oauth" selected>OAuth sign-in</option>
+                  <option value="none">No sign-in</option>
+                </select>
+              </p>
+              <p class="field" id="tool-issuer-field">
+                <label for="tool-issuer">Authorization server issuer URL</label>
+                <input id="tool-issuer" type="text" name="issuer" required maxlength="2048" inputmode="url" autocomplete="off" autocapitalize="none"
+                  spellcheck="false" placeholder="https://auth.example.com" aria-describedby="tool-issuer-help">
+                <small id="tool-issuer-help">Only this issuer may sign you in. It has to support PKCE (S256) and give a signed
+                  access token for this exact address. Scrim does not accept client secrets.</small>
+              </p>
+            </details>
+          </div>
+          <div id="tool-add-error" class="error" role="alert"></div>
+          <div class="dialog-actions">
+            <button id="tool-by-hand" class="btn quiet" type="button" hidden>Set it up by hand</button>
+            <button id="tool-add-submit" class="btn primary" type="submit">Continue</button>
+          </div>
+        </form>
+      </dialog>
+    </section>
 {{end}}
 {{define "tool-connections-js"}}
   // ---- Tool connections ---------------------------------------------------
@@ -67,54 +100,188 @@
   (function () {
     var list = document.getElementById("tool-list");
     var resultEl = document.getElementById("tool-result");
-    var addPanel = document.getElementById("tool-add-panel");
-    var addForm = document.getElementById("tool-add");
     var dismissedPanel = document.getElementById("tool-dismissed-panel");
     var dismissedList = document.getElementById("tool-dismissed");
-    var oauth = document.getElementById("tool-oauth");
-    var callback = document.getElementById("tool-callback");
-    var callbackURI = "";
     var addSettingsToken = "";
     var loadVersion = 0;
     var api = "/api/tool-connections";
 
+    // ---- Adding a server
+    //
+    // The form asks for an address, and the hub finds out how people sign in
+    // there. What it found stays in the form's own fields, to see and change
+    // before anything is saved.
+    var addOpen = document.getElementById("tool-add-open");
+    var dialog = document.getElementById("tool-add-dialog");
+    var addForm = document.getElementById("tool-add");
+    var field = addForm.elements;
+    var more = document.getElementById("tool-add-more");
+    var found = document.getElementById("tool-found");
+    var register = document.getElementById("tool-register");
+    var manual = document.getElementById("tool-manual");
+    var callback = document.getElementById("tool-callback");
+    var addError = document.getElementById("tool-add-error");
+    var byHand = document.getElementById("tool-by-hand");
+    var submit = document.getElementById("tool-add-submit");
+    var callbackURI = "";
+    var taken = [];
+    var needsClientID = false;
+    var looking = null;
+
     function updateCallback() {
-      var name = addForm.elements.name;
-      callback.textContent = name.value && name.validity.valid
-        ? callbackURI.replace("/SCRIM-SERVER-NAME/callback", "/" + name.value + "/callback")
-        : "Enter a valid server name to see its redirect URI.";
+      var ok = field.name.value && field.name.validity.valid;
+      callback.textContent = ok
+        ? callbackURI.replace("/SCRIM-SERVER-NAME/callback", "/" + field.name.value + "/callback")
+        : "Enter a valid name to see it.";
+      document.getElementById("tool-callback-copy").hidden = !ok;
     }
 
-    addForm.elements.name.addEventListener("input", updateCallback);
     function updateAuth() {
-      oauth.hidden = oauth.disabled = addForm.elements.auth.value !== "oauth";
+      var oauth = field.auth.value === "oauth";
+      document.getElementById("tool-issuer-field").hidden = field.issuer.disabled = !oauth;
+      register.hidden = field.client_id.disabled = !oauth || !(needsClientID || manual.open);
+      field.client_id.required = needsClientID;
+      document.getElementById("tool-client-help").textContent = needsClientID
+        ? "This service doesn't register apps by itself. Create a public client there and paste its ID."
+        : "Leave it empty if the issuer registers public clients by itself.";
     }
-    addForm.elements.auth.addEventListener("change", updateAuth);
 
-    addForm.addEventListener("submit", async function (e) {
-      e.preventDefault();
+    // showMore switches between the two steps: the address, and the rest.
+    function showMore(show) {
+      more.hidden = !show;
+      submit.textContent = show ? "Add server" : "Continue";
+      if (show) byHand.hidden = true;
+    }
+
+    function resetAdd() {
+      if (looking) looking.abort();
+      addForm.reset();
+      startOver();
+      updateCallback();
+    }
+
+    // startOver forgets what was found about an address that is no longer there.
+    function startOver() {
+      needsClientID = manual.open = false;
+      field.name.value = field.issuer.value = field.client_id.value = "";
+      field.auth.value = "oauth";
+      addError.textContent = "";
+      byHand.hidden = true;
+      showMore(false);
+      updateAuth();
+    }
+
+    // suggestName makes a name of what tells this address from others: the end of
+    // its path, or the site's own name where that says only "mcp".
+    function suggestName(address) {
+      var u;
+      try { u = new URL(address); } catch (err) { return ""; }
+      var generic = /^(mcp|sse|api|v\d+|www|)$/;
+      var path = u.pathname.split("/").filter(function (part) { return !generic.test(part.toLowerCase()); });
+      var hosts = u.hostname.split(".").slice(0, -1).filter(function (part) { return !generic.test(part); });
+      var base = (path.pop() || hosts.pop() || "server").toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 36) || "server";
+      var name = base;
+      for (var n = 2; taken.includes(name); n++) name = base + "-" + n;
+      return name;
+    }
+
+    function fillName() {
+      if (!field.name.value) field.name.value = suggestName(field.url.value);
+      updateCallback();
+    }
+
+    async function look() {
+      var mine = looking = new AbortController();
+      submit.setAttribute("aria-disabled", "true");
+      submit.textContent = "Checking…";
+      try {
+        var answer = await request(api + "/inspect", "POST", addSettingsToken, { url: field.url.value }, mine.signal);
+        if (looking !== mine) return;
+        if (answer.problem) {
+          addError.textContent = "This server can't be added: " + answer.problem +
+            ". Scrim needs that to keep your sign-in there safe. Whoever runs this hub may still be able to offer it.";
+          submit.textContent = "Continue";
+          return;
+        }
+        field.auth.value = answer.auth;
+        field.issuer.value = answer.issuer || "";
+        needsClientID = answer.needs_client_id;
+        found.textContent = answer.auth === "none"
+          ? "It answers without a sign-in. Anyone with the address can use it."
+          : "You'll sign in at " + new URL(answer.issuer).host + ".";
+        fillName();
+        showMore(true);
+        updateAuth();
+        (needsClientID ? field.client_id : field.name).focus();
+      } catch (err) {
+        if (looking !== mine) return;
+        addError.textContent = "Couldn't set up this address: " + err.message + ".";
+        byHand.hidden = false;
+        submit.textContent = "Try again";
+      } finally {
+        if (looking === mine) {
+          looking = null;
+          submit.removeAttribute("aria-disabled");
+        }
+      }
+    }
+
+    async function add() {
       var spec = Object.fromEntries(new FormData(addForm));
-      var btn = addForm.querySelector("button");
-      btn.disabled = true;
+      submit.setAttribute("aria-disabled", "true");
       try {
         await request(api, "POST", addSettingsToken, spec);
-        closeAddForm();
-        report("Added " + spec.name + ".");
+        dialog.close();
+        report("Added " + spec.name + "." + (spec.auth === "oauth" ? " Connect it to sign in." : ""));
         await loadTools();
-        focusCard(spec.name);
+        focusCard(spec.name, "connect");
       } catch (err) {
-        report("Couldn't add the server: " + err.message + ".", true);
+        addError.textContent = "Couldn't add the server: " + err.message + ".";
       } finally {
-        btn.disabled = false;
+        submit.removeAttribute("aria-disabled");
       }
-    });
-
-    function closeAddForm() {
-      addForm.reset();
-      updateAuth();
-      updateCallback();
-      addPanel.open = false;
     }
+
+    addForm.addEventListener("submit", function (e) {
+      e.preventDefault();
+      if (submit.getAttribute("aria-disabled") === "true") return;
+      addError.textContent = "";
+      field.url.value = field.url.value.trim();
+      if (field.url.value && !/^[a-z][a-z0-9+.-]*:\/\//i.test(field.url.value)) field.url.value = "https://" + field.url.value;
+      if (more.hidden) {
+        if (field.url.reportValidity()) look();
+        return;
+      }
+      // A browser can't point at a field in a closed disclosure.
+      if (!field.issuer.disabled && !field.issuer.validity.valid) manual.open = true;
+      if (addForm.reportValidity()) add();
+    });
+    field.url.addEventListener("input", function () {
+      if (looking) { looking.abort(); looking = null; submit.removeAttribute("aria-disabled"); }
+      startOver();
+    });
+    field.name.addEventListener("input", updateCallback);
+    field.auth.addEventListener("change", updateAuth);
+    manual.addEventListener("toggle", updateAuth);
+    byHand.addEventListener("click", function () {
+      found.textContent = "The hub couldn't work out the sign-in. Enter what the service's documentation says.";
+      addError.textContent = "";
+      fillName();
+      manual.open = true;
+      showMore(true);
+      updateAuth();
+      field.issuer.focus();
+    });
+    document.getElementById("tool-callback-copy").addEventListener("click", function (e) {
+      var btn = e.currentTarget;
+      if (navigator.clipboard) navigator.clipboard.writeText(callback.textContent).then(function () {
+        btn.textContent = "Copied";
+        setTimeout(function () { btn.textContent = "Copy"; }, 2000);
+      }, function () {});
+    });
+    addOpen.addEventListener("click", function () { resetAdd(); dialog.showModal(); field.url.focus(); });
+    document.getElementById("tool-add-close").addEventListener("click", function () { dialog.close(); });
+    dialog.addEventListener("close", resetAdd);
 
     function report(text, failed) {
       say(text);
@@ -122,13 +289,14 @@
       resultEl.classList.toggle("failed", !!failed);
     }
 
-    async function request(url, method, settingsToken, data) {
+    async function request(url, method, settingsToken, data, signal) {
       var headers = { "X-Scrim-Settings": settingsToken };
       if (data) headers["Content-Type"] = "application/json";
       var resp = await fetch(url, {
         method: method, credentials: "same-origin",
         headers: headers,
-        body: data ? JSON.stringify(data) : undefined
+        body: data ? JSON.stringify(data) : undefined,
+        signal: signal
       }).catch(function () { throw new Error("the hub did not answer"); });
       if (resp.status === 204) return;
       var body = await resp.json().catch(function () { return {}; });
@@ -170,25 +338,6 @@
       return el;
     }
 
-    // keepInView puts the page and the keyboard at the result. The lists above
-    // load later and push it down, off a phone's screen where the browser doesn't
-    // make up for that. So it does this again until they are in, or the person
-    // does something.
-    function keepInView() {
-      var above = new ResizeObserver(function () {
-        // Focus can move without a key, as a screen reader moves it.
-        var at = document.activeElement;
-        if (at && at !== document.body && at !== resultEl) { stop(); return; }
-        resultEl.focus({ preventScroll: true });
-        document.getElementById("tool-connections").scrollIntoView();
-      });
-      function stop() { above.disconnect(); }
-      above.observe(document.getElementById("sessions"));
-      above.observe(document.getElementById("agents"));
-      ["pointerdown", "wheel", "keydown"].forEach(function (type) { addEventListener(type, stop, { once: true, passive: true }); });
-      setTimeout(stop, 5000);
-    }
-
     // How the sign-in this page was sent back from went.
     (function () {
       var q = new URLSearchParams(location.search);
@@ -206,8 +355,9 @@
       say(text[result]);
       showResult(true);
       resultEl.classList.toggle("failed", result === "failed");
-      keepInView();
-      history.replaceState(null, "", location.pathname + location.hash);
+      history.replaceState(null, "", location.pathname);
+      resultEl.focus({ preventScroll: true });
+      document.getElementById("tool-connections").scrollIntoView();
     })();
 
     // Checks run a few at a time: the hub takes only so many from one browser at
@@ -258,7 +408,7 @@
             if (!el.isConnected || version !== loadVersion) return;
             var catalog = body.tools || [];
             usable[t.name] = el.textContent = t.personal || catalog.some(function (tool) { return tool.confirm; })
-              ? catalog.length ? catalog.length + (catalog.length === 1 ? " tool available" : " tools available") : "No tools found."
+              ? catalogText(catalog)
               : toolsText(body.usable, body.listed - catalog.length, catalog.length - body.usable);
             drawChoices(choices, t, catalog);
           });
@@ -266,6 +416,12 @@
         .catch(function (err) {
           el.textContent = "Couldn't check its tools: " + err.message + ".";
         });
+    }
+
+    function catalogText(tools) {
+      if (!tools.length) return "No tools found.";
+      var off = tools.filter(function (tool) { return !tool.enabled; }).length;
+      return tools.length + (tools.length === 1 ? " tool" : " tools") + (off ? ", " + off + " turned off" : "");
     }
 
     function toolsText(count, others, disabled) {
@@ -276,21 +432,46 @@
       return text + ". " + others + " more can't be used: missing there or not marked read-only.";
     }
 
+    // What a person opened, typed or scrolled to in a server's tools, which
+    // drawing the list again keeps.
+    var opened = Object.create(null);
+
     function drawChoices(el, server, tools) {
       var active = el.contains(document.activeElement) && document.activeElement.dataset.focus;
+      var view = opened[server.name] || (opened[server.name] = { open: false, filter: "", top: 0 });
       el.replaceChildren();
+      el.hidden = !view.open || !tools.length;
+      el.toggle.hidden = !tools.length;
+      if (!tools.length) return;
+      if (tools.some(function (tool) { return tool.confirm; })) {
+        el.appendChild(line("detail", "Scrim asks you before a page runs any of these."));
+      }
+      var rows = document.createElement("div");
+      rows.className = "choices";
+      if (tools.length > 12) {
+        var filter = document.createElement("input");
+        filter.type = "search";
+        filter.placeholder = "Find a tool";
+        filter.value = view.filter;
+        filter.dataset.focus = "filter";
+        filter.setAttribute("aria-label", "Find a tool on " + server.name);
+        filter.addEventListener("input", function () { view.filter = filter.value; narrow(); });
+        el.appendChild(filter);
+      }
+      function narrow() {
+        var want = tools.length > 12 ? view.filter.trim().toLowerCase() : "";
+        Array.from(rows.children).forEach(function (row) { row.hidden = !row.textContent.toLowerCase().includes(want); });
+      }
+      el.appendChild(rows);
       tools.forEach(function (tool) {
-        var row = document.createElement("div");
-        var label = document.createElement("label");
+        var row = document.createElement("label");
         var check = document.createElement("input");
         check.type = "checkbox";
         check.dataset.focus = "tool:" + tool.name;
         check.checked = tool.enabled;
-        label.appendChild(check);
-        label.appendChild(document.createTextNode(" " + tool.name));
-        row.appendChild(label);
-        if (tool.confirm) row.appendChild(document.createTextNode(" — asks before running"));
-        el.appendChild(row);
+        row.appendChild(check);
+        row.appendChild(line("", tool.name));
+        rows.appendChild(row);
         check.addEventListener("change", async function () {
           if (check.getAttribute("aria-disabled") === "true") {
             check.checked = !check.checked;
@@ -311,20 +492,24 @@
           }
         });
       });
+      narrow();
+      rows.scrollTop = view.top;
+      rows.addEventListener("scroll", function () { if (rows.isConnected) view.top = rows.scrollTop; });
       if (active) focusCard(server.name, active);
     }
 
     // problem is what went wrong with the last action on this card, if anything.
     function toolCard(t, needsSignIn, problem) {
       var card = document.createElement("div");
-      card.className = "card token";
+      card.className = "card tool";
       card.dataset.tool = t.name;
       card.dataset.state = t.state;
       card.tabIndex = -1;
+      var head = line("head", "");
       var left = document.createElement("div");
       left.appendChild(line("name", t.name));
 
-      var lead = line("lead", "Not connected");
+      var lead = line("lead status", "Not connected");
       if (t.state === "connected") {
         lead.textContent = "Connected " + relative(t.connected_at);
         lead.title = absolute(t.connected_at);
@@ -336,29 +521,46 @@
         lead.classList.add("never");
       }
       left.appendChild(lead);
-      left.appendChild(line("detail", t.host));
-      left.appendChild(line("detail", t.personal ? "Personal server" : "Suggested by the hub"));
-      var tools = line("detail", "");
-      tools.dataset.usable = "";
-      left.appendChild(tools);
-      var choices = line("detail", "");
-      left.appendChild(choices);
-      drawChoices(choices, t, t.tools || []);
+      head.appendChild(left);
+      var actions = line("actions", "");
+      head.appendChild(actions);
+      card.appendChild(head);
+      card.appendChild(line("url", t.url));
+      card.appendChild(line("detail", t.personal ? "Personal server" : "Suggested by the hub"));
+
+      var bar = line("toolbar", "");
+      var known = t.tools || [];
+      var count = line("detail", known.length ? catalogText(known) : "");
+      count.dataset.usable = "";
+      bar.appendChild(count);
+      var choices = line("tools", "");
+      choices.id = "tools-of-" + t.name;
+      var toggle = choices.toggle = action("Choose tools", function () {
+        var open = opened[t.name].open = choices.hidden;
+        choices.hidden = !open;
+        toggle.setAttribute("aria-expanded", String(open));
+      });
+      toggle.classList.add("quiet");
+      toggle.setAttribute("aria-label", "Choose tools of " + t.name);
+      toggle.setAttribute("aria-controls", choices.id);
+      toggle.dataset.focus = "choose";
+      bar.appendChild(toggle);
+      card.appendChild(bar);
+      card.appendChild(choices);
+      drawChoices(choices, t, known);
+      toggle.setAttribute("aria-expanded", String(!choices.hidden));
       if (t.state === "connected" || t.state === "no_sign_in") {
-        showUsable(tools, choices, t);
-        var refresh = action("Refresh tools", function () {
-          queueCheck(tools, choices, t);
+        showUsable(count, choices, t);
+        var refresh = action("Refresh", function () {
+          queueCheck(count, choices, t);
           nextCheck();
         });
-        refresh.setAttribute("aria-label", "Refresh tools for " + t.name);
+        refresh.classList.add("quiet");
+        refresh.setAttribute("aria-label", "Refresh tools of " + t.name);
         refresh.dataset.focus = "refresh";
-        left.appendChild(refresh);
+        bar.appendChild(refresh);
       }
-      if (problem) left.appendChild(line("error", problem));
-      card.appendChild(left);
-      var actions = document.createElement("div");
-      actions.style.cssText = "display:grid;gap:.4rem";
-      card.appendChild(actions);
+      if (problem) card.appendChild(line("error", problem));
 
       var btn = document.createElement("button");
       btn.className = "btn";
@@ -379,6 +581,7 @@
         form.method = "post";
         form.action = "/tool-connections/" + encodeURIComponent(t.name) + "/connect";
         btn.type = "submit";
+        btn.className = "btn primary";
         btn.textContent = "Connect";
         btn.setAttribute("aria-label", "Connect " + t.name);
         btn.dataset.focus = "connect";
@@ -393,8 +596,13 @@
         form.appendChild(btn);
         actions.appendChild(form);
       }
-      actions.appendChild(registryButton(t, t.personal ? "Remove" : "Dismiss", "DELETE", "/registry",
-        (t.personal ? "Removed " : "Dismissed ") + t.name + "."));
+      // A suggestion in use is disconnected first, so that Dismiss never ends a login.
+      if (t.personal || t.state !== "connected") {
+        var away = registryButton(t, t.personal ? "Remove" : "Dismiss", "DELETE", "/registry",
+          (t.personal ? "Removed " : "Dismissed ") + t.name + ".");
+        away.classList.add("quiet");
+        actions.prepend(away);
+      }
       return card;
     }
 
@@ -440,7 +648,7 @@
         })
         .catch(function () {
           if (requestVersion !== loadVersion) return;
-          addPanel.hidden = dismissedPanel.hidden = true;
+          addOpen.hidden = dismissedPanel.hidden = true;
           var text = "Couldn't load your tool connections. Reload the page to try again.";
           list.replaceChildren(line("muted", text));
           showResult(false);
@@ -457,11 +665,12 @@
       waiting = [];
       if (addSettingsToken !== nextSettingsToken) {
         // Never carry settings or cached tool counts into another sign-in.
-        closeAddForm();
+        dialog.close();
+        opened = Object.create(null);
         usable = Object.create(null);
         addSettingsToken = nextSettingsToken;
       }
-      addPanel.hidden = !all || !all.allow_personal_servers;
+      addOpen.hidden = !all || !all.allow_personal_servers;
       dismissedPanel.hidden = !all || !(all.dismissed || []).length;
       dismissedList.replaceChildren();
       if (!all) {
@@ -476,10 +685,14 @@
       list.replaceChildren();
       callbackURI = all.callback_uri_template;
       updateCallback();
+      taken = all.servers.concat(all.dismissed || []).map(function (server) { return server.name; });
       (all.dismissed || []).forEach(function (server) {
-        dismissedList.appendChild(registryButton(server, "Restore", "POST", "/restore", "Restored " + server.name + "."));
+        var row = line("card token", "");
+        row.appendChild(line("name", server.name));
+        row.appendChild(registryButton(server, "Restore", "POST", "/restore", "Restored " + server.name + "."));
+        dismissedList.appendChild(row);
       });
-      if (!all.servers.length) list.appendChild(line("muted", "No servers yet."));
+      if (!all.servers.length) list.appendChild(line("muted", all.allow_personal_servers ? "No servers yet. Add one with its address." : "No servers yet."));
       if (all.needs_sign_in && all.servers.some(function (t) { return t.state !== "no_sign_in"; })) {
         list.appendChild(notice("To connect, you need a fresh sign-in to scrim. Sign out, sign in again, then come back here.",
           action("Sign out of scrim", signOutHere)));

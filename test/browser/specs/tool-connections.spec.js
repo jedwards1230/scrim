@@ -10,6 +10,8 @@ test("connecting, reloading, restarting the hub and disconnecting", async ({ hub
   const card = (name) => section.locator(`[data-tool="${name}"]`);
   await page.goto(`${hub.url}/tokens`);
   await expect(card("notes")).toContainText("Not connected");
+  const listed = (await (await page.request.get(`${hub.url}/api/tool-connections`)).json()).servers;
+  await expect(card("notes").getByText(listed.find(({ name }) => name === "notes").url, { exact: true })).toBeVisible();
 
   await section.getByRole("button", { name: "Connect notes", exact: true }).click();
   await expect(section.getByRole("status")).toHaveText("Connected to notes.");
@@ -47,21 +49,30 @@ test("personal servers and dismissed suggestions belong to the account", async (
   expect(refused.status()).toBe(403);
   const missing = await page.request.post(api, { headers: { Origin: hub.url }, data: spec });
   expect(missing.status()).toBe(400);
-  await page.getByText("Add a server", { exact: true }).click();
-  await page.getByLabel("Server name").fill("personal-notes");
+  // Setting it up by hand, after the hub couldn't work it out.
+  await page.route("**/api/tool-connections/inspect", (route) => route.fulfill({ status: 502, json: { error: "it did not answer in time" } }));
+  await page.getByRole("button", { name: "Add a server", exact: true }).click();
+  await page.getByLabel("Server address").fill("mcp.example.com/mcp");
+  await page.getByRole("button", { name: "Continue", exact: true }).click();
+  await expect(page.getByRole("alert")).toHaveText("Couldn't set up this address: it did not answer in time.");
+  await page.getByRole("button", { name: "Set it up by hand", exact: true }).click();
+  await expect(page.getByLabel("Name", { exact: true })).toHaveValue("example");
+  await page.getByLabel("Name", { exact: true }).fill("personal-notes");
   await page.getByLabel("Authentication").selectOption("none");
-  await expect(page.getByLabel("Authorization server issuer URL")).toBeDisabled();
+  await expect(page.locator("#tool-issuer")).toBeDisabled();
+  await expect(page.locator("#tool-issuer")).toBeHidden();
   await page.getByLabel("Authentication").selectOption("oauth");
   await expect(page.locator("#tool-callback")).toHaveText(`${hub.url}/tool-connections/personal-notes/callback`);
-  await page.getByLabel("MCP endpoint URL").fill("https://mcp.example.com/mcp");
   await page.getByLabel("Authorization server issuer URL").fill("https://auth.example.com");
   await page.getByLabel("Public client ID").fill("my-public-client");
   await page.getByRole("button", { name: "Add server", exact: true }).click();
+  await expect(page.getByRole("dialog")).toHaveCount(0);
   const personal = page.locator('[data-tool="personal-notes"]');
   await expect(personal).toContainText("Personal server");
   const listed = await (await page.request.get(api)).json();
   const original = listed.servers.find(({ name }) => name === spec.name);
-  await expect(personal.getByRole("button", { name: "Connect personal-notes" })).toBeVisible();
+  expect(original.url).toBe(spec.url);
+  await expect(personal.getByRole("button", { name: "Connect personal-notes" })).toBeFocused();
 
   const suggested = page.locator('[data-tool="notes"]');
   await suggested.getByRole("button", { name: "Dismiss notes" }).click();
@@ -106,6 +117,127 @@ test("personal servers and dismissed suggestions belong to the account", async (
   await expect(personal).toHaveCount(0);
 });
 
+test("adding a server takes its address, and the hub finds out the rest", async ({ hub, hubPage: page }) => {
+  const dialog = page.getByRole("dialog", { name: "Add a server" });
+  const address = page.getByLabel("Server address");
+  const next = dialog.getByRole("button", { name: "Continue", exact: true });
+  const asked = [];
+  let answer = { auth: "oauth", issuer: "https://auth.example.com/team", needs_client_id: true };
+  await page.route("**/api/tool-connections/inspect", async (route) => {
+    asked.push(route.request().postDataJSON());
+    await route.fulfill({ json: answer });
+  });
+  await page.goto(`${hub.url}/tokens`);
+  await page.getByRole("button", { name: "Add a server", exact: true }).click();
+  await expect(address).toBeFocused();
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeHidden();
+
+  // "notes" is taken. The service wants scrim registered by hand.
+  await address.fill("gateway.example.com/notes/mcp");
+  await page.keyboard.press("Enter");
+  await expect(dialog).toContainText("You'll sign in at auth.example.com.");
+  expect(asked).toEqual([{ url: "https://gateway.example.com/notes/mcp" }]);
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("notes-2");
+  await expect(dialog.getByLabel("Public client ID")).toBeFocused();
+  await expect(page.locator("#tool-callback")).toHaveText(`${hub.url}/tool-connections/notes-2/callback`);
+  let adds = 0;
+  page.on("request", (request) => { if (request.method() === "POST" && request.url().endsWith("/api/tool-connections")) adds++; });
+  await page.keyboard.press("Enter");
+  await expect(dialog).toBeVisible();
+  expect(adds).toBe(0); // it asks for the client ID first
+
+  // A sign-in scrim can't use is said at once, with no way around it.
+  answer = { auth: "oauth", issuer: "https://auth.example.com", needs_client_id: false, problem: "its issuer does not publish a signing key set" };
+  await address.fill("https://weak.example.com/mcp");
+  await next.click();
+  await expect(dialog.getByRole("alert")).toContainText("This server can't be added: its issuer does not publish a signing key set.");
+  await expect(dialog.getByRole("button", { name: "Set it up by hand" })).toBeHidden();
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeHidden();
+
+  // Another address starts over, with nothing of the first one's sign-in.
+  await address.fill("https://mcp.weather.example/mcp");
+  await expect(dialog.getByLabel("Name", { exact: true })).toBeHidden();
+  await expect(page.locator("#tool-issuer")).toHaveValue("");
+  answer = { auth: "none", needs_client_id: false };
+  await next.click();
+  await expect(dialog).toContainText("It answers without a sign-in.");
+  await expect(dialog.getByLabel("Name", { exact: true })).toHaveValue("weather");
+  await expect(dialog.getByLabel("Public client ID")).toBeHidden();
+  await page.keyboard.press("Escape");
+  await expect(dialog).toHaveCount(0);
+
+  // Opened again, it is empty.
+  await page.getByRole("button", { name: "Add a server", exact: true }).click();
+  await expect(address).toHaveValue("");
+  answer = { auth: "oauth", issuer: "https://auth.example.com", needs_client_id: false };
+  await address.fill("https://gateway.example.com/tasks");
+  await next.click();
+  await expect(dialog.getByLabel("Public client ID")).toBeHidden();
+  await dialog.getByRole("button", { name: "Add server", exact: true }).click();
+  await expect(result(page)).toHaveText("Added tasks. Connect it to sign in.");
+  const card = page.locator('[data-tool="tasks"]');
+  await expect(card).toContainText("https://gateway.example.com/tasks");
+  await card.getByRole("button", { name: "Remove tasks" }).click();
+  await expect(card).toHaveCount(0);
+});
+
+test("an answer about an address that was changed since is dropped", async ({ hub, hubPage: page }) => {
+  let release;
+  const held = new Promise((resolve) => (release = resolve));
+  let arrived;
+  const asked = new Promise((resolve) => (arrived = resolve));
+  await page.route("**/api/tool-connections/inspect", async (route) => {
+    arrived();
+    await held;
+    await route.fulfill({ json: { auth: "none", needs_client_id: false } }).catch(() => {});
+  });
+  await page.goto(`${hub.url}/tokens`);
+  await page.getByRole("button", { name: "Add a server", exact: true }).click();
+  await page.getByLabel("Server address").fill("https://one.example.com/mcp");
+  await page.keyboard.press("Enter");
+  await asked;
+  await expect(page.getByRole("button", { name: "Checking…" })).toBeVisible();
+  await page.getByLabel("Server address").fill("https://two.example.com/mcp");
+  release();
+  await expect(page.getByRole("button", { name: "Continue", exact: true })).toBeVisible();
+  await expect(page.getByLabel("Name", { exact: true })).toBeHidden();
+  await expect(page.getByRole("alert")).toHaveCount(0);
+});
+
+test("a long list of tools can be searched, and keeps its place", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "many-tools-reader");
+  const tools = Array.from({ length: 200 }, (_, i) => ({ name: `tool_${String(i + 1).padStart(3, "0")}`, enabled: true, confirm: true }));
+  try {
+    await page.route("**/api/tool-connections", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.servers.find(({ name }) => name === "notes").tools = tools;
+      await route.fulfill({ response, json: body });
+    });
+    await page.route("**/api/tool-connections/notes/tools", async (route) => {
+      const { tool, enabled } = route.request().postDataJSON();
+      tools.find(({ name }) => name === tool).enabled = enabled;
+      await route.fulfill({ status: 204 });
+    });
+    await page.goto(`${hub.url}/tokens`);
+    const card = page.locator('[data-tool="notes"]');
+    await expect(card).toContainText("200 tools");
+    await expect(card.getByRole("checkbox")).toHaveCount(0);
+    await openTools(card);
+    await expect(card.getByRole("checkbox")).toHaveCount(200);
+    await card.getByRole("searchbox").fill("_19");
+    await expect(card.getByRole("checkbox")).toHaveCount(10);
+    await card.getByRole("checkbox", { name: "tool_195" }).uncheck();
+    await expect(card).toContainText("200 tools, 1 turned off");
+    await expect(card.getByRole("checkbox")).toHaveCount(10);
+    await expect(card.getByRole("checkbox", { name: "tool_195" })).toBeFocused();
+    await expect(card.getByRole("checkbox", { name: "tool_195" })).not.toBeChecked();
+  } finally {
+    await page.context().close();
+    await hub.toolServer();
+  }
+});
+
 test("agent discovery reflects enabled tools without giving the browser agent access", async ({ hub, browser }) => {
   const page = await hub.signIn(browser, "connector-reader");
   try {
@@ -113,12 +245,14 @@ test("agent discovery reflects enabled tools without giving the browser agent ac
     await page.goto(`${hub.url}/tokens`);
     const card = page.locator('[data-tool="notes"]');
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
+    await expect(result(page)).toHaveText("Connected to notes.");
+    await openTools(card);
     const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
     await expect(tool).toBeChecked();
     await tool.uncheck();
     await expect(result(page)).toHaveText("Disabled notes.search on notes.");
     await page.reload();
-    await expect(tool).toBeVisible();
+    await openTools(card);
     await expect(tool).not.toBeChecked();
 
     const api = `${hub.url}/api/connected-servers`;
@@ -149,6 +283,8 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
     await page.goto(`${hub.url}/tokens`);
     const card = page.locator('[data-tool="notes"]');
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
+    await expect(result(page)).toHaveText("Connected to notes.");
+    await openTools(card);
     const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
     await expect(tool).toBeChecked();
     await expect(card).toContainText("2 read-only tools");
@@ -160,7 +296,7 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
       await blocked;
       await route.fulfill({ response: old });
     }, { times: 1 });
-    await card.getByRole("button", { name: "Refresh tools" }).click();
+    await card.getByRole("button", { name: "Refresh tools of notes" }).click();
     await expect.poll(() => hasOldCheck).toBe(true);
     await tool.focus();
     await page.keyboard.press("Space");
@@ -192,6 +328,7 @@ test("a tab refreshes tool counts when its signed-in account changes", async ({ 
     other = await hub.signIn(browser, "other-connector-reader");
     await other.goto(`${hub.url}/tokens`);
     await connect(other);
+    await openTools(notes(other));
     await notes(other).getByRole("checkbox", { name: "notes.search", exact: true }).uncheck();
     await expect(notes(other)).toContainText("1 read-only tool");
 
@@ -199,6 +336,7 @@ test("a tab refreshes tool counts when its signed-in account changes", async ({ 
     await page.bringToFront();
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect(notes(page)).toContainText("1 read-only tool");
+    await openTools(notes(page));
     await expect(notes(page).getByRole("checkbox", { name: "notes.search", exact: true })).not.toBeChecked();
   } finally {
     await page.context().close();
@@ -242,9 +380,10 @@ test("an answer that isn't the hub's own JSON reads as an error, not as a parser
   await expect(card).toContainText("Not connected");
 });
 
+const openTools = (card) => card.getByRole("button", { name: "Choose tools of" }).click();
 const result = (page) => page.locator("#tool-connections").getByRole("status");
 
-test("coming back from a sign-in lands on its result, however late the lists above load", async ({ hub, hubPage: page }) => {
+test("coming back from a sign-in lands on its result, however late the other lists load", async ({ hub, hubPage: page }) => {
   await page.setViewportSize(VIEWPORTS.phone);
   // As in a browser that lets content above push the page down.
   await page.addInitScript(() => {
@@ -258,7 +397,7 @@ test("coming back from a sign-in lands on its result, however late the lists abo
     const session = { id: "x", user_agent: "", created_at: now, last_seen: now, expires_at: now };
     await route.fulfill({ json: Array(12).fill(session) });
   });
-  await page.goto(`${hub.url}/tokens?tool=notes&result=denied#tool-connections`);
+  await page.goto(`${hub.url}/tokens?tool=notes&result=denied`);
   await expect(result(page)).toHaveText("The sign-in to notes was cancelled or refused. Nothing changed.");
   await expect(page.locator('[data-tool="notes"]')).toBeVisible();
   release();
@@ -273,7 +412,7 @@ test("coming back from a sign-in lands on its result, however late the lists abo
   await expect(page.locator("#session-list .card")).toHaveCount(17);
   await expect(summary).toBeFocused();
 
-  await page.goto(`${hub.url}/tokens?tool=notes&result=failed#tool-connections`);
+  await page.goto(`${hub.url}/tokens?tool=notes&result=failed`);
   await expect(result(page)).toContainText("Couldn't connect to notes.");
 });
 
@@ -321,7 +460,7 @@ test("disconnecting by keyboard keeps its place and says what happened", async (
   let releaseCheck;
   const pendingCheck = new Promise((resolve) => { releaseCheck = resolve; });
   await page.route("**/api/tool-connections/notes/check", releaseCheck, { times: 1 });
-  await card.getByRole("button", { name: "Refresh tools" }).click();
+  await card.getByRole("button", { name: "Refresh tools of notes" }).click();
   const check = await pendingCheck;
   await page.route("**/api/tool-connections", async (route) => {
     const list = await route.fetch();

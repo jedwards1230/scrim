@@ -70,6 +70,8 @@ var (
 	errRedirect = fault("it redirected: list its final address")
 	errTooLarge = fault("its answer was too large")
 	errTimeout  = fault("it did not answer in time")
+
+	errUnreachable = fault("it could not be reached or did not answer as expected")
 )
 
 // IsTooLarge and IsTimeout tell two Faults apart from the others.
@@ -98,6 +100,6 @@ func reach(err error) error {
 	case errors.As(err, &cert):
 		return fault("its certificate is not valid")
 	default:
-		return fault("it could not be reached or did not answer as expected")
+		return errUnreachable
 	}
 }
