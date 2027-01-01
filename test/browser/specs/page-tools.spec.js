@@ -760,13 +760,24 @@ test("a page can offer a file, and only the viewer saves it", async ({ hub, hubP
   expect(await inFrame(page, "window.early")).toBe("needs_click");
   await offer(`const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["x"])); a.download = "x.txt"; a.click()`);
 
+  // Save starts disabled, for less time than can pass between two looks of an
+  // assertion. So the page notes it, as the prompt opens.
+  await page.evaluate(() => {
+    const el = document.getElementById("save-dialog");
+    new MutationObserver((_, observer) => {
+      if (!el.open) return;
+      observer.disconnect();
+      window.saveStartedDisabled = el.querySelector(".btn-main").disabled;
+    }).observe(el, { attributeFilter: ["open"] });
+  });
+
   // Data that takes longer than a click counts for.
   await offer(`note(tools.save("beds.stl", new Promise((done) => setTimeout(() => done(new Uint8Array(2500000).fill(7)), 6000))))`);
   await expect(dialog).toContainText("beds.stl");
   await expect(dialog).toContainText("2.5 MB");
   await expect(dialog).toContainText("“files”, your page, offers it.");
   await expect(page.locator("#canvas-frame")).toBeHidden();
-  await expect(save).toBeDisabled();
+  expect(await page.evaluate(() => window.saveStartedDisabled)).toBe(true);
   await expect(save).toBeEnabled();
   await save.evaluate((b) => b.click());
   await expect(dialog).toBeVisible();
