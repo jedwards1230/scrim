@@ -65,6 +65,11 @@ test("personal servers and dismissed suggestions belong to the account", async (
   await expect(page.locator("#tool-callback")).toHaveText(`${hub.url}/tool-connections/personal-notes/callback`);
   await page.getByLabel("Authorization server issuer URL").fill("https://auth.example.com");
   await page.getByLabel("Public client ID").fill("my-public-client");
+  // What was typed there counts, and so stays in sight.
+  await page.getByText("Sign-in settings", { exact: true }).click();
+  await expect(page.locator("#tool-issuer")).toBeHidden();
+  await expect(page.getByLabel("Public client ID")).toHaveValue("my-public-client");
+  await expect(page.getByLabel("Public client ID")).toBeVisible();
   await page.getByRole("button", { name: "Add server", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const personal = page.locator('[data-tool="personal-notes"]');
@@ -154,6 +159,16 @@ test("adding a server takes its address, and the hub finds out the rest", async 
   await expect(dialog.getByRole("button", { name: "Set it up by hand" })).toBeHidden();
   await expect(dialog.getByLabel("Name", { exact: true })).toBeHidden();
 
+  // Nor is there one left from an earlier try that failed for another reason.
+  const inspect = "**/api/tool-connections/inspect";
+  await page.route(inspect, (route) => route.fulfill({ status: 502, json: { error: "it did not answer in time" } }), { times: 1 });
+  await address.fill("https://weak.example.com/mcp/");
+  await next.click();
+  await expect(dialog.getByRole("button", { name: "Set it up by hand" })).toBeVisible();
+  await dialog.getByRole("button", { name: "Try again" }).click();
+  await expect(dialog.getByRole("alert")).toContainText("This server can't be added");
+  await expect(dialog.getByRole("button", { name: "Set it up by hand" })).toBeHidden();
+
   // Another address starts over, with nothing of the first one's sign-in.
   await address.fill("https://mcp.weather.example/mcp");
   await expect(dialog.getByLabel("Name", { exact: true })).toBeHidden();
@@ -225,6 +240,13 @@ test("a long list of tools can be searched, and keeps its place", async ({ hub, 
     await expect(card.getByRole("checkbox")).toHaveCount(0);
     await openTools(card);
     await expect(card.getByRole("checkbox")).toHaveCount(200);
+    const last = card.getByRole("checkbox", { name: "tool_200" });
+    await last.uncheck();
+    await expect(card).toContainText("200 tools, 1 turned off");
+    await expect(last).toBeFocused();
+    await expect(last).toBeInViewport();
+    await last.check();
+    await expect(card).not.toContainText("turned off");
     await card.getByRole("searchbox").fill("_19");
     await expect(card.getByRole("checkbox")).toHaveCount(10);
     await card.getByRole("checkbox", { name: "tool_195" }).uncheck();

@@ -139,7 +139,7 @@
     function updateAuth() {
       var oauth = field.auth.value === "oauth";
       document.getElementById("tool-issuer-field").hidden = field.issuer.disabled = !oauth;
-      register.hidden = field.client_id.disabled = !oauth || !(needsClientID || manual.open);
+      register.hidden = field.client_id.disabled = !oauth || !(needsClientID || manual.open || field.client_id.value);
       field.client_id.required = needsClientID;
       document.getElementById("tool-client-help").textContent = needsClientID
         ? "This service doesn't register apps by itself. Create a public client there and paste its ID."
@@ -192,6 +192,7 @@
 
     async function look() {
       var mine = looking = new AbortController();
+      byHand.hidden = true;
       submit.setAttribute("aria-disabled", "true");
       submit.textContent = "Checking…";
       try {
@@ -493,7 +494,9 @@
         });
       });
       narrow();
-      rows.scrollTop = view.top;
+      // Only an element in the page can scroll, and a new card isn't yet.
+      var top = view.top;
+      requestAnimationFrame(function () { rows.scrollTop = top; });
       rows.addEventListener("scroll", function () { if (rows.isConnected) view.top = rows.scrollTop; });
       if (active) focusCard(server.name, active);
     }

@@ -252,7 +252,6 @@ func TestPersonalOAuthPinsMetadataResourceAndIssuer(t *testing.T) {
 		{"different authorize origin", "authorization_endpoint", "https://other.example.com/authorize"},
 		{"different token origin", "token_endpoint", "https://other.example.com/token"},
 		{"different revocation origin", "revocation_endpoint", "https://other.example.com/revoke"},
-		{"different registration origin", "registration_endpoint", "https://other.example.com/register"},
 		{"different signing-key origin", "jwks_uri", "https://other.example.com/jwks"},
 		{"missing signing keys", "jwks_uri", ""},
 	} {

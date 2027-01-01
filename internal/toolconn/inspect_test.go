@@ -12,6 +12,8 @@ func TestInspect(t *testing.T) {
 		contentType string
 		issuers     []string // nil: it publishes no resource metadata
 		issuer      map[string]any
+		metadata    int // the status of the resource metadata, if not as above
+		issuerDown  int // and of the issuer's
 	}
 	with := func(field string, value any) map[string]any {
 		doc := personalIssuerDocument()
@@ -33,6 +35,14 @@ func TestInspect(t *testing.T) {
 		"OAuth behind a login page":  {site: site{status: 401, contentType: "text/html", issuers: named, issuer: personalIssuerDocument()}, want: signIn},
 		"OAuth without a challenge":  {site: site{status: 400, issuers: named, issuer: personalIssuerDocument()}, want: signIn},
 		"no client registration":     {site: site{status: 401, issuers: named, issuer: with("registration_endpoint", "")}, want: byHand},
+		"registration elsewhere":     {site: site{status: 401, issuers: named, issuer: with("registration_endpoint", "https://other.example.com/register")}, want: byHand},
+		"the second issuer will do":  {site: site{status: 401, issuers: []string{"https://weak.example.com", personalTestIssuer}, issuer: personalIssuerDocument()}, want: signIn},
+		"the first isn't public":     {site: site{status: 401, issuers: []string{"http://localhost/login", personalTestIssuer}, issuer: personalIssuerDocument()}, want: signIn},
+		"one lacks, one is down":     {site: site{status: 401, issuers: []string{"https://weak.example.com", "https://down.example.com"}}, fault: "it could not be reached or did not answer as expected"},
+		"too many issuers":           {site: site{status: 401, issuers: []string{"https://a.example.com", "https://b.example.com", "https://c.example.com", "https://d.example.com", "https://e.example.com"}}, fault: "it names too many issuers to try them all"},
+		"an issuer's limit":          {site: site{status: 401, issuers: named, issuerDown: 429}, fault: "its issuer publishes no metadata"},
+		"metadata is down":           {site: site{status: 400, metadata: 503}, fault: "it does not describe its sign-in in a way the hub can use"},
+		"metadata has a limit":       {site: site{status: 400, metadata: 429}, fault: "it does not describe its sign-in in a way the hub can use"},
 		"no sign-in":                 {site: site{status: 200}, want: Inspection{Auth: "none"}},
 		"no sign-in, needs a start":  {site: site{status: 400}, want: Inspection{Auth: "none"}},
 		"undescribed sign-in":        {site: site{status: 401}, fault: "it does not describe its sign-in for this address"},
@@ -41,6 +51,7 @@ func TestInspect(t *testing.T) {
 		"an issuer that is down":     {site: site{status: 401, issuers: []string{"https://down.example.com"}}, fault: "it could not be reached or did not answer as expected"},
 		"a web page":                 {site: site{status: 200, contentType: "text/html; charset=utf-8"}, fault: "there is no MCP server at this address"},
 		"nothing":                    {site: site{status: 404}, fault: "there is no MCP server at this address"},
+		"an outage with a page":      {site: site{status: 503, contentType: "text/html"}, fault: "it turned the hub's request away"},
 		"an outage":                  {site: site{status: 503}, fault: "it turned the hub's request away"},
 	} {
 		t.Run(name, func(t *testing.T) {
@@ -55,6 +66,10 @@ func TestInspect(t *testing.T) {
 				if r.URL.Host == "down.example.com" {
 					return nil, errors.New("connection refused")
 				}
+				if r.URL.Host == "weak.example.com" {
+					return personalResponse(t, http.StatusOK, map[string]any{"issuer": "https://weak.example.com",
+						"authorization_endpoint": "https://weak.example.com/a", "token_endpoint": "https://weak.example.com/t"}), nil
+				}
 				switch r.URL.Path {
 				case "/mcp":
 					resp := personalResponse(t, tc.site.status, nil)
@@ -63,11 +78,17 @@ func TestInspect(t *testing.T) {
 					}
 					return resp, nil
 				case "/.well-known/oauth-protected-resource/mcp":
+					if tc.site.metadata != 0 {
+						return personalResponse(t, tc.site.metadata, nil), nil
+					}
 					if tc.site.issuers == nil {
 						break
 					}
 					return personalResponse(t, http.StatusOK, map[string]any{"resource": personalTestResource, "authorization_servers": tc.site.issuers}), nil
 				case personalIssuerPath:
+					if tc.site.issuerDown != 0 {
+						return personalResponse(t, tc.site.issuerDown, nil), nil
+					}
 					return personalResponse(t, http.StatusOK, tc.site.issuer), nil
 				case "/register":
 					t.Error("looking registered a client")

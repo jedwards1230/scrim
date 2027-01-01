@@ -71,19 +71,54 @@ func (m *Manager) resourceOf(ctx context.Context, srv *Server) (resource string,
 }
 
 // resourceMetadata reads srv's description of its sign-in, at the address it
-// gave or else at the standard places.
+// gave or else at the standard places. It is errUndescribed only if each of them
+// answered that there is nothing.
 func (m *Manager) resourceMetadata(ctx context.Context, srv *Server, at string) (prm *oauthex.ProtectedResourceMetadata, err error) {
 	client := m.metadataClient(srv, srv.origin)
+	last := &lastAnswer{next: client.Transport}
+	client.Transport = last
+	undescribed := true
 	for _, at := range metadataPlaces(srv, at) {
+		last.nothing = false
 		if prm, err = oauthex.GetProtectedResourceMetadata(ctx, at.url, at.resource, client); err == nil {
 			return prm, nil
 		}
+		undescribed = undescribed && last.nothing
 	}
 	var known *Fault
-	if errors.As(err, &known) || ctx.Err() != nil {
+	switch {
+	case errors.As(err, &known) || ctx.Err() != nil:
 		return nil, reach(err)
+	case undescribed:
+		return nil, errUndescribed
 	}
-	return nil, fault("it does not describe its sign-in for this address")
+	return nil, fault("it does not describe its sign-in in a way the hub can use")
+}
+
+// lastAnswer notes whether the last answer said that nothing is there. An outage,
+// a limit or a refusal doesn't say that.
+type lastAnswer struct {
+	next    http.RoundTripper
+	nothing bool
+}
+
+func (l *lastAnswer) RoundTrip(r *http.Request) (*http.Response, error) {
+	l.nothing = false
+	resp, err := l.next.RoundTrip(r)
+	if err != nil {
+		return nil, err
+	}
+	switch resp.StatusCode {
+	case http.StatusBadRequest, http.StatusNotFound, http.StatusMethodNotAllowed, http.StatusNotAcceptable, http.StatusGone:
+		l.nothing = true
+	case http.StatusOK: // a site that answers every address with its page
+		l.nothing = isPage(resp)
+	}
+	return resp, nil
+}
+
+func isPage(resp *http.Response) bool {
+	return strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")
 }
 
 // answer is what a server said to a request without a login.
@@ -108,7 +143,7 @@ func (m *Manager) challenge(ctx context.Context, srv *Server) (answer, error) {
 		return answer{}, reach(err)
 	}
 	_ = resp.Body.Close()
-	said := answer{status: resp.StatusCode, page: strings.HasPrefix(resp.Header.Get("Content-Type"), "text/html")}
+	said := answer{status: resp.StatusCode, page: isPage(resp)}
 	if resp.StatusCode != http.StatusUnauthorized {
 		return said, nil
 	}
@@ -178,10 +213,10 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 	case meta.Issuer != srv.Issuer:
 		return issuer{}, fault("its issuer calls itself something else")
 	case !slices.Contains(meta.CodeChallengeMethodsSupported, "S256"):
-		return issuer{}, fault("its issuer does not support PKCE with S256")
+		return issuer{}, gap("its issuer does not support PKCE with S256")
 	}
 	if meta.AuthorizationEndpoint == "" || meta.TokenEndpoint == "" {
-		return issuer{}, fault("its issuer's metadata lacks an authorization or token endpoint")
+		return issuer{}, gap("its issuer's metadata lacks an authorization or token endpoint")
 	}
 	// The issuer is where the client's secret and every login may go, so its
 	// endpoints have to be on it.
@@ -189,13 +224,17 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 	var registration string
 	if srv.Personal {
 		if meta.JWKSURI == "" {
-			return issuer{}, fault("its issuer does not publish a signing key set")
+			return issuer{}, gap("its issuer does not publish a signing key set")
 		}
 		endpoints = append(endpoints, meta.JWKSURI)
 	}
 	if srv.Personal && fresh && srv.ClientID == "" {
-		registration = meta.RegistrationEndpoint
-		endpoints = append(endpoints, registration)
+		// One the hub must not use is as good as none: a person can still
+		// register a client there by hand.
+		u, err := url.Parse(meta.RegistrationEndpoint)
+		if err == nil && u.User == nil && originOf(u) == srv.issuerOrigin && checkPersonalURL(u) == nil {
+			registration = meta.RegistrationEndpoint
+		}
 	}
 	for _, raw := range endpoints {
 		if raw == "" {
@@ -203,7 +242,7 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 		}
 		u, err := url.Parse(raw)
 		if err != nil || u.User != nil || originOf(u) != srv.issuerOrigin {
-			return issuer{}, fault("its issuer's endpoints are on another host")
+			return issuer{}, gap("its issuer's endpoints are on another host")
 		}
 		if srv.Personal {
 			if err := checkPersonalURL(u); err != nil {
@@ -224,13 +263,13 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 	}
 	if srv.Personal {
 		if !found.namesItself {
-			return issuer{}, fault("its issuer does not identify itself in sign-in responses (RFC 9207)")
+			return issuer{}, gap("its issuer does not identify itself in sign-in responses (RFC 9207)")
 		}
 		if !slices.Contains(methods, "none") {
-			return issuer{}, fault("its issuer does not support public OAuth clients")
+			return issuer{}, gap("its issuer does not support public OAuth clients")
 		}
 		if len(meta.GrantTypesSupported) > 0 && !slices.Contains(meta.GrantTypesSupported, "authorization_code") {
-			return issuer{}, fault("its issuer does not support authorization code grants")
+			return issuer{}, gap("its issuer does not support authorization code grants")
 		}
 		found.registration = registration
 		found.canRefresh = slices.Contains(meta.GrantTypesSupported, "refresh_token")
