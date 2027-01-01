@@ -126,14 +126,14 @@ type pageToolRefusal struct {
 func (e *pageToolRefusal) Error() string { return e.msg }
 
 var (
-	errPageGone     = &pageToolRefusal{http.StatusNotFound, "not_found", "canvas not found"}
-	errPageChanged  = &pageToolRefusal{http.StatusConflict, "changed", "the page changed: load it again"}
-	errPageApprove  = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
-	errPageTool     = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
-	errPageConfirm  = &pageToolRefusal{http.StatusForbidden, "declined", "this action was not confirmed or its confirmation expired"}
+	errPageGone      = &pageToolRefusal{http.StatusNotFound, "not_found", "canvas not found"}
+	errPageChanged   = &pageToolRefusal{http.StatusConflict, "changed", "the page changed: load it again"}
+	errPageApprove   = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
+	errPageTool      = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
+	errPageConfirm   = &pageToolRefusal{http.StatusForbidden, "declined", "this action was not confirmed or its confirmation expired"}
 	errActionUnknown = &pageToolRefusal{http.StatusFailedDependency, "action_outcome_unknown", "the action may have run; check the service before trying again"}
-	errPageDistrust = &pageToolRefusal{http.StatusForbidden, "not_trusted", "this page may hold code from someone the hub's operator hasn't listed as a trusted author"}
-	errPageStore    = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
+	errPageDistrust  = &pageToolRefusal{http.StatusForbidden, "not_trusted", "this page may hold code from someone the hub's operator hasn't listed as a trusted author"}
+	errPageStore     = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
 )
 
 // pageToolFailure turns what stopped a call into its refusal. A tool server's
