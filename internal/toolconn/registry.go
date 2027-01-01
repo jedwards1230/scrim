@@ -79,7 +79,7 @@ type registryEntry struct {
 	Identity  string          `json:"identity,omitempty"`
 	Revision  string          `json:"revision,omitempty"`
 	Dismissed bool            `json:"dismissed,omitempty"`
-	Tools     []string        `json:"tools,omitempty"`
+	Tools     []string        `json:"tools"` // nil is unchecked; an empty checked catalog stays empty
 	Disabled  []string        `json:"disabled,omitempty"`
 	server    *Server
 }

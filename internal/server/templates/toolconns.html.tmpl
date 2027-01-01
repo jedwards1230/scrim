@@ -243,6 +243,7 @@
     }
 
     function checkTools(el, choices, t) {
+      var version = loadVersion;
       return fetch(serverPath(t.name) + "/check", { method: "POST", credentials: "same-origin" })
         .catch(function () { throw new Error("the hub did not answer"); })
         .then(function (resp) {
@@ -254,11 +255,11 @@
           // The hub's gate and a proxy in front of it don't answer in JSON.
           return resp.json().catch(function () { return {}; }).then(function (body) {
             if (!resp.ok || body.listed === undefined) throw new Error(body.error || "HTTP " + resp.status);
-            if (!el.isConnected) return;
+            if (!el.isConnected || version !== loadVersion) return;
             var catalog = body.tools || [];
             usable[t.name] = el.textContent = t.personal || catalog.some(function (tool) { return tool.confirm; })
               ? catalog.length ? catalog.length + (catalog.length === 1 ? " tool available" : " tools available") : "No tools found."
-              : toolsText(body.usable, body.listed - body.usable);
+              : toolsText(body.usable, body.listed - catalog.length, catalog.length - body.usable);
             drawChoices(choices, t, catalog);
           });
         })
@@ -267,9 +268,10 @@
         });
     }
 
-    function toolsText(count, others) {
-      if (!count) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
+    function toolsText(count, others, disabled) {
+      if (!count && !disabled) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
       var text = count + (count === 1 ? " read-only tool" : " read-only tools");
+      if (disabled) text += " enabled. " + disabled + " disabled";
       if (!others) return text;
       return text + ". " + others + " more can't be used: missing there or not marked read-only.";
     }
@@ -297,6 +299,8 @@
           try {
             await request(serverPath(server.name) + "/tools", "PUT", server.settings_token, { tool: tool.name, enabled: enabled });
             report((enabled ? "Enabled " : "Disabled ") + tool.name + " on " + server.name + ".");
+            delete usable[server.name];
+            await loadTools();
           } catch (err) {
             check.checked = !enabled;
             report("Couldn't change that tool: " + err.message + ".", true);
@@ -438,8 +442,9 @@
       waiting = [];
       var nextSettingsToken = all ? all.settings_token : "";
       if (addSettingsToken !== nextSettingsToken) {
-        // Never carry an open Add form from one sign-in into the next.
+        // Never carry settings or cached tool counts into another sign-in.
         closeAddForm();
+        usable = Object.create(null);
         addSettingsToken = nextSettingsToken;
       }
       addPanel.hidden = !all || !all.allow_personal_servers;

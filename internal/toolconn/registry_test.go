@@ -166,6 +166,24 @@ func TestToolApprovalCannotSurviveModeChangeOrRegistryReset(t *testing.T) {
 	}
 }
 
+func TestCheckedEmptyToolCatalogSurvivesRestart(t *testing.T) {
+	h, _, alice := oneSite(t)
+	h.cfg.Servers = slices.Clone(h.cfg.Servers)
+	h.cfg.Servers[0].Tools = []string{"write"}
+	h.start()
+	h.connect(alice, "notes")
+	if _, err := h.m.CheckTools(t.Context(), alice, "notes"); err != nil {
+		t.Fatal(err)
+	}
+	for range 2 {
+		rows, err := h.m.ConnectedServers(alice.Subject)
+		if err != nil || len(rows) != 1 || len(rows[0].Tools) != 0 {
+			t.Fatalf("discovery advertised a non-readable tool: %+v, %v", rows, err)
+		}
+		h.start()
+	}
+}
+
 func TestToolGrantQuotaIsPerAccount(t *testing.T) {
 	s := openStore(t.TempDir())
 	recordFor := func(subject, id string, size int) record {

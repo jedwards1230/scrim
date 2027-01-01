@@ -141,6 +141,69 @@ test("agent discovery reflects enabled tools without giving the browser agent ac
   }
 });
 
+test("an older tool check cannot undo a newer tool setting in the UI", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "connector-race-reader");
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  try {
+    await page.goto(`${hub.url}/tokens`);
+    const card = page.locator('[data-tool="notes"]');
+    await card.getByRole("button", { name: "Connect notes", exact: true }).click();
+    const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
+    await expect(tool).toBeChecked();
+
+    let hasOldCheck = false;
+    await page.route("**/api/tool-connections/notes/check", async (route) => {
+      const old = await route.fetch();
+      hasOldCheck = true;
+      await blocked;
+      await route.fulfill({ response: old });
+    }, { times: 1 });
+    await card.getByRole("button", { name: "Refresh tools" }).click();
+    await expect.poll(() => hasOldCheck).toBe(true);
+    await tool.uncheck();
+    await expect(result(page)).toHaveText("Disabled notes.search on notes.");
+    await expect(card).toContainText("1 read-only tool");
+    const finished = page.waitForResponse("**/api/tool-connections/notes/check");
+    release();
+    await finished;
+    await expect(tool).not.toBeChecked();
+    await expect(card).toContainText("1 read-only tool");
+  } finally {
+    release();
+    await page.context().close();
+    await hub.toolServer();
+  }
+});
+
+test("a tab refreshes tool counts when its signed-in account changes", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "first-connector-reader");
+  const notes = (tab) => tab.locator('[data-tool="notes"]');
+  const connect = (tab) => notes(tab).getByRole("button", { name: "Connect notes", exact: true }).click();
+  let other;
+  try {
+    await page.goto(`${hub.url}/tokens`);
+    await connect(page);
+    await expect(notes(page)).toContainText("2 read-only tools");
+
+    other = await hub.signIn(browser, "other-connector-reader");
+    await other.goto(`${hub.url}/tokens`);
+    await connect(other);
+    await notes(other).getByRole("checkbox", { name: "notes.search", exact: true }).uncheck();
+    await expect(notes(other)).toContainText("1 read-only tool");
+
+    await page.context().addCookies(await other.context().cookies());
+    await page.bringToFront();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(notes(page)).toContainText("1 read-only tool");
+    await expect(notes(page).getByRole("checkbox", { name: "notes.search", exact: true })).not.toBeChecked();
+  } finally {
+    await page.context().close();
+    await other?.context().close();
+    await hub.toolServer();
+  }
+});
+
 // signIn opens the page in a browser with a session of its own.
 async function signIn(browser, hub) {
   const page = await (await browser.newContext()).newPage();
