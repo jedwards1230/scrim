@@ -11,7 +11,10 @@ export const prompt = (page) => page.locator("#tools-dialog");
 export async function allowTools(page, hub, id) {
   await page.goto(hub.canvasURL(id));
   for (const name of [/^Connect /, "Allow"]) {
-    await page.locator("#tools-toggle").waitFor(); // shown together with a prompt, if there is one
+    // The button is marked while there is something to ask. Firefox can show it a
+    // moment before the prompt.
+    await page.locator("#tools-toggle").waitFor();
+    if (await page.locator("#tools-toggle[data-asks]").isVisible()) await expect(prompt(page)).toBeVisible();
     const answer = prompt(page).getByRole("button", { name });
     if (!(await answer.isVisible())) continue;
     await answer.click();

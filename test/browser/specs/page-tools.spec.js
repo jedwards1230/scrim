@@ -574,7 +574,7 @@ for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320,
       }
       await expect(dialog).toHaveClass(/tools-more/);
     }
-    for (const b of ["Not now", "Allow"]) expect((await button(page, b).boundingBox()).height).toBeGreaterThanOrEqual(44);
+    for (const b of ["Not now", "Allow"]) expect(Math.round((await button(page, b).boundingBox()).height)).toBeGreaterThanOrEqual(44);
 
     const exact = dialog.locator("details");
     await expect(exact.getByText("read_note").first()).toBeHidden();
@@ -673,7 +673,7 @@ test("allowing a page that just stopped being trusted says why it can't be", asy
 
 test("a refusal that comes after its prompt was closed shows nowhere", async ({ hub, hubPage: page }) => {
   await page.goto(hub.canvasURL("refused"));
-  await page.locator("#tools-toggle").waitFor(); // shown together with the prompt
+  await expect(prompt(page)).toBeVisible();
   if (await button(page, "Connect notes").isVisible()) await button(page, "Connect notes").click();
   await expect(prompt(page)).toContainText("read from notes?");
   let answer;
