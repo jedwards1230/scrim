@@ -151,6 +151,7 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
     const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
     await expect(tool).toBeChecked();
+    await expect(card).toContainText("2 read-only tools");
 
     let hasOldCheck = false;
     await page.route("**/api/tool-connections/notes/check", async (route) => {
