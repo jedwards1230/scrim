@@ -159,6 +159,7 @@ const test = base.extend({
   ],
 });
 test.use({ hubTools: { notes: ["search"] }, hubProxied: true });
+test.describe.configure({ mode: "parallel" });
 
 const names = (outside, id) => [...outside.reached].filter((n) => n.startsWith(`${id}/`)).map((n) => n.slice(id.length + 1));
 // shows waits until every one of all got out of the ordinary canvas but those in
