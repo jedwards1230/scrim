@@ -1309,7 +1309,12 @@ Set `allow_personal_servers` to `true` to let accounts add their own URLs.
 It defaults to off. The `servers` list may be empty when personal servers
 are enabled. Personal servers support Streamable HTTP over public HTTPS on port
 443; loopback, internal and other special-use addresses are refused. Use an
-operator suggestion for a LAN gateway.
+operator suggestion for a LAN gateway. Turning the setting off hides personal
+servers and stops outbound requests to them, including requests to revoke a
+login. Existing registrations still reserve their aliases for their owner; a
+same-name suggestion does not replace them. Signing out while they are paused
+deletes the hub's copy of their logins. Revoke the grant at the provider if it
+also needs to end there.
 
 For a personal OAuth server, enter its issuer and either a public client ID
 registered with the exact callback shown by the hub, or leave the client ID

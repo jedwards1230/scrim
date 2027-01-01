@@ -779,7 +779,12 @@ canvas of a hub with tool servers. */}}
         return ch.split("").map(function (unit) { return "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"); }).join("");
       });
     }
-    var box = el("pre", "tools-arguments", literal(layoutActionArgs(action.args)));
+    var box = el("pre", "tools-arguments");
+    // Isolate quoted strings so right-to-left text cannot reorder the
+    // punctuation or numbers belonging to other parts of the JSON.
+    literal(layoutActionArgs(action.args)).split(/("(?:[^"\\]|\\.)*")/).forEach(function (part, i) {
+      if (part) box.append(i % 2 ? el("bdi", "", part) : part);
+    });
     actionText.replaceChildren(
       paragraph("", ["From “", el("bdi", "", pageTitle), "”"]),
       paragraph("", ["Endpoint: ", el("bdi", "", literal(action.endpoint))]),
