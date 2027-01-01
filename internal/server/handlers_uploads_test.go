@@ -213,6 +213,56 @@ func (u *stalledUpload) Read(p []byte) (int, error) {
 	return u.reader.Read(p)
 }
 
+func TestCanvasUploadsExtendTheGeneralReadDeadline(t *testing.T) {
+	configureTestUploadScanner(t, "0")
+	f := newStorageFixture(t)
+	const generalDeadline = 300 * time.Millisecond
+	ts := httptest.NewUnstartedServer(f.s.routes())
+	ts.Config.ReadTimeout = generalDeadline
+	ts.Start()
+	defer ts.Close()
+	ctx, cancel := context.WithTimeout(t.Context(), 3*time.Second)
+	defer cancel()
+
+	client := ts.Client()
+	transport := client.Transport.(*http.Transport)
+	transport.ExpectContinueTimeout = time.Second
+	started, resume := make(chan struct{}), make(chan struct{})
+	body := &stalledUpload{ctx: ctx, reader: strings.NewReader(uploadCSV), started: started, resume: resume}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, ts.URL+notesUploads+"?name=notes.csv", body)
+	if err != nil {
+		t.Fatal(err)
+	}
+	req.AddCookie(f.owner.cookie)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	req.Header.Set("Expect", "100-continue")
+	req.ContentLength = int64(len(uploadCSV))
+	// The server sends 100 Continue when it starts reading the body, after
+	// admission. Pause for longer than the ordinary connection read timeout.
+	go func() {
+		select {
+		case <-started:
+		case <-ctx.Done():
+			return
+		}
+		timer := time.NewTimer(generalDeadline + 50*time.Millisecond)
+		defer timer.Stop()
+		select {
+		case <-timer.C:
+			close(resume)
+		case <-ctx.Done():
+		}
+	}()
+	resp, err := client.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	if resp.StatusCode != http.StatusCreated {
+		t.Fatalf("slow admitted upload: %s", resp.Status)
+	}
+}
+
 func TestCanvasUploadsRecheckOnPublish(t *testing.T) {
 	configureTestUploadScanner(t, "0")
 	f := newStorageFixture(t)

@@ -1255,6 +1255,8 @@ additionally enable Contributor uploads with `scrim.uploads.configure({contribut
 Contributors can remove their own uploads. Files are readable by current
 signed-in canvas members, never by a share link alone. Scrim accepts PNG,
 JPEG, PDF and CSV, up to 20 MB per file and 5,000 files or 1 GB per canvas.
+The hub allows two minutes to receive the file before scanning. A canvas
+edit waits until an open file dialog closes before reloading the page content.
 Attachments are downloads, not page source, and follow the same canvas
 deletion, restoration, transfer and copy rules as shared data. A page that
 uses viewer-owned tools cannot write shared records or uploads from a

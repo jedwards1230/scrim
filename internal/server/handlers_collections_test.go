@@ -80,6 +80,57 @@ func TestCollectionContributionAndVersions(t *testing.T) {
 	mustStatus(t, "contributions remain after revocation", f.owner.do(t, f.s, "GET", notesRecords+"/a", ""), 200)
 }
 
+type pausedRecordResponse struct {
+	*httptest.ResponseRecorder
+	writing chan<- struct{}
+	resume  <-chan struct{}
+}
+
+func (w pausedRecordResponse) Write(p []byte) (int, error) {
+	close(w.writing)
+	<-w.resume
+	return w.ResponseRecorder.Write(p)
+}
+
+func TestCollectionResponsesDoNotHoldTheCanvasLock(t *testing.T) {
+	f := newStorageFixture(t)
+	mustStatus(t, "configure collection", f.owner.do(t, f.s, "PUT", notesRecords, `{"contributors":false}`), 204)
+	creator := f.owner
+	creator.headers = map[string]string{"If-None-Match": "*"}
+	mustStatus(t, "seed record", creator.do(t, f.s, "PUT", notesRecords+"/sample", `true`), 200)
+
+	for _, p := range []string{notesRecords, notesRecords + "/sample"} {
+		t.Run(p, func(t *testing.T) {
+			writing, resume, done := make(chan struct{}), make(chan struct{}), make(chan struct{})
+			req := httptest.NewRequest(http.MethodGet, p, nil)
+			req.AddCookie(f.grantee.cookie)
+			paused := pausedRecordResponse{httptest.NewRecorder(), writing, resume}
+			go func() {
+				defer close(done)
+				f.s.routes().ServeHTTP(paused, req)
+			}()
+			defer func() { close(resume); <-done }()
+			timeout, cancel := context.WithTimeout(t.Context(), 2*time.Second)
+			defer cancel()
+			select {
+			case <-writing:
+			case <-timeout.Done():
+				t.Fatal("collection did not start responding")
+			}
+			update := make(chan *httptest.ResponseRecorder, 1)
+			go func() {
+				update <- f.owner.do(t, f.s, "PUT", notesRecords, `{"contributors":true}`)
+			}()
+			select {
+			case rec := <-update:
+				mustStatus(t, "update while the reader is paused", rec, 204)
+			case <-timeout.Done():
+				t.Fatal("a paused record response blocked a collection write")
+			}
+		})
+	}
+}
+
 func TestSSECanvasDataRequiresCurrentMembership(t *testing.T) {
 	f := newStorageFixture(t)
 	srv := httptest.NewServer(f.s.routes())

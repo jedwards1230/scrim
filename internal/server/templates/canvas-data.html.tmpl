@@ -167,7 +167,11 @@
 
   function abortAction() { finish(problem("aborted", "file action canceled")); }
   cancel.addEventListener("click", abortAction);
-  dialog.addEventListener("cancel", function (e) { e.preventDefault(); abortAction(); });
+  dialog.addEventListener("cancel", function (e) {
+    if (e.target !== dialog) return; // The nested file picker has its own cancel event.
+    e.preventDefault();
+    abortAction();
+  });
   download.addEventListener("click", function () {
     // Keep the href until the browser has performed the anchor's default action.
     var opened = action;
@@ -181,7 +185,7 @@
     var current = action, xhr = new XMLHttpRequest();
     xhr.open("POST", base + "uploads?" + new URLSearchParams({ name: picked.name }));
     xhr.responseType = "json";
-    xhr.timeout = 120000;
+    xhr.timeout = 180000;
     xhr.upload.onprogress = function (event) {
       if (action !== current) return;
       progress.value = event.loaded;

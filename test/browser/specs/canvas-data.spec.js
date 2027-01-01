@@ -80,13 +80,17 @@ updateFiles();
 </script></html>`;
 
 const id = "trail-tracker";
+const liveID = "trail-tracker-live-edit";
 const author = "alex@browser.example";
 const savedNote = "North footbridge needs two replacement boards.";
 const parked = "Unsent: check the culvert after the next rain.";
 const filename = "north-loop-survey.csv";
 
 test.use({
-  canvases: { [id]: { "index.html": tracker } },
+  canvases: {
+    [id]: { "index.html": tracker },
+    [liveID]: { "index.html": tracker },
+  },
   // The fake provider's sign-in switch comes with its fixture tool server.
   // The tracker declares no tools and never calls that server.
   hubTools: { fixture: ["search"] },
@@ -173,4 +177,30 @@ test("two members share tracker notes and attachments without replacing parked d
   } finally {
     await contributor.context().close();
   }
+});
+
+test("an open upload survives a live edit and closing the system picker", async ({ hub, hubPage: page }) => {
+  await page.goto(hub.canvasURL(liveID));
+  await waitForLiveStream(page);
+  const frame = page.frameLocator("#canvas-frame");
+  await frame.getByRole("button", { name: "Share a file" }).click();
+  const picker = page.getByRole("dialog", { name: /^Share a file with / });
+  const input = picker.getByLabel("Choose a file to share");
+  // The native OS picker is outside Playwright. Exercise its bubbling event on the real input.
+  await input.dispatchEvent("cancel", { bubbles: true });
+  await expect(picker).toBeVisible();
+  await input.setInputFiles({ name: filename, mimeType: "text/csv", buffer: Buffer.from("marker,condition\nbridge,clear\n") });
+
+  await page.evaluate(() => {
+    window.receivedCanvasEdit = false;
+    window.addEventListener("scrim-content-change", () => { window.receivedCanvasEdit = true; }, { once: true });
+  });
+  hub.writeFile(liveID, "index.html", tracker.replace("Trail maintenance tracker</h1>", "Updated trail tracker</h1>"));
+  await expect.poll(() => page.evaluate(() => window.receivedCanvasEdit)).toBe(true);
+  await expect(picker).toBeVisible();
+  await expect(frame.getByRole("heading", { name: "Trail maintenance tracker" })).toBeVisible();
+  await picker.getByRole("button", { name: "Upload and share" }).click();
+  await expect(picker).toBeHidden();
+  await expect(frame.getByRole("heading", { name: "Updated trail tracker" })).toBeVisible();
+  await expect(frame.getByRole("button", { name: filename })).toBeVisible();
 });

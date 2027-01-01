@@ -173,12 +173,14 @@ func (s *Server) handleListRecords(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	defer s.lockCanvas(id)()
+	unlock := s.lockCanvas(id)
 	if _, err := s.canvasAppAccess(r, id, identity.ReadComments); err != nil {
+		unlock()
 		s.canvasAppFailure(w, err)
 		return
 	}
 	page, err := store.ListRecords(id, name, prefix, after, limit)
+	unlock() // A client reading the response must not hold up writes or revocation.
 	if err != nil {
 		s.canvasAppFailure(w, err)
 		return
@@ -191,12 +193,14 @@ func (s *Server) handleGetRecord(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	defer s.lockCanvas(id)()
+	unlock := s.lockCanvas(id)
 	if _, err := s.canvasAppAccess(r, id, identity.ReadComments); err != nil {
+		unlock()
 		s.canvasAppFailure(w, err)
 		return
 	}
 	rec, found, err := store.GetRecord(id, name, r.PathValue("key"))
+	unlock()
 	if err != nil {
 		s.canvasAppFailure(w, err)
 		return
@@ -227,11 +231,13 @@ func (s *Server) handleConfigureCollection(w http.ResponseWriter, r *http.Reques
 		storageError(w, http.StatusBadRequest, "invalid_policy", "supply a contributors boolean")
 		return
 	}
-	defer s.lockCanvas(id)()
-	if err := store.ConfigureCollection(id, name, *config.Contributors, func() error {
+	unlock := s.lockCanvas(id)
+	err := store.ConfigureCollection(id, name, *config.Contributors, func() error {
 		_, err := s.canvasAppAccess(r, id, identity.WriteShared)
 		return err
-	}); err != nil {
+	})
+	unlock()
+	if err != nil {
 		s.canvasAppFailure(w, err)
 		return
 	}
@@ -288,8 +294,9 @@ func (s *Server) writeRecord(w http.ResponseWriter, r *http.Request, remove bool
 	}
 	authorize := func() (canvasdata.RecordAccess, error) { return s.collectionWriter(r, id) }
 	if remove {
-		defer s.lockCanvas(id)()
+		unlock := s.lockCanvas(id)
 		removed, err := store.DeleteRecord(id, name, key, opts, authorize)
+		unlock()
 		if err != nil {
 			s.canvasAppFailure(w, err)
 			return
@@ -310,8 +317,9 @@ func (s *Server) writeRecord(w http.ResponseWriter, r *http.Request, remove bool
 		}
 		return
 	}
-	defer s.lockCanvas(id)()
+	unlock := s.lockCanvas(id)
 	version, err := store.SetRecord(id, name, key, body, opts, authorize)
+	unlock()
 	if err != nil {
 		s.canvasAppFailure(w, err)
 		return

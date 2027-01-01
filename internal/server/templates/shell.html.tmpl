@@ -355,7 +355,12 @@
     // no say in it: it may be the one that somebody just replaced.
     if (pendingReload === null) reloadPage();
     // Only a page that stays asks anything more, or a click on it would be lost.
-    if (held) window.dispatchEvent(new Event("scrim-content-change"));{{else}}
+    if (held) window.dispatchEvent(new Event("scrim-content-change"));{{else}}{{if .AccountsData}}
+    var fileDialog = document.getElementById("scrim-file-dialog");
+    if (fileDialog && fileDialog.open) {
+      fileDialog.addEventListener("close", reloadFrame, { once: true });
+      return;
+    }{{end}}
     if (pendingReload !== null && !held) {
       reloadAgain = true;
       return;

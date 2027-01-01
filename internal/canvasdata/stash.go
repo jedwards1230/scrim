@@ -59,8 +59,11 @@ func (s *Store) relocate(id string, move func(*entry) error) error {
 	defer e.mu.Unlock()
 	err := move(e)
 	if err != nil {
-		if errors.Is(err, errMoveRollback) {
-			e.reset(ErrPurgeFailed)
+		if errors.Is(err, errMoveRollback) && !errors.Is(e.err, ErrPurgeFailed) {
+			// The restorable files may now be split across two directories.
+			// Block reads but let the next Stash or Unstash carry on moving
+			// them; ErrPurgeFailed would instead discard the remaining files.
+			e.reset(errMoveIncomplete)
 		}
 		return err
 	}
@@ -71,7 +74,13 @@ func (s *Store) relocate(id string, move func(*entry) error) error {
 
 type pathMove struct{ from, to string }
 
-var errMoveRollback = errors.New("canvas data: move rollback failed")
+var (
+	errMoveRollback   = errors.New("canvas data: move rollback failed")
+	errMoveIncomplete = errors.New("canvas data: data move is incomplete")
+)
+
+// renameDataPath is the filesystem rename; tests inject an interrupted rollback.
+var renameDataPath = os.Rename
 
 // moveSet rolls back the paths it moved if a later rename fails. After a
 // process interruption, callers may retry: any missing source is already done.
@@ -135,7 +144,7 @@ func moveInto(src, dst string) (bool, error) {
 	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
 		return false, moveError(err)
 	}
-	if err := os.Rename(src, dst); err != nil {
+	if err := renameDataPath(src, dst); err != nil {
 		return false, moveError(err)
 	}
 	toDir, fromDir := filepath.Dir(dst), filepath.Dir(src)

@@ -10,11 +10,16 @@ import (
 	"net/http"
 	"os"
 	"strconv"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvasdata"
 	"github.com/jedwards1230/scrim/internal/canvasuploads"
 	"github.com/jedwards1230/scrim/internal/identity"
 )
+
+// Reserved uploads may be larger than other hub requests. The shell leaves
+// extra time for scanning after this deadline on receiving the body.
+const canvasUploadTimeout = 2 * time.Minute
 
 // uploadAppStore is the provider capability that keeps attachments inside the
 // canvas's data lifecycle and serializes access with purge and trash restore.
@@ -232,6 +237,7 @@ func (s *Server) handlePostCanvasUpload(w http.ResponseWriter, r *http.Request) 
 		return
 	}
 	defer stage.Close()
+	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(canvasUploadTimeout))
 	if err := stage.Scan(r.Context(), http.MaxBytesReader(w, r.Body, limit), name, typ, actor); err != nil {
 		s.canvasUploadFailure(w, err)
 		return

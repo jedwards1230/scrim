@@ -334,6 +334,48 @@ func TestAppStashRollbackAndRestore(t *testing.T) {
 	}
 }
 
+func TestStashRetryPreservesRestorableDataAfterFailedRollback(t *testing.T) {
+	meta, away := t.TempDir(), t.TempDir()
+	s, archived := New(meta), New(away)
+	mustSet(t, s, "demo", alice, "mine", `2`)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	blocker := archived.appDir("backup")
+	if err := os.MkdirAll(blocker, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	renameDataPath = func(src, dst string) error {
+		if src == archived.path("backup") && dst == s.path("demo") {
+			return os.ErrPermission
+		}
+		return os.Rename(src, dst)
+	}
+	t.Cleanup(func() { renameDataPath = os.Rename })
+	if err := s.Stash("demo", away, "backup"); !errors.Is(err, errMoveRollback) {
+		t.Fatalf("stash with failed rollback: %v", err)
+	}
+	if _, _, err := s.Bind("demo", shared).Get("k"); !IsUnavailable(err) {
+		t.Fatalf("partially moved data is still readable: %v", err)
+	}
+	if err := os.Remove(blocker); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Stash("demo", away, "backup"); err != nil {
+		t.Fatal(err)
+	}
+	if s.Holds("demo") {
+		t.Fatal("a completed stash left data under the old ID")
+	}
+	if err := s.Unstash(away, "backup", "restored"); err != nil {
+		t.Fatal(err)
+	}
+	if got := value(t, s, "restored", shared, "k"); got != `1` {
+		t.Fatalf("shared record lost after a retried stash: %s", got)
+	}
+	if got := value(t, s, "restored", alice, "mine"); got != `2` {
+		t.Fatalf("viewer record lost after a retried stash: %s", got)
+	}
+}
+
 func TestHeldPurgeRollsBackAppAndCanFailClosed(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)

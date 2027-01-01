@@ -126,7 +126,8 @@ var (
 // data (an unreadable, corrupt or unremovable file), as opposed to a bad
 // request.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable) || errors.Is(err, errUnreadable) || errors.Is(err, errCorrupt) || errors.Is(err, ErrPurgeFailed)
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, errUnreadable) || errors.Is(err, errCorrupt) ||
+		errors.Is(err, ErrPurgeFailed) || errors.Is(err, errMoveIncomplete)
 }
 
 // keyPattern is what a key may look like: URL-path-safe without escaping, and
