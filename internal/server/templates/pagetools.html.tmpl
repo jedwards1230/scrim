@@ -515,7 +515,7 @@ canvas of a hub with tool servers. */}}
     var free = count(unasked), all = count(function () { return true; });
     if (free) {
       return ["warning", "Can make changes without asking",
-        (free === all ? "Your settings let it use these tools" : "Your settings let it use " + free + " of these tools") + " right away."];
+        "Your settings let it change things with " + (free === all ? "these tools" : free + " of these tools") + " right away."];
     }
     if (count(writes)) return ["lock", "Asks before any change", "scrim shows you each such call first."];
     return ["eye", "Read-only", "It can’t change anything there."];
@@ -1058,7 +1058,7 @@ canvas of a hub with tool servers. */}}
     if (d.args.length > MAX_ARGS) return refuse("arguments_too_large", "a call’s arguments may be at most 64 KiB");
     try { JSON.parse(d.args); } catch (err) { return refuse("invalid_request", "the arguments must be JSON"); }
     if (queue.length >= MAX_WAITING) return refuse("busy", "too many calls are waiting");
-    call.acts = unasked(s, call.tool);
+    call.acts = writes(s, call.tool); // also one that asks: that may have changed since this was looked up
     if (asks(s, call.tool)) {
       if (actionCall || performance.now() - lastAction < ACTION_PAUSE_MS) return refuse("declined", "only one action can be asked for at a time");
       // A page can make its first proposal as it loads. After that, it must not

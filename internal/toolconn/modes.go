@@ -63,10 +63,17 @@ func (e registryEntry) reads(srv *Server, tool string) bool {
 	return ok
 }
 
+// unsorted is that the hub doesn't know yet which of e's tools only read.
+func (e registryEntry) unsorted(srv *Server) bool { return srv.DiscoverTools && e.Reads == nil }
+
 func (e registryEntry) option(srv *Server, tool string) AvailableTool {
 	t := AvailableTool{Name: tool, ReadOnly: e.reads(srv, tool), Own: e.Modes[tool]}
 	groups := e.groups()
 	switch {
+	case t.Own == ModeAllow && e.unsorted(srv):
+		// It may have been given to a tool that only read, when the operator's list
+		// had nothing else. Listing the tools tells (list).
+		t.Mode = ModeAsk
 	case t.Own != "":
 		t.Mode = t.Own
 	case t.ReadOnly:
@@ -122,7 +129,7 @@ func (e *registryEntry) list(srv *Server, names, reads []string) {
 	e.Modes = maps.Clone(e.Modes)
 	maps.DeleteFunc(e.Modes, func(tool string, mode Mode) bool {
 		_, here := slices.BinarySearch(names, tool)
-		return mode == ModeAllow && (!here || before.reads(srv, tool) && !e.reads(srv, tool))
+		return mode == ModeAllow && (!here || !e.reads(srv, tool) && (before.unsorted(srv) || before.reads(srv, tool)))
 	})
 }
 

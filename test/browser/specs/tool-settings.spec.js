@@ -43,6 +43,7 @@ test("a group has one setting, and a single tool can have its own", async ({ hub
     await expect(setting(page, WRITES)).toHaveValue("ask");
     for (const tool of ["search", "list", "write"]) await expect(setting(page, tool)).toHaveValue("");
     await expect(card.locator(".caution")).toHaveCount(0);
+    await expect(setting(page, "write").getByRole("option")).toHaveText(["Same as group", "Blocked", "Always ask", "Always allow"]);
 
     await choose(page, WRITES, "Always allow");
     await expect(card.locator(".caution")).toHaveText("Pages you've allowed can change and delete things here with this tool without asking you.");
@@ -104,7 +105,7 @@ test("always allowed, a change runs without a question, and the page says so", a
 
     await page.goto(hub.canvasURL("free"));
     await expect(prompt(page)).toContainText("Can make changes without asking");
-    await expect(prompt(page)).toContainText("Your settings let it use 1 of these tools right away.");
+    await expect(prompt(page)).toContainText("Your settings let it change things with 1 of these tools right away.");
     await expect(prompt(page).locator(".tools-cards .tools-names li")).toHaveText(["Search only reads", "Write can make changes"]);
     await allowTools(page, hub, "free");
     expect(await call(page, "write")).toBe("write");
@@ -129,6 +130,14 @@ test("always allowed, a change runs without a question, and the page says so", a
     await page.locator("#action-dialog").getByRole("button", { name: "Run once" }).click();
     expect(await written).toBe("write");
 
+    // This tab hasn't heard of a new setting, so a call it thinks will ask may run.
+    await choose(settings, WRITES, "Always allow");
+    await page.route("**/api/canvases/free/tools/works/write", (route) => route.abort("connectionreset"), { times: 1 });
+    await page.waitForTimeout(6100); // or it is too soon after the last question
+    await page.frameLocator("#canvas-frame").locator("h1").click();
+    expect(await call(page, "write")).toBe("action_outcome_unknown");
+    await warning.getByRole("button", { name: "Dismiss" }).click();
+
     await choose(settings, "write", "Blocked");
     await page.reload();
     expect(await call(page, "write")).toBe("not_listed");
@@ -136,6 +145,25 @@ test("always allowed, a change runs without a question, and the page says so", a
     await expect(prompt(page)).toBeHidden();
   } finally {
     await settings.context().close();
+    await hub.toolServer();
+  }
+});
+
+test("a tool that came since shows in a tab that had looked before", async ({ hub, browser }) => {
+  const page = await manage(hub, browser, "watcher");
+  try {
+    await expect(works(page)).toContainText("4 tools");
+    await page.route("**/api/tool-connections", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.servers.find(({ name }) => name === "works").tools.push({ name: "wipe", read_only: false, mode: "ask" });
+      await route.fulfill({ response, json: body });
+    });
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(works(page)).toContainText("5 tools");
+    await expect(setting(page, "wipe")).toBeVisible();
+  } finally {
+    await page.context().close();
     await hub.toolServer();
   }
 });

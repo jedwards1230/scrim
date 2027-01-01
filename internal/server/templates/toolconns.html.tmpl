@@ -379,7 +379,7 @@
 
     // Checks run a few at a time: the hub takes only so many from one browser at
     // once. What a check found is kept, so that drawing the list again doesn't ask
-    // again: which tools are there, and how many of the hub's list can't be used.
+    // again: which tools can't be used. One that came since isn't among them.
     var maxChecks = 6;
     var checking = 0;
     var waiting = [];
@@ -417,7 +417,11 @@
             if (!resp.ok || body.listed === undefined) throw new Error(body.error || "HTTP " + resp.status);
             if (!el.isConnected || version !== loadVersion) return;
             var catalog = body.tools || [];
-            usable[t.name] = { names: new Set(catalog.map(function (tool) { return tool.name; })), others: body.listed - catalog.length };
+            var names = new Set(catalog.map(function (tool) { return tool.name; }));
+            usable[t.name] = {
+              missing: new Set(t.tools.map(function (tool) { return tool.name; }).filter(function (name) { return !names.has(name); })),
+              others: body.listed - catalog.length
+            };
             el.textContent = countText(catalog, usable[t.name].others);
             drawChoices(choices, t, catalog);
           });
@@ -445,7 +449,9 @@
     // drawing the list again keeps.
     var opened = Object.create(null);
 
-    var modes = { allow: "Always allow", ask: "Always ask", block: "Blocked" };
+    // The strictest first: where arrow keys pick at once, nobody passes "Always
+    // allow" on the way to another.
+    var modes = { block: "Blocked", ask: "Always ask", allow: "Always allow" };
 
     // modeSelect is a choice of these options, by value. change saves a pick; an
     // answer that doesn't come, or is no, puts the old one back.
@@ -658,7 +664,7 @@
         lead.textContent = "Ready. It needs no sign-in.";
       }
       var found = on && usable[t.name];
-      var known = t.tools.filter(function (tool) { return !found || found.names.has(tool.name); });
+      var known = t.tools.filter(function (tool) { return !found || !found.missing.has(tool.name); });
       var count = line("count", found || known.length ? countText(known, found ? found.others : undefined) : "");
       count.dataset.usable = "";
       var meta = line("meta", "");

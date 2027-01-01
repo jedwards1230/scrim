@@ -339,3 +339,34 @@ func TestNewSettingEndsCallsUnderWay(t *testing.T) {
 		})
 	}
 }
+
+// TestLeaveFromAnOperatorsList: "always allow" for a tool of a list that only
+// reads doesn't count for one that writes, once the server offers all it has.
+func TestLeaveFromAnOperatorsList(t *testing.T) {
+	for name, readOnly := range map[string]bool{"still only reads": true, "writes by then": false} {
+		t.Run(name, func(t *testing.T) {
+			h, site, alice := oneSite(t)
+			h.cfg.Servers = []Server{h.cfg.Servers[0]}
+			h.start()
+			h.connect(alice, "notes")
+			if err := errors.Join(h.m.SetGroupMode(alice, "notes", true, ModeAsk), h.m.SetToolMode(alice, "notes", "search", ModeAllow)); err != nil {
+				t.Fatal(err)
+			}
+			h.list(alice)
+			h.cfg.Servers[0].Tools, h.cfg.Servers[0].DiscoverTools = nil, true
+			h.start()
+			site.Set(func(k *toolconntest.Knobs) { k.Tools = map[string]bool{"search": readOnly, "write": false} })
+			if _, modes := h.offer(alice); modes["search"] != ModeAsk {
+				t.Errorf("before the tools are listed again: %v", modes)
+			}
+			h.list(alice)
+			want := ModeAsk
+			if readOnly {
+				want = ModeAllow
+			}
+			if _, modes := h.offer(alice); modes["search"] != want {
+				t.Errorf("afterwards: %v, want search %s", modes, want)
+			}
+		})
+	}
+}
