@@ -1,30 +1,59 @@
-{{/* The "Tool connections" section of Devices & access (tokens.html.tmpl), for a
-hub whose operator listed tool servers. The script runs inside that page's own,
-and uses its relative(), absolute() and card styles. */}}
+{{/* The "Tool connections" section of Devices & access (tokens.html.tmpl). */}}
 {{define "tool-connections"}}  <section id="tool-connections">
     <h2>Tool connections</h2>
     <p class="muted note">
-      Other services this hub can reach as you. Whoever runs the hub picked them; you connect each one with your own
-      account there. A connection is yours alone, works only in this browser, and ends when you disconnect it or sign
-      out of scrim here.
+      Use the hub's suggestions or add your own servers if the hub allows it. Your servers and tool choices belong to your Scrim account.
+      If a server needs sign-in, that sign-in works only in this browser and ends when you disconnect or sign out here.
     </p>
     <p id="tool-result" class="note" role="status" tabindex="-1"></p>
     <div id="tool-list"><p class="muted">Loading&hellip;</p></div>
+    <details id="tool-add-panel" class="note" hidden>
+      <summary>Add a server</summary>
+      <form id="tool-add">
+        <p><label for="tool-name">Server name</label><br>
+          <input id="tool-name" type="text" name="name" required maxlength="40" pattern="[a-z0-9\-]{1,40}"
+            placeholder="my-notes" aria-describedby="tool-name-help"><br>
+          <small id="tool-name-help">Lowercase letters, numbers and hyphens.</small></p>
+        <p><label for="tool-url">MCP endpoint URL</label><br>
+          <input id="tool-url" type="text" name="url" required inputmode="url" placeholder="https://example.com/mcp"></p>
+        <p><label for="tool-auth">Authentication</label><br>
+          <select id="tool-auth" name="auth">
+            <option value="oauth" selected>OAuth sign-in</option>
+            <option value="none">No sign-in</option>
+          </select></p>
+        <fieldset id="tool-oauth">
+          <legend>OAuth setup</legend>
+          <p><label for="tool-issuer">Authorization server issuer URL</label><br>
+            <input id="tool-issuer" type="text" name="issuer" required inputmode="url" placeholder="https://auth.example.com"></p>
+          <p><label for="tool-client">Public client ID (optional)</label><br>
+            <input id="tool-client" type="text" name="client_id" aria-describedby="tool-client-help"><br>
+            <small id="tool-client-help">Leave blank if the issuer supports dynamic public client registration.
+              Personal OAuth requires PKCE (S256) and a signed access token for this exact endpoint. Scrim does not accept client secrets.</small></p>
+          <p>Redirect URI for manual registration: <code id="tool-callback" style="overflow-wrap:anywhere"></code></p>
+        </fieldset>
+        <p><button type="submit" class="btn">Add server</button></p>
+      </form>
+    </details>
+    <details id="tool-dismissed-panel" class="note" hidden>
+      <summary>Dismissed suggestions</summary>
+      <div id="tool-dismissed"></div>
+    </details>
     <details class="muted note">
       <summary>What connecting does</summary>
       <p>
         <strong>Connect</strong> takes you to the service's own sign-in page, so scrim never sees your password there.
         The hub can then use that service's tools as you. A tool is one thing a service does when asked, such as
-        searching your notes. The hub only uses tools that whoever runs it listed and that the service marks as
-        read-only.
+        searching your notes. You can disable tools below. Every call to a discovered tool asks for confirmation before
+        it runs. The hub may offer a short list of trusted read-only tools that do not need this extra step.
       </p>
       <p>
         A canvas that lists such tools can show you what they return, using your connection. It asks you first, and
         everyone who opens it sees only their own.
       </p>
       <p>
-        <strong>Disconnect</strong> deletes the sign-in from the hub at once and asks the service to end it too. Not
-        every service does. To be sure, remove scrim in your account there. You can connect again whenever you like.
+        <strong>Disconnect</strong> deletes the sign-in for this browser from the hub and asks the service to end it too.
+        <strong>Remove</strong> deletes a personal server from your account. <strong>Dismiss</strong> hides a hub
+        suggestion for your account; you can restore it below.
       </p>
     </details>
   </section>
@@ -33,14 +62,104 @@ and uses its relative(), absolute() and card styles. */}}
   // ---- Tool connections ---------------------------------------------------
   //
   // Connect is a form, not a fetch: it navigates to the server's own sign-in
-  // and comes back here with ?tool=…&result=…. The rest is JSON. Names and hosts
-  // come from the operator, and go in as text all the same.
+  // and comes back here with ?tool=…&result=…. The rest is JSON. Server and tool
+  // names, including those discovered remotely, are always rendered as text.
   (function () {
     var list = document.getElementById("tool-list");
     var resultEl = document.getElementById("tool-result");
+    var addPanel = document.getElementById("tool-add-panel");
+    var addForm = document.getElementById("tool-add");
+    var dismissedPanel = document.getElementById("tool-dismissed-panel");
+    var dismissedList = document.getElementById("tool-dismissed");
+    var oauth = document.getElementById("tool-oauth");
+    var callback = document.getElementById("tool-callback");
+    var callbackURI = "";
+    var addSettingsToken = "";
+    var loadVersion = 0;
+    var api = "/api/tool-connections";
 
-    // say tells a screen reader what changed. Everyone else sees it on the card,
-    // so the text itself only shows for a sign-in this page was sent back from.
+    function updateCallback() {
+      var name = addForm.elements.name;
+      callback.textContent = name.value && name.validity.valid
+        ? callbackURI.replace("/SCRIM-SERVER-NAME/callback", "/" + name.value + "/callback")
+        : "Enter a valid server name to see its redirect URI.";
+    }
+
+    addForm.elements.name.addEventListener("input", updateCallback);
+    function updateAuth() {
+      oauth.hidden = oauth.disabled = addForm.elements.auth.value !== "oauth";
+    }
+    addForm.elements.auth.addEventListener("change", updateAuth);
+
+    addForm.addEventListener("submit", async function (e) {
+      e.preventDefault();
+      var spec = Object.fromEntries(new FormData(addForm));
+      var btn = addForm.querySelector("button");
+      btn.disabled = true;
+      try {
+        await request(api, "POST", addSettingsToken, spec);
+        closeAddForm();
+        report("Added " + spec.name + ".");
+        await loadTools();
+        focusCard(spec.name);
+      } catch (err) {
+        report("Couldn't add the server: " + err.message + ".", true);
+      } finally {
+        btn.disabled = false;
+      }
+    });
+
+    function closeAddForm() {
+      addForm.reset();
+      updateAuth();
+      updateCallback();
+      addPanel.open = false;
+    }
+
+    function report(text, failed) {
+      say(text);
+      showResult(true);
+      resultEl.classList.toggle("failed", !!failed);
+    }
+
+    async function request(url, method, settingsToken, data) {
+      var headers = { "X-Scrim-Settings": settingsToken };
+      if (data) headers["Content-Type"] = "application/json";
+      var resp = await fetch(url, {
+        method: method, credentials: "same-origin",
+        headers: headers,
+        body: data ? JSON.stringify(data) : undefined
+      }).catch(function () { throw new Error("the hub did not answer"); });
+      if (resp.status === 204) return;
+      var body = await resp.json().catch(function () { return {}; });
+      if (!resp.ok) throw new Error(body.error || "HTTP " + resp.status);
+      return body;
+    }
+
+    function serverPath(name) { return api + "/" + encodeURIComponent(name); }
+
+    function registryButton(server, label, method, suffix, done) {
+      var name = server.name;
+      var btn = action(label, async function () {
+        if (btn.getAttribute("aria-disabled") === "true") return;
+        btn.setAttribute("aria-disabled", "true");
+        try {
+          await request(serverPath(name) + suffix, method, server.settings_token);
+          delete usable[name];
+          report(done);
+          await loadTools();
+          focusCard(name);
+        } catch (err) {
+          report("Couldn't " + label.toLowerCase() + " " + name + ": " + err.message + ".", true);
+        } finally {
+          btn.removeAttribute("aria-disabled");
+        }
+      });
+      btn.setAttribute("aria-label", label + " " + name);
+      return btn;
+    }
+
+    // say tells a screen reader what changed; showResult also makes it visible.
     function say(text) { resultEl.textContent = text; }
     function showResult(show) { resultEl.classList.toggle("shown", show); }
 
@@ -96,7 +215,8 @@ and uses its relative(), absolute() and card styles. */}}
     var maxChecks = 6;
     var checking = 0;
     var waiting = [];
-    var usable = {};
+    var usable = Object.create(null);
+    var queued = new WeakSet();
 
     function nextCheck() {
       while (checking < maxChecks && waiting.length) {
@@ -105,37 +225,93 @@ and uses its relative(), absolute() and card styles. */}}
       }
     }
 
-    function showUsable(el, t) {
+    function showUsable(el, choices, t) {
       if (Object.hasOwn(usable, t.name)) {
         el.textContent = usable[t.name];
         return;
       }
-      el.textContent = "Checking its tools…";
-      waiting.push(function () { return checkTools(el, t); });
+      queueCheck(el, choices, t);
     }
 
-    function checkTools(el, t) {
-      return fetch("/api/tool-connections/" + encodeURIComponent(t.name) + "/check", { method: "POST", credentials: "same-origin" })
+    function queueCheck(el, choices, t) {
+      if (queued.has(el)) return;
+      queued.add(el);
+      el.textContent = "Checking its tools…";
+      waiting.push(function () {
+        return checkTools(el, choices, t).finally(function () { queued.delete(el); });
+      });
+    }
+
+    function checkTools(el, choices, t) {
+      var version = loadVersion;
+      return fetch(serverPath(t.name) + "/check", { method: "POST", credentials: "same-origin" })
         .catch(function () { throw new Error("the hub did not answer"); })
         .then(function (resp) {
           // A login that ended, there or here, shows on the card itself.
-          if (resp.status === 409 || resp.status === 401) { loadTools(); return; }
+          if (resp.status === 401 || (resp.status === 409 && t.state === "connected")) {
+            if (el.isConnected && version === loadVersion) loadTools();
+            return;
+          }
           // The hub's gate and a proxy in front of it don't answer in JSON.
           return resp.json().catch(function () { return {}; }).then(function (body) {
             if (!resp.ok || body.listed === undefined) throw new Error(body.error || "HTTP " + resp.status);
-            usable[t.name] = el.textContent = toolsText(body.usable, body.listed - body.usable);
+            if (!el.isConnected || version !== loadVersion) return;
+            var catalog = body.tools || [];
+            usable[t.name] = el.textContent = t.personal || catalog.some(function (tool) { return tool.confirm; })
+              ? catalog.length ? catalog.length + (catalog.length === 1 ? " tool available" : " tools available") : "No tools found."
+              : toolsText(body.usable, body.listed - catalog.length, catalog.length - body.usable);
+            drawChoices(choices, t, catalog);
           });
         })
         .catch(function (err) {
-          el.textContent = "Couldn't check its tools: " + err.message + ". Reload the page to check again.";
+          el.textContent = "Couldn't check its tools: " + err.message + ".";
         });
     }
 
-    function toolsText(count, others) {
-      if (!count) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
+    function toolsText(count, others, disabled) {
+      if (!count && !disabled) return "Nothing to use there: its tools are missing or not marked read-only. Tell whoever runs this hub.";
       var text = count + (count === 1 ? " read-only tool" : " read-only tools");
+      if (disabled) text += " enabled. " + disabled + " disabled";
       if (!others) return text;
       return text + ". " + others + " more can't be used: missing there or not marked read-only.";
+    }
+
+    function drawChoices(el, server, tools) {
+      var active = el.contains(document.activeElement) && document.activeElement.dataset.focus;
+      el.replaceChildren();
+      tools.forEach(function (tool) {
+        var row = document.createElement("div");
+        var label = document.createElement("label");
+        var check = document.createElement("input");
+        check.type = "checkbox";
+        check.dataset.focus = "tool:" + tool.name;
+        check.checked = tool.enabled;
+        label.appendChild(check);
+        label.appendChild(document.createTextNode(" " + tool.name));
+        row.appendChild(label);
+        if (tool.confirm) row.appendChild(document.createTextNode(" — asks before running"));
+        el.appendChild(row);
+        check.addEventListener("change", async function () {
+          if (check.getAttribute("aria-disabled") === "true") {
+            check.checked = !check.checked;
+            return;
+          }
+          var enabled = check.checked;
+          check.setAttribute("aria-disabled", "true");
+          try {
+            await request(serverPath(server.name) + "/tools", "PUT", server.settings_token, { tool: tool.name, enabled: enabled });
+            report((enabled ? "Enabled " : "Disabled ") + tool.name + " on " + server.name + ".");
+            delete usable[server.name];
+            await loadTools();
+          } catch (err) {
+            check.checked = !enabled;
+            report("Couldn't change that tool: " + err.message + ".", true);
+          } finally {
+            check.removeAttribute("aria-disabled");
+          }
+        });
+      });
+      if (active) focusCard(server.name, active);
     }
 
     // problem is what went wrong with the last action on this card, if anything.
@@ -144,6 +320,7 @@ and uses its relative(), absolute() and card styles. */}}
       card.className = "card token";
       card.dataset.tool = t.name;
       card.dataset.state = t.state;
+      card.tabIndex = -1;
       var left = document.createElement("div");
       left.appendChild(line("name", t.name));
 
@@ -160,14 +337,28 @@ and uses its relative(), absolute() and card styles. */}}
       }
       left.appendChild(lead);
       left.appendChild(line("detail", t.host));
+      left.appendChild(line("detail", t.personal ? "Personal server" : "Suggested by the hub"));
+      var tools = line("detail", "");
+      tools.dataset.usable = "";
+      left.appendChild(tools);
+      var choices = line("detail", "");
+      left.appendChild(choices);
+      drawChoices(choices, t, t.tools || []);
       if (t.state === "connected" || t.state === "no_sign_in") {
-        var tools = line("detail", "");
-        tools.dataset.usable = "";
-        left.appendChild(tools);
-        showUsable(tools, t);
+        showUsable(tools, choices, t);
+        var refresh = action("Refresh tools", function () {
+          queueCheck(tools, choices, t);
+          nextCheck();
+        });
+        refresh.setAttribute("aria-label", "Refresh tools for " + t.name);
+        refresh.dataset.focus = "refresh";
+        left.appendChild(refresh);
       }
       if (problem) left.appendChild(line("error", problem));
       card.appendChild(left);
+      var actions = document.createElement("div");
+      actions.style.cssText = "display:grid;gap:.4rem";
+      card.appendChild(actions);
 
       var btn = document.createElement("button");
       btn.className = "btn";
@@ -175,13 +366,14 @@ and uses its relative(), absolute() and card styles. */}}
         btn.type = "button";
         btn.textContent = "Disconnect";
         btn.setAttribute("aria-label", "Disconnect " + t.name);
+        btn.dataset.focus = "disconnect";
         btn.addEventListener("click", function () {
           // Not disabled, which would take the keyboard's place on the page away.
           btn.setAttribute("aria-disabled", "true");
           lead.textContent = "Disconnecting…";
           disconnect(t);
         }, { once: true });
-        card.appendChild(btn);
+        actions.appendChild(btn);
       } else if (t.state !== "no_sign_in" && !needsSignIn) {
         var form = document.createElement("form");
         form.method = "post";
@@ -189,6 +381,7 @@ and uses its relative(), absolute() and card styles. */}}
         btn.type = "submit";
         btn.textContent = "Connect";
         btn.setAttribute("aria-label", "Connect " + t.name);
+        btn.dataset.focus = "connect";
         // The hub asks the server where to sign in first, which can take a while.
         form.addEventListener("submit", function () {
           lead.textContent = "Opening its sign-in…";
@@ -198,8 +391,10 @@ and uses its relative(), absolute() and card styles. */}}
         // The second half of a double click, which may have begun on Disconnect.
         btn.addEventListener("click", function (e) { if (e.detail > 1) e.preventDefault(); });
         form.appendChild(btn);
-        card.appendChild(form);
+        actions.appendChild(form);
       }
+      actions.appendChild(registryButton(t, t.personal ? "Remove" : "Dismiss", "DELETE", "/registry",
+        (t.personal ? "Removed " : "Dismissed ") + t.name + "."));
       return card;
     }
 
@@ -220,22 +415,32 @@ and uses its relative(), absolute() and card styles. */}}
       return el;
     }
 
-    // focusCard puts the keyboard on name's button, or else just before the list.
-    function focusCard(name) {
-      (list.querySelector('[data-tool="' + name + '"] button') || resultEl).focus({ preventScroll: true });
+    // Never move keyboard focus onto a destructive action after a redraw.
+    function focusCard(name, control) {
+      var card = list.querySelector('[data-tool="' + CSS.escape(name) + '"]');
+      var same = card && control && card.querySelector('[data-focus="' + CSS.escape(control) + '"]');
+      (same || card || resultEl).focus({ preventScroll: true });
     }
 
-    // loadTools draws the list. ended is {name, status} after a disconnect: which
-    // server, and how the hub answered.
-    function loadTools(ended) {
-      return fetch("/api/tool-connections", { credentials: "same-origin" })
+    // Keep a completed action until an authoritative list actually uses it.
+    var pendingEnd = null;
+    function loadTools() {
+      var requestVersion = ++loadVersion;
+      return fetch(api, { credentials: "same-origin" })
         .then(function (resp) {
           if (resp.status === 401) return null;
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           return resp.json();
         })
-        .then(function (all) { draw(all, ended); })
+        .then(function (all) {
+          if (requestVersion !== loadVersion) return;
+          var ended = pendingEnd;
+          pendingEnd = null;
+          draw(all, ended);
+        })
         .catch(function () {
+          if (requestVersion !== loadVersion) return;
+          addPanel.hidden = dismissedPanel.hidden = true;
           var text = "Couldn't load your tool connections. Reload the page to try again.";
           list.replaceChildren(line("muted", text));
           showResult(false);
@@ -244,10 +449,23 @@ and uses its relative(), absolute() and card styles. */}}
     }
 
     function draw(all, ended) {
+      var nextSettingsToken = all ? all.settings_token : "";
+      if (ended && ended.account !== nextSettingsToken) ended = null;
       var focused = list.contains(document.activeElement) && document.activeElement.closest("[data-tool]");
       var focus = ended ? ended.name : focused && focused.dataset.tool;
+      var control = focused && document.activeElement.dataset.focus;
       waiting = [];
+      if (addSettingsToken !== nextSettingsToken) {
+        // Never carry settings or cached tool counts into another sign-in.
+        closeAddForm();
+        usable = Object.create(null);
+        addSettingsToken = nextSettingsToken;
+      }
+      addPanel.hidden = !all || !all.allow_personal_servers;
+      dismissedPanel.hidden = !all || !(all.dismissed || []).length;
+      dismissedList.replaceChildren();
       if (!all) {
+        usable = Object.create(null);
         var signedOut = "You're signed out of scrim in this browser. Sign in to see your connections.";
         list.replaceChildren(notice(signedOut, action("Sign in", function () { location.reload(); })));
         showResult(false);
@@ -256,6 +474,12 @@ and uses its relative(), absolute() and card styles. */}}
         return;
       }
       list.replaceChildren();
+      callbackURI = all.callback_uri_template;
+      updateCallback();
+      (all.dismissed || []).forEach(function (server) {
+        dismissedList.appendChild(registryButton(server, "Restore", "POST", "/restore", "Restored " + server.name + "."));
+      });
+      if (!all.servers.length) list.appendChild(line("muted", "No servers yet."));
       if (all.needs_sign_in && all.servers.some(function (t) { return t.state !== "no_sign_in"; })) {
         list.appendChild(notice("To connect, you need a fresh sign-in to scrim. Sign out, sign in again, then come back here.",
           action("Sign out of scrim", signOutHere)));
@@ -268,7 +492,12 @@ and uses its relative(), absolute() and card styles. */}}
         showResult(false);
         say(problem ? t.name + ": " + problem : "Disconnected from " + t.name + ".");
       });
-      if (focus) focusCard(focus);
+      if (focus) {
+        // A deliberate disconnect may leave Disconnect to retry, or Connect.
+        // An unrelated redraw restores only the same control or the card.
+        var card = ended && list.querySelector('[data-tool="' + CSS.escape(focus) + '"]');
+        focusCard(focus, card ? card.dataset.state === "connected" ? "disconnect" : "connect" : control);
+      }
       nextCheck();
     }
 
@@ -281,9 +510,13 @@ and uses its relative(), absolute() and card styles. */}}
     }
 
     function disconnect(t) {
+      var account = addSettingsToken;
       fetch("/api/tool-connections/" + encodeURIComponent(t.name), { method: "DELETE", credentials: "same-origin" })
         .then(function (resp) { return resp.status; }, function () { return 0; })
-        .then(function (status) { return loadTools({ name: t.name, status: status }); });
+        .then(function (status) {
+          pendingEnd = { name: t.name, status: status, account: account };
+          return loadTools();
+        });
     }
 
     // Somebody who comes back to this tab later may have signed out, connected or
@@ -292,7 +525,7 @@ and uses its relative(), absolute() and card styles. */}}
       if (!document.hidden && !checking) loadTools();
     });
     // A page the back button brings back may show what is no longer so.
-    window.addEventListener("pageshow", function (e) { if (e.persisted) { usable = {}; loadTools(); } });
+    window.addEventListener("pageshow", function (e) { if (e.persisted) { usable = Object.create(null); loadTools(); } });
     loadTools();
   })();
 {{end}}

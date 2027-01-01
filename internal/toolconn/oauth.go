@@ -31,7 +31,9 @@ const offlineAccess = "offline_access"
 
 // issuer is what the hub needs to know of an authorization server.
 type issuer struct {
-	authorize, token, revoke string
+	authorize, token, revoke, registration, jwks string
+	clientID                                     string
+	canRefresh                                   bool
 	// namesItself says that it puts `iss` in every callback (RFC 9207).
 	namesItself bool
 	// secretInBody is for a server that doesn't take the client's secret as HTTP
@@ -42,7 +44,10 @@ type issuer struct {
 
 // resourceOf asks srv what its logins are for, and which scopes to ask for.
 func (m *Manager) resourceOf(ctx context.Context, srv *Server) (resource string, scopes []string, err error) {
-	client := m.metadataClient(srv.origin)
+	if srv.Personal && srv.Issuer == "" {
+		return "", nil, fault("list its OAuth issuer before connecting")
+	}
+	client := m.metadataClient(srv, srv.origin)
 	metadataURL, challenged, err := m.challenge(ctx, srv)
 	if err != nil {
 		return "", nil, err
@@ -65,7 +70,9 @@ func (m *Manager) resourceOf(ctx context.Context, srv *Server) (resource string,
 	}
 	if challenged != nil {
 		scopes = challenged
-	} else {
+	} else if !srv.Personal {
+		// Operator suggestions keep their existing provider-specific defaults.
+		// A personal server's supported scopes are not all required scopes.
 		scopes = prm.ScopesSupported
 	}
 	// Split them again: one entry of the metadata can hold several.
@@ -82,7 +89,7 @@ func (m *Manager) challenge(ctx context.Context, srv *Server) (metadataURL strin
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
-	resp, err := m.credentialClient(srv.origin).Do(req)
+	resp, err := m.credentialClient(srv, srv.origin).Do(req)
 	if err != nil {
 		return "", nil, reach(err)
 	}
@@ -117,10 +124,16 @@ func metadataPlaces(srv *Server, said string) []metadataPlace {
 	const wellKnown = "/.well-known/oauth-protected-resource"
 	u, _ := url.Parse(srv.URL) // checked when the config was read
 	root := u.Scheme + "://" + u.Host
-	places := []metadataPlace{{root + wellKnown, root}}
+	rootResource := root
+	if srv.Personal {
+		// The root location can describe the MCP endpoint, but must not swap
+		// its exact resource indicator for a grant to the entire origin.
+		rootResource = srv.URL
+	}
+	places := []metadataPlace{{root + wellKnown, rootResource}}
 	if path := strings.TrimSuffix(u.EscapedPath(), "/"); path != "" {
 		places = append([]metadataPlace{{root + wellKnown + path, srv.URL}}, places...)
-	} else {
+	} else if !srv.Personal {
 		places = append([]metadataPlace{{root + wellKnown, srv.URL}}, places...)
 	}
 	return places
@@ -128,13 +141,19 @@ func metadataPlaces(srv *Server, said string) []metadataPlace {
 
 // issuerOf reads the metadata of srv's authorization server.
 func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer, error) {
-	m.mu.Lock()
-	known, ok := m.issuers[srv.Name]
-	m.mu.Unlock()
-	if ok && !fresh && m.now().Sub(known.readAt) < issuerTTL {
-		return known, nil
+	if srv.Personal {
+		if srv.clientSecret != "" || srv.ClientSecretFile != "" {
+			return issuer{}, fault("personal connectors cannot use a client secret")
+		}
+	} else if !fresh {
+		m.mu.Lock()
+		known, ok := m.issuers[srv.Name]
+		m.mu.Unlock()
+		if ok && m.now().Sub(known.readAt) < issuerTTL {
+			return known, nil
+		}
 	}
-	meta, err := auth.GetAuthServerMetadata(ctx, srv.Issuer, m.metadataClient(srv.issuerOrigin))
+	meta, err := auth.GetAuthServerMetadata(ctx, srv.Issuer, m.metadataClient(srv, srv.issuerOrigin))
 	switch {
 	case err != nil:
 		return issuer{}, reach(err)
@@ -150,7 +169,19 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 	}
 	// The issuer is where the client's secret and every login may go, so its
 	// endpoints have to be on it.
-	for _, raw := range []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RevocationEndpoint} {
+	endpoints := []string{meta.AuthorizationEndpoint, meta.TokenEndpoint, meta.RevocationEndpoint}
+	var registration string
+	if srv.Personal {
+		if meta.JWKSURI == "" {
+			return issuer{}, fault("its issuer does not publish a signing key set")
+		}
+		endpoints = append(endpoints, meta.JWKSURI)
+	}
+	if srv.Personal && fresh && srv.ClientID == "" {
+		registration = meta.RegistrationEndpoint
+		endpoints = append(endpoints, registration)
+	}
+	for _, raw := range endpoints {
 		if raw == "" {
 			continue // revoking is optional
 		}
@@ -158,20 +189,90 @@ func (m *Manager) issuerOf(ctx context.Context, srv *Server, fresh bool) (issuer
 		if err != nil || u.User != nil || originOf(u) != srv.issuerOrigin {
 			return issuer{}, fault("its issuer's endpoints are on another host")
 		}
+		if srv.Personal {
+			if err := checkPersonalURL(u); err != nil {
+				return issuer{}, err
+			}
+		}
 	}
 	methods := meta.TokenEndpointAuthMethodsSupported
 	found := issuer{
 		authorize:    meta.AuthorizationEndpoint,
 		token:        meta.TokenEndpoint,
 		revoke:       meta.RevocationEndpoint,
+		jwks:         meta.JWKSURI,
+		clientID:     srv.ClientID,
 		namesItself:  meta.AuthorizationResponseIssParameterSupported,
 		secretInBody: len(methods) > 0 && !slices.Contains(methods, "client_secret_basic"),
 		readAt:       m.now(),
+	}
+	if srv.Personal {
+		if !found.namesItself {
+			return issuer{}, fault("its issuer does not identify itself in sign-in responses (RFC 9207)")
+		}
+		if !slices.Contains(methods, "none") {
+			return issuer{}, fault("its issuer does not support public OAuth clients")
+		}
+		if len(meta.GrantTypesSupported) > 0 && !slices.Contains(meta.GrantTypesSupported, "authorization_code") {
+			return issuer{}, fault("its issuer does not support authorization code grants")
+		}
+		found.registration = registration
+		found.canRefresh = slices.Contains(meta.GrantTypesSupported, "refresh_token")
+		// User-controlled metadata is not shared or cached by connector name.
+		return found, nil
 	}
 	m.mu.Lock()
 	m.issuers[srv.Name] = found
 	m.mu.Unlock()
 	return found, nil
+}
+
+// prepareClient selects a public client for one sign-in. The chosen ID goes
+// into this flow and, after the exchange, into the encrypted grant.
+func (m *Manager) prepareClient(ctx context.Context, srv *Server, is issuer, redirect string) (issuer, error) {
+	if !srv.Personal || is.clientID != "" {
+		return is, nil
+	}
+	if is.registration == "" {
+		return issuer{}, fault("its issuer does not offer dynamic registration: enter a registered public client ID")
+	}
+	grantTypes := []string{"authorization_code"}
+	if is.canRefresh {
+		grantTypes = append(grantTypes, "refresh_token")
+	}
+	reg, err := oauthex.RegisterClient(ctx, is.registration, &oauthex.ClientRegistrationMetadata{
+		ClientName:              "Scrim",
+		RedirectURIs:            []string{redirect},
+		TokenEndpointAuthMethod: "none",
+		GrantTypes:              grantTypes,
+		ResponseTypes:           []string{"code"},
+	}, m.credentialClient(srv, srv.issuerOrigin))
+	if err != nil {
+		var known *Fault
+		if errors.As(err, &known) || ctx.Err() != nil {
+			return issuer{}, reach(err)
+		}
+		return issuer{}, fault("its issuer did not register a public client: enter a registered public client ID")
+	}
+	if reg.TokenEndpointAuthMethod != "none" || reg.ClientSecret != "" ||
+		len(reg.ClientID) > 1024 || !slices.Equal(reg.RedirectURIs, []string{redirect}) {
+		return issuer{}, fault("its issuer did not register the requested public client")
+	}
+	is.clientID = reg.ClientID
+	return is, nil
+}
+
+// issuerForGrant uses the ID from this grant, never creates a registration on
+// refresh or revoke, and never uses one connector's ID for another.
+func (m *Manager) issuerForGrant(ctx context.Context, srv *Server, t token) (issuer, error) {
+	if srv.Personal && (t.Resource != srv.URL || t.ClientID == "" || srv.ClientID != "" && t.ClientID != srv.ClientID) {
+		return issuer{}, ErrReconnect
+	}
+	is, err := m.issuerOf(ctx, srv, false)
+	if err == nil && srv.Personal {
+		is.clientID = t.ClientID
+	}
+	return is, err
 }
 
 // authorizeURL is where the person's browser goes to sign in.
@@ -181,8 +282,13 @@ func authorizeURL(srv *Server, is issuer, f *flow, state string, scopes []string
 		return "", fault("its issuer's endpoints are not valid")
 	}
 	q := u.Query()
+	if srv.Personal {
+		// Don't let server-supplied query parameters prefill scope, supply a
+		// request object that overrides ours, or ask for offline access.
+		q = make(url.Values)
+	}
 	q.Set("response_type", "code")
-	q.Set("client_id", srv.ClientID)
+	q.Set("client_id", is.clientID)
 	q.Set("redirect_uri", f.redirect)
 	q.Set("state", state)
 	q.Set("code_challenge", oauth2.S256ChallengeFromVerifier(f.verifier))
@@ -198,7 +304,7 @@ func authorizeURL(srv *Server, is issuer, f *flow, state string, scopes []string
 // checkCallback decides whether a callback came from the authorization server
 // this sign-in went to (RFC 9207), before anything else in it is believed.
 func checkCallback(q url.Values, srv *Server, is issuer) error {
-	for _, name := range []string{"iss", "code", "error"} {
+	for _, name := range []string{"state", "iss", "code", "error"} {
 		if len(q[name]) > 1 {
 			return ErrFlow
 		}
@@ -215,6 +321,10 @@ var errGrantOver = errors.New("toolconn: invalid_grant")
 
 // tokenFor trades a code or a refresh token for a login to resource.
 func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource string, form url.Values) (token, error) {
+	if srv.Personal && resource != srv.URL {
+		return token{}, ErrReconnect
+	}
+	personalRefresh := srv.Personal && form.Get("grant_type") == "refresh_token"
 	form.Set("resource", resource)
 	resp, err := m.postForm(ctx, srv, is, is.token, form)
 	if err != nil {
@@ -222,6 +332,9 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 	}
 	body, err := readAll(resp)
 	if err != nil {
+		if personalRefresh && resp.StatusCode == http.StatusOK {
+			return token{}, errGrantOver // the accepted refresh may have been spent
+		}
 		return token{}, reach(err)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -233,6 +346,9 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 		case "invalid_grant":
 			return token{}, errGrantOver
 		case "invalid_client", "unauthorized_client":
+			if srv.Personal {
+				return token{}, fault("its issuer refused the public client: check its client ID and redirect URL")
+			}
 			return token{}, fault("its issuer refused scrim's client: check client_id and client_secret_file")
 		case "invalid_target":
 			return token{}, fault("its issuer does not give logins for this address")
@@ -246,15 +362,37 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 		Refresh   string      `json:"refresh_token"` //nolint:gosec // G117: as above
 		ExpiresIn json.Number `json:"expires_in"`
 	}
-	if json.Unmarshal(body, &got) != nil || got.Access == "" || !strings.EqualFold(got.Type, "Bearer") {
+	if json.Unmarshal(body, &got) != nil || (srv.Personal && len(got.Refresh) > maxTokenBytes) {
+		if personalRefresh {
+			return token{}, errGrantOver // reject replay after an unreadable accepted refresh
+		}
 		return token{}, fault("its issuer did not give a login scrim can use")
 	}
-	if err := m.checkMeantFor(got.Access, resource, srv); err != nil {
-		return token{}, err
+	// A successful refresh can rotate the refresh token before access token
+	// verification. In that case persist only the refresh material so the
+	// next request doesn't replay the old token or send unverified access.
+	var pending token
+	if personalRefresh {
+		pending = token{Refresh: got.Refresh, Resource: resource, ClientID: is.clientID}
+	}
+	if got.Access == "" || (srv.Personal && len(got.Access) > maxTokenBytes) || !strings.EqualFold(got.Type, "Bearer") {
+		return pending, fault("its issuer did not give a login scrim can use")
 	}
 	t := token{Access: got.Access, Refresh: got.Refresh, Resource: resource}
+	if srv.Personal {
+		expiry, err := m.verifyPersonalAccess(ctx, srv, is, got.Access)
+		if err != nil {
+			return pending, err
+		}
+		t.Expiry, t.ClientID = expiry, is.clientID
+	} else if err := m.checkMeantFor(got.Access, resource, srv); err != nil {
+		return token{}, err
+	}
 	if seconds, err := got.ExpiresIn.Float64(); err == nil && seconds > 0 {
-		t.Expiry = m.now().Add(time.Duration(min(seconds, 1e8)) * time.Second)
+		expiry := m.now().Add(time.Duration(min(seconds, 1e8)) * time.Second)
+		if t.Expiry.IsZero() || expiry.Before(t.Expiry) {
+			t.Expiry = expiry
+		}
 	}
 	return t, nil
 }
@@ -335,7 +473,7 @@ func claimsOf(access string) (iss string, audiences []string) {
 // revoke tells the authorization server that a login is over (RFC 7009). It is
 // a courtesy to the person: by now the hub can no longer use it.
 func (m *Manager) revoke(ctx context.Context, srv *Server, t token) error {
-	is, err := m.issuerOf(ctx, srv, false)
+	is, err := m.issuerForGrant(ctx, srv, t)
 	if err != nil || is.revoke == "" {
 		return err
 	}
@@ -359,11 +497,17 @@ func (m *Manager) revoke(ctx context.Context, srv *Server, t token) error {
 
 // postForm sends form to one of the issuer's endpoints as scrim's client there.
 func (m *Manager) postForm(ctx context.Context, srv *Server, is issuer, to string, form url.Values) (*http.Response, error) {
-	basic := srv.clientSecret != "" && !is.secretInBody
+	secret := srv.clientSecret
+	if srv.Personal {
+		if is.clientID == "" || secret != "" {
+			return nil, fault("its public OAuth client is not configured")
+		}
+	}
+	basic := secret != "" && !is.secretInBody
 	if !basic {
-		form.Set("client_id", srv.ClientID)
-		if srv.clientSecret != "" {
-			form.Set("client_secret", srv.clientSecret)
+		form.Set("client_id", is.clientID)
+		if secret != "" {
+			form.Set("client_secret", secret)
 		}
 	}
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, to, strings.NewReader(form.Encode()))
@@ -374,7 +518,7 @@ func (m *Manager) postForm(ctx context.Context, srv *Server, is issuer, to strin
 	req.Header.Set("Accept", "application/json")
 	if basic {
 		// Both halves are form-encoded first (RFC 6749, section 2.3.1).
-		req.SetBasicAuth(url.QueryEscape(srv.ClientID), url.QueryEscape(srv.clientSecret))
+		req.SetBasicAuth(url.QueryEscape(is.clientID), url.QueryEscape(secret))
 	}
-	return m.credentialClient(srv.issuerOrigin).Do(req)
+	return m.credentialClient(srv, srv.issuerOrigin).Do(req)
 }

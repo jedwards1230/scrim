@@ -44,8 +44,14 @@ type Server struct {
 	// URL is its MCP endpoint, over streamable HTTP. A login is only ever sent
 	// to exactly this address.
 	URL string `json:"url"`
-	// Tools are the tools the hub may use there.
-	Tools []string `json:"tools"`
+	// Tools is the operator's allowlist for a server in read-only mode.
+	Tools []string `json:"tools,omitempty"`
+	// DiscoverTools permits any tool that the person has discovered and
+	// enabled. Calls in this mode always need a separate confirmation.
+	DiscoverTools bool `json:"discover_tools,omitempty"`
+	// Personal selects the restricted public network transport. It cannot be set
+	// through the operator configuration.
+	Personal bool `json:"-"`
 	// Auth is "none" for a server with no sign-in. Otherwise the client below is
 	// registered at Issuer, the one authorization server its logins may come from.
 	Auth             string `json:"auth,omitempty"`
@@ -56,6 +62,7 @@ type Server struct {
 	clientSecret string
 	origin       string
 	issuerOrigin string
+	epoch        string // a new identity each time a personal connector is added
 }
 
 // SignIn reports whether a person needs a login of their own to use s.
@@ -72,13 +79,17 @@ func (s *Server) Host() string {
 
 // Config is what the operator set up.
 type Config struct {
-	Servers []Server
+	Servers              []Server
+	AllowPersonalServers bool
 	// Secret is the hub's half of the key every grant is encrypted under.
 	Secret []byte `json:"-"`
 }
 
 // Summary is a line for the hub's startup output.
 func (c *Config) Summary() string {
+	if len(c.Servers) == 0 && c.AllowPersonalServers {
+		return "Tool connections: accounts can add their own servers."
+	}
 	names := make([]string, len(c.Servers))
 	for i := range c.Servers {
 		names[i] = c.Servers[i].Name
@@ -102,20 +113,22 @@ func Load(serversFile, secretFile string) (*Config, error) {
 	if len(secret) < minSecretBytes {
 		return nil, fmt.Errorf("the tool secret must be at least %d characters", minSecretBytes)
 	}
-	servers, err := readServers(serversFile)
+	cfg, err := readServers(serversFile)
 	if err != nil {
 		return nil, fmt.Errorf("tool servers file: %w", err)
 	}
-	return &Config{Servers: servers, Secret: []byte(secret)}, nil
+	cfg.Secret = []byte(secret)
+	return cfg, nil
 }
 
-func readServers(path string) ([]Server, error) {
+func readServers(path string) (*Config, error) {
 	data, err := readBounded(path)
 	if err != nil {
 		return nil, err
 	}
 	var file struct {
-		Servers []Server `json:"servers"`
+		Servers              []Server `json:"servers"`
+		AllowPersonalServers bool     `json:"allow_personal_servers,omitempty"`
 	}
 	dec := json.NewDecoder(bytes.NewReader(data))
 	dec.DisallowUnknownFields()
@@ -125,8 +138,8 @@ func readServers(path string) ([]Server, error) {
 	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
 		return nil, errors.New("not a valid server list: there is text after it")
 	}
-	if len(file.Servers) == 0 || len(file.Servers) > maxServers {
-		return nil, fmt.Errorf("list between 1 and %d servers", maxServers)
+	if len(file.Servers) == 0 && !file.AllowPersonalServers || len(file.Servers) > maxServers {
+		return nil, fmt.Errorf("list between 1 and %d servers, or allow personal servers", maxServers)
 	}
 	seen := map[string]bool{}
 	for i := range file.Servers {
@@ -142,7 +155,7 @@ func readServers(path string) ([]Server, error) {
 			return nil, fmt.Errorf("server %q: %w", s.Name, err)
 		}
 	}
-	return file.Servers, nil
+	return &Config{Servers: file.Servers, AllowPersonalServers: file.AllowPersonalServers}, nil
 }
 
 var serverName = regexp.MustCompile(`^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$`)
@@ -154,8 +167,11 @@ func (s *Server) complete() error {
 		return fmt.Errorf("url: %w", err)
 	}
 	s.origin = originOf(u)
-	if len(s.Tools) == 0 || len(s.Tools) > maxTools {
-		return fmt.Errorf("list between 1 and %d tools", maxTools)
+	if s.DiscoverTools && len(s.Tools) != 0 {
+		return errors.New("choose discover_tools or a list of tools, not both")
+	}
+	if !s.DiscoverTools && (len(s.Tools) == 0 || len(s.Tools) > maxTools) {
+		return fmt.Errorf("list between 1 and %d tools, or use discover_tools", maxTools)
 	}
 	tools := map[string]bool{}
 	for _, t := range s.Tools {
@@ -174,7 +190,7 @@ func (s *Server) complete() error {
 	default:
 		return errors.New(`auth can only be "none", or left out`)
 	}
-	if s.ClientID == "" {
+	if s.ClientID == "" && !s.Personal {
 		return errors.New("client_id is required: register scrim at the server's authorization server")
 	}
 	// Client credentials belong to the authorization server that issued them. If

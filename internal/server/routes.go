@@ -240,6 +240,7 @@ func (s *Server) routes() http.Handler {
 			if s.tools != nil {
 				s.registerToolConns(mux)
 				s.registerPageTools(mux)
+				mux.HandleFunc("GET "+connectedServersPath, s.handleConnectedServers)
 				logout = s.handleToolLogout
 			}
 			mux.HandleFunc("POST "+oidc.LogoutPath, logout)

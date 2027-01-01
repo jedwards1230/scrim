@@ -135,7 +135,7 @@ The chart references Secrets **by name** and never creates them:
 | `secrets.tokensSecret` | `<hub fullname>-tokens` | `SCRIM_PUSH_TOKEN`, `SCRIM_OIDC_SESSION_SECRET`, and `SCRIM_ATTESTOR_TOKEN` when `mcp.hubCredential` resolves to `attestor` |
 | `secrets.attestorSecret` (only read with `mcp.hubCredential: attestor`; empty means the tokens Secret) | — | `SCRIM_ATTESTOR_TOKEN` |
 | `secrets.oidcSecret` (only read when `hub.oidc.issuer` is set) | `<hub fullname>-oidc` | `SCRIM_OIDC_CLIENT_SECRET` |
-| `secrets.toolsSecret` (only read when `hub.toolServers` is set) | `<hub fullname>-tools` | `SCRIM_TOOL_SECRET`, and one key for each client secret `hub.toolServers` names |
+| `secrets.toolsSecret` (only read when tool connections are enabled) | `<hub fullname>-tools` | `SCRIM_TOOL_SECRET`, and one key for each client secret `hub.toolServers` names |
 
 The hub fullname is `<release>-hub` when the release name contains `scrim`
 (release `scrim` gives `scrim-hub-tokens` / `scrim-hub-oidc`) and
@@ -262,12 +262,14 @@ Everything that depends on another controller is off or empty by default:
   workload, and `mcp` admits nothing until a peer is listed.
 - **Browser CIDR gate** — `hub.allowCidrs` is empty, so the hub's own default
   (loopback only) applies until you widen it. It is ignored once OIDC is on.
-- **Tool connections** — `hub.toolServers` is empty. List remote MCP servers there
+- **Tool connections** — `hub.toolServers` is empty. List default MCP servers there
   to let people [connect their own logins](../../../docs/hub.md#tool-connections)
   to them; it takes the same fields as the hub's JSON file. The chart mounts the
   keys of `secrets.toolsSecret` as files in `/etc/scrim/tool-secrets`, so a
   server's `client_secret_file` is `/etc/scrim/tool-secrets/<key>`. Rendering
-  fails without `hub.oidc.issuer`. `hub.toolPageAuthors` lists the emails of the
+  fails without `hub.oidc.issuer`. Set `hub.allowPersonalToolServers: true` to
+  allow account-owned public HTTPS connectors, with or without defaults.
+  `hub.toolPageAuthors` lists the emails of the
   [people whose pages](../../../docs/hub.md#trusted-authors) may read them for every
   viewer. Empty, a page reads only for a viewer who is its one author.
 - **Telemetry** — off. To send [metrics and traces](../../../docs/hub.md#telemetry)

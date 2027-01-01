@@ -3,6 +3,7 @@ package toolconn
 import (
 	"encoding/json"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"path/filepath"
@@ -14,10 +15,13 @@ import (
 
 const (
 	// FileName is the grant store's file under the hub's meta directory.
-	FileName      = "tool-connections.json"
-	tempPrefix    = ".tool-connections-"
-	storeVersion  = 1
-	storeFileMode = 0o600
+	FileName             = "tool-connections.json"
+	tempPrefix           = ".tool-connections-"
+	storeVersion         = 1
+	storeFileMode        = 0o600
+	maxTokenBytes        = 8 << 10
+	maxAccountGrantBytes = 1 << 20
+	maxGrantFileBytes    = 64 << 20
 )
 
 var (
@@ -35,6 +39,9 @@ type record struct {
 	// it is over.
 	ID          string    `json:"id"`
 	ConnectedAt time.Time `json:"connected_at"`
+	// Connector distinguishes a removed registration from a later one with
+	// the same name, even if a stale grants file still exists.
+	Connector string `json:"connector,omitempty"`
 	// Sealed is the encrypted token. It is empty once the server ended the login:
 	// the person has to connect again, and the page says so.
 	Sealed []byte `json:"sealed,omitempty"`
@@ -61,10 +68,16 @@ type store struct {
 func openStore(metaDir string) *store {
 	s := &store{path: filepath.Join(metaDir, FileName), records: map[place]record{}}
 	s.removeTemp()
-	data, err := os.ReadFile(s.path)
+	fileHandle, err := os.Open(s.path) //nolint:gosec // the hub's own grant store
 	if errors.Is(err, fs.ErrNotExist) {
 		return s
 	}
+	if err != nil {
+		s.err = errUnreadable
+		return s
+	}
+	defer func() { _ = fileHandle.Close() }()
+	data, err := io.ReadAll(io.LimitReader(fileHandle, maxGrantFileBytes+1))
 	if err != nil {
 		s.err = errUnreadable
 		return s
@@ -73,7 +86,7 @@ func openStore(metaDir string) *store {
 		Version int      `json:"version"`
 		Grants  []record `json:"grants"`
 	}
-	if json.Unmarshal(data, &file) != nil || file.Version != storeVersion {
+	if len(data) > maxGrantFileBytes || json.Unmarshal(data, &file) != nil || file.Version != storeVersion {
 		s.err = errCorrupt
 		return s
 	}
@@ -104,13 +117,28 @@ func (s *store) put(r record) error {
 	if s.err != nil {
 		return s.err
 	}
-	old, had := s.records[r.place()]
-	s.records[r.place()] = r
+	key := r.place()
+	old, had := s.records[key]
+	// Admit new logins against the account budget, but never strand a
+	// refresh token that the issuer has already rotated. Renewals still have
+	// the individual response limit and the store-wide file ceiling.
+	if !had || old.ID != r.ID || old.Subject != r.Subject {
+		bytes := len(r.Sealed)
+		for p, other := range s.records {
+			if other.Subject == r.Subject && p != key {
+				bytes += len(other.Sealed)
+			}
+		}
+		if bytes > maxAccountGrantBytes {
+			return ErrBusy
+		}
+	}
+	s.records[key] = r
 	if err := s.save(); err != nil {
 		if had {
-			s.records[r.place()] = old
+			s.records[key] = old
 		} else {
-			delete(s.records, r.place())
+			delete(s.records, key)
 		}
 		s.dirty = true // the file may have changed all the same
 		return err
@@ -164,21 +192,31 @@ func (s *store) save() error {
 	if err != nil {
 		return errNotWritten
 	}
-	dir := filepath.Dir(s.path)
+	if len(data) > maxGrantFileBytes {
+		return ErrBusy
+	}
+	if err := writeStoreFile(s.path, tempPrefix, data); err != nil {
+		return err
+	}
+	s.dirty = false
+	return nil
+}
+
+func writeStoreFile(path, prefix string, data []byte) error {
+	dir := filepath.Dir(path)
 	if err := os.MkdirAll(dir, 0o755); err != nil { //nolint:gosec // the meta dir, which the hub's owner-only data dir holds
 		return errNotWritten
 	}
-	tmp, err := os.CreateTemp(dir, tempPrefix+"*")
+	tmp, err := os.CreateTemp(dir, prefix+"*")
 	if err != nil {
 		return errNotWritten
 	}
 	defer func() { _ = os.Remove(tmp.Name()) }() // gone already once renamed
 	_, err = tmp.Write(data)
 	err = errors.Join(err, tmp.Chmod(storeFileMode), tmp.Sync(), tmp.Close())
-	if err != nil || os.Rename(tmp.Name(), s.path) != nil || syncDir(dir) != nil {
+	if err != nil || os.Rename(tmp.Name(), path) != nil || syncDir(dir) != nil {
 		return errNotWritten
 	}
-	s.dirty = false
 	return nil
 }
 

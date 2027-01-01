@@ -80,6 +80,8 @@ type token struct {
 	Expiry time.Time `json:"expiry,omitzero"`
 	// Resource is what the login was issued for.
 	Resource string `json:"resource"`
+	// ClientID is the registered public client that was issued this personal grant.
+	ClientID string `json:"client_id,omitempty"`
 }
 
 var errSealed = errors.New("toolconn: this key does not open the grant")
@@ -109,7 +111,7 @@ func unseal(key []byte, r record, srv *Server) (token, error) {
 		return token{}, errSealed
 	}
 	var t token
-	if json.Unmarshal(plain, &t) != nil || t.Access == "" {
+	if json.Unmarshal(plain, &t) != nil || t.Access == "" && (!srv.Personal || t.ClientID == "" || t.Refresh == "") {
 		return token{}, errSealed
 	}
 	return t, nil
@@ -128,7 +130,11 @@ func newAEAD(key []byte) (cipher.AEAD, error) {
 // longer opens. Nor does it after the operator points the name at another
 // address or authorization server, which must not be sent the old login.
 func boundTo(r record, srv *Server) []byte {
-	return fields(grantLabel, r.Subject, r.Session, r.ID, srv.Name, srv.URL, srv.Issuer, srv.ClientID)
+	aad := fields(grantLabel, r.Subject, r.Session, r.ID, srv.Name, srv.URL, srv.Issuer, srv.ClientID)
+	if r.Connector != "" || srv.Personal {
+		aad = append(aad, fields(r.Connector, srv.epoch)...)
+	}
+	return aad
 }
 
 // fields joins values so that no two lists of them give the same bytes.

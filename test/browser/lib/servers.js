@@ -280,7 +280,7 @@ export class Hub extends Server {
     const client = { issuer, client_id: "scrim-tools", client_secret_file: write("client-secret", TOOL_CLIENT_SECRET) };
     const servers = Object.entries(tools).map(([name, tools]) => ({ name, url, tools, ...client }));
     return [
-      ...["--tool-servers-file", write("tool-servers.json", JSON.stringify({ servers }))],
+      ...["--tool-servers-file", write("tool-servers.json", JSON.stringify({ servers, allow_personal_servers: true }))],
       ...["--tool-secret-file", write("tool-secret", "browser-test-tool-secret-0123456789")],
       ...["--tool-page-authors", authors.map((name) => `${name}@browser.example`).join()],
     ];

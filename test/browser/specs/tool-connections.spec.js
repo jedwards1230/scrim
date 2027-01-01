@@ -35,6 +35,178 @@ test("connecting, reloading, restarting the hub and disconnecting", async ({ hub
   await expect(card("notes-more")).toContainText("1 read-only tool. 1 more can't be used");
 });
 
+test("personal servers and dismissed suggestions belong to the account", async ({ hub, hubPage: page, browser }) => {
+  await page.goto(`${hub.url}/tokens`);
+  const api = `${hub.url}/api/tool-connections`;
+  const settings = await (await page.request.get(api)).json();
+  const spec = { name: "personal-notes", url: "https://mcp.example.com/mcp", auth: "oauth", issuer: "https://auth.example.com", client_id: "my-public-client" };
+  const refused = await page.request.post(api, {
+    headers: { Origin: "https://elsewhere.example", "X-Scrim-Settings": settings.settings_token },
+    data: spec,
+  });
+  expect(refused.status()).toBe(403);
+  const missing = await page.request.post(api, { headers: { Origin: hub.url }, data: spec });
+  expect(missing.status()).toBe(400);
+  await page.getByText("Add a server", { exact: true }).click();
+  await page.getByLabel("Server name").fill("personal-notes");
+  await page.getByLabel("Authentication").selectOption("none");
+  await expect(page.getByLabel("Authorization server issuer URL")).toBeDisabled();
+  await page.getByLabel("Authentication").selectOption("oauth");
+  await expect(page.locator("#tool-callback")).toHaveText(`${hub.url}/tool-connections/personal-notes/callback`);
+  await page.getByLabel("MCP endpoint URL").fill("https://mcp.example.com/mcp");
+  await page.getByLabel("Authorization server issuer URL").fill("https://auth.example.com");
+  await page.getByLabel("Public client ID").fill("my-public-client");
+  await page.getByRole("button", { name: "Add server", exact: true }).click();
+  const personal = page.locator('[data-tool="personal-notes"]');
+  await expect(personal).toContainText("Personal server");
+  const listed = await (await page.request.get(api)).json();
+  const original = listed.servers.find(({ name }) => name === spec.name);
+  await expect(personal.getByRole("button", { name: "Connect personal-notes" })).toBeVisible();
+
+  const suggested = page.locator('[data-tool="notes"]');
+  await suggested.getByRole("button", { name: "Dismiss notes" }).click();
+  await expect(suggested).toHaveCount(0);
+  await page.reload();
+  await expect(suggested).toHaveCount(0);
+  await expect(personal).toBeVisible();
+
+  const other = await hub.signIn(browser, "another-person");
+  try {
+    await other.goto(`${hub.url}/tokens`);
+    await expect(other.locator('[data-tool="notes"]')).toBeVisible();
+    await expect(other.locator('[data-tool="personal-notes"]')).toHaveCount(0);
+    const stale = await other.request.post(api, {
+      headers: { Origin: hub.url, "X-Scrim-Settings": settings.settings_token },
+      data: spec,
+    });
+    expect(stale.status()).toBe(409);
+  } finally {
+    await other.context().close();
+    await hub.toolServer();
+  }
+
+  await page.getByText("Dismissed suggestions", { exact: true }).click();
+  await page.getByRole("button", { name: "Restore notes", exact: true }).click();
+  await expect(suggested).toBeVisible();
+  await personal.getByRole("button", { name: "Remove personal-notes" }).click();
+  await expect(personal).toHaveCount(0);
+
+  const addedAgain = await page.request.post(api, {
+    headers: { Origin: hub.url, "X-Scrim-Settings": settings.settings_token },
+    data: spec,
+  });
+  expect(addedAgain.status()).toBe(204);
+  const stale = await page.request.delete(`${api}/${spec.name}/registry`, {
+    headers: { Origin: hub.url, "X-Scrim-Settings": original.settings_token },
+  });
+  expect(stale.status()).toBe(409);
+  await page.reload();
+  await expect(personal).toBeVisible();
+  await personal.getByRole("button", { name: "Remove personal-notes" }).click();
+  await expect(personal).toHaveCount(0);
+});
+
+test("agent discovery reflects enabled tools without giving the browser agent access", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "connector-reader");
+  try {
+    const token = await hub.mintToken(page, "connector reader");
+    await page.goto(`${hub.url}/tokens`);
+    const card = page.locator('[data-tool="notes"]');
+    await card.getByRole("button", { name: "Connect notes", exact: true }).click();
+    const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
+    await expect(tool).toBeChecked();
+    await tool.uncheck();
+    await expect(result(page)).toHaveText("Disabled notes.search on notes.");
+    await page.reload();
+    await expect(tool).toBeVisible();
+    await expect(tool).not.toBeChecked();
+
+    const api = `${hub.url}/api/connected-servers`;
+    const resp = await fetch(api, { headers: { Authorization: `Bearer ${token}` } });
+    expect(resp.ok).toBe(true);
+    const body = await resp.json();
+    const server = body.servers.find(({ name }) => name === "notes");
+    expect(server).toMatchObject({ tools: ["notes.list"] });
+    expect(Object.keys(server).sort()).toEqual(["auth", "issuer", "name", "tools", "transport", "url"]);
+    expect((await page.request.get(api, { maxRedirects: 0 })).ok()).toBe(false);
+    expect((await fetch(api, { headers: hub.auth(), redirect: "manual" })).ok).toBe(false);
+
+    await tool.check();
+    await expect(result(page)).toHaveText("Enabled notes.search on notes.");
+    const enabled = await fetch(api, { headers: { Authorization: `Bearer ${token}` } });
+    expect((await enabled.json()).servers.find(({ name }) => name === "notes").tools).toContain("notes.search");
+  } finally {
+    await page.context().close();
+    await hub.toolServer();
+  }
+});
+
+test("an older tool check cannot undo a newer tool setting in the UI", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "connector-race-reader");
+  let release;
+  const blocked = new Promise((resolve) => { release = resolve; });
+  try {
+    await page.goto(`${hub.url}/tokens`);
+    const card = page.locator('[data-tool="notes"]');
+    await card.getByRole("button", { name: "Connect notes", exact: true }).click();
+    const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
+    await expect(tool).toBeChecked();
+    await expect(card).toContainText("2 read-only tools");
+
+    let hasOldCheck = false;
+    await page.route("**/api/tool-connections/notes/check", async (route) => {
+      const old = await route.fetch();
+      hasOldCheck = true;
+      await blocked;
+      await route.fulfill({ response: old });
+    }, { times: 1 });
+    await card.getByRole("button", { name: "Refresh tools" }).click();
+    await expect.poll(() => hasOldCheck).toBe(true);
+    await tool.focus();
+    await page.keyboard.press("Space");
+    await expect(result(page)).toHaveText("Disabled notes.search on notes.");
+    await expect(card).toContainText("1 read-only tool");
+    const finished = page.waitForResponse("**/api/tool-connections/notes/check");
+    release();
+    await finished;
+    await expect(tool).not.toBeChecked();
+    await expect(tool).toBeFocused();
+    await expect(card).toContainText("1 read-only tool");
+  } finally {
+    release();
+    await page.context().close();
+    await hub.toolServer();
+  }
+});
+
+test("a tab refreshes tool counts when its signed-in account changes", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "first-connector-reader");
+  const notes = (tab) => tab.locator('[data-tool="notes"]');
+  const connect = (tab) => notes(tab).getByRole("button", { name: "Connect notes", exact: true }).click();
+  let other;
+  try {
+    await page.goto(`${hub.url}/tokens`);
+    await connect(page);
+    await expect(notes(page)).toContainText("2 read-only tools");
+
+    other = await hub.signIn(browser, "other-connector-reader");
+    await other.goto(`${hub.url}/tokens`);
+    await connect(other);
+    await notes(other).getByRole("checkbox", { name: "notes.search", exact: true }).uncheck();
+    await expect(notes(other)).toContainText("1 read-only tool");
+
+    await page.context().addCookies(await other.context().cookies());
+    await page.bringToFront();
+    await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+    await expect(notes(page)).toContainText("1 read-only tool");
+    await expect(notes(page).getByRole("checkbox", { name: "notes.search", exact: true })).not.toBeChecked();
+  } finally {
+    await page.context().close();
+    await other?.context().close();
+    await hub.toolServer();
+  }
+});
+
 // signIn opens the page in a browser with a session of its own.
 async function signIn(browser, hub) {
   const page = await (await browser.newContext()).newPage();
@@ -145,6 +317,17 @@ test("disconnecting by keyboard keeps its place and says what happened", async (
   await page.unroute("**/api/tool-connections/notes");
   await connect.click();
   await expect(result(page)).toHaveClass(/shown/);
+  await expect(card).toContainText("2 read-only tools");
+  let releaseCheck;
+  const pendingCheck = new Promise((resolve) => { releaseCheck = resolve; });
+  await page.route("**/api/tool-connections/notes/check", releaseCheck, { times: 1 });
+  await card.getByRole("button", { name: "Refresh tools" }).click();
+  const check = await pendingCheck;
+  await page.route("**/api/tool-connections", async (route) => {
+    const list = await route.fetch();
+    await check.fulfill({ status: 409 });
+    await route.fulfill({ response: list });
+  }, { times: 1 });
   await disconnect.focus();
   await page.keyboard.press("Enter");
   await expect(result(page)).toHaveText("Disconnected from notes.");
@@ -188,7 +371,7 @@ test("a browser that is signed out, or signed in too long ago, is told the way o
   await page.context().clearCookies({ name: "scrim_tools" });
   await page.reload();
   await expect(notes).toContainText("Not connected");
-  await expect(notes.getByRole("button")).toHaveCount(0);
+  await expect(notes.getByRole("button", { name: "Connect notes", exact: true })).toHaveCount(0);
   await page.getByRole("button", { name: "Sign out of scrim", exact: true }).click();
   await page.waitForURL((url) => url.origin !== hub.url); // the provider's own sign-out
   await page.goto(`${hub.url}/tokens`);

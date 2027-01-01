@@ -6,6 +6,13 @@ The owner is whoever the server's credential belongs to. `add`, `copy_canvas`,
 
 `canvas_capabilities` says what this connection may read and write.
 
+Before authoring a canvas that calls MCP tools, use `list_connected_servers`
+to see the account's available endpoint aliases and enabled tool names. List
+only the tools the canvas needs in `scrim.json`; the viewer must approve them
+and confirm calls to discovered tools separately. If publishing a connector
+into another harness, use the reported URL and transport, and ask the viewer
+to sign in there. The tool never returns the viewer's login or a client secret.
+
 ## Publishing a local canvas
 
 `push` uploads a canvas from the disk of the machine running the MCP server. A
@@ -99,19 +106,22 @@ edit or publish.
 
 ## Pages that read tools
 
-A page can show data from MCP servers the hub's operator listed, as whoever is looking
-at it. Only on a hub with sign-in that has such servers, and only reading. You can't
-call these tools or allow a page yourself, and don't ask the user for a login: scrim
-asks each viewer in the browser.
+A page can call an operator suggestion or the viewer's own MCP server, with the
+viewer's access. Only on a hub with sign-in. Don't ask for credentials or grant
+access yourself: Scrim asks each viewer in the browser. Operator allowlists can
+offer immediate reads. A discovered tool, even a read, needs separate approval
+for every call.
 
-1. List what the page reads in `scrim.json`, beside `index.html`. Ask the user for the
-   server and tool names if you don't know them:
+1. Use `list_connected_servers` to discover aliases and enabled tools. List only
+   the ones the page needs in `scrim.json`, beside `index.html`:
 
    ```json
    { "tools": { "notes": ["search_notes"] } }
    ```
 
-2. Draw a placeholder for every status, since each viewer starts without data:
+2. Draw a placeholder for every status. For tools that need confirmation,
+   run one call per user click rather than from `onStatus`. A second action
+   needs another click and must wait at least six seconds after the last prompt:
 
    ```js
    const tools = await scrim.use("tools"); // rejects where there are none
@@ -121,16 +131,26 @@ asks each viewer in the browser.
      down: "Notes isn't answering", no_access: "You can't see this here",
      not_trusted: "This page can't show yours. The Tools button above says why.",
    };
-   tools.onStatus("notes", async (status) => {
-     box.className = status === "ready" ? "" : "scrim-placeholder"; // a dashed box
-     box.textContent = say[status] ?? "Loading…";
-     if (status !== "ready") return;
+   let ready = false, busy = false;
+   tools.onStatus("notes", (status) => {
+     ready = status === "ready";
+     search.disabled = !ready || busy;
+     box.className = ready ? "" : "scrim-placeholder";
+     box.textContent = say[status] ?? "Ready to search";
+   });
+   search.addEventListener("click", async () => {
+     busy = search.disabled = true;
      try { show(await tools.call("notes", "search_notes", { query: "beds" })); }
-     catch (e) { box.textContent = e.message; } // e.code says why
+     catch (e) {
+       box.textContent = e.code === "action_outcome_unknown" ? "Check Notes before trying again." :
+         e.code === "declined" ? "Search cancelled" : e.message;
+     } finally { busy = false; search.disabled = !ready; }
    });
    ```
 
    `call` gives the tool's structured result, or `{content: [...]}` without one.
+   Do not automatically retry `declined` or `action_outcome_unknown`: the
+   latter can mean the tool already ran.
 
 3. Keep the results on the page. Never put them in shared storage (the hub refuses
    it), in a file, a comment or a link. `localStorage` is fine: it is that viewer's.

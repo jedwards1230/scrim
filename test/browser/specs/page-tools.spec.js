@@ -23,6 +23,18 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 test.use({
   canvases: {
     ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "sheet", "late", "older"].map((id) => [id, files])),
+    action: {
+      ...files,
+      "index.html": `<!doctype html><title>Tools</title><button>Ask</button><button data-long>Ask with details</button><p id="notes"></p><script>
+        document.querySelectorAll("button").forEach((button) => button.onclick = async () => {
+          const tools = await scrim.use("tools");
+          const args = { q: "<img data-fake>", tag: "sample\\u034f", "مثال": 500 };
+          if (button.hasAttribute("data-long")) args.records = Array.from({ length: 70 }, (_, i) => "Fixture note " + (i + 1));
+          try { notes.textContent = (await tools.call("notes", "search", args)).person; }
+          catch (err) { notes.textContent = err.code; }
+        });
+      </script>`,
+    },
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -423,6 +435,94 @@ const UNASKED = {
   servers: [{ name: "notes", host: "notes.example", state: "connected", tools: ["search"] }],
   approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
 };
+
+for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen", "reported unknown", "interrupted", "in flight during a live reload"]) {
+  test(`the outer shell handles a tool action that is ${scenario}`, async ({ hub, hubPage: page }) => {
+    const run = scenario !== "dismissed", short = scenario.endsWith("short screen");
+    const duringReload = scenario === "in flight during a live reload";
+    let confirmSent;
+    const dispatched = new Promise(resolve => { confirmSent = resolve; });
+    if (short) await page.setViewportSize({ width: 380, height: 288 });
+    await page.clock.install();
+    const endpoint = "https://notes.example/mcp/notes";
+    let needsApproval = false;
+    await page.route("**/api/canvases/action/tools", (route) => route.fulfill({
+      json: { ...UNASKED, approved: !needsApproval, question: needsApproval ? "updated-question" : UNASKED.question,
+        servers: [{ ...UNASKED.servers[0], confirm: ["search"] }] },
+    }));
+    const requests = [];
+    await page.route("**/api/canvases/action/tools/notes/search", (route) => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      if (body.confirmation && scenario === "reported unknown") {
+        return route.fulfill({ status: 424, json: { code: "action_outcome_unknown", error: "the action may have run" } });
+      }
+      if (body.confirmation && scenario === "interrupted") return route.abort("connectionreset");
+      if (body.confirmation && duringReload) { confirmSent(); return; }
+      return body.confirmation
+        ? route.fulfill({ json: { person: "ran once" } })
+        : route.fulfill({
+            status: 409,
+            json: { code: "confirmation_required", token: "action-token", endpoint, arguments: JSON.stringify(body.arguments), expires_ms: 45_000 },
+          });
+    });
+    await page.goto(hub.canvasURL("action"));
+    await page.frameLocator("#canvas-frame").getByRole("button", { name: run ? "Ask with details" : "Ask", exact: true }).click();
+    const dialog = page.locator("#action-dialog");
+    const main = dialog.getByRole("button", { name: "Run once" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(endpoint);
+    await expect(dialog).toContainText("Tool: search");
+    await expect(dialog.locator("pre")).toContainText('"q": "<img data-fake>"');
+    await expect(dialog.locator("pre")).toContainText('"tag": "sample\\u034f"');
+    await expect(dialog.locator("pre bdi").filter({hasText: '"مثال"'})).toBeVisible();
+    await expect(dialog.locator("pre")).toContainText('"مثال": 500');
+    await expect(dialog.locator("[data-fake]")).toHaveCount(0);
+    await expect(page.locator("#canvas-frame")).toBeHidden();
+    await page.clock.runFor(700);
+    if (run) {
+      await expect(dialog.locator("pre")).toContainText('"Fixture note 70"');
+      await expect(short ? dialog : dialog.getByRole("region")).toBeFocused();
+      await expect(main).toBeDisabled();
+      await page.keyboard.press("End");
+      await expect(main).toBeEnabled();
+      await page.keyboard.press("Home");
+    } else await expect(dialog.getByRole("button", { name: "Don’t run" })).toBeFocused();
+    await expect(main).toBeEnabled();
+    await main.evaluate((b) => b.click());
+    await expect(dialog).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).not.toHaveProperty("confirmation");
+
+    if (run) await main.click();
+    else await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    if (duringReload) {
+      await dispatched;
+      await page.evaluate(() => dispatchEvent(new Event("scrim-reload-frame")));
+    }
+    if (scenario === "reported unknown" || scenario === "interrupted" || duringReload) {
+      const warning = page.getByRole("alertdialog", { name: "Action outcome unknown" });
+      await expect(warning).toContainText("Check the service before trying again.");
+      await expect(page.locator("#canvas-frame")).toBeHidden();
+      if (scenario === "reported unknown") {
+        needsApproval = true;
+        const refreshed = page.waitForResponse("**/api/canvases/action/tools");
+        await page.evaluate(() => dispatchEvent(new Event("scrim-content-change")));
+        await refreshed;
+        await expect(page.locator("#tools-toggle")).toHaveAttribute("data-asks", "");
+      }
+      const reloaded = duringReload && page.waitForEvent("domcontentloaded");
+      await warning.getByRole("button", { name: "Dismiss" }).click();
+      if (reloaded) { await page.clock.runFor(1200); await reloaded; }
+      await expect(warning).toBeHidden();
+      if (scenario === "reported unknown") await expect(button(page, "Allow")).toBeVisible();
+      else await expect(page.locator("#canvas-frame")).toBeVisible();
+    } else await expect(notes(page)).toHaveText(run ? "ran once" : "declined");
+    expect(requests).toHaveLength(run ? 2 : 1);
+    if (run) expect(requests[1]).toEqual({ ...requests[0], confirmation: "action-token" });
+  });
+}
 
 // The approval covers these names and hosts, so the words and the fold hide none of it,
 // and no list is long enough to push what matters away from Allow.

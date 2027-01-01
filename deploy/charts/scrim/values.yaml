@@ -85,6 +85,9 @@ hub:
   #     client_secret_file: /etc/scrim/tool-secrets/NOTES_CLIENT_SECRET
   #     tools: [search_notes, read_note]
   toolServers: []
+  # Allow each account to register remote public HTTPS MCP servers from the UI.
+  # Also enables Tool connections when toolServers is empty.
+  allowPersonalToolServers: false
 
   # The email addresses of the people whose pages may show each viewer their own
   # data from hub.toolServers (SCRIM_TOOL_PAGE_AUTHORS; docs/hub.md, "Trusted
@@ -276,7 +279,7 @@ secrets:
   oidcSecret: ""
   # Empty means "<hub fullname>-tools" (release `scrim` -> scrim-hub-tools).
   # Keys: toolSecret below, plus one for each client secret hub.toolServers
-  # names. Mounted as files, and only when hub.toolServers is set.
+  # names. Mounted as files when tool connections are enabled.
   toolsSecret: ""
   keys:
     pushToken: SCRIM_PUSH_TOKEN

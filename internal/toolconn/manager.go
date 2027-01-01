@@ -30,6 +30,10 @@ const (
 	// always for something that is. The Devices & access page asks for a few
 	// servers at a time (toolconns.html.tmpl), so several tabs fit.
 	maxSessionOps = 32
+	// Bound upstream catalog work across all sessions, and leave room for
+	// other accounts when one account has several browsers or tabs.
+	maxAccountChecks = 8
+	maxHubChecks     = 24
 	// idleTTL is how long an opened grant stays in memory after its last use.
 	idleTTL = 5 * time.Minute
 	// refreshEarly renews a login this long before it ends.
@@ -40,9 +44,10 @@ const (
 
 // Caller is one person in one browser session, with that browser's key.
 type Caller struct {
-	Session string
-	Subject string
-	Key     Key
+	Session       string
+	Subject       string
+	Key           Key
+	SettingsToken string // binds a browser control to its account and server
 }
 
 // Options is what a Manager needs from the hub.
@@ -64,15 +69,17 @@ type Options struct {
 
 // Manager holds everybody's connections. Create it with New.
 type Manager struct {
-	servers   []Server
-	secret    []byte
-	cookieKey []byte
-	origin    string
-	live      func(session, subject string) (time.Time, bool, error)
-	report    func(server, doing string, took time.Duration, err error)
-	transport http.RoundTripper
-	sweeps    time.Duration
-	now       func() time.Time
+	servers           []Server
+	secret            []byte
+	cookieKey         []byte
+	origin            string
+	live              func(session, subject string) (time.Time, bool, error)
+	report            func(server, doing string, took time.Duration, err error)
+	transport         http.RoundTripper
+	personalTransport http.RoundTripper
+	allowPersonal     bool
+	sweeps            time.Duration
+	now               func() time.Time
 	// work is refreshes and revocations that outlive the request that began them.
 	work sync.WaitGroup
 	// callLimits bound each tool call.
@@ -80,12 +87,13 @@ type Manager struct {
 
 	// mu guards everything below, the store and the fields of every op, flow and
 	// opened.
-	mu      sync.Mutex
-	store   *store
-	issuers map[string]issuer
-	flows   map[string]*flow
-	opened  map[place]*opened
-	ops     map[*op]struct{}
+	mu       sync.Mutex
+	store    *store
+	registry *registry
+	issuers  map[string]issuer
+	flows    map[string]*flow
+	opened   map[place]*opened
+	ops      map[*op]struct{}
 	// current are the grants, by ID, whose login was issued or renewed since the
 	// hub started.
 	current map[string]bool
@@ -100,13 +108,19 @@ type op struct {
 	cancel  context.CancelFunc
 	over    bool
 	// renews is a refresh, which doesn't count towards maxSessionOps.
-	renews bool
+	renews    bool
+	call      bool
+	check     bool
+	stamp     string
+	login     string
+	connector string
 }
 
 // flow is a sign-in under way, from Connect to its callback.
 type flow struct {
 	place
 	subject  string
+	stamp    string
 	verifier string
 	redirect string
 	resource string
@@ -137,21 +151,24 @@ type renewal struct {
 // Err reports it, and every use of it fails until the hub starts again.
 func New(o Options) *Manager {
 	m := &Manager{
-		servers:   o.Config.Servers,
-		secret:    o.Config.Secret,
-		cookieKey: derive(o.Config.Secret, nil, cookieLabel),
-		origin:    o.Origin,
-		live:      o.Live,
-		report:    o.Report,
-		transport: newTransport(),
-		sweeps:    cmp.Or(o.SweepEvery, sweepEvery),
-		now:       time.Now,
-		store:     openStore(o.MetaDir),
-		issuers:   map[string]issuer{},
-		flows:     map[string]*flow{},
-		opened:    map[place]*opened{},
-		ops:       map[*op]struct{}{},
-		current:   map[string]bool{},
+		servers:           o.Config.Servers,
+		secret:            o.Config.Secret,
+		cookieKey:         derive(o.Config.Secret, nil, cookieLabel),
+		origin:            o.Origin,
+		live:              o.Live,
+		report:            o.Report,
+		transport:         newTransport(),
+		personalTransport: newPersonalTransport(),
+		allowPersonal:     o.Config.AllowPersonalServers,
+		sweeps:            cmp.Or(o.SweepEvery, sweepEvery),
+		now:               time.Now,
+		store:             openStore(o.MetaDir),
+		registry:          openRegistry(o.MetaDir),
+		issuers:           map[string]issuer{},
+		flows:             map[string]*flow{},
+		opened:            map[place]*opened{},
+		ops:               map[*op]struct{}{},
+		current:           map[string]bool{},
 
 		callLimits: limits{callTimeout, maxResultBytes},
 	}
@@ -162,22 +179,72 @@ func New(o Options) *Manager {
 	return m
 }
 
-// Err is why the grant store can't be used, or nil.
-func (m *Manager) Err() error {
+// Err is why tool connections can't be used, or nil.
+func (m *Manager) Err() error { return errors.Join(m.GrantErr(), m.RegistryErr()) }
+
+// GrantErr is the condition of the browser grant store at start.
+func (m *Manager) GrantErr() error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	return m.store.err
 }
 
+// RegistryErr is the condition of the account preference store at start.
+func (m *Manager) RegistryErr() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.registry.err
+}
+
 // Servers returns what the operator listed. It is not for changing.
 func (m *Manager) Servers() []Server { return m.servers }
 
-func (m *Manager) server(name string) (*Server, error) {
+func (m *Manager) operatorServer(name string) *Server {
 	i := slices.IndexFunc(m.servers, func(s Server) bool { return s.Name == name })
 	if i < 0 {
-		return nil, ErrUnknown
+		return nil
 	}
-	return &m.servers[i], nil
+	return &m.servers[i]
+}
+
+func (m *Manager) server(subject, name string) (*Server, string, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	srv, err := m.serverLocked(subject, name)
+	if err != nil {
+		return nil, "", err
+	}
+	return srv, m.stamp(m.entry(subject, srv), srv), nil
+}
+
+func (m *Manager) serverLocked(subject, name string) (*Server, error) {
+	if m.store.err != nil || m.registry.err != nil {
+		return nil, ErrStore
+	}
+	if subject == "" {
+		return nil, ErrNoAccess
+	}
+	e := m.registry.accounts[subject][name]
+	if !e.Dismissed {
+		if e.server != nil {
+			// Keep the alias reserved even while personal endpoints are paused.
+			// A same-name suggestion cannot take over this entry or its grants.
+			if m.allowPersonal {
+				return e.server, nil
+			}
+		} else if srv := m.operatorServer(name); srv != nil {
+			return srv, nil
+		}
+	}
+	return nil, ErrUnknown
+}
+
+func (m *Manager) entry(subject string, srv *Server) registryEntry {
+	e := m.registry.accounts[subject][srv.Name]
+	if e.server != nil && !srv.Personal {
+		return registryEntry{}
+	}
+	return e
 }
 
 // State is where a person stands with one server.
@@ -193,9 +260,12 @@ const (
 
 // Status is one listed server, for one caller.
 type Status struct {
-	Server      *Server
-	State       State
-	ConnectedAt time.Time
+	Server        *Server
+	State         State
+	ConnectedAt   time.Time
+	Personal      bool
+	Tools         []AvailableTool
+	SettingsToken string
 }
 
 // List returns every listed server and the caller's state at each. It contacts
@@ -203,18 +273,19 @@ type Status struct {
 func (m *Manager) List(c Caller) ([]Status, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
-	if m.store.err != nil {
+	if m.store.err != nil || m.registry.err != nil {
 		return nil, ErrStore
 	}
-	out := make([]Status, 0, len(m.servers))
-	for i := range m.servers {
-		srv := &m.servers[i]
-		st := Status{Server: srv, State: StateDisconnected}
+	offers := m.availableLocked(c.Subject)
+	out := make([]Status, 0, len(offers))
+	for _, offer := range offers {
+		srv := offer.Server
+		st := Status{Server: srv, State: StateDisconnected, Personal: srv.Personal, Tools: offer.Tools, SettingsToken: m.settingsToken(c, srv.Name)}
 		r, ok := m.store.records[place{c.Session, srv.Name}]
 		switch {
 		case !srv.SignIn():
 			st.State = StateOpen
-		case !ok || r.Subject != c.Subject:
+		case !ok || r.Subject != c.Subject || r.Connector != m.entry(c.Subject, srv).Identity:
 		case !c.Key.ok || !m.opens(c.Key, r, srv):
 			st.State = StateReconnect
 		default:
@@ -233,26 +304,55 @@ func (m *Manager) opens(k Key, r record, srv *Server) bool {
 // begin starts work under a session, which ends when the access does: at the
 // latest when the session does.
 func (m *Manager) begin(ctx context.Context, session, subject, server string, timeout time.Duration) (*op, error) {
-	return m.start(ctx, &op{place: place{session, server}, subject: subject}, timeout)
+	srv, stamp, err := m.server(subject, server)
+	if err != nil {
+		return nil, err
+	}
+	return m.start(ctx, &op{place: place{session, server}, subject: subject, stamp: stamp}, srv, timeout)
 }
 
-func (m *Manager) start(ctx context.Context, o *op, timeout time.Duration) (*op, error) {
+func (m *Manager) start(ctx context.Context, o *op, srv *Server, timeout time.Duration) (*op, error) {
 	o.ctx, o.cancel = context.WithTimeout(ctx, timeout)
 	// Listed first and checked second: whoever ends the access either finds o or
 	// has already made the check fail.
 	m.mu.Lock()
-	busy := 0
-	for other := range m.ops {
-		if other.session == o.session && !other.renews {
-			busy++
+	current, err := m.serverLocked(o.subject, o.server)
+	e := m.entry(o.subject, srv)
+	if err != nil || current != srv || o.stamp != "" && o.stamp != m.stamp(e, srv) {
+		m.mu.Unlock()
+		o.cancel()
+		return nil, ErrEnded
+	}
+	o.connector = e.Identity
+	if o.login != "" && srv.SignIn() {
+		r := m.store.records[o.place]
+		if r.Subject != o.subject || r.Connector != o.connector || r.ID != o.login || len(r.Sealed) == 0 {
+			m.mu.Unlock()
+			o.cancel()
+			return nil, ErrEnded
+		}
+	}
+	busy, accountChecks, hubChecks := 0, 0, 0
+	if !o.renews {
+		for other := range m.ops {
+			if other.session == o.session && !other.renews {
+				busy++
+			}
+			if o.check && other.check {
+				hubChecks++
+				if other.subject == o.subject {
+					accountChecks++
+				}
+			}
+		}
+		if busy >= maxSessionOps || accountChecks >= maxAccountChecks || hubChecks >= maxHubChecks {
+			m.mu.Unlock()
+			o.cancel()
+			return nil, ErrBusy
 		}
 	}
 	m.ops[o] = struct{}{}
 	m.mu.Unlock()
-	if busy >= maxSessionOps && !o.renews {
-		m.finish(o)
-		return nil, ErrBusy
-	}
 	until, live, err := m.live(o.session, o.subject)
 	if err != nil {
 		m.finish(o)
@@ -295,24 +395,24 @@ func (m *Manager) isOver(o *op) bool {
 // even when its authorization server doesn't say who it is.
 func CallbackPath(server string) string { return "/tool-connections/" + server + "/callback" }
 
+// CallbackURI is the exact redirect URI an OAuth registration must admit.
+func (m *Manager) CallbackURI(name string) string { return m.origin + CallbackPath(name) }
+
 // Connect starts a sign-in and returns the address to send the person's browser
 // to. back is for the hub: the callback that ends this sign-in returns it.
 func (m *Manager) Connect(ctx context.Context, c Caller, name, back string) (_ string, err error) {
-	srv, err := m.server(name)
+	srv, stamp, err := m.server(c.Subject, name)
 	if err != nil {
 		return "", err
 	}
 	if !srv.SignIn() {
 		return "", ErrUnknown
 	}
-	if m.Err() != nil {
-		return "", ErrStore
-	}
 	if !c.Key.ok {
 		return "", ErrNoKey
 	}
 	defer m.timed(ctx, name, "starting a sign-in", &err)()
-	o, err := m.begin(ctx, c.Session, c.Subject, name, connectTimeout)
+	o, err := m.start(ctx, &op{place: place{c.Session, name}, subject: c.Subject, stamp: stamp}, srv, connectTimeout)
 	if err != nil {
 		return "", err
 	}
@@ -327,10 +427,14 @@ func (m *Manager) Connect(ctx context.Context, c Caller, name, back string) (_ s
 	}
 	state := oauth2.GenerateVerifier() // 32 random bytes, which is all a state is
 	f := &flow{
-		place: o.place, subject: c.Subject, verifier: oauth2.GenerateVerifier(),
-		redirect: m.origin + CallbackPath(name), resource: resource, issuer: is, started: m.now(), back: back,
+		place: o.place, subject: c.Subject, stamp: stamp, verifier: oauth2.GenerateVerifier(),
+		redirect: m.CallbackURI(name), resource: resource, started: m.now(), back: back,
 	}
-	to, err := authorizeURL(srv, is, f, state, scopes)
+	f.issuer, err = m.prepareClient(o.ctx, srv, is, f.redirect)
+	if err != nil {
+		return "", m.unless(o, err)
+	}
+	to, err := authorizeURL(srv, f.issuer, f, state, scopes)
 	if err != nil {
 		return "", err
 	}
@@ -368,18 +472,22 @@ func (m *Manager) makeRoom(session string) {
 // what Connect was given as back, also with an error, once q is an answer to a
 // sign-in this caller started.
 func (m *Manager) Callback(ctx context.Context, c Caller, name string, q url.Values) (back string, err error) {
-	srv, err := m.server(name)
+	if len(q["state"]) != 1 {
+		return "", ErrFlow
+	}
+	srv, stamp, err := m.server(c.Subject, name)
 	if err != nil {
 		return "", err
 	}
 	// Whatever happens next, this state is used up.
 	m.mu.Lock()
 	f := m.flows[q.Get("state")]
-	delete(m.flows, q.Get("state"))
-	m.mu.Unlock()
-	if f == nil || m.now().Sub(f.started) > flowTTL || f.place != (place{c.Session, name}) || f.subject != c.Subject {
+	if f == nil || m.now().Sub(f.started) > flowTTL || f.place != (place{c.Session, name}) || f.subject != c.Subject || f.stamp != stamp {
+		m.mu.Unlock()
 		return "", ErrFlow
 	}
+	delete(m.flows, q.Get("state"))
+	m.mu.Unlock()
 	return f.back, m.finishFlow(ctx, c, srv, f, q)
 }
 
@@ -397,7 +505,7 @@ func (m *Manager) finishFlow(ctx context.Context, c Caller, srv *Server, f *flow
 	if q.Get("code") == "" {
 		return ErrFlow
 	}
-	o, err := m.begin(ctx, c.Session, c.Subject, srv.Name, connectTimeout)
+	o, err := m.start(ctx, &op{place: f.place, subject: c.Subject, stamp: f.stamp}, srv, connectTimeout)
 	if err != nil {
 		return err
 	}
@@ -424,7 +532,7 @@ func (m *Manager) finishFlow(ctx context.Context, c Caller, srv *Server, f *flow
 // connected saves a new login, unless the access ended while it was fetched.
 func (m *Manager) connected(o *op, c Caller, srv *Server, t token) error {
 	key := m.grantKey(c.Key)
-	r := record{Session: c.Session, Subject: c.Subject, Server: srv.Name, ID: oauth2.GenerateVerifier(), ConnectedAt: m.now().UTC()}
+	r := record{Session: c.Session, Subject: c.Subject, Server: srv.Name, Connector: o.connector, ID: oauth2.GenerateVerifier(), ConnectedAt: m.now().UTC()}
 	sealed, err := seal(key, r, srv, t)
 	if err != nil {
 		return ErrStore
@@ -436,8 +544,17 @@ func (m *Manager) connected(o *op, c Caller, srv *Server, t token) error {
 		return ErrEnded
 	}
 	old := m.store.records[o.place].ID
-	if m.store.put(r) != nil {
+	if err := m.store.put(r); err != nil {
+		if errors.Is(err, ErrBusy) {
+			return err
+		}
 		return ErrStore
+	}
+	for other := range m.ops {
+		if other.place == o.place && other.subject == o.subject && (other.call || other.renews) {
+			other.over = true
+			other.cancel()
+		}
 	}
 	// The login this replaces isn't revoked, for revokeUnused's reason.
 	delete(m.current, old)
@@ -476,8 +593,10 @@ func (m *Manager) accessLocked(o *op, c Caller, srv *Server, stale string, renew
 		return "", nil, ErrStore
 	case !c.Key.ok:
 		return "", nil, ErrNoKey
-	case !ok || r.Subject != c.Subject:
+	case !ok || r.Subject != c.Subject || r.Connector != o.connector:
 		return "", nil, ErrNotConnected
+	case o.login != "" && r.ID != o.login:
+		return "", nil, ErrEnded
 	case len(r.Sealed) == 0:
 		return "", nil, ErrReconnect
 	}
@@ -512,7 +631,7 @@ func (m *Manager) accessLocked(o *op, c Caller, srv *Server, stale string, renew
 	// A login from before the hub started is renewed before it is used. The
 	// server refuses that if the login was ended since, so a store that was put
 	// back from a backup doesn't bring an ended connection back.
-	if !renewed && (ends && left < refreshEarly || e.token.Access == stale || !m.current[r.ID]) {
+	if !renewed && (e.token.Access == "" || ends && left < refreshEarly || e.token.Access == stale || !m.current[r.ID]) {
 		return "", m.renew(o, srv, e), nil
 	}
 	return e.token.Access, nil, nil
@@ -524,26 +643,26 @@ func (m *Manager) accessLocked(o *op, c Caller, srv *Server, stale string, renew
 func (m *Manager) renew(by *op, srv *Server, e *opened) *renewal {
 	w := &renewal{done: make(chan struct{})}
 	e.renewing = w
-	refresh, resource, session, subject := e.token.Refresh, e.token.Resource, by.session, by.subject
+	prior, session, subject, login := e.token, by.session, by.subject, e.id
 	m.work.Go(func() {
 		started := time.Now()
-		t, err := m.refreshed(session, subject, srv, refresh, resource)
+		t, err := m.refreshed(session, subject, login, srv, prior)
 
 		m.mu.Lock()
 		r, ok := m.store.records[place{session, srv.Name}]
 		switch {
 		case !ok || r.ID != e.id:
 			// The connection ended, or was made anew, meanwhile.
-			if err == nil {
+			if t.Access != "" || t.Refresh != "" {
 				m.revokeUnused(place{session, srv.Name}, srv, t)
 			}
 			err = ErrEnded
 		case errors.Is(err, errGrantOver):
 			m.loginOver(r)
 			err = ErrReconnect
-		case err == nil:
+		case err == nil || t.ClientID != "":
 			if t.Refresh == "" {
-				t.Refresh = refresh // not replaced
+				t.Refresh = prior.Refresh // not replaced
 			}
 			e.token, e.unsaved = t, true
 			m.current[r.ID] = true
@@ -561,20 +680,20 @@ func (m *Manager) renew(by *op, srv *Server, e *opened) *renewal {
 	return w
 }
 
-func (m *Manager) refreshed(session, subject string, srv *Server, refresh, resource string) (token, error) {
-	o, err := m.start(context.Background(), &op{place: place{session, srv.Name}, subject: subject, renews: true}, refreshTimeout)
+func (m *Manager) refreshed(session, subject, login string, srv *Server, prior token) (token, error) {
+	o, err := m.start(context.Background(), &op{place: place{session, srv.Name}, subject: subject, login: login, renews: true}, srv, refreshTimeout)
 	if err != nil {
 		return token{}, err
 	}
 	defer m.finish(o)
-	is, err := m.issuerOf(o.ctx, srv, false)
+	is, err := m.issuerForGrant(o.ctx, srv, prior)
 	if err != nil {
 		return token{}, m.unless(o, err)
 	}
 	// No scope: the login keeps the ones it has.
-	t, err := m.tokenFor(o.ctx, srv, is, resource, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {refresh}})
+	t, err := m.tokenFor(o.ctx, srv, is, prior.Resource, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {prior.Refresh}})
 	if err != nil {
-		return token{}, m.unless(o, err)
+		return t, m.unless(o, err)
 	}
 	return t, nil
 }
@@ -605,16 +724,18 @@ func (m *Manager) loginOver(r record) {
 
 // Disconnect ends the caller's connection to one server.
 func (m *Manager) Disconnect(c Caller, name string) error {
-	srv, err := m.server(name)
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	srv, err := m.serverLocked(c.Subject, name)
 	if err != nil {
 		return err
 	}
 	if !srv.SignIn() {
 		return ErrUnknown
 	}
-	return m.end(func(p place, subject string) bool {
+	return m.endLocked(func(p place, subject string) bool {
 		return p == place{c.Session, name} && subject == c.Subject
-	}, c)
+	}, c, srv)
 }
 
 // EndSession ends everything one browser session had. key is that session's own
@@ -634,6 +755,10 @@ func (m *Manager) EndSubject(subject string) error {
 func (m *Manager) end(match func(p place, subject string) bool, by Caller) error {
 	m.mu.Lock()
 	defer m.mu.Unlock()
+	return m.endLocked(match, by, nil)
+}
+
+func (m *Manager) endLocked(match func(p place, subject string) bool, by Caller, previous *Server) error {
 	for o := range m.ops {
 		if match(o.place, o.subject) {
 			o.over = true
@@ -651,7 +776,11 @@ func (m *Manager) end(match func(p place, subject string) bool, by Caller) error
 			continue
 		}
 		ended = append(ended, p)
-		if srv, err := m.server(p.server); err == nil {
+		srv := previous
+		if srv == nil {
+			srv, _ = m.serverLocked(r.Subject, p.server)
+		}
+		if srv != nil {
 			if t, ok := m.stillOpens(r, srv, by); ok {
 				m.revokeLater(srv, t)
 			}
@@ -732,7 +861,7 @@ func (m *Manager) sweep() {
 	}
 	for p, e := range m.opened {
 		if e.unsaved && e.renewing == nil {
-			if srv, err := m.server(p.server); err == nil {
+			if srv, err := m.serverLocked(m.store.records[p].Subject, p.server); err == nil {
 				_ = m.saveRenewed(p, srv, e)
 			}
 		}

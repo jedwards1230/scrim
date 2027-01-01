@@ -634,16 +634,17 @@ func forwardableGroups(groups []string) ([]string, int) {
 // closed: a newly-added tool requires the stronger scope until classified here).
 var toolScopes = map[string]string{
 	// read
-	"guide":         scopeRead,
-	"list":          scopeRead,
-	"link":          scopeRead,
-	"status":        scopeRead,
-	"snaps":         scopeRead,
-	"show_versions": scopeRead,
-	"list_files":    scopeRead,
-	"read_file":     scopeRead,
-	"list_grants":   scopeRead,
-	"path":          scopeRead,
+	"guide":                  scopeRead,
+	"list":                   scopeRead,
+	"list_connected_servers": scopeRead,
+	"link":                   scopeRead,
+	"status":                 scopeRead,
+	"snaps":                  scopeRead,
+	"show_versions":          scopeRead,
+	"list_files":             scopeRead,
+	"read_file":              scopeRead,
+	"list_grants":            scopeRead,
+	"path":                   scopeRead,
 	// canvas storage (#201, hub mode only)
 	"canvas_capabilities": scopeRead,
 	"list_comments":       scopeRead,

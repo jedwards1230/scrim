@@ -27,7 +27,7 @@ data:
   {{- with .Values.hub.oidc.postLogoutRedirectUrl }}
   SCRIM_OIDC_POST_LOGOUT_REDIRECT_URL: {{ . | quote }}
   {{- end }}
-  {{- if .Values.hub.toolServers }}
+  {{- if or .Values.hub.toolServers .Values.hub.allowPersonalToolServers }}
   SCRIM_TOOL_SERVERS_FILE: /etc/scrim/tools/servers.json
   SCRIM_TOOL_SECRET_FILE: {{ printf "/etc/scrim/tool-secrets/%s" .Values.secrets.keys.toolSecret | quote }}
   {{- with .Values.hub.toolPageAuthors }}
@@ -37,7 +37,7 @@ data:
   {{- range $k, $v := .Values.hub.extraEnv }}
   {{ $k }}: {{ $v | quote }}
   {{- end }}
-{{- if .Values.hub.toolServers }}
+{{- if or .Values.hub.toolServers .Values.hub.allowPersonalToolServers }}
 ---
 # A ConfigMap of its own: the one above is imported whole as environment.
 apiVersion: v1
@@ -48,6 +48,10 @@ metadata:
     {{- include "scrim.labels" . | nindent 4 }}
     {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 4 }}
 data:
-  servers.json: {{ dict "servers" .Values.hub.toolServers | toPrettyJson | quote }}
+  {{- $tools := dict "servers" .Values.hub.toolServers }}
+  {{- if .Values.hub.allowPersonalToolServers }}
+  {{- $_ := set $tools "allow_personal_servers" true }}
+  {{- end }}
+  servers.json: {{ $tools | toPrettyJson | quote }}
 {{- end }}
 {{- end }}

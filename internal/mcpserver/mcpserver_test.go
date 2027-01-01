@@ -616,13 +616,13 @@ func TestNewServerRegistersAllTools(t *testing.T) {
 		got[tool.Name] = true
 	}
 	// Local mode registers every tool, including path (local-only).
-	for _, want := range []string{"guide", "add", "list", "link", "copy_canvas", "path", "rm", "snap", "snaps", "revert", "status", "list_files", "read_file", "write_file", "edit_file", "post_file", "push", "share_canvas", "list_grants", "unshare_canvas"} {
+	for _, want := range []string{"guide", "add", "list", "list_connected_servers", "link", "copy_canvas", "path", "rm", "snap", "snaps", "revert", "status", "list_files", "read_file", "write_file", "edit_file", "post_file", "push", "share_canvas", "list_grants", "unshare_canvas"} {
 		if !got[want] {
 			t.Errorf("tool %q not registered", want)
 		}
 	}
-	if len(got) != 20 {
-		t.Errorf("registered %d tools, want 20: %v", len(got), got)
+	if len(got) != 21 {
+		t.Errorf("registered %d tools, want 21: %v", len(got), got)
 	}
 }
 
