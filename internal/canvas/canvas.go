@@ -209,6 +209,7 @@ type Info struct {
 	ID          string
 	Title       string
 	Description string
+	Labels      []string
 	// Icon is the canvas's emoji glyph: either an explicit value given at
 	// creation time, or a deterministic default derived from ID (see
 	// DefaultIcon) when none was given.
@@ -308,6 +309,7 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 		PreviousOwner:        existing.PreviousOwner,
 		PreviousOwnerSubject: existing.PreviousOwnerSubject,
 		Grants:               existing.Grants,
+		Labels:               existing.Labels,
 	}
 	m.setOwner(owner)
 	if existing.Owner != "" {
@@ -317,7 +319,7 @@ func create(canvasesDir, metaDir, id, title, description, icon string, owner Ref
 	// grants) leaves no metadata file at all -- matching the pre-owner
 	// behavior, so a delete of such a canvas has nothing to remove.
 	if m.Title == "" && m.Description == "" && m.Icon == "" && m.Owner == "" && m.OwnerSubject == "" &&
-		m.PreviousOwner == "" && m.PreviousOwnerSubject == "" && len(m.Grants) == 0 {
+		m.PreviousOwner == "" && m.PreviousOwnerSubject == "" && len(m.Grants) == 0 && len(m.Labels) == 0 {
 		return dir, nil
 	}
 	if err := writeMeta(metaDir, id, m); err != nil {
@@ -1027,8 +1029,9 @@ func UpdateSubjects(metaDir, id string, edit func(*Subjects) bool) (bool, error)
 }
 
 type meta struct {
-	Title       string `json:"title,omitempty"`
-	Description string `json:"description,omitempty"`
+	Title       string   `json:"title,omitempty"`
+	Description string   `json:"description,omitempty"`
+	Labels      []string `json:"labels,omitempty"`
 	// Icon is only populated here when explicitly given (e.g. `scrim add
 	// --icon`); an empty Icon means Info.Icon falls back to DefaultIcon(id).
 	Icon string `json:"icon,omitempty"`
@@ -1189,6 +1192,7 @@ func infoFrom(id string, m meta) Info {
 		ID:            id,
 		Title:         m.Title,
 		Description:   m.Description,
+		Labels:        m.Labels,
 		Icon:          cmp.Or(m.Icon, DefaultIcon(id)),
 		Color:         DefaultColor(id),
 		Owner:         m.owner(),

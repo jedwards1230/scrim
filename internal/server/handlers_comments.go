@@ -46,14 +46,16 @@ type commentInput struct {
 	DeliveryID      string         `json:"delivery_id"`
 	OfferAssignment bool           `json:"offer_assignment"`
 	Anchor          *commentAnchor `json:"anchor"`
+	SuggestedLabel  string         `json:"suggested_label"`
 }
 
 type commentPage struct {
-	Version    string         `json:"version"`
-	CanComment bool           `json:"can_comment"`
-	CanManage  bool           `json:"can_manage"`
-	Threads    []publicThread `json:"threads"`
-	Agents     []commentAgent `json:"agents"`
+	Version       string         `json:"version"`
+	CanComment    bool           `json:"can_comment"`
+	CanManage     bool           `json:"can_manage"`
+	CanEditLabels bool           `json:"can_edit_labels,omitempty"`
+	Threads       []publicThread `json:"threads"`
+	Agents        []commentAgent `json:"agents"`
 }
 
 type publicThread struct {
@@ -174,6 +176,7 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 	}
 	if action == "list" {
 		page := d.page(a, version, agents)
+		page.CanEditLabels = a.claims.Can(identity.Edit, owner, grants)
 		if s.recoveryOnly(r, a.claims, deviceFrom(r.Context())) {
 			page.CanComment = false
 		}
@@ -195,11 +198,19 @@ func (s *Server) commentsLocked(r *http.Request, id, action string, in commentIn
 		if in.Version != version {
 			return http.StatusConflict, nil
 		}
+		var label string
+		if in.SuggestedLabel != "" {
+			label, err = canvas.NormalizeLabel(in.SuggestedLabel)
+			if err != nil {
+				return http.StatusBadRequest, nil
+			}
+		}
 		m := reviewMessage{
 			Principal: a.principal,
 			messageText: messageText{
 				ID: rand.Text(), Body: in.Body, Version: version,
 				Author: a.author, Agent: a.agent, CreatedAt: time.Now().UTC(),
+				SuggestedLabel: label,
 			},
 		}
 		if in.OfferAssignment {

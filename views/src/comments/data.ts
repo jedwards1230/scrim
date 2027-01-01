@@ -5,6 +5,7 @@ import type { CallToolResult } from "../shared/host.ts";
 export interface Message {
   id: string;
   body: string;
+  suggestedLabel: string;
   author: string;
   agent: string;
   version: string;
@@ -56,6 +57,7 @@ export function parseComments(result: CallToolResult): Comments | null {
     const messages = (Array.isArray(thread.messages) ? thread.messages : []).filter(isFields).map((message) => ({
       id: text(message.id),
       body: text(message.body),
+      suggestedLabel: text(message.suggested_label),
       author: text(message.author),
       agent: text(message.agent),
       version: text(message.version),

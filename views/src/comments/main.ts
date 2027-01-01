@@ -10,6 +10,11 @@ import "./style.css";
 const MAX_REPLY_BYTES = 8 << 10;
 const root = document.getElementById("root")!;
 
+interface Reply {
+  body: string;
+  suggestedLabel: string;
+}
+
 class View {
   private data: Comments;
   private current = 0;
@@ -23,7 +28,7 @@ class View {
   private reads = 0;
   private reading: Promise<unknown> = Promise.resolve();
   private resolved: string | null = null; // the thread Undo reopens
-  private readonly replies = new Map<string, string>(); // unsent text by thread; an entry means the box is open
+  private readonly replies = new Map<string, Reply>(); // unsent drafts by thread; an entry means the box is open
   private readonly quotes = new Map<string, string>();
   private readonly chosen = new Map<string, string>(); // texts handed to the chat, by thread
   private readonly source: Quotes;
@@ -75,13 +80,14 @@ class View {
       const others = this.canvas ? ` on ${this.canvas}` : "";
       return paint(root, [el("p", { class: "wrap" }, `No open comments${others}.`), this.age(), this.status()], focus);
     }
+    const reply = this.replies.get(thread.id);
     const count = threads.length === 1 ? "1 open comment" : `Comment ${this.current + 1} of ${threads.length} open`;
     const step = (by: number, key: string) => el("button", { type: "button", class: "plain", key, disabled: Boolean(this.busy), onclick: () => this.go(by) }, by < 0 ? "Previous" : "Next");
     paint(
       root,
       [
         el("div", { class: "row head" }, el("p", { class: "muted small grow" }, count), threads.length > 1 && step(-1, "previous"), threads.length > 1 && step(1, "next")),
-        el("div", { class: "two" }, this.place(thread), el("div", { class: "side" }, this.messages(thread), this.stale(thread), this.replies.has(thread.id) ? this.replyBox(thread) : this.actions(thread))),
+        el("div", { class: "two" }, this.place(thread), el("div", { class: "side" }, this.messages(thread), this.stale(thread), reply ? this.replyBox(thread, reply) : this.actions(thread))),
         this.age(),
         this.status(),
       ],
@@ -114,7 +120,8 @@ class View {
       { class: "messages", key: `messages ${thread.id}`, role: "group", "aria-label": "Messages" },
       ...thread.messages.map((message) => {
         const line = [byline(message, this.everyone), when(message.createdAt, now, this.host.locale, this.host.timeZone)].filter(Boolean).join(", ");
-        return el("div", { class: "message" }, el("p", { class: "muted small wrap" }, line), el("p", { class: "body wrap" }, message.body));
+        return el("div", { class: "message" }, el("p", { class: "muted small wrap" }, line), el("p", { class: "body wrap" }, message.body),
+          message.suggestedLabel && el("p", { class: "muted small wrap suggestion" }, `Suggested label: ${message.suggestedLabel}`));
       }),
     );
   }
@@ -137,28 +144,34 @@ class View {
   }
 
   // Not a form: a chat app's sandbox may block forms, submit events included.
-  private replyBox(thread: Thread): HTMLElement {
+  private replyBox(thread: Thread, reply: Reply): HTMLElement {
     const name = personName(thread.messages[0]!.author, this.everyone);
-    const input = el("input", {
-      type: "text",
-      key: "text",
-      "aria-label": "Reply",
-      placeholder: `Reply to ${name}`,
-      autocomplete: "off",
-      readonly: Boolean(this.busy),
-      oninput: () => this.replies.set(thread.id, input.value),
-      onkeydown: (event) => {
-        const { key, isComposing } = event as KeyboardEvent;
-        if (this.busy || isComposing) return;
-        if (key === "Escape") this.closeReply(thread);
-        if (key === "Enter") void this.post(thread);
-      },
-    });
-    input.value = this.replies.get(thread.id) ?? "";
+    const field = (key: string, label: string, placeholder: string, part: keyof Reply) => {
+      const input = el("input", {
+        type: "text",
+        key,
+        "aria-label": label,
+        placeholder,
+        autocomplete: "off",
+        readonly: Boolean(this.busy),
+        oninput: () => { reply[part] = input.value; },
+        onkeydown: (event) => {
+          const { key, isComposing } = event as KeyboardEvent;
+          if (this.busy || isComposing) return;
+          if (key === "Escape") this.closeReply(thread);
+          if (key === "Enter") void this.post(thread);
+        },
+      });
+      input.value = reply[part];
+      return input;
+    };
     return el(
       "div",
-      { class: "row actions" },
-      input,
+      { class: "row actions reply-box" },
+      field("text", "Reply", `Reply to ${name}`, "body"),
+      el("label", { class: "suggestion-field" },
+        el("span", { class: "muted small" }, "Suggested label (optional)"),
+        field("suggested-label", "Suggested label (optional)", "e.g. Needs review", "suggestedLabel")),
       el("button", { type: "button", key: "post", disabled: Boolean(this.busy), onclick: () => void this.post(thread) }, "Post reply"),
       el("button", { type: "button", class: "plain", key: "cancel", disabled: Boolean(this.busy), onclick: () => this.closeReply(thread) }, "Cancel"),
     );
@@ -196,7 +209,7 @@ class View {
   }
 
   private openReply(thread: Thread): void {
-    this.replies.set(thread.id, "");
+    this.replies.set(thread.id, { body: "", suggestedLabel: "" });
     this.resolved = null;
     this.say("");
     this.draw("text");
@@ -259,14 +272,23 @@ class View {
   }
 
   private async post(thread: Thread): Promise<void> {
-    const body = (this.replies.get(thread.id) ?? "").trim();
-    if (!body || this.busy) return;
+    const draft = this.replies.get(thread.id);
+    const body = draft?.body.trim();
+    if (!draft || !body || this.busy) return;
     if (new TextEncoder().encode(body).length > MAX_REPLY_BYTES) {
       this.say("That reply is too long. The limit is 8 KB.", true);
       return this.draw();
     }
+    const label = draft.suggestedLabel.replace(/^\p{White_Space}+|\p{White_Space}+$/gu, "");
+    if (/\p{Cc}/u.test(draft.suggestedLabel) || [...label].length > 48) {
+      this.say("Suggested labels can have at most 48 characters and no control characters.", true);
+      return this.draw("suggested-label");
+    }
     this.start("Posting…");
-    const outcome = await this.host.write("post_comment", { id: this.canvas, version: this.data.version, thread_id: thread.id, body });
+    const outcome = await this.host.write("post_comment", {
+      id: this.canvas, version: this.data.version, thread_id: thread.id, body,
+      ...(label ? { suggested_label: label } : {}),
+    });
     if (outcome.state !== "done") return this.failed(outcome, "reply");
     this.replies.delete(thread.id);
     // Read it back rather than guess how the hub attributes it.

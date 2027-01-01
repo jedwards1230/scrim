@@ -89,6 +89,7 @@ func (s *Server) routes() http.Handler {
 		// every other machine-API write -- no extra gate code.
 		mux.HandleFunc("PATCH /api/canvases/{id}/files/{path...}", s.handleEditCanvasFile)
 		mux.HandleFunc("POST /api/canvases/{id}/copy", s.handleCopyCanvas)
+		mux.HandleFunc("PATCH /api/canvases/{id}/labels", s.handleUpdateCanvasLabels)
 
 		// Canvas storage (#200): the data a sandboxed canvas keeps through the
 		// shell's scrim.storage bridge, and the machine API to a canvas's shared

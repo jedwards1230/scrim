@@ -1010,6 +1010,63 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/canvases/{id}/labels:
+    patch:
+      tags: [canvases]
+      operationId: updateCanvasLabels
+      summary: Add or remove labels on a hub canvas.
+      description: >-
+        Hub only. Requires Editor or stronger. Browser sessions must prove same origin.
+        Removals are applied before additions, atomically against the current label set.
+        Adding an existing label or removing an absent one has no effect. Labels do not
+        change the canvas's content version or create a snapshot.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/CanvasId'
+      requestBody:
+        required: true
+        description: Additions and removals. At least one list must be nonempty.
+        content:
+          application/json:
+            example: {add: [Needs review], remove: [Draft]}
+            schema:
+              type: object
+              properties:
+                add:
+                  type: array
+                  items: {$ref: '#/components/schemas/CanvasLabel'}
+                remove:
+                  type: array
+                  items: {$ref: '#/components/schemas/CanvasLabel'}
+      responses:
+        '200':
+          description: The resulting label set.
+          content:
+            application/json:
+              example: {labels: [Needs review]}
+              schema:
+                type: object
+                required: [labels]
+                properties:
+                  labels:
+                    type: array
+                    maxItems: 20
+                    items: {$ref: '#/components/schemas/CanvasLabel'}
+        '400':
+          $ref: '#/components/responses/BadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '413':
+          $ref: '#/components/responses/PayloadTooLarge'
+        '500':
+          $ref: '#/components/responses/InternalError'
+
   /api/canvases/{id}/capabilities:
     get:
       tags: [canvases]
@@ -3581,6 +3638,7 @@ components:
         version: {type: string, description: Current opaque canvas content version.}
         can_comment: {type: boolean}
         can_manage: {type: boolean}
+        can_edit_labels: {type: boolean, description: When true, the caller can apply label suggestions.}
         threads:
           type: array
           items: {$ref: '#/components/schemas/CommentThread'}
@@ -3649,6 +3707,8 @@ components:
         version: {type: string, description: Canvas content version reviewed by this message.}
         created_at: {type: string, format: date-time}
         can_delete: {type: boolean}
+        suggested_label:
+          $ref: '#/components/schemas/CanvasLabel'
     CreateCommentRequest:
       type: object
       required: [body, version]
@@ -3656,6 +3716,10 @@ components:
         body: {type: string, maxLength: 8192, description: At most 8 KiB measured in UTF-8 bytes.}
         version: {type: string, description: Current canvas content version from listComments.}
         thread_id: {type: string, description: Root message ID for a reply. Omit to start a thread.}
+        suggested_label:
+          $ref: '#/components/schemas/CanvasLabel'
+          type: string
+          description: Optional recommendation only; it does not change the canvas's labels.
         anchor:
           $ref: '#/components/schemas/CommentAnchor'
         offer_assignment: {type: boolean, default: false, description: Let other Editors select this posting agent on this canvas. Requires an Editor device or OAuth agent on an Accounts hub.}
@@ -4032,6 +4096,10 @@ components:
         - sse_clients
         - active
 
+    CanvasLabel:
+      type: string
+      description: Case-sensitive plain text, 1–48 Unicode characters after trimming, with no control characters.
+      examples: [Needs review]
     Canvas:
       type: object
       description: One canvas, as returned by the canvas CRUD routes.
@@ -4042,6 +4110,11 @@ components:
           type: string
         description:
           type: string
+        labels:
+          type: array
+          description: Labels visible to anyone who can view this canvas. Omitted when empty or on a local daemon.
+          maxItems: 20
+          items: {$ref: '#/components/schemas/CanvasLabel'}
         icon:
           type: string
           description: Emoji glyph — the value given at creation, or a deterministic default derived from the id.
@@ -4084,8 +4157,8 @@ components:
         can_edit:
           type: boolean
           description: >-
-            `true` in a hub's list when the caller's role lets it change the canvas's files and
-            restore snapshots; otherwise omitted. A browser session still can't write files.
+            `true` in a hub's list when the caller's role lets it change canvas files or labels
+            and restore snapshots; otherwise omitted. Browser sessions cannot use the bearer-only file routes.
             Descriptive only: the hub checks again on every change. Additive.
       required:
         - id

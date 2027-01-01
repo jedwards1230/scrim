@@ -9,8 +9,9 @@ Tools: `guide`, `add`, `list`, `link`, `copy_canvas`, `rm`, `snap`, `snaps`, `re
 disk isn't yours; plus `path` in local mode only — a server-local
 directory has no remote meaning — and `list_canvas_data`, `get_canvas_data`,
 `set_canvas_data`, `delete_canvas_data` in hub mode only, since the local
-daemon has no canvas storage). `list_deleted` and `restore_deleted` are hub-only for
-the same reason. Eight [feedback tools](#reviewing-feedback) are also hub-only.
+daemon has no canvas storage). `list_deleted`, `restore_deleted` and
+`update_canvas_labels` are also hub-only, as are the eight
+[feedback tools](#reviewing-feedback).
 `show_canvas` and `show_versions`, hub-only too, and `show_comments`, one of the feedback tools, each open
 an [app in the chat](#mcp-apps).
 
@@ -20,6 +21,13 @@ The server also teaches an agent how to use it: see [the agent skill](#the-agent
   features for this connection. `write` means changing shared values or posting
   feedback; neither includes the other or gives permission to edit files.
   Discovery never substitutes for a grant. Viewer storage is browser-only.
+- On a hub, `list` includes each visible canvas's applied `labels` if it has
+  any. Use it to discover existing labels; there is no global catalog.
+  `update_canvas_labels` takes `id` and optional `add` and `remove` lists of
+  label names. It returns the canvas's resulting `labels` array. It needs
+  `scrim:write` and canvas edit access. Names are trimmed, case-sensitive
+  plain text of 1–48 characters with no control characters; a canvas can have
+  up to 20 labels.
 - `snaps` includes [undo points](hub.md#version-history) for pushes, posts and
   guarded edits when the caller can edit. Match `revision.result` to the change to undo.
   Pass the entry’s `name` as `snapshot` to `revert` with the live version you
@@ -168,9 +176,11 @@ per agent. Clients sharing a credential share its inbox.
    the current files with `read_file` before responding to stale feedback.
 3. `post_comment` takes `id`, `body` and the `version` reviewed. Include
    `thread_id` for a reply or omit it to start a discussion without an
-   assignment. On `409`, review the changes before retrying. An Editor agent
-   may explicitly set `offer_assignment: true` to appear in other Editors’
-   pickers on this canvas. Posting alone does not opt in.
+   assignment. Set `suggested_label` to propose one label without applying
+   it; it then appears on the message in `list_comments` and `show_comments`.
+   On `409`, review the changes before retrying. An Editor agent may explicitly
+   set `offer_assignment: true` to appear in other Editors’ pickers on this
+   canvas. Posting alone does not opt in.
 4. `resolve_comment` and `reopen_comment` take `id` and `thread_id`;
    `delete_comment` takes `id` and `comment_id`. Follow `can_resolve` and
    `can_delete`. All five mutations, including acknowledgement, require
@@ -225,7 +235,9 @@ a light and a dark fallback for one that sends none.
   `list_comments` for everything else.
 - Its buttons call `post_comment`, `resolve_comment` and `reopen_comment`. It
   offers a button only where `can_comment` or `can_resolve` allows it. A reply is
-  attributed to the connection, like any other post (`Chat for mara`).
+  attributed to the connection, like any other post (`Chat for mara`). A reply
+  can include a suggested label. Suggestions are shown with their messages;
+  to apply one, open the canvas in the browser.
 - A chat opened again later shows the old answer, so the app reads the comments
   again when it opens, and says "As of 14:02" if that fails.
 - It names people by the part of their email address before the `@`, and adds

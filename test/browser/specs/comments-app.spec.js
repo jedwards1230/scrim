@@ -30,7 +30,7 @@ async function post(hub, id, comment) {
 
 const button = (app, name) => app.getByRole("button", { name, exact: true });
 
-test("a person's comment is answered, resolved and reopened from the chat", async ({ hubPage, page, mcpHub: hub }) => {
+test("a person's comment is answered, resolved and reopened from the chat", async ({ hubPage, page, mcpHub: hub }, info) => {
   const errors = trackErrors(page);
   await postComment(await openComments(hubPage, hub, "reply"), "Can the island be <b>longer</b>?");
   await post(hub, "reply", { body: "Second comment" });
@@ -43,12 +43,24 @@ test("a person's comment is answered, resolved and reopened from the chat", asyn
   await expect(app.locator("body")).not.toContainText("@");
 
   await button(app, "Reply").click();
-  await expect(app.getByRole("textbox")).toBeFocused();
-  await app.getByRole("textbox").fill("It can, up to 240 cm.");
-  await app.getByRole("textbox").press("Enter");
+  const reply = app.getByRole("textbox", { name: "Reply" });
+  const suggestion = app.getByRole("textbox", { name: "Suggested label (optional)" });
+  await expect(reply).toBeFocused();
+  await reply.fill("It can, up to 240 cm.");
+  await suggestion.fill("Kitchen plan");
+  if (process.env.SCRIM_LABELS_PROOF) {
+    await app.locator("#root").screenshot({ path: info.outputPath("comments-label-composer.png") });
+  }
+  await suggestion.press("Enter");
   await expect(app.getByText("Reply posted.").first()).toBeVisible();
   await expect(messages).toContainText("Chat for person");
-  expect((await list(hub, "reply")).threads[0].messages.map(({ body }) => body)).toEqual(["Can the island be <b>longer</b>?", "It can, up to 240 cm."]);
+  await expect(messages.getByText("Suggested label: Kitchen plan", { exact: true })).toBeVisible();
+  const replies = (await list(hub, "reply")).threads[0].messages;
+  expect(replies.map(({ body }) => body)).toEqual(["Can the island be <b>longer</b>?", "It can, up to 240 cm."]);
+  expect(replies[1].suggested_label).toBe("Kitchen plan");
+  if (process.env.SCRIM_LABELS_PROOF) {
+    await app.locator("#root").screenshot({ path: info.outputPath("comments-label-posted.png") });
+  }
 
   await button(app, "Resolve").click();
   await expect(messages).toContainText("Second comment");
@@ -132,11 +144,15 @@ test("a reply to a page that changed keeps its text, and a lost answer is not ca
   const { app } = await openApp(page, hub.mcpURL, "show_comments", { id: "changed" }, { onCall });
   await expect(app.getByText("Island with two stools")).toBeVisible();
   await button(app, "Reply").click();
-  await app.getByRole("textbox").fill("Yes, it is");
+  const reply = app.getByRole("textbox", { name: "Reply" });
+  const suggestion = app.getByRole("textbox", { name: "Suggested label (optional)" });
+  await reply.fill("Yes, it is");
+  await suggestion.fill("Needs review");
   await mcpRequest(hub.mcpURL, "tools/call", { name: "write_file", arguments: { id: "changed", path: "index.html", content: "<h1>New</h1><h2>Something else</h2>" } });
   await button(app, "Post reply").click();
   await expect(app.getByText(/changed in the meantime/).first()).toBeVisible();
-  await expect(app.getByRole("textbox")).toHaveValue("Yes, it is");
+  await expect(reply).toHaveValue("Yes, it is");
+  await expect(suggestion).toHaveValue("Needs review");
   await expect(app.getByText("Written on an earlier version, so the spot may have moved.")).toBeVisible();
   await expect(app.locator(".place")).toHaveText("About this heading");
   await button(app, "Post reply").click();
@@ -179,12 +195,13 @@ test("a reply being written is left alone by the read on open", async ({ page, m
   let reads = 0;
   const { app } = await openApp(page, hub.mcpURL, "show_comments", { id: "written" }, { onCall: async ({ name }) => { if (name === "list_comments" && ++reads === 1) await held; } });
   await button(app, "Reply").click();
-  await app.getByRole("textbox").fill("Halfway through");
+  const reply = app.getByRole("textbox", { name: "Reply" });
+  await reply.fill("Halfway through");
   release();
-  await app.getByRole("textbox").press("End");
-  await app.getByRole("textbox").pressSequentially(" it");
-  await expect(app.getByRole("textbox")).toHaveValue("Halfway through it");
-  await app.getByRole("textbox").press("Enter");
+  await reply.press("End");
+  await reply.pressSequentially(" it");
+  await expect(reply).toHaveValue("Halfway through it");
+  await reply.press("Enter");
   await expect(app.getByText("Reply posted.").first()).toBeVisible();
   expect((await list(hub, "written")).threads[0].messages.map(({ body }) => body)).toEqual(["First", "Halfway through it"]);
 });

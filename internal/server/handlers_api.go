@@ -446,6 +446,7 @@ func (s *Server) canvasResponse(info canvas.Info, c identity.Claims) apiclient.C
 	if !s.isHub() || info.MetaErr != nil {
 		return resp
 	}
+	resp.Labels = info.Labels
 	if !c.Can(identity.ListGrants, ownerOrAdmin(info.Owner), info.Grants) {
 		resp.Owner, resp.Grants = "", nil
 		v := apiclient.HiddenVisibility(s.visibilityEnforced())

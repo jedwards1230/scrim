@@ -93,6 +93,25 @@ canvas for everyone. It goes to [Recently deleted](#recently-deleted), where you
 can restore it for 30 days unless the hub is set otherwise. The link to it is at
 the top of the gallery.
 
+### Canvas labels
+
+The hub gallery shows labels on every card. Search by canvas name or
+description, filter by label (or show only unlabeled canvases), and sort by
+title or last update. Anyone who can open a canvas, including a share-link
+viewer, can also see its labels in the title menu.
+
+On an Accounts hub, Owners and Editors can edit labels from the gallery.
+Choose an existing label drawn only from canvases you can see, or type a new
+one. Names are case-sensitive and limited to 48 characters; a canvas can
+carry up to 20 labels. Labels belong to the canvas, not a content version:
+pushing files or restoring an earlier version does not change them.
+
+Commenters can suggest a label when posting or replying. A suggestion is
+part of the comment, not an applied label. An Editor can select **Apply label**
+in the discussion to add it without changing the comment. Agents with Edit
+access can also add or remove labels with the hub MCP tool
+`update_canvas_labels` or `PATCH /api/canvases/{id}/labels`.
+
 ## Hub modes
 
 A hub runs in one of two modes. An **Open** hub has no accounts: whoever passes

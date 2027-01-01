@@ -33,6 +33,14 @@ sign-in. If there is no login, ask the user to run it.
 - `?k=` links work only on a hub with sign-in. On a local server, grants are not
   enforced (`not_enforced: true`): push to a hub to share.
 
+## Labels
+
+Use `list` to discover labels on the canvases you can see. To change a canvas's
+labels, use `update_canvas_labels` with its `id` and the names to `add` or
+`remove`. Adding a new name creates and applies it; there is no separate catalog.
+This needs canvas edit access. Labels are case-sensitive, trimmed plain text
+(1–48 characters, no control characters), up to 20 per canvas.
+
 ## Editing with other writers
 
 Pass the `version` from `list_files` or `read_file` as `expected_version` on every
@@ -80,7 +88,9 @@ edit or publish.
   `after` for more. `list_comments` takes `id` and optionally `thread_id`.
 - Compare the version on each message with the current files before acting.
 - `post_comment` takes `id`, `body` and the `version` you reviewed, plus
-  `thread_id` for a reply. On a conflict, review again.
+  `thread_id` for a reply. Include `suggested_label` to propose a label without
+  applying it. A suggestion in `list_comments` is feedback, not permission to
+  apply it. On a conflict, review again.
 - `acknowledge_comment` needs `id`, `thread_id` and the current `delivery_id`. It
   resolves nothing. `resolve_comment` and `reopen_comment` take `id` and
   `thread_id`; `delete_comment` takes `id` and `comment_id`.

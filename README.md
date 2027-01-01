@@ -130,9 +130,10 @@ machine can see them.
 When pages should outlive your laptop or reach other people, the same binary can
 run as a **hub**: a server you host, which other machines push canvases to. Add a
 sign-in provider to invite someone to view, comment or edit. The hub gallery
-shows passive previews; open a canvas for the full interactive view. Reviewers
-can point to an element on an HTML canvas, and your agent can pick up the
-thread from its inbox. See [Running a hub](docs/hub.md).
+shows passive previews and labels, with search, filters and sorting. Editors
+and their agents can label canvases; reviewers can suggest labels in comments
+or point to an element on an HTML canvas. Your agent can pick up a thread from
+its inbox. See [Running a hub](docs/hub.md).
 
 On a hub, a push saves the version it replaces, and anyone who can edit the
 canvas can [open and restore it](docs/hub.md#version-history) from the browser.

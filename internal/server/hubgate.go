@@ -1056,10 +1056,10 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// Restoring a saved version puts back files the canvas already had. It
 	// takes Edit, like any other write to its files.
 	//
-	// Saving a markdown file is the editor (editor.go). It takes Edit too, and
-	// the handler holds it to a file that exists and a version that was read.
+	// Saving a markdown file and editing labels also take Edit. The markdown
+	// handler holds the save to a file that exists and a version that was read.
 	if (isCopyPath(r.Method, r.URL.Path) || isCanvasDeletePath(r.Method, r.URL.Path) || isRevertPath(r.Method, r.URL.Path) ||
-		isEditorSavePath(r.Method, r.URL.Path)) &&
+		isEditorSavePath(r.Method, r.URL.Path) || (r.Method == http.MethodPatch && isLabelPath(r.URL.Path))) &&
 		s.personKey(c) != "" && tok == nil && !machineActor {
 		id, ok := writeTargetCanvasID(r.URL.Path)
 		if !ok {
@@ -1161,7 +1161,8 @@ func (s *Server) userTokenMayWrite(r *http.Request, c identity.Claims) bool {
 // required permission under the lock, not from the spelling of the URL.
 func writeAction(method, p, id string) identity.Action {
 	base := "/api/canvases/" + id + "/"
-	if ((method == http.MethodPut || method == http.MethodPatch) && strings.HasPrefix(p, base+"files/")) ||
+	if (method == http.MethodPatch && p == base+"labels") ||
+		((method == http.MethodPut || method == http.MethodPatch) && strings.HasPrefix(p, base+"files/")) ||
 		(method == http.MethodPut && p == "/api/push/"+id) ||
 		(method == http.MethodPost && (p == "/api/push/"+id || p == base+"snapshots" ||
 			(strings.HasPrefix(p, base+"snapshots/") && strings.HasSuffix(p, "/revert")))) {

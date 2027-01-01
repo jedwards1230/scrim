@@ -194,7 +194,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 	}, s.handleAdd)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "list",
-		Description: "List registered canvases.",
+		Description: "List registered canvases. On a hub this lists only canvases visible to this connection, with their applied labels. Reuse labels from this list; there is no separate label catalog.",
 		Annotations: toolAnnotations("list", "List canvases", false, true),
 	}, s.handleList)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -278,6 +278,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 	// so in local mode they are simply absent, like `path` in hub mode.
 	if remote, ok := b.(*hubBackend); ok {
 		registerCommentTools(srv, remote)
+		registerLabelTool(srv, remote)
 		registerCardTool(srv, remote)
 		registerVersionsTool(srv, remote)
 		registerDeletedTools(srv, remote)
@@ -424,6 +425,7 @@ type canvasSummary struct {
 	Owner      string                `json:"owner,omitempty"`
 	Visibility *apiclient.Visibility `json:"visibility,omitempty"`
 	CanEdit    bool                  `json:"-"` // for show_versions; not part of list's output
+	Labels     []string              `json:"labels,omitempty"`
 }
 
 type listOutput struct {
@@ -436,12 +438,17 @@ func (s *server) handleList(ctx context.Context, _ *mcp.CallToolRequest, _ listI
 		return errorResult(err.Error()), listOutput{}, nil
 	}
 	out := listOutput{Canvases: make([]canvasSummary, 0, len(canvases))}
+	var text strings.Builder
+	fmt.Fprintf(&text, "%d canvas(es)", len(canvases))
 	for _, c := range canvases {
 		// canvasSummary is CanvasInfo's wire shape -- identical fields, JSON
 		// tags added -- so a direct conversion is exact.
 		out.Canvases = append(out.Canvases, canvasSummary(c))
+		if len(c.Labels) > 0 {
+			fmt.Fprintf(&text, "\n%s labels: %q", c.ID, c.Labels)
+		}
 	}
-	return textResult(fmt.Sprintf("%d canvas(es)", len(out.Canvases))), out, nil
+	return textResult(text.String()), out, nil
 }
 
 // ── tool: link ───────────────────────────────────────────────────────────--

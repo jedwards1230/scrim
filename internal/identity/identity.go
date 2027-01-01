@@ -166,8 +166,8 @@ const (
 	// ManageComments resolves or deletes anyone's comments, assigns them to an
 	// agent, and receives them as that agent.
 	ManageComments
-	// Edit changes the canvas's files, takes and reverts to snapshots, and
-	// sees the automatic ones, which name who wrote them.
+	// Edit changes the canvas's files and labels, takes and reverts to
+	// snapshots, and sees the automatic ones, which name who wrote them.
 	Edit
 	// ListGrants reads who the canvas is shared with.
 	ListGrants

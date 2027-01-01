@@ -36,12 +36,13 @@ type reviewThread struct {
 // These fields alone are public. Never marshal a stored discussion into an
 // HTTP response: it includes stable principals and private routing keys.
 type messageText struct {
-	ID        string    `json:"id"`
-	Body      string    `json:"body"`
-	Version   string    `json:"version"`
-	Author    string    `json:"author"`
-	Agent     string    `json:"agent,omitempty"`
-	CreatedAt time.Time `json:"created_at"`
+	ID             string    `json:"id"`
+	Body           string    `json:"body"`
+	Version        string    `json:"version"`
+	Author         string    `json:"author"`
+	Agent          string    `json:"agent,omitempty"`
+	CreatedAt      time.Time `json:"created_at"`
+	SuggestedLabel string    `json:"suggested_label,omitempty"`
 }
 
 type reviewMessage struct {

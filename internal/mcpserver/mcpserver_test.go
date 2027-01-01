@@ -627,8 +627,7 @@ func TestNewServerRegistersAllTools(t *testing.T) {
 }
 
 // TestToolSurfacePerMode asserts the self-describing tool surface: `path` is
-// present in local mode and ABSENT in hub mode, while
-// read_file/write_file/edit_file are present in both.
+// local-only, `update_canvas_labels` is hub-only, and file tools are on both.
 func TestToolSurfacePerMode(t *testing.T) {
 	cfg := config.Config{Dir: t.TempDir(), Host: "127.0.0.1", Port: 7799}
 	cases := []struct {
@@ -652,6 +651,9 @@ func TestToolSurfacePerMode(t *testing.T) {
 			}
 			if got["path"] != tc.wantPath {
 				t.Errorf("path present = %v, want %v (%s mode)", got["path"], tc.wantPath, tc.name)
+			}
+			if want := tc.hub != nil; got["update_canvas_labels"] != want {
+				t.Errorf("update_canvas_labels present = %v, want %v (%s mode)", got["update_canvas_labels"], want, tc.name)
 			}
 			for _, want := range []string{"read_file", "write_file", "edit_file", "post_file"} {
 				if !got[want] {
