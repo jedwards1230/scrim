@@ -750,9 +750,11 @@ canvas of a hub with tool servers. */}}
   function actionReviewed() { return actionAtEnd(actionBody) && actionAtEnd(actionDialog); }
   function updateActionRun() {
     if (!action || !actionDialog.open) return;
-    var reviewed = actionReviewed();
-    actionDialog.classList.toggle("tools-more", !reviewed);
-    action.run.disabled = !reviewed || performance.now() < action.settled;
+    // Once this immutable prompt has been seen to the end, focusing its action
+    // or scrolling back up to reread it must not undo that.
+    action.reviewed = action.reviewed || actionReviewed();
+    actionDialog.classList.toggle("tools-more", !action.reviewed);
+    action.run.disabled = !action.reviewed || performance.now() < action.settled;
   }
   actionBody.addEventListener("scroll", updateActionRun, { passive: true });
   actionDialog.addEventListener("scroll", updateActionRun, { passive: true });
@@ -787,7 +789,7 @@ canvas of a hub with tool servers. */}}
     var declineAction = button("Don’t run", false, function () { finishAction(false); });
     var current = action;
     current.run = button("Run once", true, function () {
-      if (action === current && actionReviewed() && performance.now() >= current.settled) finishAction(true);
+      if (action === current && current.reviewed && performance.now() >= current.settled) finishAction(true);
     });
     current.run.disabled = true;
     current.settled = performance.now() + SETTLE_MS;

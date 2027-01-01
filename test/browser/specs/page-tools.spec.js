@@ -473,6 +473,8 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen"]
       await expect(short ? dialog : dialog.getByRole("region")).toBeFocused();
       await expect(main).toBeDisabled();
       await page.keyboard.press("End");
+      await expect(main).toBeEnabled();
+      await page.keyboard.press("Home");
     } else await expect(dialog.getByRole("button", { name: "Don’t run" })).toBeFocused();
     await expect(main).toBeEnabled();
     await main.evaluate((b) => b.click());
