@@ -126,10 +126,10 @@
   .bar-actions .btn-share { font-weight: 700; }
   .bar-actions .btn-share:hover { border-color: var(--muted); }
   .menu-item-danger, .menu-error, .share-error { color: light-dark(#b42318, #ff9589); }
-  .canvas-menu-labels { margin-top: 0.45rem; }
+{{if or .Labels .Comments}}  .canvas-menu-labels { margin-top: 0.45rem; }
   .canvas-menu-labels ul { list-style: none; display: flex; flex-wrap: wrap; gap: 0.25rem; padding: 0; margin: 0.25rem 0 0; }
   .canvas-menu-labels li { border: 1px solid var(--border); border-radius: 0.4rem; padding: 0.1rem 0.35rem; overflow-wrap: anywhere; }
-  .frame { min-height: 0; }
+{{end}}  .frame { min-height: 0; }
   @media (max-width: 52rem) {
     .bar { gap: 0.4rem; }
     .bar-leading { gap: 0.1rem; }
@@ -181,11 +181,11 @@
         {{if .OIDC}}<div class="who">{{if .Owned}}Your canvas{{else}}Canvas by <bdi>{{.OwnerLabel}}</bdi>{{end}}</div>
         {{if and .Role (not .Owned)}}<div class="when">Your access: {{.Role}}</div>{{end}}{{end}}
         <div id="updated-exact" class="when">Updated {{.UpdatedAgo}}</div>
-        <div id="canvas-menu-labels" class="canvas-menu-labels when"{{if not .Labels}} hidden{{end}}>
+{{if or .Labels .Comments}}        <div id="canvas-menu-labels" class="canvas-menu-labels when"{{if not .Labels}} hidden{{end}}>
           Labels
           <ul aria-label="Canvas labels">{{range .Labels}}<li dir="auto">{{.}}</li>{{end}}</ul>
         </div>
-      </div>
+{{end}}      </div>
       {{end}}
       {{if .CanDuplicate}}<button id="menu-duplicate" class="menu-item" type="button" data-duplicate="{{.ID}}">Duplicate</button>{{end}}
       {{if or .CanHistory (not .Hub)}}<button id="menu-versions" class="menu-item" type="button" aria-expanded="false" aria-controls="version-list">Version history</button>
