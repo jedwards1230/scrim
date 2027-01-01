@@ -252,8 +252,12 @@ func TestToolConnectAndDisconnect(t *testing.T) {
 	if resp := alice.do(http.MethodGet, "/api/tool-connections", http.Header{}, false); resp.Header.Get("Cache-Control") != "no-store" {
 		t.Errorf("headers = %v", resp.Header)
 	}
-	if status, body := alice.fetch(http.MethodPost, "/api/tool-connections/notes/check"); status != http.StatusOK || strings.TrimSpace(body) != `{"listed":2,"usable":1}` {
-		t.Fatalf("check = %d %s", status, body)
+	status, checkBody := alice.fetch(http.MethodPost, "/api/tool-connections/notes/check")
+	var check toolCheckResponse
+	if status != http.StatusOK || json.Unmarshal([]byte(checkBody), &check) != nil ||
+		check.Listed != 2 || check.Usable != 1 || len(check.Tools) != 1 ||
+		check.Tools[0].Name != "search" || !check.Tools[0].Enabled {
+		t.Fatalf("check = %d %s", status, checkBody)
 	}
 	if status, _ := alice.fetch(http.MethodPost, "/api/tool-connections/tasks/check"); status != http.StatusConflict {
 		t.Errorf("checking a server that isn't connected = %d", status)
@@ -391,15 +395,22 @@ func TestToolSignInStaysWithItsBrowser(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	// Bob goes first, which uses it up for alice too.
-	for i, b := range []*browser{bob, alice} {
-		name := []string{"bob", "alice"}[i]
-		at := b.navigate(http.MethodGet, back.String()).Request.URL
-		if at.Path != "/tokens" || at.Query().Get("result") != "expired" || strings.Contains(at.String(), "code") {
-			t.Errorf("%s ended at %s", name, at)
+	// Bob cannot connect Alice's login or consume state belonging to her browser.
+	for _, tc := range []struct {
+		person *browser
+		result string
+		state  toolconn.State
+	}{
+		{bob, "expired", toolconn.StateDisconnected},
+		{alice, "connected", toolconn.StateConnected},
+		{alice, "expired", toolconn.StateConnected}, // a replay cannot replace the login
+	} {
+		at := tc.person.navigate(http.MethodGet, back.String()).Request.URL
+		if at.Path != "/tokens" || at.Query().Get("result") != tc.result || strings.Contains(at.String(), "code") {
+			t.Errorf("expected %s, ended at %s", tc.result, at)
 		}
-		if got := b.state("notes"); got != toolconn.StateDisconnected {
-			t.Errorf("%s: %q", name, got)
+		if got := tc.person.state("notes"); got != tc.state {
+			t.Errorf("%s: got %q, want %q", tc.result, got, tc.state)
 		}
 	}
 }

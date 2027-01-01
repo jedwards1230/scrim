@@ -887,7 +887,9 @@ func TestLoginThatCannotBeSaved(t *testing.T) {
 			t.Errorf("with an older login %v: %d revocations", older, got)
 		}
 		if older {
-			if err := h.call(alice, "notes"); err != nil {
+			// Calling an already-approved read only needs the existing grant;
+			// checking the tool catalog also writes its discovery snapshot.
+			if _, err := h.run(alice, "search", `{}`); err != nil {
 				t.Errorf("the older login afterwards: %v", err)
 			}
 		}

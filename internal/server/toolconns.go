@@ -22,7 +22,8 @@ import (
 
 const (
 	// toolConnsPath lists the servers, and toolConnsPath/{server} is one.
-	toolConnsPath = "/api/tool-connections"
+	toolConnsPath        = "/api/tool-connections"
+	connectedServersPath = "/api/connected-servers"
 	// toolSignInPrefix starts the two routes a browser navigates to.
 	toolSignInPrefix = "/tool-connections/"
 )

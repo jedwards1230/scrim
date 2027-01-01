@@ -1254,10 +1254,13 @@ feature-detect `window.scrim?.storage` and fall back to memory.
 
 ## Tool connections
 
-An operator can list remote [MCP](https://modelcontextprotocol.io) servers that
-people on the hub may connect to, each with **their own login** at that server.
-People do that in the *Tool connections* section of Devices & access (`/tokens`),
-or when a [page that reads tools](#pages-that-read-tools) needs it.
+In **Devices & access → Tool connections**, people connect to remote
+[MCP](https://modelcontextprotocol.io) servers with **their own login**.
+The operator can suggest servers; each account can dismiss or restore those,
+and, on a hub that allows it, add private servers of its own. The entries and
+enabled-tool settings belong to the account. The actual OAuth logins still
+belong to one browser session. Removing an entry ends its connections in all
+browsers and invalidates its canvas approvals, even if it is added again.
 
 It is off by default, and only an Accounts hub can have it: with these settings
 an Open hub refuses to start. Two files turn it on:
@@ -1266,6 +1269,7 @@ an Open hub refuses to start. Two files turn it on:
 
   ```json
   {
+    "allow_personal_servers": true,
     "servers": [
       {
         "name": "notes",
@@ -1294,12 +1298,28 @@ an Open hub refuses to start. Two files turn it on:
 |---|---|
 | `name` | What people see and the log says: lowercase letters, digits and hyphens. A connection is tied to it, so a renamed server has to be connected again |
 | `url` | The server's MCP endpoint, over streamable HTTP. HTTPS, except on loopback |
-| `tools` | The tools the hub may use there. One counts as usable only if the server also marks it read-only (`readOnlyHint`) |
+| `tools` | An operator allowlist for immediate reads. A name counts as usable only if the server also marks it read-only (`readOnlyHint`) |
+| `discover_tools` | Use `true` instead of `tools` to discover the tools the viewer's login can use. Every call to such a server needs separate confirmation, regardless of its annotations |
 | `issuer` | The one authorization server that may issue logins for it, exactly as its metadata spells it. Its sign-in, token and revocation endpoints must be on that same host, or connecting is refused |
 | `client_id`, `client_secret_file` | scrim's registration there. Leave the secret out for a public client |
 | `auth` | `"none"` for a server without sign-in; it then takes no `issuer` or client |
 
 The hub reads both files, and the client secrets, once at start.
+Set `allow_personal_servers` to `true` to let accounts add their own URLs.
+It defaults to off. The `servers` list may be empty when personal servers
+are enabled. Personal servers support Streamable HTTP over public HTTPS on port
+443; loopback, internal and other special-use addresses are refused. Use an
+operator suggestion for a LAN gateway.
+
+For a personal OAuth server, enter its issuer and either a public client ID
+registered with the exact callback shown by the hub, or leave the client ID
+empty if the issuer advertises Dynamic Client Registration for public clients.
+Personal OAuth requires PKCE S256, an authorization response issuer (`iss`,
+RFC 9207), and an issuer-signed JWT access token whose only audience is the
+exact MCP URL. A personal entry cannot use opaque access tokens, a shared
+client secret, an API key, or a locally launched stdio server. An operator
+can still configure a suggestion for an issuer the operator trusts to enforce
+resource binding for its opaque tokens.
 
 **Register scrim yourself.** At each server's authorization server, create a client
 for the authorization code flow with PKCE (`S256`) and this exact redirect URI,
@@ -1322,10 +1342,10 @@ it can't tell, so there it is up to the provider and the servers. Servers on the
 same scheme, host and port count as one, because one gateway serves them all and
 sees every login anyway.
 
-The hub never registers itself, never asks for `offline_access`, and never asks
-for more access when a call is refused. It asks for the scopes the server names in
-its challenge or its metadata. Give the client only what reading needs:
-`readOnlyHint` is the server's own word about a tool, and scrim can't check it.
+The hub never asks for `offline_access` and never asks for more access when a
+call is refused. It asks for the scopes the server names in its challenge or
+metadata. Give the client only the access the user needs. `readOnlyHint` is the
+server's own word about a tool, not a permission boundary.
 
 **What a person sees.** The page calls the servers *services* and shows each one's
 `name`, host and how many of its tools the hub can use. *What connecting does* under
@@ -1377,9 +1397,13 @@ A page lists what it reads in a file `scrim.json` beside its `index.html`:
 { "tools": { "notes": ["search_notes", "read_note"] } }
 ```
 
-Only tools that the operator lists too, and that their server marks read-only, can
-be called. A canvas without that list is served exactly as before. The hub also
-has to know that all of the page's code is from the viewer or from
+A viewer must enable the requested tools in their own catalog, have access
+at the server and approve the canvas's exact tool list. Disabling or
+re-enabling a tool invalidates the previous approval. Enumerated operator
+servers admit only tools marked as read-only; discovered tools require a
+one-time confirmation in the hub shell showing the endpoint, tool, and
+arguments. A canvas without a tool list is served exactly as before.
+All of the page's code still has to be from the viewer or from
 [trusted authors](#trusted-authors).
 
 ```js
@@ -1610,6 +1634,7 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `meta/sessions.json` | Browser sign-ins (OIDC hubs only) | **Store failure** |
 | `meta/agent-connections.json` | Agent connections and their revocations | **Store failure** |
 | `meta/tool-connections.json` | People's logins at [tool servers](#tool-connections), encrypted (only with tool servers) | **Store failure** |
+| `meta/tool-servers-by-account.json` | Account-owned server entries, dismissed suggestions and tool settings; no login credentials | **Store failure** |
 | `meta/page.tools.json` | Who allowed which [page to read tools](#pages-that-read-tools), and which canvases keep the block | **Store failure** |
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
 | `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |

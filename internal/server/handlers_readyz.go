@@ -74,7 +74,10 @@ func (s *Server) storeChecks() []storeCheck {
 		checks = append(checks, storeCheck{"sessions.json", s.sessions.Err})
 	}
 	if s.tools != nil {
-		checks = append(checks, storeCheck{toolconn.FileName, s.tools.Err})
+		checks = append(checks,
+			storeCheck{toolconn.FileName, s.tools.GrantErr},
+			storeCheck{toolconn.RegistryFileName, s.tools.RegistryErr},
+		)
 	}
 	return checks
 }

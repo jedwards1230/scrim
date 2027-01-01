@@ -650,36 +650,29 @@ func TestPageToolCallsStop(t *testing.T) {
 		name string
 		end  func(h *pageHub, v *view)
 		want string
-		// held is when the call only ends as the server answers.
-		held bool
 	}{
-		{"withdrawn", func(h *pageHub, v *view) { v.b.fetch(http.MethodDelete, "/api/canvases/board/tools/approval") }, "ended", false},
-		{"unshared", func(h *pageHub, v *view) { h.unshare("board", "carol") }, "ended", false},
-		{"deleted", func(h *pageHub, v *view) { h.must("alice", http.MethodDelete, "/api/canvases/board", "") }, "ended", false},
+		{"withdrawn", func(h *pageHub, v *view) { v.b.fetch(http.MethodDelete, "/api/canvases/board/tools/approval") }, "ended"},
+		{"unshared", func(h *pageHub, v *view) { h.unshare("board", "carol") }, "ended"},
+		{"deleted", func(h *pageHub, v *view) { h.must("alice", http.MethodDelete, "/api/canvases/board", "") }, "ended"},
 		{"a new owner", func(h *pageHub, v *view) {
 			h.must("admin", http.MethodPost, "/api/canvases/board/transfer", `{"to":"bob@example.com"}`)
-		}, "ended", false},
-		{"signed out", func(h *pageHub, v *view) { v.b.do(http.MethodPost, "/auth/logout", navigation(), false) }, "ended", false},
-		{"disconnected", func(h *pageHub, v *view) { v.b.fetch(http.MethodDelete, "/api/tool-connections/notes") }, "ended", false},
+		}, "ended"},
+		{"signed out", func(h *pageHub, v *view) { v.b.do(http.MethodPost, "/auth/logout", navigation(), false) }, "ended"},
+		{"disconnected", func(h *pageHub, v *view) { v.b.fetch(http.MethodDelete, "/api/tool-connections/notes") }, "ended"},
 		{"account disabled", func(h *pageHub, v *view) {
 			h.must("admin", http.MethodPatch, "/api/accounts/carol", `{"disabled":true}`)
-		}, "ended", false},
-		{"changed by another", func(h *pageHub, v *view) { h.put("bob", "board", "index.html", "<p>other") }, "changed", true},
+		}, "ended"},
+		{"changed by another", func(h *pageHub, v *view) { h.put("bob", "board", "index.html", "<p>other") }, "changed"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
 			h := newPageHub(t)
 			v := h.allowed(h.carol, "carol", "board")
-			release := h.hold()
+			defer h.hold()()
 			got := make(chan string, 1)
 			go func() { _, body := v.call("notes", "search", `{}`); got <- body }()
 			h.waitCalls(1)
 			tc.end(h, v)
-			if tc.held {
-				release()
-			} else {
-				defer release()
-			}
 			select {
 			case body := <-got:
 				if body != tc.want {

@@ -23,6 +23,16 @@ const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}
 test.use({
   canvases: {
     ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "sheet", "late", "older"].map((id) => [id, files])),
+    action: {
+      ...files,
+      "index.html": `<!doctype html><title>Tools</title><button>Ask</button><p id="notes"></p><script>
+        document.querySelector("button").onclick = async () => {
+          const tools = await scrim.use("tools");
+          try { notes.textContent = (await tools.call("notes", "search", { q: "<img data-fake>" })).person; }
+          catch (err) { notes.textContent = err.code; }
+        };
+      </script>`,
+    },
     plain: { "index.html": PAGE },
   },
   hubTools: { notes: ["search", "list"] },
@@ -423,6 +433,46 @@ const UNASKED = {
   servers: [{ name: "notes", host: "notes.example", state: "connected", tools: ["search"] }],
   approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
 };
+
+for (const run of [false, true]) {
+  test(`the outer shell handles a ${run ? "confirmed" : "dismissed"} tool action`, async ({ hub, hubPage: page }) => {
+    const endpoint = "https://notes.example/mcp/notes";
+    await page.route("**/api/canvases/action/tools", (route) => route.fulfill({
+      json: { ...UNASKED, approved: true, servers: [{ ...UNASKED.servers[0], confirm: ["search"] }] },
+    }));
+    const requests = [];
+    await page.route("**/api/canvases/action/tools/notes/search", (route) => {
+      const body = route.request().postDataJSON();
+      requests.push(body);
+      return body.confirmation
+        ? route.fulfill({ json: { person: "ran once" } })
+        : route.fulfill({ status: 409, json: { code: "confirmation_required", token: "action-token", endpoint, expires_ms: 45_000 } });
+    });
+    await page.goto(hub.canvasURL("action"));
+    await page.frameLocator("#canvas-frame").getByRole("button", { name: "Ask" }).click();
+    const dialog = page.locator("#action-dialog");
+    const main = dialog.getByRole("button", { name: "Run once" });
+    await expect(dialog).toBeVisible();
+    await expect(dialog).toContainText(endpoint);
+    await expect(dialog).toContainText("Tool: search");
+    await expect(dialog.locator("pre")).toHaveText('{"q":"<img data-fake>"}');
+    await expect(dialog.locator("[data-fake]")).toHaveCount(0);
+    await expect(dialog.getByRole("button", { name: "Don’t run" })).toBeFocused();
+    await expect(page.locator("#canvas-frame")).toBeHidden();
+    await expect(main).toBeEnabled();
+    await main.evaluate((b) => b.click());
+    await expect(dialog).toBeVisible();
+    expect(requests).toHaveLength(1);
+    expect(requests[0]).not.toHaveProperty("confirmation");
+
+    if (run) await main.click();
+    else await page.keyboard.press("Escape");
+    await expect(dialog).toBeHidden();
+    await expect(notes(page)).toHaveText(run ? "ran once" : "declined");
+    expect(requests).toHaveLength(run ? 2 : 1);
+    if (run) expect(requests[1]).toEqual({ ...requests[0], confirmation: "action-token" });
+  });
+}
 
 // The approval covers these names and hosts, so the words and the fold hide none of it,
 // and no list is long enough to push what matters away from Allow.

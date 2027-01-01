@@ -452,7 +452,7 @@ func (h *pageHub) begun(subject, id string, n int) (finish func()) {
 	h.t.Helper()
 	var all []func()
 	for range n {
-		end, ok := h.s.pageTools.begin(&pageCall{subject: subject, canvas: id, cancel: func() {}})
+		end, ok := h.s.pageTools.begin(&pageCall{subject: subject, canvas: id, cancel: func(error) {}})
 		if !ok {
 			h.t.Fatalf("a call of %s's from %s is one too many", subject, id)
 		}

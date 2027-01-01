@@ -36,6 +36,14 @@ var (
 	ErrNoAccess = errors.New("it does not allow this login to do that")
 	// ErrNotReadOnly is a tool its server doesn't mark as only reading.
 	ErrNotReadOnly = errors.New("the server does not mark this tool as read-only")
+	// ErrConfirmation is a tool call that needs an explicit, one-time approval.
+	ErrConfirmation = errors.New("confirm this call to use the tool")
+	// ErrInvalid is malformed registry input from a browser.
+	ErrInvalid = errors.New("invalid tool server or tool settings")
+	// ErrConflict is an alias already in the account or the operator's catalog.
+	ErrConflict = errors.New("this tool server name is already in use")
+	// ErrSettingsChanged prevents one browser tab from applying an old control.
+	ErrSettingsChanged = errors.New("tool connection settings changed: reload the page")
 )
 
 // ToolError is a tool that ran and said it failed.
@@ -80,7 +88,8 @@ func reach(err error) error {
 	switch {
 	case errors.As(err, &known):
 		return known
-	case errors.Is(err, ErrNoAccess), errors.Is(err, ErrNotReadOnly):
+	case errors.Is(err, ErrNoAccess), errors.Is(err, ErrNotReadOnly), errors.Is(err, ErrConfirmation),
+		errors.Is(err, ErrStore), errors.Is(err, ErrEnded), errors.Is(err, ErrBusy):
 		return err
 	case errors.As(err, &failed):
 		return failed

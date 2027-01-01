@@ -6,6 +6,13 @@ The owner is whoever the server's credential belongs to. `add`, `copy_canvas`,
 
 `canvas_capabilities` says what this connection may read and write.
 
+Before authoring a canvas that calls MCP tools, use `list_connected_servers`
+to see the account's available endpoint aliases and enabled tool names. List
+only the tools the canvas needs in `scrim.json`; the viewer must approve them
+and confirm calls to discovered tools separately. If publishing a connector
+into another harness, use the reported URL and transport, and ask the viewer
+to sign in there. The tool never returns the viewer's login or a client secret.
+
 ## Publishing a local canvas
 
 `push` uploads a canvas from the disk of the machine running the MCP server. A

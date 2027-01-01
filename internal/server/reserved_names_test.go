@@ -26,12 +26,13 @@ import (
 // storeContents is a readable, empty example of every file the hub keeps
 // directly under its meta directory whose name a canvas id could spell.
 var storeContents = map[string]string{
-	"accounts.json":          "[]",
-	"agent-connections.json": "[]",
-	"principals.json":        "[]",
-	"sessions.json":          "[]",
-	"tokens.json":            "[]",
-	"tool-connections.json":  `{"version":1,"grants":[]}`,
+	"accounts.json":                "[]",
+	"agent-connections.json":       "[]",
+	"principals.json":              "[]",
+	"sessions.json":                "[]",
+	"tokens.json":                  "[]",
+	"tool-connections.json":        `{"version":1,"grants":[]}`,
+	"tool-servers-by-account.json": `{"version":1,"epoch":"fixture","accounts":{}}`,
 }
 
 func storeIDs() []string {

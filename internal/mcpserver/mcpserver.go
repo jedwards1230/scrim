@@ -198,6 +198,11 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 		Annotations: toolAnnotations("list", "List canvases", false, true),
 	}, s.handleList)
 	mcp.AddTool(srv, &mcp.Tool{
+		Name:        "list_connected_servers",
+		Description: "List MCP servers available to your Scrim account and their enabled tool names. Use the returned server and tool names when authoring canvas tool requests. Does not call the servers or expose credentials. Requires a Scrim hub and your own device token or agent sign-in.",
+		Annotations: toolAnnotations("list_connected_servers", "List connected servers", false, true),
+	}, s.handleListConnectedServers)
+	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "link",
 		Description: "Return the view URL for a canvas, or the dashboard URL when no id is given. URLs are returned as data — this never launches a browser.",
 		Annotations: toolAnnotations("link", "Get canvas URL", false, true),

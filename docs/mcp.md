@@ -104,6 +104,13 @@ The server also teaches an agent how to use it: see [the agent skill](#the-agent
   viewer's private `viewer` scope or the viewer purge
   (`DELETE /api/canvases/{id}/data/viewers`). Values are never logged.
 
+- `list_connected_servers` (hub only, `scrim:read`) lists your account's
+  connected MCP endpoints, their transport and authentication setup, and the
+  enabled tool names last known to the hub. Use this to choose what a canvas
+  requests in `scrim.json`, or configure the same server in another harness.
+  No browser grant, client secret or token is returned. Another harness signs
+  in separately. A hub recovery token cannot list another person's catalog.
+
 Each maps to the same code path as the matching verb, so the same safety
 invariants hold: `link` returns a URL as data and **never** launches a browser,
 no tool logs URLs/canvas content/tokens, and `push` is one-shot. `push`

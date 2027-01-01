@@ -40,17 +40,20 @@ type ToolCheck struct {
 	// reading. The mark is the server's word: it is not what keeps a login from
 	// changing things.
 	Usable []string
+	Tools  []AvailableTool
 }
 
 // CheckTools asks a server for its tools, as the caller.
 func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ ToolCheck, err error) {
-	srv, err := m.server(name)
+	srv, stamp, err := m.server(c.Subject, name)
 	if err != nil {
 		return ToolCheck{}, err
 	}
 	defer m.timed(ctx, name, "listing its tools", &err)()
 	found := ToolCheck{Listed: len(srv.Tools)}
-	err = m.use(ctx, c, srv, limits{checkTimeout, maxListBytes}, func(o *op, session *mcp.ClientSession) error {
+	o := &op{place: place{c.Session, name}, subject: c.Subject, stamp: stamp, login: m.ConnectionID(c, name)}
+	err = m.use(ctx, c, srv, o, limits{checkTimeout, maxListBytes}, func(o *op, session *mcp.ClientSession) error {
+		names := []string{}
 		seen := 0
 		for tool, err := range session.Tools(o.ctx, nil) {
 			if err != nil {
@@ -60,12 +63,37 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 				return errTooLarge
 			}
 			readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
-			if readOnly && slices.Contains(srv.Tools, tool.Name) && !slices.Contains(found.Usable, tool.Name) {
+			if validToolName(tool.Name) && (srv.DiscoverTools || readOnly && slices.Contains(srv.Tools, tool.Name)) {
+				names = append(names, tool.Name)
+			}
+		}
+		slices.Sort(names)
+		names = slices.Compact(names)
+		if len(names) > maxCatalogTools {
+			return errTooLarge
+		}
+		if srv.DiscoverTools {
+			found.Listed = len(names)
+		}
+		if err := m.publishCatalog(o, srv, names); err != nil {
+			return err
+		}
+		m.mu.Lock()
+		defer m.mu.Unlock()
+		e := m.entry(c.Subject, srv)
+		found.Tools = slices.DeleteFunc(e.options(srv), func(t AvailableTool) bool {
+			_, ok := slices.BinarySearch(names, t.Name)
+			return !ok
+		})
+		slices.SortFunc(found.Tools, func(a, b AvailableTool) int { return strings.Compare(a.Name, b.Name) })
+		found.Usable = nil
+		for _, tool := range found.Tools {
+			if tool.Enabled {
 				found.Usable = append(found.Usable, tool.Name)
 			}
 		}
 		return nil
-	})
+	}, nil)
 	return found, err
 }
 
@@ -73,22 +101,61 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 // structured content, or {"content": [...]} for a tool that has none. The tool
 // has to be one the operator listed and one the server marks as only reading,
 // which is asked again for every call. The caller caps how many run at once.
-func (m *Manager) Call(ctx context.Context, c Caller, name, tool string, arguments json.RawMessage) (_ json.RawMessage, err error) {
-	srv, err := m.server(name)
+func (m *Manager) Call(ctx context.Context, c Caller, name, tool string, arguments json.RawMessage) (json.RawMessage, error) {
+	return m.CallWithConfirmation(ctx, c, name, tool, arguments, false)
+}
+
+// CallWithConfirmation enforces the latest account policy as well as the
+// authorization of the browser's own upstream login. For discovered tools the
+// shell must have confirmed this exact action and bound it to a single grant.
+func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool string, args json.RawMessage, confirmed bool, permits ...CallPermit) (_ json.RawMessage, err error) {
+	m.mu.Lock()
+	srv, err := m.serverLocked(c.Subject, name)
 	if err != nil {
+		m.mu.Unlock()
 		return nil, err
 	}
-	if !slices.Contains(srv.Tools, tool) {
+	e := m.entry(c.Subject, srv)
+	stamp, login := m.stamp(e, srv), m.connectionIDLocked(c, srv)
+	_, disabled := slices.BinarySearch(e.Disabled, tool)
+	allowed := slices.Contains(e.names(srv), tool) && !disabled
+	m.mu.Unlock()
+	if !allowed {
 		return nil, ErrUnknown
 	}
-	// The name is the operator's own, so it can be logged.
-	defer m.timed(ctx, name, "calling "+tool, &err)()
+	if len(permits) > 1 || len(permits) == 1 && (permits[0].Stamp != stamp ||
+		permits[0].ConnectionID != "" && permits[0].ConnectionID != login) {
+		return nil, ErrEnded
+	}
+	if srv.DiscoverTools {
+		if login == "" {
+			return nil, ErrNotConnected
+		}
+		if !confirmed || len(permits) != 1 || permits[0].ConnectionID != login {
+			return nil, ErrConfirmation
+		}
+	}
+	doing := "calling a tool"
+	// A discovered tool's name is remote data, unlike one the operator listed.
+	if !srv.DiscoverTools {
+		doing = "calling " + tool
+	}
+	defer m.timed(ctx, name, doing, &err)()
 	var answer json.RawMessage
-	err = m.use(ctx, c, srv, m.callLimits, func(o *op, session *mcp.ClientSession) error {
-		if err := onlyReads(o.ctx, session, tool); err != nil {
+	o := &op{place: place{c.Session, name}, subject: c.Subject, stamp: stamp, login: login, call: true}
+	dispatched := false
+	var dispatchErr error
+	err = m.use(ctx, c, srv, o, m.callLimits, func(o *op, session *mcp.ClientSession) error {
+		if err := listedTool(o.ctx, session, tool, !srv.DiscoverTools); err != nil {
 			return err
 		}
-		result, err := session.CallTool(o.ctx, &mcp.CallToolParams{Name: tool, Arguments: arguments})
+		if len(permits) == 1 && permits[0].BeforeDispatch != nil {
+			if dispatchErr = permits[0].BeforeDispatch(); dispatchErr != nil {
+				return dispatchErr
+			}
+		}
+		dispatched = true
+		result, err := session.CallTool(o.ctx, &mcp.CallToolParams{Name: tool, Arguments: args})
 		if refused := (*jsonrpc.Error)(nil); errors.As(err, &refused) && refused.Code != codeRejected {
 			return &ToolError{}
 		}
@@ -97,16 +164,19 @@ func (m *Manager) Call(ctx context.Context, c Caller, name, tool string, argumen
 		}
 		answer, err = answerOf(result)
 		return err
-	})
+	}, func() bool { return dispatchErr != nil || srv.DiscoverTools && dispatched })
+	if dispatchErr != nil {
+		return nil, dispatchErr
+	}
 	if err != nil {
 		return nil, err
 	}
 	return answer, nil
 }
 
-// onlyReads fails unless the server lists tool for this login and marks it as
-// only reading.
-func onlyReads(ctx context.Context, session *mcp.ClientSession, tool string) error {
+// listedTool checks that this upstream login can still see the selected tool.
+// An old enumerated connector additionally relies on the upstream read hint.
+func listedTool(ctx context.Context, session *mcp.ClientSession, tool string, requireRead bool) error {
 	seen := 0
 	for t, err := range session.Tools(ctx, nil) {
 		if err != nil {
@@ -118,7 +188,7 @@ func onlyReads(ctx context.Context, session *mcp.ClientSession, tool string) err
 		if t.Name != tool {
 			continue
 		}
-		if t.Annotations == nil || !t.Annotations.ReadOnlyHint {
+		if requireRead && (t.Annotations == nil || !t.Annotations.ReadOnlyHint) {
 			return ErrNotReadOnly
 		}
 		return nil
@@ -165,9 +235,9 @@ type limits struct {
 
 // use runs fn in an MCP session with srv, with the caller's login. It is the one
 // way to a tool server: every use brings the browser's key, and stops with the
-// access.
-func (m *Manager) use(ctx context.Context, c Caller, srv *Server, l limits, fn func(*op, *mcp.ClientSession) error) error {
-	o, err := m.begin(ctx, c.Session, c.Subject, srv.Name, l.timeout)
+// access. retryBlocked is checked after a call with possible side effects.
+func (m *Manager) use(ctx context.Context, c Caller, srv *Server, o *op, l limits, fn func(*op, *mcp.ClientSession) error, retryBlocked func() bool) error {
+	o, err := m.start(ctx, o, srv, l.timeout)
 	if err != nil {
 		return err
 	}
@@ -197,7 +267,7 @@ func (m *Manager) use(ctx context.Context, c Caller, srv *Server, l limits, fn f
 			return reach(err)
 		case !srv.SignIn():
 			return fault("it needs a sign-in, but is listed without one")
-		case stale != "":
+		case stale != "" || retryBlocked != nil && retryBlocked():
 			return fault("it does not accept the login")
 		}
 		// The server ended the login early. Renew it once and try again.

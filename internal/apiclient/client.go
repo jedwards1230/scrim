@@ -67,6 +67,22 @@ func NewHub(baseURL, token string) *Client {
 	return c
 }
 
+// ConnectedServer is a caller's connector and the tools enabled for discovery.
+// It contains no login credentials.
+type ConnectedServer struct {
+	Name      string   `json:"name"`
+	URL       string   `json:"url"`
+	Transport string   `json:"transport"`
+	Auth      string   `json:"auth"`
+	Issuer    string   `json:"issuer,omitempty"`
+	Tools     []string `json:"tools"`
+}
+
+// ConnectedServersResponse mirrors GET /api/connected-servers.
+type ConnectedServersResponse struct {
+	Servers []ConnectedServer `json:"servers"`
+}
+
 // StatusResponse mirrors GET /api/status.
 type StatusResponse struct {
 	PID                int       `json:"pid"`

@@ -23,11 +23,12 @@ import (
 	"github.com/jedwards1230/scrim/internal/canvas"
 	"github.com/jedwards1230/scrim/internal/identity"
 	"github.com/jedwards1230/scrim/internal/logging"
+	"github.com/jedwards1230/scrim/internal/toolconn"
 )
 
-// Page tools: a canvas that reads from the operator's tool servers as whoever is
-// looking at it. The page lists what it reads in its scrim.json, the person
-// allows it in the shell, and the hub makes each call with that person's own
+// Page tools: a canvas that uses tool servers as whoever is looking at it.
+// The page lists the tools in its scrim.json, the person allows it in the shell,
+// and the hub makes each call with that person's own
 // login (toolconns.go). handlers_pagetools.go has the routes and
 // pagetools_block.go what keeps the page from passing on what it read.
 
@@ -57,9 +58,10 @@ type pageApproval struct {
 	// Content is the canvas's contentMark, Owner its ownerMark.
 	Content string `json:"content"`
 	Owner   string `json:"owner"`
-	// Tools are the tools by server, and Servers those servers' addresses.
+	// Servers are the addresses, and Stamps bind the viewer's connector policy.
 	Tools   toolList          `json:"tools"`
 	Servers map[string]string `json:"servers"`
+	Stamps  map[string]string `json:"stamps,omitempty"`
 	At      time.Time         `json:"approved_at"`
 
 	rev uint64 // pageToolStore's when it was given
@@ -68,7 +70,7 @@ type pageApproval struct {
 // sameAs reports whether a and b allow the same.
 func (a pageApproval) sameAs(b pageApproval) bool {
 	return a.Subject == b.Subject && a.Canvas == b.Canvas && a.Content == b.Content && a.Owner == b.Owner &&
-		maps.EqualFunc(a.Tools, b.Tools, slices.Equal[[]string]) && maps.Equal(a.Servers, b.Servers)
+		maps.EqualFunc(a.Tools, b.Tools, slices.Equal[[]string]) && maps.Equal(a.Servers, b.Servers) && maps.Equal(a.Stamps, b.Stamps)
 }
 
 // pageToolStore keeps the approvals, and the canvases that anybody ever approved.
@@ -92,13 +94,14 @@ type pageToolStore struct {
 	err error
 	// calls are the calls under way, for whoever ends an approval. One counts
 	// until its answer has gone out, because the hub holds the answer until then.
-	calls map[*pageCall]struct{}
+	calls         map[*pageCall]struct{}
+	confirmations pageToolConfirmations
 }
 
 // pageCall is one call under way.
 type pageCall struct {
 	subject, canvas string
-	cancel          func()
+	cancel          context.CancelCauseFunc
 }
 
 type pageToolFile struct {
@@ -257,15 +260,20 @@ func (p *pageToolStore) carry(subject, id, content string) {
 	}
 }
 
+// stopCalls cancels matching calls without changing their approvals. Caller holds mu.
+func (p *pageToolStore) stopCalls(match func(subject, canvas string) bool, cause error) {
+	for c := range p.calls {
+		if match(c.subject, c.canvas) {
+			c.cancel(cause)
+		}
+	}
+}
+
 // end removes the approvals that match picks and stops the calls under them. It
 // counts at once. With an error it isn't on disk, where flush tries again.
 func (p *pageToolStore) end(match func(subject, canvas string) bool) error {
 	p.mu.Lock()
-	for c := range p.calls {
-		if match(c.subject, c.canvas) {
-			c.cancel()
-		}
-	}
+	p.stopCalls(match, toolconn.ErrEnded)
 	for key := range p.approvals {
 		if match(key[0], key[1]) {
 			delete(p.approvals, key)
@@ -368,6 +376,16 @@ func (p *pageToolStore) begin(c *pageCall) (finish func(), ok bool) {
 	}, true
 }
 
+// pageToolsChanged stops requests from the old revision. The caller holds the
+// canvas lock and can still carry a compatible approval to the new revision.
+func (s *Server) pageToolsChanged(id string) {
+	if p := s.pageTools; p != nil {
+		p.mu.Lock()
+		defer p.mu.Unlock()
+		p.stopCalls(ofCanvas(id), errPageChanged)
+	}
+}
+
 // endPageTools ends the approvals that match picks.
 func (s *Server) endPageTools(match func(subject, canvas string) bool) {
 	if s.pageTools == nil || s.pageTools.Err() != nil { // nobody has any then
@@ -414,21 +432,49 @@ func (s *Server) declaredTools(id string) toolList {
 	return config.Tools
 }
 
-// offered is the part of a page's list that the operator listed too. Only this
-// can be asked for, approved and called, so an operator who lists more later
-// makes it another list, which takes a new approval. So does another address for
-// a server, which is why those come along.
-func (s *Server) offered(declared toolList) (out toolList, servers map[string]string) {
-	out, servers = toolList{}, map[string]string{}
-	for _, srv := range s.tools.Servers() {
-		tools := slices.DeleteFunc(slices.Clone(declared[srv.Name]), func(tool string) bool {
-			return !slices.Contains(srv.Tools, tool)
-		})
-		if slices.Sort(tools); len(tools) > 0 {
-			out[srv.Name], servers[srv.Name] = slices.Compact(tools), srv.URL
+// offered intersects the declaration with this viewer's current enabled tools.
+// Never look up a name in another account's catalog, even to explain an absence.
+func (s *Server) offered(subject string, declared toolList, st *pageToolState) {
+	st.tools, st.servers = toolList{}, map[string]string{}
+	if len(declared) == 0 {
+		return
+	}
+	for _, offer := range s.tools.Available(subject) {
+		name := offer.Server.Name
+		if len(declared[name]) == 0 {
+			continue
+		}
+		for _, tool := range offer.Tools {
+			if !tool.Enabled || !declared.has(name, tool.Name) {
+				continue
+			}
+			st.tools[name] = append(st.tools[name], tool.Name)
+			if tool.Confirm {
+				if st.confirm == nil {
+					st.confirm = toolList{}
+				}
+				st.confirm[name] = append(st.confirm[name], tool.Name)
+			}
+		}
+		if tools := st.tools[name]; len(tools) > 0 {
+			slices.Sort(tools)
+			st.tools[name], st.servers[name] = slices.Compact(tools), offer.Server.URL
+			// An untouched enumerated default's stamp is its URL, already in
+			// the approval. Keep existing approvals for those defaults intact.
+			if offer.Stamp != offer.Server.URL {
+				if st.stamps == nil {
+					st.stamps = map[string]string{}
+				}
+				st.stamps[name] = offer.Stamp
+			}
 		}
 	}
-	return out, servers
+	for name, tools := range declared {
+		if slices.ContainsFunc(tools, func(tool string) bool { return !st.tools.has(name, tool) }) {
+			st.catalogSetup = true
+			break
+		}
+	}
 }
 
 // blocks reports whether canvas id gets the block (pagetools_block.go): its page
@@ -483,10 +529,13 @@ func ownerMark(owner canvas.Ref) string {
 
 // pageToolState is everything an approval is about, read at one moment.
 type pageToolState struct {
-	owner   canvas.Ref
-	tools   toolList
-	servers map[string]string // by name, the address of each in tools
-	content string
+	owner        canvas.Ref
+	tools        toolList
+	confirm      toolList          // offered tools that need per-call confirmation
+	servers      map[string]string // by name, the address of each in tools
+	stamps       map[string]string // by name, the current viewer's connector generation and policy
+	content      string
+	catalogSetup bool // the declaration also names tools that are not currently offered
 	// distrust is why the page may not read these tools as this person, or nil.
 	distrust *pageDistrust
 	// ownOnly is set when it may as its owner, but as nobody else it is shared
@@ -496,7 +545,7 @@ type pageToolState struct {
 
 // approval is what subject allows by saying yes to canvas id in this state.
 func (st pageToolState) approval(subject, id string) pageApproval {
-	return pageApproval{Subject: subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, Servers: st.servers}
+	return pageApproval{Subject: subject, Canvas: id, Content: st.content, Owner: ownerMark(st.owner), Tools: st.tools, Servers: st.servers, Stamps: st.stamps}
 }
 
 // approvedBy reports whether a is an approval of exactly this state.
@@ -508,7 +557,11 @@ func (st pageToolState) approvedBy(a pageApproval) bool {
 // what they were shown and nothing newer. It names the person too: a tab may be
 // left open when somebody else signs in.
 func (st pageToolState) question(subject string) string {
-	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools, st.servers}) // strings only: can't fail
+	marks := []any{subject, st.content, ownerMark(st.owner), st.tools, st.servers}
+	if len(st.stamps) > 0 {
+		marks = append(marks, st.stamps)
+	}
+	data, _ := json.Marshal(marks) // strings only: can't fail
 	sum := sha256.Sum256(data)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }

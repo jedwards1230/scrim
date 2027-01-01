@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"cmp"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	"errors"
 	"io"
@@ -130,6 +131,7 @@ var (
 	errPageChanged  = &pageToolRefusal{http.StatusConflict, "changed", "the page changed: load it again"}
 	errPageApprove  = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
 	errPageTool     = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
+	errPageConfirm  = &pageToolRefusal{http.StatusForbidden, "declined", "this action was not confirmed or its confirmation expired"}
 	errPageDistrust = &pageToolRefusal{http.StatusForbidden, "not_trusted", "this page may hold code from someone the hub's operator hasn't listed as a trusted author"}
 	errPageStore    = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
 )
@@ -201,7 +203,7 @@ func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, erro
 		failed()
 		return pageToolState{}, errPageStore
 	}
-	st.tools, st.servers = s.offered(s.declaredTools(id))
+	s.offered(c.Subject, s.declaredTools(id), &st)
 	if st.distrust = s.distrustOf(id, c.Account, st.owner, grants); st.distrust != nil && len(st.tools) > 0 {
 		s.endPageTools(func(subject, canvas string) bool { return subject == c.Subject && canvas == id })
 		return st, errPageDistrust
@@ -212,10 +214,11 @@ func (s *Server) pageToolsFor(id string, c identity.Claims) (pageToolState, erro
 }
 
 type pageToolServer struct {
-	Name  string         `json:"name"`
-	Host  string         `json:"host"`
-	State toolconn.State `json:"state"`
-	Tools []string       `json:"tools"`
+	Name    string         `json:"name"`
+	Host    string         `json:"host"`
+	State   toolconn.State `json:"state"`
+	Tools   []string       `json:"tools"`
+	Confirm []string       `json:"confirm,omitempty"`
 }
 
 type pageToolsResponse struct {
@@ -235,6 +238,8 @@ type pageToolsResponse struct {
 	NotTrusted *pageDistrust `json:"not_trusted,omitempty"`
 	// OwnOnly tells the owner that it would be, for everyone they share it with.
 	OwnOnly bool `json:"own_only,omitempty"`
+	// CatalogSetup points to account settings without revealing unavailable connectors.
+	CatalogSetup bool `json:"catalog_setup,omitempty"`
 }
 
 // handlePageTools serves GET /api/canvases/{id}/tools. It contacts no server.
@@ -271,12 +276,12 @@ func (s *Server) handlePageTools(w http.ResponseWriter, r *http.Request, id stri
 	out := pageToolsResponse{
 		Servers: []pageToolServer{}, Approved: asked && st.approvedBy(a), Asked: asked, Question: st.question(c.Subject),
 		Owner: s.personLabel(st.owner), Owned: owned, NeedsSignIn: !caller.Key.Valid(),
-		OwnOnly: owned && st.ownOnly,
+		OwnOnly: owned && st.ownOnly, CatalogSetup: st.catalogSetup,
 	}
 	for _, srv := range statuses {
 		if tools := st.tools[srv.Server.Name]; len(tools) > 0 {
 			out.Servers = append(out.Servers, pageToolServer{
-				Name: srv.Server.Name, Host: srv.Server.Host(), State: srv.State, Tools: tools,
+				Name: srv.Server.Name, Host: srv.Server.Host(), State: srv.State, Tools: tools, Confirm: st.confirm[srv.Server.Name],
 			})
 		}
 	}
@@ -355,8 +360,9 @@ func (s *Server) handleWithdrawPageTools(w http.ResponseWriter, _ *http.Request,
 
 type pageToolRequest struct {
 	// Frame is the frame token of the shell that asks.
-	Frame     string          `json:"frame"`
-	Arguments json.RawMessage `json:"arguments"`
+	Frame        string          `json:"frame"`
+	Arguments    json.RawMessage `json:"arguments"`
+	Confirmation string          `json:"confirmation,omitempty"`
 }
 
 // handlePageToolCall serves POST /api/canvases/{id}/tools/{server}/{tool}. The
@@ -387,13 +393,18 @@ func (s *Server) handlePageToolCall(w http.ResponseWriter, r *http.Request, id s
 
 	ctx, cancel := context.WithCancelCause(r.Context())
 	defer cancel(nil)
-	finish, ok := s.pageTools.begin(&pageCall{subject: c.Subject, canvas: id, cancel: func() { cancel(toolconn.ErrEnded) }})
+	finish, ok := s.pageTools.begin(&pageCall{subject: c.Subject, canvas: id, cancel: cancel})
 	if !ok {
 		writePageToolError(w, toolconn.ErrBusy)
 		return
 	}
 	defer finish()
 	result, err := s.callPageTool(ctx, r, id, c, body)
+	var challenge *pageToolChallenge
+	if errors.As(err, &challenge) {
+		writeJSON(w, http.StatusConflict, challenge)
+		return
+	}
 	if err != nil {
 		writePageToolError(w, err)
 		return
@@ -408,17 +419,72 @@ func (s *Server) handlePageToolCall(w http.ResponseWriter, r *http.Request, id s
 
 var errArgsTooLarge = &pageToolRefusal{http.StatusRequestEntityTooLarge, "arguments_too_large", "a call's arguments may be at most 64 KiB"}
 
-// callPageTool makes one call for the page, if everything about it is still so:
-// once before the call and once more before its answer goes out. ctx ends with
-// the access.
+type pageToolGrant struct {
+	content        string
+	endpoint       string
+	stamp          string
+	connection     string
+	approval       uint64
+	requireConfirm bool
+}
+
+// callPageTool rechecks the page's approval and connector policy before
+// starting a call and again before releasing the result. Confirmed actions
+// also need the same grant just before sending tools/call.
 func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c identity.Claims, req pageToolRequest) (json.RawMessage, error) {
 	caller, server, tool := s.toolCaller(r), r.PathValue("server"), r.PathValue("tool")
-	if err := s.mayCallPageTool(id, c, caller.Session, server, tool, req); err != nil {
+	grant, err := s.mayCallPageTool(id, c, caller, server, tool, req.Frame)
+	if err != nil {
 		return nil, err
 	}
-	result, err := s.tools.Call(ctx, caller, server, tool, req.Arguments)
-	if context.Cause(ctx) == toolconn.ErrEnded {
-		return nil, toolconn.ErrEnded
+	if why := context.Cause(ctx); why != nil {
+		return nil, why
+	}
+	if grant.requireConfirm {
+		binding := pageToolBinding{
+			subject: c.Subject, session: caller.Session, canvas: id, frame: req.Frame, server: server, tool: tool,
+			grant: grant, arguments: sha256.Sum256(req.Arguments),
+		}
+		now := time.Now()
+		if req.Confirmation == "" {
+			if _, live, err := s.toolSessionLive(caller.Session, caller.Subject); err != nil || !live {
+				return nil, toolconn.ErrEnded
+			}
+			challenge, ok := s.pageTools.confirmations.issue(binding, now)
+			if !ok {
+				return nil, toolconn.ErrBusy
+			}
+			return nil, &pageToolChallenge{
+				Code: "confirmation_required", Token: challenge.token, Endpoint: grant.endpoint,
+				ExpiresMS: pageToolConfirmationTTL.Milliseconds(),
+			}
+		}
+		if !s.pageTools.confirmations.use(req.Confirmation, binding, now) {
+			return nil, errPageConfirm
+		}
+	} else if req.Confirmation != "" {
+		return nil, errPageConfirm
+	}
+	recheck := func() error {
+		if why := context.Cause(ctx); why != nil {
+			return why
+		}
+		latest, err := s.mayCallPageTool(id, c, caller, server, tool, req.Frame)
+		if err != nil {
+			return err
+		}
+		if latest != grant {
+			return toolconn.ErrEnded
+		}
+		return context.Cause(ctx)
+	}
+	permit := toolconn.CallPermit{Stamp: grant.stamp, ConnectionID: grant.connection}
+	if grant.requireConfirm {
+		permit.BeforeDispatch = recheck
+	}
+	result, err := s.tools.CallWithConfirmation(ctx, caller, server, tool, req.Arguments, grant.requireConfirm, permit)
+	if why := context.Cause(ctx); why != nil {
+		return nil, why
 	}
 	if err != nil {
 		return nil, err
@@ -426,29 +492,41 @@ func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c
 	if _, live, err := s.toolSessionLive(caller.Session, caller.Subject); err != nil || !live {
 		return nil, toolconn.ErrEnded
 	}
-	return result, s.mayCallPageTool(id, c, caller.Session, server, tool, req)
+	return result, recheck()
 }
 
-// mayCallPageTool decides a call by the canvas as it is now. Whether the server
-// is the operator's and marks the tool as only reading is toolconn's to check.
-func (s *Server) mayCallPageTool(id string, c identity.Claims, session, server, tool string, req pageToolRequest) error {
+// mayCallPageTool binds the exact frame, approval and current offered tool.
+func (s *Server) mayCallPageTool(id string, c identity.Claims, caller toolconn.Caller, server, tool, frame string) (pageToolGrant, error) {
 	defer s.lockCanvas(id)()
 	st, err := s.pageToolsFor(id, c)
 	if err != nil {
-		return err
+		return pageToolGrant{}, err
 	}
-	// The page must be in a frame that this session got, with the block, for what
-	// the canvas still is. So a document from before a change can't use an
-	// approval of what came after, whatever it loads now.
-	g, ok := s.frames.lookup(req.Frame, id)
-	if !ok || g.sessionID != session || g.content != st.content {
-		return errPageChanged
+	// A document from before a change can't use an approval of what came after.
+	g, ok := s.frames.lookup(frame, id)
+	if !ok || g.sessionID != caller.Session || g.content != st.content {
+		return pageToolGrant{}, errPageChanged
 	}
 	if !st.tools.has(server, tool) {
-		return errPageTool
+		return pageToolGrant{}, errPageTool
 	}
-	if a, ok := s.pageTools.approval(c.Subject, id); !ok || !st.approvedBy(a) {
-		return errPageApprove
+	a, ok := s.pageTools.approval(c.Subject, id)
+	if !ok || !st.approvedBy(a) {
+		return pageToolGrant{}, errPageApprove
 	}
-	return nil
+	stamp, changed := st.stamps[server]
+	if !changed {
+		stamp = st.servers[server] // default policy is already bound to the URL
+	}
+	grant := pageToolGrant{
+		content: st.content, endpoint: st.servers[server], approval: a.rev, stamp: stamp,
+		requireConfirm: st.confirm.has(server, tool),
+	}
+	if grant.requireConfirm {
+		grant.connection = s.tools.ConnectionID(caller, server)
+		if grant.connection == "" {
+			return pageToolGrant{}, toolconn.ErrNotConnected
+		}
+	}
+	return grant, nil
 }

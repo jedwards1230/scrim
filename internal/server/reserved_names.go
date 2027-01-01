@@ -21,6 +21,7 @@ var hubFiles = []string{
 	principal.FileName,
 	session.FileName,
 	toolconn.FileName,
+	toolconn.RegistryFileName,
 }
 
 // reservedNameFailure is what a migration says of a canvas directory with a

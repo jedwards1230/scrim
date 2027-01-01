@@ -4,10 +4,11 @@
 {{- fail (printf "hub.dataDir (%s) must live under hub.persistence.mountPath (%s) — otherwise the canvases directory is not on the volume and every canvas is lost on restart" .Values.hub.dataDir .Values.hub.persistence.mountPath) }}
 {{- end }}
 {{- end }}
-{{- if and .Values.hub.toolServers (not .Values.hub.oidc.issuer) }}
+{{- $toolConnections := or .Values.hub.toolServers .Values.hub.allowPersonalToolServers }}
+{{- if and $toolConnections (not .Values.hub.oidc.issuer) }}
 {{- fail "hub.toolServers needs hub.oidc.issuer: people connect their own logins, so they have to sign in to the hub first" }}
 {{- end }}
-{{- if and .Values.hub.toolPageAuthors (not .Values.hub.toolServers) }}
+{{- if and .Values.hub.toolPageAuthors (not $toolConnections) }}
 {{- fail "hub.toolPageAuthors needs hub.toolServers: it says whose pages may read from them" }}
 {{- end }}
 apiVersion: apps/v1
@@ -30,9 +31,14 @@ spec:
       labels:
         {{- include "scrim.labels" . | nindent 8 }}
         {{- include "scrim.selectorLabels" (dict "ctx" $ "component" "hub") | nindent 8 }}
-      {{- with .Values.podAnnotations }}
+      {{- if or .Values.podAnnotations $toolConnections }}
       annotations:
+        {{- with .Values.podAnnotations }}
         {{- toYaml . | nindent 8 }}
+        {{- end }}
+        {{- if $toolConnections }}
+        checksum/tool-servers: {{ dict "servers" .Values.hub.toolServers "personal" .Values.hub.allowPersonalToolServers | toJson | sha256sum }}
+        {{- end }}
       {{- end }}
     spec:
       {{- with .Values.imagePullSecrets }}
@@ -116,7 +122,7 @@ spec:
               mountPath: {{ .Values.hub.persistence.mountPath | default .Values.hub.dataDir }}
             - name: tmp
               mountPath: /tmp
-            {{- if .Values.hub.toolServers }}
+            {{- if $toolConnections }}
             - name: tool-servers
               mountPath: /etc/scrim/tools
               readOnly: true
@@ -134,7 +140,7 @@ spec:
           {{- end }}
         - name: tmp
           emptyDir: {}
-        {{- if .Values.hub.toolServers }}
+        {{- if $toolConnections }}
         - name: tool-servers
           configMap:
             name: {{ include "scrim.hubFullname" . }}-tool-servers

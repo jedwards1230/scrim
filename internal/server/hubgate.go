@@ -273,6 +273,24 @@ func (s *Server) withHubGate(next http.Handler) http.Handler {
 			s.observeForwardedActor(c)
 		}
 
+		// Agent discovery is account metadata, not a way to use a browser's
+		// tool grants. Neither anonymous requests nor the recovery token are
+		// agents acting for a known account.
+		if r.URL.Path == connectedServersPath {
+			w.Header().Set("Cache-Control", "no-store")
+			if s.tools == nil {
+				http.NotFound(w, r)
+				return
+			}
+			if c.Admin || c.Account == "" || sess != nil || tok == nil && s.agentActorOf(r, c, tok) == nil {
+				http.Error(w, "forbidden: an account's agent credential is required", http.StatusForbidden)
+				return
+			}
+			c.Subject = c.Account
+			next.ServeHTTP(w, r.WithContext(withClaims(r.Context(), c)))
+			return
+		}
+
 		// A person's tool connections, and what a page reads through them, are for
 		// their own browser session, reads and writes alike. Decided before the admin bypass below, since the
 		// admin push token is refused too.

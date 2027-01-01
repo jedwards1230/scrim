@@ -152,7 +152,10 @@ func (s *Server) commitChange(w http.ResponseWriter, change canvasChange) bool {
 	if change.keeps != "" {
 		s.carryApproval(change.id, change.keeps)
 	}
+	// Resolve a loss of trust first; it ends access rather than merely
+	// asking the frame to reload. Dispatch rechecks hold this canvas lock.
 	s.reconcilePageTools(change.id)
+	s.pageToolsChanged(change.id)
 	if change.continues != nil {
 		if err := recordContinued(change); err != nil {
 			logging.Error(logging.CategoryHTTP, fmt.Errorf("extending revision: %w", fsCause(err)))
