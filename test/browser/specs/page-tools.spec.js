@@ -83,7 +83,9 @@ const editor = async (hub, browser, page, id, name) => {
   return token;
 };
 
-test("a page reads once its viewer connected and allowed it, until they stop it", async ({ hub, hubPage: page }) => {
+test("a page reads once its viewer connected and allowed it, until they stop it", async ({ hub, browser }) => {
+  // A session of its own has connected nothing, whatever ran here before.
+  const page = await hub.signIn(browser, "person");
   await page.goto(hub.canvasURL("flow"));
   await expect(prompt(page)).toContainText("Connect notes?");
   await expect(prompt(page)).toContainText("“flow”, your page");
@@ -122,6 +124,7 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
   await button(page, "Review").click();
   await button(page, "Allow").click();
   await expect(notes(page)).toHaveText("browser-person");
+  await page.context().close();
 });
 
 test("not now leaves placeholders, and can be taken back", async ({ hub, hubPage: page }) => {
