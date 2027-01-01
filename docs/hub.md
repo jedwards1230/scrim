@@ -1446,6 +1446,7 @@ A failed call rejects with an `Error` whose `code` is a status above other than
 | `tool_error` | The tool itself failed; `message` has up to 4 KiB of its text |
 | `invalid_request`, `arguments_too_large` | The arguments aren't an object, or are over 64 KiB |
 | `result_too_large`, `timeout` | Over 8 MiB, or over 60 seconds |
+| `action_outcome_unknown` | A confirmed action may have reached the server, but Scrim cannot report the result. Check the service before retrying. |
 | `busy`, `rate_limited` | Too many calls: see the limits below |
 | `changed` | The page was edited since it loaded; scrim loads it again |
 | `ended` | Access, the connection or the approval ended while the call ran |

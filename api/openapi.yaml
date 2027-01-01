@@ -2551,6 +2551,7 @@ paths:
         '424':
           description: >-
             The tool or its server failed: `tool_error`, `result_too_large`, `timeout` or `down`.
+            `action_outcome_unknown` means a confirmed action may have run; check the service before retrying.
           content:
             application/json:
               schema:

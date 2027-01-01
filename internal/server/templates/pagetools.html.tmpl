@@ -133,6 +133,13 @@ canvas of a hub with tool servers. */}}
     <div id="action-text"></div>
   </div>
   <div class="tools-foot"><div class="tools-actions" id="action-actions"></div></div>
+</dialog>
+<dialog id="action-outcome" class="tools-dialog" role="alertdialog" aria-labelledby="outcome-title" aria-describedby="outcome-text">
+  <div class="tools-body">
+    <h2 id="outcome-title">Action outcome unknown</h2>
+    <p id="outcome-text">The action may have run. Check the service before trying again.</p>
+  </div>
+  <div class="tools-foot"><form method="dialog" class="tools-actions"><button type="submit" class="btn" autofocus>Dismiss</button></form></div>
 </dialog>{{end}}
 
 {{- define "tools-js"}}
@@ -397,7 +404,7 @@ canvas of a hub with tool servers. */}}
   // uncover shows the canvas again. A dialog's close event comes late, when the other
   // prompt may be open already.
   function uncover() {
-    if (dialog.open || saveDialog.open || actionDialog.open) return;
+    if (dialog.open || saveDialog.open || actionDialog.open || actionOutcomeDialog.open) return;
     frame.inert = false;
     document.body.classList.remove("tools-asking");
   }
@@ -604,6 +611,7 @@ canvas of a hub with tool servers. */}}
   function answer(call, error, result) {
     aborts.delete(call.abort);
     if (actionCall === call) actionCall = null;
+    if (call.confirmed && (error ? error.code === "action_outcome_unknown" : call.doc !== doc)) showUnknownOutcome();
     if (call.doc !== doc) return;
     post(error ? { scrim: "tools-result", id: call.id, ok: false, error: error } :
       { scrim: "tools-result", id: call.id, ok: true, result: result });
@@ -649,11 +657,12 @@ canvas of a hub with tool servers. */}}
   function perform(call) {
     aborts.add(call.abort);
     return sendCall(call, "", call.args).catch(function () {
-      answer(call, call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
+      answer(call, call.confirmed ? unknownOutcome : call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
         { code: "unavailable", message: "the hub can’t be reached" });
     });
   }
   function sendCall(call, token, args) {
+    if (token) call.confirmed = true;
     return fetch(base + "/" + encodeURIComponent(call.server) + "/" + encodeURIComponent(call.tool), {
       method: "POST", credentials: "same-origin", cache: "no-store", signal: call.abort.signal,
       headers: { "Content-Type": "application/json" },
@@ -681,7 +690,7 @@ canvas of a hub with tool servers. */}}
         if (code === "down" || code === "timeout") note(call.server, "down");
         if (code === "no_access") note(call.server, "no_access");
         if (["connect", "approve", "login_required", "not_found", "not_trusted", "ended"].indexOf(code) >= 0) refresh(true);
-        answer(call, { code: code, message: body.error || "HTTP " + resp.status });
+        answer(call, token && !body.code ? unknownOutcome : { code: code, message: body.error || "HTTP " + resp.status });
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.
         if (code === "changed" && mayReload()) window.dispatchEvent(new Event("scrim-reload-frame"));
@@ -694,6 +703,15 @@ canvas of a hub with tool servers. */}}
   var actionBody = document.getElementById("action-body");
   var actionText = document.getElementById("action-text");
   var actionActions = document.getElementById("action-actions");
+  var actionOutcomeDialog = document.getElementById("action-outcome");
+  var unknownOutcome = { code: "action_outcome_unknown", message: document.getElementById("outcome-text").textContent };
+  function showUnknownOutcome() {
+    if (actionOutcomeDialog.open) return;
+    document.body.classList.add("tools-asking");
+    frame.inert = true;
+    actionOutcomeDialog.showModal();
+  }
+  actionOutcomeDialog.addEventListener("close", function () { uncover(); showAction(); });
   var actionCall = null, action = null, lastAction = -Infinity;
   var ACTION_PAUSE_MS = 6000;
   function actionCurrent(call) {

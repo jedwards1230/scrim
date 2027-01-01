@@ -229,13 +229,17 @@ func TestPageToolConfirmsNormalizedArguments(t *testing.T) {
 	}
 }
 
-func TestPageToolEditDuringUpstreamListing(t *testing.T) {
-	for _, viaHub := range []bool{false, true} {
-		name := "disk edit caught at dispatch"
-		if viaHub {
-			name = "hub edit cancels without withdrawing approval"
-		}
-		t.Run(name, func(t *testing.T) {
+func TestPageToolEditAroundUpstreamDispatch(t *testing.T) {
+	for _, tc := range []struct {
+		name, block, code string
+		viaHub            bool
+		status            int
+	}{
+		{"disk edit caught at dispatch", "tools/list", "changed", false, http.StatusConflict},
+		{"hub edit cancels before dispatch", "tools/list", "changed", true, http.StatusConflict},
+		{"hub edit cancels after dispatch", "tools/call", "action_outcome_unknown", true, http.StatusFailedDependency},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
 			h := newPageHub(t)
 			h.discoverNotes()
 			h.alice.mustConnect("notes", "alice")
@@ -246,7 +250,7 @@ func TestPageToolEditDuringUpstreamListing(t *testing.T) {
 			v.allow()
 			token := v.propose("search", `{}`)
 
-			release, listing := make(chan struct{}), make(chan struct{}, 1)
+			release, blocked := make(chan struct{}), make(chan struct{}, 1)
 			unblock := sync.OnceFunc(func() { close(release) })
 			defer unblock()
 			var dispatched atomic.Bool
@@ -264,12 +268,12 @@ func TestPageToolEditDuringUpstreamListing(t *testing.T) {
 					if json.Unmarshal(body, &req) != nil {
 						return false
 					}
-					switch req.Method {
-					case "tools/call":
+					if req.Method == "tools/call" {
 						dispatched.Store(true)
-					case "tools/list":
+					}
+					if req.Method == tc.block {
 						select {
-						case listing <- struct{}{}:
+						case blocked <- struct{}{}:
 						default:
 						}
 						select {
@@ -291,12 +295,12 @@ func TestPageToolEditDuringUpstreamListing(t *testing.T) {
 				done <- response{status, codeOr(body)}
 			}()
 			select {
-			case <-listing:
+			case <-blocked:
 			case <-time.After(5 * time.Second):
-				t.Fatal("the confirmed action did not reach tools/list")
+				t.Fatalf("the confirmed action did not reach %s", tc.block)
 			}
-			if viaHub {
-				h.put("alice", "board", "index.html", "<p>Edited through the hub during listing</p>")
+			if tc.viaHub {
+				h.put("alice", "board", "index.html", "<p>Edited through the hub</p>")
 			} else {
 				path := filepath.Join(canvas.Dir(h.s.canvasesDir, "board"), "index.html")
 				if err := os.WriteFile(path, []byte("<p>Edited on disk during listing</p>"), 0o600); err != nil {
@@ -308,16 +312,16 @@ func TestPageToolEditDuringUpstreamListing(t *testing.T) {
 			}
 			select {
 			case got := <-done:
-				if got.status != http.StatusConflict || got.code != "changed" {
-					t.Fatalf("confirmed action = %+v, want changed", got)
+				if got.status != tc.status || got.code != tc.code {
+					t.Fatalf("confirmed action = %+v, want %d %s", got, tc.status, tc.code)
 				}
 			case <-time.After(5 * time.Second):
 				t.Fatal("the confirmed action went on")
 			}
-			if dispatched.Load() {
-				t.Fatal("the stale action reached tools/call")
+			if dispatched.Load() != (tc.block == "tools/call") {
+				t.Fatalf("reached tools/call: %t", dispatched.Load())
 			}
-			if viaHub && !h.alice.open("/c/board/").state().Approved {
+			if tc.viaHub && !h.alice.open("/c/board/").state().Approved {
 				t.Fatal("the owner's compatible edit withdrew page approval")
 			}
 		})

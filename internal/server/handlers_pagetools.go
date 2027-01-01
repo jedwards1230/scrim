@@ -131,6 +131,7 @@ var (
 	errPageApprove  = &pageToolRefusal{http.StatusForbidden, "approve", "you haven't allowed this page to read this"}
 	errPageTool     = &pageToolRefusal{http.StatusForbidden, "not_listed", "the page's scrim.json, or the hub, doesn't list this tool"}
 	errPageConfirm  = &pageToolRefusal{http.StatusForbidden, "declined", "this action was not confirmed or its confirmation expired"}
+	errActionUnknown = &pageToolRefusal{http.StatusFailedDependency, "action_outcome_unknown", "the action may have run; check the service before trying again"}
 	errPageDistrust = &pageToolRefusal{http.StatusForbidden, "not_trusted", "this page may hold code from someone the hub's operator hasn't listed as a trusted author"}
 	errPageStore    = &pageToolRefusal{http.StatusServiceUnavailable, "unavailable", "tools can't be used right now"}
 )
@@ -430,7 +431,7 @@ type pageToolGrant struct {
 // callPageTool rechecks the page's approval and connector policy before
 // starting a call and again before releasing the result. Confirmed actions
 // also need the same grant just before sending tools/call.
-func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c identity.Claims, req pageToolRequest) (json.RawMessage, error) {
+func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c identity.Claims, req pageToolRequest) (_ json.RawMessage, err error) {
 	caller, server, tool := s.toolCaller(r), r.PathValue("server"), r.PathValue("tool")
 	grant, err := s.mayCallPageTool(id, c, caller, server, tool, req.Frame)
 	if err != nil {
@@ -479,7 +480,22 @@ func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c
 	}
 	permit := toolconn.CallPermit{Stamp: grant.stamp, ConnectionID: grant.connection}
 	if grant.requireConfirm {
-		permit.BeforeDispatch = recheck
+		dispatched := false
+		permit.BeforeDispatch = func() error {
+			if err := recheck(); err != nil {
+				return err
+			}
+			dispatched = true
+			return nil
+		}
+		defer func() {
+			if dispatched && err != nil {
+				var toolErr *toolconn.ToolError
+				if !errors.As(err, &toolErr) {
+					err = errActionUnknown
+				}
+			}
+		}()
 	}
 	result, err := s.tools.CallWithConfirmation(ctx, caller, server, tool, req.Arguments, grant.requireConfirm, permit)
 	if why := context.Cause(ctx); why != nil {

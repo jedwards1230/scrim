@@ -436,7 +436,7 @@ const UNASKED = {
   approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
 };
 
-for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen"]) {
+for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen", "reported unknown", "interrupted"]) {
   test(`the outer shell handles a tool action that is ${scenario}`, async ({ hub, hubPage: page }) => {
     const run = scenario !== "dismissed", short = scenario.endsWith("short screen");
     if (short) await page.setViewportSize({ width: 380, height: 288 });
@@ -449,6 +449,10 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen"]
     await page.route("**/api/canvases/action/tools/notes/search", (route) => {
       const body = route.request().postDataJSON();
       requests.push(body);
+      if (body.confirmation && scenario === "reported unknown") {
+        return route.fulfill({ status: 424, json: { code: "action_outcome_unknown", error: "the action may have run" } });
+      }
+      if (body.confirmation && scenario === "interrupted") return route.abort("connectionreset");
       return body.confirmation
         ? route.fulfill({ json: { person: "ran once" } })
         : route.fulfill({
@@ -487,7 +491,14 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen"]
     if (run) await main.click();
     else await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    await expect(notes(page)).toHaveText(run ? "ran once" : "declined");
+    if (scenario === "reported unknown" || scenario === "interrupted") {
+      const warning = page.getByRole("alertdialog", { name: "Action outcome unknown" });
+      await expect(warning).toContainText("Check the service before trying again.");
+      await expect(page.locator("#canvas-frame")).toBeHidden();
+      await warning.getByRole("button", { name: "Dismiss" }).click();
+      await expect(warning).toBeHidden();
+      await expect(page.locator("#canvas-frame")).toBeVisible();
+    } else await expect(notes(page)).toHaveText(run ? "ran once" : "declined");
     expect(requests).toHaveLength(run ? 2 : 1);
     if (run) expect(requests[1]).toEqual({ ...requests[0], confirmation: "action-token" });
   });
