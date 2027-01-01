@@ -20,6 +20,8 @@
   .btn:hover { background: var(--bg); border-color: var(--muted); }
   .btn.primary { background: var(--accent); border-color: var(--accent); color: var(--card-bg); font-weight: 600; }
   .btn.primary:hover { opacity: 0.88; }
+  .btn.accent { border-color: var(--accent); color: var(--accent); font-weight: 600; }
+  .btn.accent:hover { background: var(--accent-soft); border-color: var(--accent); }
   .btn.quiet { border-color: transparent; background: none; color: var(--muted); }
   .btn.quiet:hover { background: var(--accent-soft); color: var(--fg); }
   .btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
@@ -47,20 +49,21 @@
   }
   input:focus-visible, select:focus-visible { outline-offset: 1px; }
   .mint-row input { flex: 1; min-width: 10rem; }
-  .token, .head { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
-  .token > div:first-child, .head > div:first-child { flex: 1; min-width: 0; }
-  .name { font-weight: 600; overflow-wrap: anywhere; }
+  .token { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
+  .token > div:first-child { flex: 1; min-width: 0; }
+  .name { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.4rem; font-weight: 600; overflow-wrap: anywhere; }
   /* Recency leads: it's the one fact this page exists to surface, so it sits
      directly under the name in body-text weight, above the smaller detail. */
-  .lead { font-size: 0.88rem; margin-top: 0.15rem; }
+  .lead { font-size: 0.85rem; margin-top: 0.15rem; }
   .lead.never { color: var(--muted); }
   .detail { font-size: 0.8rem; color: var(--muted); margin-top: 0.2rem; overflow-wrap: anywhere; }
+  .token .lead, .token .detail { display: inline; }
+  .token .detail::before { content: "\00b7"; margin: 0 0.35rem; }
   .token.revoked .name, .token.revoked .lead { color: var(--muted); font-weight: 400; }
   .pill, .badge {
     font-size: 0.7rem; font-weight: 400; border-radius: 999px; padding: 0.1rem 0.5rem;
     border: 1px solid var(--border); color: var(--muted); white-space: nowrap;
   }
-  .badge { margin-left: 0.4rem; }
   .muted { color: var(--muted); font-size: 0.82rem; }
   .note { max-width: 42rem; line-height: 1.45; margin: 0 0 0.9rem; }
   details.note { margin-top: 0.75rem; }
@@ -81,14 +84,23 @@
   }
   [data-state="reconnect"] .status::before { border-color: transparent; background: light-dark(#b45309, #f0b45b); }
   .url, .copy code { font: 0.8rem/1.45 ui-monospace, monospace; overflow-wrap: anywhere; }
-  .url { margin-top: 0.5rem; }
-  .toolbar { display: flex; flex-wrap: wrap; align-items: center; gap: 0 0.25rem; margin: 0.35rem 0 -0.35rem; }
-  .toolbar .detail { margin: 0 0.4rem 0 0; color: var(--fg); }
-  .toolbar .detail:empty { display: none; }
-  .toolbar .btn { padding-inline: 0.5rem; }
-  [aria-controls^="tools-of-"]::after { content: " \25be"; }
-  [aria-controls^="tools-of-"][aria-expanded="true"]::after { content: " \25b4"; }
-  .tools { margin-top: 0.5rem; }
+  .list-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; color: var(--muted); font-size: 0.82rem; }
+  .list-bar[hidden] { display: none; }
+  .list-bar select { min-height: 2.25rem; margin-left: 0.35rem; padding-block: 0.2rem; background: var(--card-bg); }
+  /* A server is two lines: what it is, and how it stands. */
+  .tool { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 0.75rem; }
+  .tool > * { grid-column: 1 / -1; }
+  .tool > .title, .tool > .meta { grid-column: 1; }
+  .tool > .actions { grid-area: 1 / 2 / span 2; }
+  .title, .meta { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.7rem; }
+  .title .url { color: var(--muted); }
+  .meta { margin-top: 0.15rem; font-size: 0.85rem; }
+  .meta .count { color: var(--muted); }
+  [aria-controls^="manage-"]::after { content: " \25be"; }
+  [aria-controls^="manage-"][aria-expanded="true"]::after { content: " \25b4"; }
+  .manage { margin-top: 0.75rem; padding-top: 0.6rem; border-top: 1px dashed var(--border); }
+  .manage[hidden] { display: none; }
+  .manage-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
   .tools input[type="search"] { width: 100%; margin-top: 0.5rem; }
   .choices {
     display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15rem), 1fr)); gap: 0 1rem;
@@ -124,6 +136,11 @@
     .page-nav a { border: 1px solid var(--border); border-radius: 999px; }
     /* Smaller text makes iOS zoom in on the field. */
     input:not([type="checkbox"]), select { font-size: 1rem; }
+  }
+  @media (max-width: 36rem) {
+    .tool > .actions { grid-area: 1 / 2; }
+    .tool > .title { display: contents; }
+    .tool .url, .tool > .meta { grid-column: 1 / -1; }
   }
   footer { margin-top: 1.75rem; }
   footer small { display: block; padding-block: 0.75rem; border-top: 1px solid var(--border); color: var(--muted); font-size: 0.78rem; }

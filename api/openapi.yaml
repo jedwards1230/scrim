@@ -4712,7 +4712,8 @@ components:
           type: boolean
           description: >-
             This browser has no key for tool connections, because it signed in before the hub had tool
-            servers. Its person has to sign out and in again before connecting.
+            servers. Its person has to sign in again before connecting, which the
+            page does when they choose Connect.
         servers:
           type: array
           items:

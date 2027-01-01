@@ -73,13 +73,14 @@ test("personal servers and dismissed suggestions belong to the account", async (
   await page.getByRole("button", { name: "Add server", exact: true }).click();
   await expect(page.getByRole("dialog")).toHaveCount(0);
   const personal = page.locator('[data-tool="personal-notes"]');
-  await expect(personal).toContainText("Personal server");
+  await expect(personal).toContainText("Added by you");
   const listed = await (await page.request.get(api)).json();
   const original = listed.servers.find(({ name }) => name === spec.name);
   expect(original.url).toBe(spec.url);
   await expect(personal.getByRole("button", { name: "Connect personal-notes" })).toBeFocused();
 
   const suggested = page.locator('[data-tool="notes"]');
+  await manage(suggested);
   await suggested.getByRole("button", { name: "Dismiss notes" }).click();
   await expect(suggested).toHaveCount(0);
   await page.reload();
@@ -104,6 +105,7 @@ test("personal servers and dismissed suggestions belong to the account", async (
   await page.getByText("Dismissed suggestions", { exact: true }).click();
   await page.getByRole("button", { name: "Restore notes", exact: true }).click();
   await expect(suggested).toBeVisible();
+  await manage(personal);
   await personal.getByRole("button", { name: "Remove personal-notes" }).click();
   await expect(personal).toHaveCount(0);
 
@@ -117,7 +119,7 @@ test("personal servers and dismissed suggestions belong to the account", async (
   });
   expect(stale.status()).toBe(409);
   await page.reload();
-  await expect(personal).toBeVisible();
+  await manage(personal);
   await personal.getByRole("button", { name: "Remove personal-notes" }).click();
   await expect(personal).toHaveCount(0);
 });
@@ -200,6 +202,7 @@ test("adding a server takes its address, and the hub finds out the rest", async 
   await expect(result(page)).toHaveText("Added tasks. Connect it to sign in.");
   const card = page.locator('[data-tool="tasks"]');
   await expect(card).toContainText("https://gateway.example.com/tasks");
+  await manage(card);
   await card.getByRole("button", { name: "Remove tasks" }).click();
   await expect(card).toHaveCount(0);
 });
@@ -246,7 +249,7 @@ test("a long list of tools can be searched, and keeps its place", async ({ hub, 
     const card = page.locator('[data-tool="notes"]');
     await expect(card).toContainText("200 tools");
     await expect(card.getByRole("checkbox")).toHaveCount(0);
-    await openTools(card);
+    await manage(card);
     await expect(card.getByRole("checkbox")).toHaveCount(200);
     const last = card.getByRole("checkbox", { name: "tool_200" });
     await last.uncheck();
@@ -276,13 +279,13 @@ test("agent discovery reflects enabled tools without giving the browser agent ac
     const card = page.locator('[data-tool="notes"]');
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
     await expect(result(page)).toHaveText("Connected to notes.");
-    await openTools(card);
+    await manage(card);
     const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
     await expect(tool).toBeChecked();
     await tool.uncheck();
     await expect(result(page)).toHaveText("Disabled notes.search on notes.");
     await page.reload();
-    await openTools(card);
+    await manage(card);
     await expect(tool).not.toBeChecked();
 
     const api = `${hub.url}/api/connected-servers`;
@@ -314,7 +317,7 @@ test("an older tool check cannot undo a newer tool setting in the UI", async ({ 
     const card = page.locator('[data-tool="notes"]');
     await card.getByRole("button", { name: "Connect notes", exact: true }).click();
     await expect(result(page)).toHaveText("Connected to notes.");
-    await openTools(card);
+    await manage(card);
     const tool = card.getByRole("checkbox", { name: "notes.search", exact: true });
     await expect(tool).toBeChecked();
     await expect(card).toContainText("2 read-only tools");
@@ -358,7 +361,7 @@ test("a tab refreshes tool counts when its signed-in account changes", async ({ 
     other = await hub.signIn(browser, "other-connector-reader");
     await other.goto(`${hub.url}/tokens`);
     await connect(other);
-    await openTools(notes(other));
+    await manage(notes(other));
     await notes(other).getByRole("checkbox", { name: "notes.search", exact: true }).uncheck();
     await expect(notes(other)).toContainText("1 read-only tool");
 
@@ -366,7 +369,7 @@ test("a tab refreshes tool counts when its signed-in account changes", async ({ 
     await page.bringToFront();
     await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
     await expect(notes(page)).toContainText("1 read-only tool");
-    await openTools(notes(page));
+    await manage(notes(page));
     await expect(notes(page).getByRole("checkbox", { name: "notes.search", exact: true })).not.toBeChecked();
   } finally {
     await page.context().close();
@@ -410,7 +413,7 @@ test("an answer that isn't the hub's own JSON reads as an error, not as a parser
   await expect(card).toContainText("Not connected");
 });
 
-const openTools = (card) => card.getByRole("button", { name: "Choose tools of" }).click();
+const manage = (card) => card.getByRole("button", { name: "Manage" }).click();
 const result = (page) => page.locator("#tool-connections").getByRole("status");
 
 test("coming back from a sign-in lands on its result, however late the other lists load", async ({ hub, hubPage: page }) => {
@@ -490,6 +493,7 @@ test("disconnecting by keyboard keeps its place and says what happened", async (
   let releaseCheck;
   const pendingCheck = new Promise((resolve) => { releaseCheck = resolve; });
   await page.route("**/api/tool-connections/notes/check", releaseCheck, { times: 1 });
+  await manage(card);
   await card.getByRole("button", { name: "Refresh tools of notes" }).click();
   const check = await pendingCheck;
   await page.route("**/api/tool-connections", async (route) => {
@@ -526,7 +530,7 @@ test("a tab left open shows what changed in another one", async ({ hub, hubPage:
   await expect(card).toContainText("Not connected");
 });
 
-test("a browser that is signed out, or signed in too long ago, is told the way on", async ({ hub, browser }) => {
+test("a browser that is signed out is told so, and can sign in from there", async ({ hub, browser }) => {
   const { page, notes } = await signIn(browser, hub);
   await page.getByRole("button", { name: "Connect notes", exact: true }).click();
   await expect(notes).toContainText("2 read-only tools");
@@ -535,15 +539,84 @@ test("a browser that is signed out, or signed in too long ago, is told the way o
   await expect(page.locator("#tool-list")).toContainText("You're signed out of scrim in this browser.");
   await page.getByRole("button", { name: "Sign in", exact: true }).click();
   await expect(notes).toContainText("Not connected");
-
-  // As if it had signed in before the hub had tool servers.
-  await page.context().clearCookies({ name: "scrim_tools" });
-  await page.reload();
-  await expect(notes).toContainText("Not connected");
-  await expect(notes.getByRole("button", { name: "Connect notes", exact: true })).toHaveCount(0);
-  await page.getByRole("button", { name: "Sign out of scrim", exact: true }).click();
-  await page.waitForURL((url) => url.origin !== hub.url); // the provider's own sign-out
-  await page.goto(`${hub.url}/tokens`);
-  await expect(notes.getByRole("button", { name: "Connect notes" })).toBeVisible();
   await page.context().close();
+});
+
+test("Connect signs in to scrim first where the browser has no key, and then goes on", async ({ hub, browser }) => {
+  const { page, notes } = await signIn(browser, hub);
+  const connect = notes.getByRole("button", { name: "Connect notes", exact: true });
+  const connects = [];
+  page.on("request", (request) => { if (request.url().endsWith("/connect")) connects.push(request.url()); });
+  // As if it had signed in before the hub had tool servers.
+  const forget = async () => {
+    await page.context().clearCookies({ name: "scrim_tools" });
+    await page.reload();
+    await expect(notes).toContainText("Not connected");
+  };
+  await forget();
+  await connect.click();
+  await expect(result(page)).toHaveText("Connected to notes.");
+  await expect(notes).toContainText("2 read-only tools");
+  expect(connects).toHaveLength(1);
+
+  // It goes on once: a later visit, or an address from elsewhere, starts nothing.
+  await page.getByRole("button", { name: "Disconnect notes", exact: true }).click();
+  await expect(notes).toContainText("Not connected");
+  await page.goto(`${hub.url}/tokens?tool=notes&result=sign-in`);
+  await expect(result(page)).toContainText("needs a fresh sign-in to scrim first");
+  await expect(connect).toBeVisible();
+  expect(connects).toHaveLength(1);
+
+  // A sign-in that didn't happen is said, and doesn't go in circles.
+  await forget();
+  // WebKit's driver can't answer with a redirect.
+  await page.route("**/auth/login?*", (route) => route.fulfill({ contentType: "text/html", body: '<script>location.replace("/tokens")</script>' }));
+  await connect.click();
+  await expect(result(page)).toContainText("The sign-in to scrim didn't finish, so notes isn't connected.");
+  await expect(connect).toBeVisible();
+  expect(connects).toHaveLength(1);
+
+  // Nor does it go on long after.
+  await page.evaluate(() => sessionStorage.setItem("scrim-connect", JSON.stringify({ name: "notes", at: Date.now() - 3600000 })));
+  await page.reload();
+  await expect(connect).toBeVisible();
+  await expect(result(page)).toHaveText("");
+  await page.context().close();
+});
+
+test("the list can be sorted, remembers how, and holds still in between", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "sorting-reader");
+  const states = { "box-10": "", "box-2": "2026-01-02T00:00:00Z", alpha: "", zulu: "2026-01-03T00:00:00Z" };
+  await page.route("**/api/tool-connections", async (route) => {
+    const response = await route.fetch();
+    const body = await response.json();
+    body.servers = Object.entries(states).map(([name, at]) => ({
+      ...body.servers[0], name, state: at ? "connected" : "disconnected", connected_at: at || undefined,
+    }));
+    await route.fulfill({ response, json: body });
+  });
+  await page.route("**/check", (route) => route.fulfill({ json: { listed: 0, usable: 0, tools: [] } }));
+  const names = () => page.locator("#tool-list [data-tool]").evaluateAll((cards) => cards.map((card) => card.dataset.tool));
+  const sort = page.getByLabel("Sort by");
+  await page.goto(`${hub.url}/tokens`);
+  await expect(page.locator("#tool-count")).toHaveText("2 of 4 ready to use");
+  expect(await names()).toEqual(["box-2", "zulu", "alpha", "box-10"]);
+
+  // What connects or disconnects meanwhile stays where it is.
+  states["box-2"] = "";
+  await page.evaluate(() => document.dispatchEvent(new Event("visibilitychange")));
+  await expect(page.locator("#tool-count")).toHaveText("1 of 4 ready to use");
+  expect(await names()).toEqual(["box-2", "zulu", "alpha", "box-10"]);
+
+  await sort.selectOption("Name");
+  expect(await names()).toEqual(["alpha", "box-2", "box-10", "zulu"]);
+  states["box-10"] = "2026-01-04T00:00:00Z";
+  await page.reload();
+  await expect(sort).toHaveValue("name");
+  await expect(page.locator("#tool-count")).toHaveText("2 of 4 ready to use");
+  expect(await names()).toEqual(["alpha", "box-2", "box-10", "zulu"]);
+  await sort.selectOption("Recently connected");
+  expect(await names()).toEqual(["box-10", "zulu", "alpha", "box-2"]);
+  await page.context().close();
+  await hub.toolServer();
 });
