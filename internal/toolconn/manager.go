@@ -614,7 +614,7 @@ func (m *Manager) accessLocked(o *op, c Caller, srv *Server, stale string, renew
 	// A login from before the hub started is renewed before it is used. The
 	// server refuses that if the login was ended since, so a store that was put
 	// back from a backup doesn't bring an ended connection back.
-	if !renewed && (ends && left < refreshEarly || e.token.Access == stale || !m.current[r.ID]) {
+	if !renewed && (e.token.Access == "" || ends && left < refreshEarly || e.token.Access == stale || !m.current[r.ID]) {
 		return "", m.renew(o, srv, e), nil
 	}
 	return e.token.Access, nil, nil
@@ -636,14 +636,14 @@ func (m *Manager) renew(by *op, srv *Server, e *opened) *renewal {
 		switch {
 		case !ok || r.ID != e.id:
 			// The connection ended, or was made anew, meanwhile.
-			if err == nil {
+			if t.Access != "" || t.Refresh != "" {
 				m.revokeUnused(place{session, srv.Name}, srv, t)
 			}
 			err = ErrEnded
 		case errors.Is(err, errGrantOver):
 			m.loginOver(r)
 			err = ErrReconnect
-		case err == nil:
+		case err == nil || t.ClientID != "":
 			if t.Refresh == "" {
 				t.Refresh = prior.Refresh // not replaced
 			}
@@ -676,7 +676,7 @@ func (m *Manager) refreshed(session, subject, login string, srv *Server, prior t
 	// No scope: the login keeps the ones it has.
 	t, err := m.tokenFor(o.ctx, srv, is, prior.Resource, url.Values{"grant_type": {"refresh_token"}, "refresh_token": {prior.Refresh}})
 	if err != nil {
-		return token{}, m.unless(o, err)
+		return t, m.unless(o, err)
 	}
 	return t, nil
 }

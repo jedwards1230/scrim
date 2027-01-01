@@ -324,6 +324,7 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 	if srv.Personal && resource != srv.URL {
 		return token{}, ErrReconnect
 	}
+	personalRefresh := srv.Personal && form.Get("grant_type") == "refresh_token"
 	form.Set("resource", resource)
 	resp, err := m.postForm(ctx, srv, is, is.token, form)
 	if err != nil {
@@ -331,6 +332,9 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 	}
 	body, err := readAll(resp)
 	if err != nil {
+		if personalRefresh && resp.StatusCode == http.StatusOK {
+			return token{}, errGrantOver // the accepted refresh may have been spent
+		}
 		return token{}, reach(err)
 	}
 	if resp.StatusCode != http.StatusOK {
@@ -358,17 +362,27 @@ func (m *Manager) tokenFor(ctx context.Context, srv *Server, is issuer, resource
 		Refresh   string      `json:"refresh_token"` //nolint:gosec // G117: as above
 		ExpiresIn json.Number `json:"expires_in"`
 	}
-	if json.Unmarshal(body, &got) != nil || got.Access == "" || !strings.EqualFold(got.Type, "Bearer") {
+	if json.Unmarshal(body, &got) != nil || len(got.Refresh) > maxTokenBytes {
+		if personalRefresh {
+			return token{}, errGrantOver // reject replay after an unreadable accepted refresh
+		}
 		return token{}, fault("its issuer did not give a login scrim can use")
 	}
-	if len(got.Access) > maxTokenBytes || len(got.Refresh) > maxTokenBytes {
-		return token{}, fault("its issuer gave a login that is too large")
+	// A successful refresh can rotate the refresh token before access token
+	// verification. In that case persist only the refresh material so the
+	// next request doesn't replay the old token or send unverified access.
+	var pending token
+	if personalRefresh {
+		pending = token{Refresh: got.Refresh, Resource: resource, ClientID: is.clientID}
+	}
+	if got.Access == "" || len(got.Access) > maxTokenBytes || !strings.EqualFold(got.Type, "Bearer") {
+		return pending, fault("its issuer did not give a login scrim can use")
 	}
 	t := token{Access: got.Access, Refresh: got.Refresh, Resource: resource}
 	if srv.Personal {
 		expiry, err := m.verifyPersonalAccess(ctx, srv, is, got.Access)
 		if err != nil {
-			return token{}, err
+			return pending, err
 		}
 		t.Expiry, t.ClientID = expiry, is.clientID
 	} else if err := m.checkMeantFor(got.Access, resource, srv); err != nil {

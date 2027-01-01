@@ -11,7 +11,7 @@ info:
     control, and canvas CRUD.
 
     **Mostly hub-only.** Every `push`/`files`/`copy`/`snapshots`/`grants`/`tokens`/`sessions`/
-    `agent-connections`/`tool-connections`/`accounts`/`transfer`/`operator-migration`/`identity-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
+    `agent-connections`/`tool-connections`/`connected-servers`/`accounts`/`transfer`/`operator-migration`/`identity-migration`/`principals` path here, plus `GET /api/openapi.yaml`, `/healthz` and `/readyz`, is registered ONLY when the
     daemon is started as a hub (`NewHub`). Five are NOT: `GET /api/status`, `GET`/`POST
     /api/canvases`, `DELETE /api/canvases/{id}`, and `POST /api/stop` are registered
     unconditionally, so the default local daemon (`scrim serve`) exposes them too — gated there by a
@@ -135,12 +135,12 @@ tags:
       Hub-only.
   - name: tool-connections
     description: >-
-      The caller's own logins at the remote MCP servers the operator listed (list, check,
-      disconnect). Browser-session-only, and only on a hub with tool servers.
+      Account-level remote MCP settings and per-browser OAuth sign-ins. Browser management and
+      agent discovery have separate credentials. Only on a hub with tool servers.
   - name: page-tools
     description: >-
-      What a canvas may read from those servers as the caller. For the canvas shell, which is where a
-      person allows it. Browser-session-only, and only on a hub with tool servers.
+      What a canvas may use from those servers as the caller. The trusted canvas shell asks for
+      approval and confirms actions. Browser-session-only, and only on a hub with tool servers.
   - name: accounts
     description: >-
       The hub's authoritative per-person account records (keyed on the IdP `sub`) and the hub-side
@@ -2023,18 +2023,24 @@ paths:
     get:
       tags: [tool-connections]
       operationId: listToolConnections
-      summary: List the hub's tool servers and the caller's state at each.
+      summary: List the account's tool servers and this browser's sign-in state.
       description: >-
-        Lists the remote MCP servers the operator configured, with whether THIS browser session is
-        connected to each. It contacts none of them. Registered only on a hub with tool servers
-        (`--tool-servers-file`), else `404`. Browser-session-only: the admin push token, a device token
-        and a forwarded agent are `403`, on every route of this tag. Connecting is not part of this
-        API: it is a form navigation to `POST /tool-connections/{server}/connect`.
+        Lists personal servers and operator suggestions the caller has not dismissed, with this
+        browser session's connection state and the account's current tool choices. Also lists
+        dismissed suggestions separately. Contacts no upstream server. Registered only on a hub
+        with tool servers (`--tool-servers-file`), else `404`. The `/api/tool-connections` routes
+        take only a browser session; writes must come from the hub's own origin. Connecting uses
+        a form navigation to `POST /tool-connections/{server}/connect`.
       security:
         - sessionCookie: []
       responses:
         '200':
           description: The listed servers.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
           content:
             application/json:
               schema:
@@ -2049,6 +2055,51 @@ paths:
             application/json:
               schema:
                 $ref: '#/components/schemas/Error'
+
+    post:
+      tags: [tool-connections]
+      operationId: addPersonalToolServer
+      summary: Add a personal remote MCP server to the account.
+      description: >-
+        Stores the endpoint and authentication settings without contacting the server. A hub must
+        opt in to personal servers (`allow_personal_servers`). Use the top-level `settings_token`
+        from the list. OAuth sign-in is a separate step and requires a signed access token for
+        this exact endpoint. Do not submit tokens or client secrets here.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/ToolSettingsToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PersonalToolServer'
+      responses:
+        '204':
+          description: Registered. No body.
+        '400':
+          $ref: '#/components/responses/ToolSettingsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '409':
+          description: >-
+            The name is already in use or reserved by an operator suggestion, or the settings token
+            is stale or the session ended. Reload before retrying a stale change.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '429':
+          description: The number of personal servers or the registry's storage limit was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ToolSettingsUnavailable'
 
   /api/tool-connections/{server}:
     delete:
@@ -2083,14 +2134,137 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/tool-connections/{server}/registry:
+    delete:
+      tags: [tool-connections]
+      operationId: removeOrDismissToolServer
+      summary: Remove a personal tool server or dismiss an operator suggestion.
+      description: >-
+        Applies to the whole account, including other browser sessions. Ends access to that
+        connector. Dismissed suggestions can be restored; personal servers must be added again.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/ToolServerName'
+        - $ref: '#/components/parameters/ToolSettingsToken'
+      responses:
+        '204':
+          description: Removed or dismissed. No body.
+        '400':
+          $ref: '#/components/responses/ToolSettingsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ToolSettingsConflict'
+        '429':
+          description: The registry's storage limit was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ToolSettingsUnavailable'
+
+  /api/tool-connections/{server}/restore:
+    post:
+      tags: [tool-connections]
+      operationId: restoreToolServer
+      summary: Restore a dismissed operator suggestion.
+      description: >-
+        Use the settings token from the matching `dismissed` entry. This does not restore any
+        previous browser sign-in or canvas approval.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/ToolServerName'
+        - $ref: '#/components/parameters/ToolSettingsToken'
+      responses:
+        '204':
+          description: Restored. No body.
+        '400':
+          $ref: '#/components/responses/ToolSettingsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ToolSettingsConflict'
+        '429':
+          description: The registry's storage limit was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ToolSettingsUnavailable'
+
+  /api/tool-connections/{server}/tools:
+    put:
+      tags: [tool-connections]
+      operationId: setConnectedToolEnabled
+      summary: Enable or disable a tool for the account.
+      description: >-
+        Use the named server's settings token and a tool from that server's catalog.
+        Re-enabling a tool does not restore an old canvas approval.
+      security:
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/ToolServerName'
+        - $ref: '#/components/parameters/ToolSettingsToken'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              properties:
+                tool:
+                  type: string
+                  minLength: 1
+                  maxLength: 256
+                enabled:
+                  type: boolean
+              required: [tool, enabled]
+      responses:
+        '204':
+          description: Tool setting saved. No body.
+        '400':
+          $ref: '#/components/responses/ToolSettingsBadRequest'
+        '401':
+          $ref: '#/components/responses/Unauthorized'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '409':
+          $ref: '#/components/responses/ToolSettingsConflict'
+        '429':
+          description: The registry's storage limit was reached.
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/Error'
+        '503':
+          $ref: '#/components/responses/ToolSettingsUnavailable'
+
   /api/tool-connections/{server}/check:
     post:
       tags: [tool-connections]
       operationId: checkToolConnection
-      summary: Ask a tool server which of the listed tools can be used.
+      summary: Refresh a server's tool catalog.
       description: >-
-        Has the hub call the server's `tools/list` with the caller's login. A tool is usable when the
-        operator listed it, the server has it, and the server marks it read-only.
+        Has the hub call the server's `tools/list` with this browser's login if needed. For
+        operator servers with a fixed list, the hub accepts only listed tools the server marks
+        read-only. Discovery-enabled servers, including every personal server, may offer actions
+        that require explicit confirmation before each call. Disabled tools remain visible here
+        so the account can enable them again.
       security:
         - sessionCookie: []
       parameters:
@@ -2102,7 +2276,7 @@ paths:
           description: The server's name, as listed by GET /api/tool-connections.
       responses:
         '200':
-          description: How many of the listed tools are usable.
+          description: The refreshed catalog and its enabled tool count.
           content:
             application/json:
               schema:
@@ -2138,16 +2312,50 @@ paths:
               schema:
                 $ref: '#/components/schemas/Error'
 
+  /api/connected-servers:
+    get:
+      tags: [tool-connections]
+      operationId: listConnectedServers
+      summary: List the account's connected MCP servers and enabled tool names.
+      description: >-
+        Requires a device token or a verified forwarded OAuth actor for a known account. A bare
+        admin token, a browser session or a request without an account's agent credential is
+        refused. Lists no-sign-in servers and OAuth servers with a current login recorded for the
+        account. Returns catalog metadata only, not browser grants, client credentials, disabled
+        tool names or an ability to use any browser's login. Contacts no upstream server.
+        The corresponding `list_connected_servers` MCP tool requires `scrim:read` on OAuth clients.
+      security:
+        - pushToken: []
+      responses:
+        '200':
+          description: The account's connected servers.
+          headers:
+            Cache-Control:
+              schema:
+                type: string
+                const: no-store
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ConnectedServers'
+        '403':
+          $ref: '#/components/responses/Forbidden'
+        '404':
+          $ref: '#/components/responses/NotFound'
+        '503':
+          $ref: '#/components/responses/ToolSettingsUnavailable'
+
   /api/canvases/{id}/tools:
     get:
       tags: [page-tools]
       operationId: getPageTools
-      summary: What a canvas wants to read from tool servers, and how far the caller got.
+      summary: What tools a canvas may use and whether the caller allowed it.
       description: >-
-        The tools a canvas's `scrim.json` lists and the operator does too, with the caller's connection
-        to each server and whether they allowed this page, as it is now, to use them. It contacts no
-        server. Every route of this tag is registered only on a hub with tool servers, takes only the
-        browser session of someone who may view the canvas themselves, and answers `404` to anyone
+        The tools a canvas's `scrim.json` lists that the account currently has available and enabled,
+        with this browser's connection state and whether the caller allowed this version of the
+        page to use them. Contacts no server. Every route of this tag is registered only on a hub
+        with tool servers, takes only the browser session of someone who may view the canvas
+        themselves, and answers `404` to anyone
         else, a visitor with a share link included. The admin push token, a user token and a forwarded
         agent are `403`. `not_trusted` is set if the page may hold code from somebody other than the
         caller and the authors the operator trusts. It can't be allowed then, and calls are refused.
@@ -2178,10 +2386,11 @@ paths:
     post:
       tags: [page-tools]
       operationId: allowPageTools
-      summary: Let a canvas read tools as the caller.
+      summary: Let a canvas use tools as the caller.
       description: >-
         Counts for the canvas's files, owner and tools and their servers' addresses as `question` names
-        them, until any of them changes other than by the caller's own edit. This and `DELETE` share a limit per person: 30 at
+        them, until any of them changes other than by the caller's own edit. Does not confirm
+        individual actions. This and `DELETE` share a limit per person: 30 at
         once, and one every 2 seconds after that.
       security:
         - sessionCookie: []
@@ -2265,6 +2474,10 @@ paths:
         may be 6 calls of a person from one canvas, 12 of a person from all canvases, and 64 on the whole
         hub; a call counts until its answer has been read, which may take 5 minutes. A person may start 120 at once from one canvas
         and 2 a second after that, and 240 and 4 a second from all of them. Nothing of a result is stored.
+        For a tool marked in `confirm`, the first request does not call the server. It returns
+        `409` `confirmation_required`. The shell shows the person the tool, endpoint and
+        arguments; only after they confirm may the shell send the same frame and exact arguments
+        again with the one-use token. It is tied to this browser, page, tool and approval.
       security:
         - sessionCookie: []
       parameters:
@@ -2294,6 +2507,9 @@ paths:
                 arguments:
                   type: object
                   description: The tool's arguments, at most 64 KiB.
+                confirmation:
+                  type: string
+                  description: The challenge token for this exact action, sent by the shell only after confirmation.
               required: [frame, arguments]
       responses:
         '200':
@@ -2309,8 +2525,9 @@ paths:
           $ref: '#/components/responses/Unauthorized'
         '403':
           description: >-
-            Not allowed by the person (`approve`), not listed by the page or the operator
-            (`not_listed`), not marked as only reading (`not_read_only`), on a page that may hold code from
+            Not allowed by the person (`approve`), not listed or currently enabled for the account
+            (`not_listed`), not marked as only reading on a fixed-list server (`not_read_only`),
+            missing a valid confirmation for the exact action (`declined`), on a page that may hold code from
             somebody who isn't a trusted author (`not_trusted`), or refused to this person's
             login by the server (`no_access`). Without a `code`, no browser session.
           content:
@@ -2321,12 +2538,14 @@ paths:
           $ref: '#/components/responses/PageToolError'
         '409':
           description: >-
-            Not connected (`connect`), another version of the page (`changed`), or stopped while it ran
-            (`ended`).
+            Not connected (`connect`), another version of the page (`changed`), stopped while it ran
+            (`ended`), or an action still needs confirmation (`confirmation_required`).
           content:
             application/json:
               schema:
-                $ref: '#/components/schemas/PageToolError'
+                oneOf:
+                  - $ref: '#/components/schemas/PageToolError'
+                  - $ref: '#/components/schemas/PageToolConfirmationRequired'
         '413':
           $ref: '#/components/responses/PageToolError'
         '424':
@@ -3310,8 +3529,10 @@ components:
         step-up instead. `/api/sessions*` goes
         further and is session-ONLY: a browser's own sign-ins are not the machine plane's business,
         so a device token is `403` and the admin push token, having no sessions of its own, is `404`.
-        `/api/agent-connections*` sits on that same session-only plane, for the same reason, and so
-        does `/api/tool-connections*`, which refuses the admin push token outright with `403`.
+        `/api/agent-connections*` sits on that same session-only plane, for the same reason, as do
+        `/api/tool-connections*` and `/api/canvases/{id}/tools*`. Changes on those routes also require
+        the hub's own origin. In contrast, `/api/connected-servers` is an agent bearer read for a
+        known account; it refuses browser sessions and the admin push token with `403`.
 
   parameters:
     LinkSecret:
@@ -3351,6 +3572,26 @@ components:
       schema:
         type: string
         pattern: '^[A-Za-z0-9][A-Za-z0-9_-]{0,127}$'
+    ToolServerName:
+      name: server
+      in: path
+      required: true
+      description: The alias from this account's list of servers or dismissed suggestions.
+      schema:
+        type: string
+        pattern: '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'
+    ToolSettingsToken:
+      name: X-Scrim-Settings
+      in: header
+      required: true
+      description: >-
+        Opaque `settings_token` from `GET /api/tool-connections`: the top-level value when
+        adding a server, otherwise the value on the matching server or dismissed suggestion.
+        Tied to this browser session and, for an alias, its current connector. Reload and
+        review the new settings after a `409`; do not automatically retry.
+      schema:
+        type: string
+        minLength: 1
     StorageMatch:
       name: If-Match
       in: header
@@ -3504,6 +3745,27 @@ components:
         application/json:
           schema:
             $ref: '#/components/schemas/Error'
+    ToolSettingsBadRequest:
+      description: Missing settings header or invalid tool settings.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ToolSettingsConflict:
+      description: The settings token is stale or the browser session ended.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+    ToolSettingsUnavailable:
+      description: The hub could not load or save the tool settings or sign-ins.
+      content:
+        application/json:
+          schema:
+            $ref: '#/components/schemas/Error'
+        text/plain:
+          schema:
+            type: string
     PageToolError:
       description: A refused request of the page-tools routes, with a stable `code`.
       content:
@@ -4263,6 +4525,40 @@ components:
           type: boolean
       required: [id, name, owner_email, created_at]
 
+    PersonalToolServer:
+      type: object
+      additionalProperties: false
+      properties:
+        name:
+          type: string
+          pattern: '^[a-z0-9]([a-z0-9-]{0,38}[a-z0-9])?$'
+          example: my-notes
+        url:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: The public HTTPS MCP endpoint, without user info, query or fragment.
+        auth:
+          type: string
+          enum: [none, oauth]
+        issuer:
+          type: string
+          format: uri
+          maxLength: 2048
+          description: The pinned public HTTPS OAuth issuer. Omit for no sign-in.
+        client_id:
+          type: string
+          maxLength: 500
+          description: >-
+            A registered public client that supports PKCE (S256). Leave blank to use compatible
+            public dynamic registration if the issuer supports it. Omit for no sign-in.
+      required: [name, url, auth]
+      if:
+        properties:
+          auth:
+            const: oauth
+      then:
+        required: [issuer]
     ToolConnections:
       type: object
       properties:
@@ -4275,7 +4571,30 @@ components:
           type: array
           items:
             $ref: '#/components/schemas/ToolConnection'
-      required: [needs_sign_in, servers]
+        dismissed:
+          type: array
+          items:
+            type: object
+            properties:
+              name:
+                type: string
+              settings_token:
+                type: string
+                description: Send in `X-Scrim-Settings` to restore this suggestion.
+            required: [name, settings_token]
+        callback_uri_template:
+          type: string
+          format: uri
+          description: >-
+            The OAuth callback URI on the configured hub origin. Replace the path segment
+            `SCRIM-SERVER-NAME` with the chosen server name for manual public client registration.
+        allow_personal_servers:
+          type: boolean
+          description: The operator allows this account to register personal endpoints.
+        settings_token:
+          type: string
+          description: Send in `X-Scrim-Settings` when adding a personal server.
+      required: [needs_sign_in, servers, dismissed, callback_uri_template, allow_personal_servers, settings_token]
     ToolConnection:
       type: object
       properties:
@@ -4296,19 +4615,79 @@ components:
           type: string
           format: date-time
           description: Present only when connected.
-      required: [name, host, state]
+        personal:
+          type: boolean
+          description: This endpoint was added by the account rather than suggested by the operator.
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolChoice'
+        settings_token:
+          type: string
+          description: Send in `X-Scrim-Settings` when changing this server's registry entry or tool settings.
+      required: [name, host, state, personal, tools, settings_token]
+    ToolChoice:
+      type: object
+      properties:
+        name:
+          type: string
+        enabled:
+          type: boolean
+          description: The account has not disabled this tool.
+        confirm:
+          type: boolean
+          description: Each call requires separate confirmation in the trusted canvas shell.
+      required: [name, enabled, confirm]
     ToolCheck:
       type: object
       properties:
         listed:
           type: integer
-          description: How many tools the operator listed for this server.
+          description: The size of the operator's fixed list or, for a discovery-enabled server, the discovered catalog.
           example: 3
         usable:
           type: integer
-          description: How many of them the server has and marks read-only.
+          description: How many tools in `tools` are enabled for the account.
           example: 2
-      required: [listed, usable]
+        tools:
+          type: array
+          items:
+            $ref: '#/components/schemas/ToolChoice'
+      required: [listed, usable, tools]
+    ConnectedServers:
+      type: object
+      properties:
+        servers:
+          type: array
+          items:
+            $ref: '#/components/schemas/ConnectedServer'
+      required: [servers]
+    ConnectedServer:
+      type: object
+      properties:
+        name:
+          type: string
+          description: The server alias to use when declaring canvas tools.
+        url:
+          type: string
+          format: uri
+          description: MCP endpoint.
+        transport:
+          type: string
+          const: streamable-http
+        auth:
+          type: string
+          enum: [none, oauth]
+        issuer:
+          type: string
+          format: uri
+          description: OAuth authorization server issuer, if applicable.
+        tools:
+          type: array
+          items:
+            type: string
+          description: The account's enabled tool names, from the catalog known to the hub.
+      required: [name, url, transport, auth, tools]
     PageTools:
       type: object
       properties:
@@ -4332,6 +4711,11 @@ components:
                 items:
                   type: string
                 example: [search]
+              confirm:
+                type: array
+                items:
+                  type: string
+                description: Subset of `tools` whose calls require individual confirmation.
             required: [name, host, state, tools]
         approved:
           type: boolean
@@ -4371,7 +4755,30 @@ components:
           description: >-
             For the owner only: the page may read as them, but not as the others it is shared with,
             since they aren't a trusted author.
+        catalog_setup:
+          type: boolean
+          description: >-
+            At least one declared tool is not currently available to this account; direct the person
+            to Tool connections without revealing unavailable server or tool names.
       required: [servers, approved, asked_before, question, owner, owned, needs_sign_in]
+    PageToolConfirmationRequired:
+      type: object
+      properties:
+        code:
+          type: string
+          const: confirmation_required
+        token:
+          type: string
+          description: One-use token for the shell to send as `confirmation` after the person approves.
+        endpoint:
+          type: string
+          format: uri
+          description: The MCP endpoint the shell displays before asking for confirmation.
+        expires_ms:
+          type: integer
+          description: The token's validity window in milliseconds.
+          example: 45000
+      required: [code, token, endpoint, expires_ms]
     PageToolError:
       type: object
       properties:
@@ -4385,6 +4792,7 @@ components:
             - changed
             - approve
             - not_listed
+            - declined
             - not_trusted
             - not_read_only
             - no_access

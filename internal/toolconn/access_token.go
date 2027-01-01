@@ -54,13 +54,15 @@ func (m *Manager) verifyPersonalAccess(ctx context.Context, srv *Server, is issu
 	if !key.IsPublic() || key.Use != "" && key.Use != "sig" || key.Algorithm != "" && key.Algorithm != header.Algorithm {
 		return time.Time{}, refused
 	}
+	now := m.now()
 	var claims josejwt.Claims
 	var client struct {
 		ID string `json:"client_id"`
 	}
 	if parsed.Claims(key.Key, &claims, &client) != nil || client.ID != is.clientID ||
 		len(claims.Audience) != 1 || claims.Audience[0] != srv.URL || claims.Expiry == nil ||
-		claims.ValidateWithLeeway(josejwt.Expected{Issuer: srv.Issuer, Time: m.now()}, 0) != nil {
+		!now.Before(claims.Expiry.Time()) ||
+		claims.ValidateWithLeeway(josejwt.Expected{Issuer: srv.Issuer, Time: now}, 30*time.Second) != nil {
 		return time.Time{}, refused
 	}
 	return claims.Expiry.Time(), nil

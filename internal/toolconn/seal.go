@@ -111,7 +111,7 @@ func unseal(key []byte, r record, srv *Server) (token, error) {
 		return token{}, errSealed
 	}
 	var t token
-	if json.Unmarshal(plain, &t) != nil || t.Access == "" {
+	if json.Unmarshal(plain, &t) != nil || t.Access == "" && (!srv.Personal || t.ClientID == "" || t.Refresh == "") {
 		return token{}, errSealed
 	}
 	return t, nil

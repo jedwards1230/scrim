@@ -1,7 +1,6 @@
 package server
 
 import (
-	"bytes"
 	"cmp"
 	"context"
 	"crypto/sha256"
@@ -383,8 +382,8 @@ func (s *Server) handlePageToolCall(w http.ResponseWriter, r *http.Request, id s
 		err = &pageToolRefusal{http.StatusBadRequest, "invalid_request", "the body must be JSON"}
 	case len(body.Arguments) > maxPageToolArgs:
 		err = errArgsTooLarge
-	case !bytes.HasPrefix(body.Arguments, []byte("{")):
-		err = &pageToolRefusal{http.StatusBadRequest, "invalid_request", "a call's arguments must be an object"}
+	default:
+		body.Arguments, err = normalizePageToolArgs(body.Arguments)
 	}
 	if err != nil {
 		writePageToolError(w, err)
@@ -456,7 +455,7 @@ func (s *Server) callPageTool(ctx context.Context, r *http.Request, id string, c
 			}
 			return nil, &pageToolChallenge{
 				Code: "confirmation_required", Token: challenge.token, Endpoint: grant.endpoint,
-				ExpiresMS: pageToolConfirmationTTL.Milliseconds(),
+				Arguments: string(req.Arguments), ExpiresMS: pageToolConfirmationTTL.Milliseconds(),
 			}
 		}
 		if !s.pageTools.confirmations.use(req.Confirmation, binding, now) {
@@ -514,12 +513,8 @@ func (s *Server) mayCallPageTool(id string, c identity.Claims, caller toolconn.C
 	if !ok || !st.approvedBy(a) {
 		return pageToolGrant{}, errPageApprove
 	}
-	stamp, changed := st.stamps[server]
-	if !changed {
-		stamp = st.servers[server] // default policy is already bound to the URL
-	}
 	grant := pageToolGrant{
-		content: st.content, endpoint: st.servers[server], approval: a.rev, stamp: stamp,
+		content: st.content, endpoint: st.servers[server], approval: a.rev, stamp: st.stamps[server],
 		requireConfirm: st.confirm.has(server, tool),
 	}
 	if grant.requireConfirm {

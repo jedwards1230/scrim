@@ -9,6 +9,7 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -168,6 +169,63 @@ func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
 	want(v, "search", args, token, http.StatusForbidden, "approve")
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("stale or replayed confirmations reached the tool; got %d calls", got)
+	}
+}
+
+func TestPageToolConfirmsNormalizedArguments(t *testing.T) {
+	h := newPageHub(t)
+	h.discoverNotes()
+	h.alice.mustConnect("notes", "alice")
+	if status, body := h.alice.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
+		t.Fatalf("refreshing catalog = %d %s", status, body)
+	}
+	v := h.alice.open("/c/board/")
+	v.allow()
+	path := "/api/canvases/board/tools/notes/search"
+	submit := func(args string) (int, string) {
+		return h.alice.send(http.MethodPost, path, `{"frame":"`+v.frame+`","arguments":`+args+`}`, nil)
+	}
+	before := len(h.notes.Requests("/mcp"))
+	for _, args := range []string{
+		`{"count":1,"count":2}`,
+		`{"records":[{"label":"one","\u006cabel":"two"}]}`,
+		`{"records":` + strings.Repeat("[", maxPageToolArgDepth) + `null` + strings.Repeat("]", maxPageToolArgDepth) + `}`,
+	} {
+		if status, body := submit(args); status != http.StatusBadRequest || codeOr(body) != "invalid_request" {
+			t.Fatalf("ambiguous or oversized nesting returned %d %s", status, body)
+		}
+	}
+
+	padded := "{\"name\":\"sample\"," + strings.Repeat("\n\t", 2048) + `"records":[{"count":9007199254740993123}]}`
+	want := `{"name":"sample","records":[{"count":9007199254740993123}]}`
+	status, body := submit(padded)
+	var challenge pageToolChallenge
+	if status != http.StatusConflict || json.Unmarshal([]byte(body), &challenge) != nil ||
+		challenge.Code != "confirmation_required" || challenge.Arguments != want {
+		t.Fatalf("proposing normalized arguments = %d %s", status, body)
+	}
+	if got := len(h.notes.Requests("/mcp")); got != before {
+		t.Fatalf("argument validation or proposal contacted the tool server: %d new requests", got-before)
+	}
+
+	// The confirmed request uses the compact form the trusted shell presented.
+	got := make(chan string, 1)
+	h.notes.Set(func(k *toolconntest.Knobs) {
+		k.Answer = func(_ context.Context, _, _ string, args json.RawMessage) (*mcp.CallToolResult, error) {
+			got <- string(args)
+			return &mcp.CallToolResult{StructuredContent: map[string]any{"ran": true}}, nil
+		}
+	})
+	if status, body := v.action("search", challenge.Arguments, challenge.Token, nil); status != http.StatusOK || codeOr(body) != `{"ran":true}` {
+		t.Fatalf("sending normalized arguments = %d %s", status, body)
+	}
+	select {
+	case args := <-got:
+		if args != want {
+			t.Fatalf("upstream arguments = %q, want %q", args, want)
+		}
+	default:
+		t.Fatal("the confirmed call did not reach upstream")
 	}
 }
 

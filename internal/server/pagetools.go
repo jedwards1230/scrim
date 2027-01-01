@@ -459,14 +459,10 @@ func (s *Server) offered(subject string, declared toolList, st *pageToolState) {
 		if tools := st.tools[name]; len(tools) > 0 {
 			slices.Sort(tools)
 			st.tools[name], st.servers[name] = slices.Compact(tools), offer.Server.URL
-			// An untouched enumerated default's stamp is its URL, already in
-			// the approval. Keep existing approvals for those defaults intact.
-			if offer.Stamp != offer.Server.URL {
-				if st.stamps == nil {
-					st.stamps = map[string]string{}
-				}
-				st.stamps[name] = offer.Stamp
+			if st.stamps == nil {
+				st.stamps = map[string]string{}
 			}
+			st.stamps[name] = offer.Stamp
 		}
 	}
 	for name, tools := range declared {
@@ -557,11 +553,7 @@ func (st pageToolState) approvedBy(a pageApproval) bool {
 // what they were shown and nothing newer. It names the person too: a tab may be
 // left open when somebody else signs in.
 func (st pageToolState) question(subject string) string {
-	marks := []any{subject, st.content, ownerMark(st.owner), st.tools, st.servers}
-	if len(st.stamps) > 0 {
-		marks = append(marks, st.stamps)
-	}
-	data, _ := json.Marshal(marks) // strings only: can't fail
+	data, _ := json.Marshal([]any{subject, st.content, ownerMark(st.owner), st.tools, st.servers, st.stamps}) // strings only: can't fail
 	sum := sha256.Sum256(data)
 	return base64.RawURLEncoding.EncodeToString(sum[:])
 }

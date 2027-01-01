@@ -332,7 +332,7 @@ func TestPersonalOAuthPinsMetadataResourceAndIssuer(t *testing.T) {
 			{"no audience", personalAccess(t, signer, as.clientID, srv.Issuer, nil, exp)},
 			{"wrong client", personalAccess(t, signer, "another-client", srv.Issuer, valid, exp)},
 			{"wrong issuer", personalAccess(t, signer, as.clientID, "https://other.example.com", valid, exp)},
-			{"expired", personalAccess(t, signer, as.clientID, srv.Issuer, valid, now.Add(-time.Hour))},
+			{"expired within clock leeway", personalAccess(t, signer, as.clientID, srv.Issuer, valid, now.Add(-5*time.Second))},
 			{"wrong signing key", personalAccess(t, unknownSigner, as.clientID, srv.Issuer, valid, exp)},
 		} {
 			if _, err := m.verifyPersonalAccess(t.Context(), srv, as, tc.raw); err == nil {
@@ -345,6 +345,86 @@ func TestPersonalOAuthPinsMetadataResourceAndIssuer(t *testing.T) {
 			t.Fatalf("exact audience did not verify: %v", err)
 		}
 	})
+}
+
+func TestPersonalOAuthKeepsRotatedRefreshAfterKeyFetchFailure(t *testing.T) {
+	h, _, alice := oneSite(t)
+	h.cfg.AllowPersonalServers = true
+	h.start()
+	const client = "public-client"
+	spec := PersonalServer{Name: "personal", URL: personalTestResource, Auth: "oauth", Issuer: personalTestIssuer, ClientID: client}
+	if err := h.m.AddServer(alice, spec); err != nil {
+		t.Fatal(err)
+	}
+	srv, _, err := h.m.server(alice.Subject, spec.Name)
+	if err != nil {
+		t.Fatal(err)
+	}
+	signer, keys := personalSigner(t)
+	access := personalAccess(t, signer, client, srv.Issuer, []string{srv.URL}, time.Now().Add(time.Hour))
+	var refreshes []string
+	transport := personalTestHTTP(func(r *http.Request) (*http.Response, error) {
+		switch r.URL.Path {
+		case personalIssuerPath:
+			return personalResponse(t, http.StatusOK, personalIssuerDocument()), nil
+		case "/token":
+			if err := r.ParseForm(); err != nil {
+				return nil, err
+			}
+			refreshes = append(refreshes, r.PostForm.Get("refresh_token"))
+			return personalResponse(t, http.StatusOK, map[string]string{
+				"access_token": access, "refresh_token": "rotated-refresh", "token_type": "Bearer",
+			}), nil
+		case "/jwks":
+			if len(refreshes) == 1 {
+				return personalResponse(t, http.StatusServiceUnavailable, nil), nil
+			}
+			return personalResponse(t, http.StatusOK, keys), nil
+		default:
+			return nil, errOffHost
+		}
+	})
+	h.m.personalTransport = transport
+	start := func() *op {
+		t.Helper()
+		req, beginErr := h.m.begin(t.Context(), alice.Session, alice.Subject, spec.Name, callTimeout)
+		if beginErr != nil {
+			t.Fatal(beginErr)
+		}
+		return req
+	}
+	initial := start()
+	if err := h.m.connected(initial, alice, srv, token{
+		Access: "expired-access", Refresh: "original-refresh", ClientID: client,
+		Resource: srv.URL, Expiry: time.Now().Add(-time.Minute),
+	}); err != nil {
+		t.Fatal(err)
+	}
+	h.m.finish(initial)
+	use := func() (string, error) {
+		req := start()
+		defer h.m.finish(req)
+		target, _, lookupErr := h.m.server(alice.Subject, spec.Name)
+		if lookupErr != nil {
+			return "", lookupErr
+		}
+		return h.m.access(req, alice, target, "")
+	}
+	if got, err := use(); err == nil || got != "" {
+		t.Fatal("unverified refreshed access was admitted")
+	}
+	h.m.work.Wait()
+
+	// A process restart must not undo the switch to the rotated credential.
+	h.start()
+	h.m.personalTransport = transport
+	if got, err := use(); err != nil || got != access {
+		t.Fatalf("the subsequent refresh did not recover: %v", err)
+	}
+	h.m.work.Wait()
+	if !slices.Equal(refreshes, []string{"original-refresh", "rotated-refresh"}) {
+		t.Fatal("refresh replayed an already-spent grant")
+	}
 }
 
 func TestPersonalOAuthDoesNotFollowCredentialRedirects(t *testing.T) {

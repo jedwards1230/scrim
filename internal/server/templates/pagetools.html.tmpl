@@ -29,7 +29,7 @@ canvas of a hub with tool servers. */}}
   .tools-dialog svg { flex: none; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
   #tools-text > :last-child, #save-text > :last-child, #action-text > :last-child { margin-bottom: 0; }
   .tools-arguments {
-    direction: ltr; unicode-bidi: isolate; white-space: pre-wrap; overflow-wrap: anywhere;
+    direction: ltr; unicode-bidi: isolate; white-space: pre-wrap; overflow-wrap: anywhere; word-break: break-word;
     background: var(--bg); border: 1px solid var(--border); border-radius: 0.7rem; padding: 0.75rem;
   }
   /* The page and what it reads from. Dashed until the person has said yes. */
@@ -127,9 +127,9 @@ canvas of a hub with tool servers. */}}
   <div class="tools-foot"><div class="tools-actions" id="save-actions"></div></div>
 </dialog>
 <dialog id="action-dialog" class="tools-dialog" aria-labelledby="action-title" aria-describedby="action-summary" tabindex="-1">
-  <div class="tools-body">
+  <div id="action-body" class="tools-body" tabindex="0" role="region" aria-labelledby="action-title">
     <h2 id="action-title">Run this tool once?</h2>
-    <p id="action-summary">This tool may change things or send data. Check what the page wants to send before running it.</p>
+    <p id="action-summary">This tool may change things or send data. Review all the details, scrolling to the end if needed.</p>
     <div id="action-text"></div>
   </div>
   <div class="tools-foot"><div class="tools-actions" id="action-actions"></div></div>
@@ -648,17 +648,18 @@ canvas of a hub with tool servers. */}}
   }
   function perform(call) {
     aborts.add(call.abort);
-    return sendCall(call, "").catch(function () {
+    return sendCall(call, "", call.args).catch(function () {
       answer(call, call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
         { code: "unavailable", message: "the hub can’t be reached" });
     });
   }
-  function sendCall(call, token) {
+  function sendCall(call, token, args) {
     return fetch(base + "/" + encodeURIComponent(call.server) + "/" + encodeURIComponent(call.tool), {
       method: "POST", credentials: "same-origin", cache: "no-store", signal: call.abort.signal,
       headers: { "Content-Type": "application/json" },
-      // The arguments go in as the page wrote them, checked to be JSON.
-      body: '{"frame":' + JSON.stringify(frameToken) + ',"arguments":' + call.args +
+      // A confirmation sends back the hub's normalized argument bytes. Neither
+      // request parses and re-encodes an argument as a JavaScript number.
+      body: '{"frame":' + JSON.stringify(frameToken) + ',"arguments":' + args +
         (token ? ',"confirmation":' + JSON.stringify(token) : "") + "}"
     }).then(function (resp) {
       return resp.text().then(function (text) {
@@ -674,7 +675,7 @@ canvas of a hub with tool servers. */}}
           return confirmAction(call, body).then(function (confirmation) {
             if (call.abort.signal.aborted) return answer(call, { code: "ended", message: "the call was stopped" });
             if (!confirmation) return answer(call, { code: "declined", message: "the viewer didn’t confirm this action" });
-            return sendCall(call, confirmation);
+            return sendCall(call, confirmation, body.arguments);
           });
         }
         if (code === "down" || code === "timeout") note(call.server, "down");
@@ -690,9 +691,9 @@ canvas of a hub with tool servers. */}}
 
   // ---- One action at a time, with no queue of confirmation prompts.
   var actionDialog = document.getElementById("action-dialog");
+  var actionBody = document.getElementById("action-body");
   var actionText = document.getElementById("action-text");
   var actionActions = document.getElementById("action-actions");
-  trackOverflow(actionDialog, actionText);
   var actionCall = null, action = null, lastAction = -Infinity;
   var ACTION_PAUSE_MS = 6000;
   function actionCurrent(call) {
@@ -703,11 +704,12 @@ canvas of a hub with tool servers. */}}
   function confirmAction(call, body) {
     if (actionCall !== call || !actionCurrent(call) || call.abort.signal.aborted ||
         typeof body.token !== "string" || !body.token || typeof body.endpoint !== "string" ||
+        typeof body.arguments !== "string" || !body.arguments || body.arguments.length > MAX_ARGS ||
         !Number.isFinite(body.expires_ms) || body.expires_ms <= 0) return Promise.resolve("");
     return new Promise(function (resolve) {
       var stop = function () { finishAction(false); };
       action = {
-        call: call, token: body.token, endpoint: body.endpoint, resolve: resolve, stop: stop,
+        call: call, token: body.token, endpoint: body.endpoint, args: body.arguments, resolve: resolve, stop: stop,
         deadline: performance.now() + body.expires_ms,
         timer: setTimeout(stop, body.expires_ms)
       };
@@ -715,6 +717,55 @@ canvas of a hub with tool servers. */}}
       showAction();
     });
   }
+  // Add readable line breaks to compact JSON without decoding strings or numbers.
+  // Indent at most eight levels so deeply nested data can't inflate the prompt.
+  function layoutActionArgs(raw) {
+    var parts = [], start = 0, depth = 0, quoted = false;
+    function pad(at, separator) {
+      parts.push(raw.slice(start, at), separator);
+      start = at;
+    }
+    function line(at) { pad(at, "\n" + "  ".repeat(Math.min(depth, 8))); }
+    for (var i = 0; i < raw.length; i++) {
+      var ch = raw[i];
+      if (ch === '"') quoted = !quoted;
+      else if (quoted) {
+        if (ch === "\\") i++;
+      } else if (ch === "{" || ch === "[") {
+        depth++;
+        if (raw[i + 1] !== "}" && raw[i + 1] !== "]") line(i + 1);
+      } else if (ch === "}" || ch === "]") {
+        depth--;
+        if (raw[i - 1] !== "{" && raw[i - 1] !== "[") line(i);
+      } else if (ch === ",") line(i + 1);
+      else if (ch === ":") pad(i + 1, " ");
+    }
+    parts.push(raw.slice(start));
+    return parts.join("");
+  }
+  function actionAtEnd(box) {
+    // On a short screen the dialog itself scrolls; otherwise its body scrolls.
+    return box.scrollHeight - box.clientHeight - box.scrollTop <= 1 || getComputedStyle(box).overflowY === "hidden";
+  }
+  function actionReviewed() { return actionAtEnd(actionBody) && actionAtEnd(actionDialog); }
+  function updateActionRun() {
+    if (!action || !actionDialog.open) return;
+    var reviewed = actionReviewed();
+    actionDialog.classList.toggle("tools-more", !reviewed);
+    action.run.disabled = !reviewed || performance.now() < action.settled;
+  }
+  actionBody.addEventListener("scroll", updateActionRun, { passive: true });
+  actionDialog.addEventListener("scroll", updateActionRun, { passive: true });
+  actionDialog.addEventListener("keydown", function (e) {
+    if (!e.isTrusted || (e.target !== actionBody && e.target !== actionDialog) || (e.key !== "Home" && e.key !== "End")) return;
+    // WebKit can scroll the document instead when a dialog's own scrollport
+    // has focus. Direct these keys to the focused review area.
+    e.preventDefault();
+    e.target.scrollTop = e.key === "End" ? e.target.scrollHeight : 0;
+    updateActionRun();
+  });
+  var actionSizes = new ResizeObserver(updateActionRun);
+  [actionDialog, actionBody, actionText].forEach(function (e) { actionSizes.observe(e); });
   function showAction() {
     if (!action || document.querySelector("dialog[open]")) return;
     if (!actionCurrent(action.call) || performance.now() >= action.deadline) return finishAction(false);
@@ -726,7 +777,7 @@ canvas of a hub with tool servers. */}}
         return ch.split("").map(function (unit) { return "\\u" + unit.charCodeAt(0).toString(16).padStart(4, "0"); }).join("");
       });
     }
-    var box = el("pre", "tools-arguments", literal(action.call.args));
+    var box = el("pre", "tools-arguments", literal(layoutActionArgs(action.args)));
     actionText.replaceChildren(
       paragraph("", ["From “", el("bdi", "", pageTitle), "”"]),
       paragraph("", ["Endpoint: ", el("bdi", "", literal(action.endpoint))]),
@@ -734,13 +785,24 @@ canvas of a hub with tool servers. */}}
       paragraph("", ["Arguments to send:"]), box
     );
     var declineAction = button("Don’t run", false, function () { finishAction(false); });
-    actionActions.replaceChildren(declineAction, button("Run once", true, function () { finishAction(true); }));
-    settleMain(actionActions);
+    var current = action;
+    current.run = button("Run once", true, function () {
+      if (action === current && actionReviewed() && performance.now() >= current.settled) finishAction(true);
+    });
+    current.run.disabled = true;
+    current.settled = performance.now() + SETTLE_MS;
+    actionActions.replaceChildren(declineAction, current.run);
     document.body.classList.add("tools-asking");
     frame.inert = true;
     actionDialog.showModal();
-    toTop(actionDialog);
-    declineAction.focus({ preventScroll: true });
+    actionDialog.scrollTop = actionBody.scrollTop = 0;
+    // The scrollable region must be keyboard-reachable, including where WebKit
+    // doesn't make overflowing elements focusable by default.
+    var first = !actionAtEnd(actionDialog) ? actionDialog : !actionAtEnd(actionBody) ? actionBody : declineAction;
+    first.focus({ preventScroll: true });
+    actionDialog.scrollTop = actionBody.scrollTop = 0;
+    updateActionRun();
+    setTimeout(updateActionRun, SETTLE_MS);
   }
   function finishAction(runAction) {
     if (!action) return;

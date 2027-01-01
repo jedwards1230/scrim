@@ -70,6 +70,7 @@ type pageToolChallenge struct {
 	Code      string `json:"code"`
 	Token     string `json:"token"`
 	Endpoint  string `json:"endpoint"`
+	Arguments string `json:"arguments"` // An opaque JSON string in the shell, so it needn't parse its numbers.
 	ExpiresMS int64  `json:"expires_ms"`
 }
 
