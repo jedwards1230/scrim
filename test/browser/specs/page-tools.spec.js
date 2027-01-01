@@ -442,8 +442,10 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
     if (short) await page.setViewportSize({ width: 380, height: 288 });
     await page.clock.install();
     const endpoint = "https://notes.example/mcp/notes";
+    let needsApproval = false;
     await page.route("**/api/canvases/action/tools", (route) => route.fulfill({
-      json: { ...UNASKED, approved: true, servers: [{ ...UNASKED.servers[0], confirm: ["search"] }] },
+      json: { ...UNASKED, approved: !needsApproval, question: needsApproval ? "updated-question" : UNASKED.question,
+        servers: [{ ...UNASKED.servers[0], confirm: ["search"] }] },
     }));
     const requests = [];
     await page.route("**/api/canvases/action/tools/notes/search", (route) => {
@@ -495,9 +497,17 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
       const warning = page.getByRole("alertdialog", { name: "Action outcome unknown" });
       await expect(warning).toContainText("Check the service before trying again.");
       await expect(page.locator("#canvas-frame")).toBeHidden();
+      if (scenario === "reported unknown") {
+        needsApproval = true;
+        const refreshed = page.waitForResponse("**/api/canvases/action/tools");
+        await page.evaluate(() => dispatchEvent(new Event("scrim-content-change")));
+        await refreshed;
+        await expect(page.locator("#tools-toggle")).toHaveAttribute("data-asks", "");
+      }
       await warning.getByRole("button", { name: "Dismiss" }).click();
       await expect(warning).toBeHidden();
-      await expect(page.locator("#canvas-frame")).toBeVisible();
+      if (scenario === "reported unknown") await expect(button(page, "Allow")).toBeVisible();
+      else await expect(page.locator("#canvas-frame")).toBeVisible();
     } else await expect(notes(page)).toHaveText(run ? "ran once" : "declined");
     expect(requests).toHaveLength(run ? 2 : 1);
     if (run) expect(requests[1]).toEqual({ ...requests[0], confirmation: "action-token" });

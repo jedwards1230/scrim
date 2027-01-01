@@ -4797,6 +4797,7 @@ components:
             - approve
             - not_listed
             - declined
+            - action_outcome_unknown
             - not_trusted
             - not_read_only
             - no_access

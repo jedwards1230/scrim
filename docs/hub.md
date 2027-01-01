@@ -1413,15 +1413,25 @@ All of the page's code still has to be from the viewer or from
 
 ```js
 const tools = await scrim.use("tools");
-tools.onStatus("notes", async (status) => {
-  list.className = status === "ready" ? "" : "scrim-placeholder";
-  list.textContent = status === "ready" ? "Loading…" : "Your notes go here";
-  if (status === "ready") show(await tools.call("notes", "search_notes", { query: "beds" }));
+let ready = false, busy = false;
+tools.onStatus("notes", (status) => {
+  ready = status === "ready";
+  search.disabled = !ready || busy;
+  list.className = ready ? "" : "scrim-placeholder";
+  list.textContent = ready ? "Ready to search" : "Your notes go here";
+});
+search.addEventListener("click", async () => {
+  busy = search.disabled = true;
+  try { show(await tools.call("notes", "search_notes", { query: "beds" })); }
+  catch (e) { list.textContent = e.message; }
+  finally { busy = false; search.disabled = !ready; }
 });
 ```
 
 `call` resolves to the tool's structured result, or to `{content: [...]}` with its
-MCP content if it has none. `onStatus` calls back at once and after every change,
+MCP content if it has none. For discovered tools, let the viewer start each call
+with a click; don't auto-retry a declined or uncertain action. `onStatus` calls
+back at once and after every change,
 and returns a function that stops it. The class `scrim-placeholder` makes an
 element a quiet box with a dashed border, to say what is missing in. The page's own
 CSS overrides it.

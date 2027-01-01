@@ -711,7 +711,7 @@ canvas of a hub with tool servers. */}}
     frame.inert = true;
     actionOutcomeDialog.showModal();
   }
-  actionOutcomeDialog.addEventListener("close", function () { uncover(); showAction(); });
+  actionOutcomeDialog.addEventListener("close", function () { uncover(); ask(); showAction(); });
   var actionCall = null, action = null, lastAction = -Infinity;
   var ACTION_PAUSE_MS = 6000;
   function actionCurrent(call) {
