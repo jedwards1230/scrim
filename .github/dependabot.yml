@@ -48,6 +48,10 @@ updates:
     labels: ["dependency", "chore", "semver:patch"]
     commit-message:
       prefix: "deps(docker)"
+    # The builder's Go version follows go.mod (CI checks it), which Dependabot
+    # doesn't bump. Change the two together by hand.
+    ignore:
+      - dependency-name: "golang"
     groups:
       docker:
         patterns: ["*"]

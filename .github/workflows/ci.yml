@@ -305,6 +305,16 @@ jobs:
         with:
           go-version-file: go.mod
 
+      - name: Image builds with the Go version in go.mod
+        # Otherwise the hub image ships from a compiler that no test here used.
+        run: |
+          want=$(go list -m -f '{{.GoVersion}}')
+          got=$(sed -nE 's/^FROM .*golang:([^ @]+).*/\1/p' Dockerfile)
+          if [ "$got" != "$want" ]; then
+            echo "::error file=Dockerfile::the builder image is golang:${got:-<none>}, but go.mod says $want"
+            exit 1
+          fi
+
       - name: Build binary
         run: make build
 
