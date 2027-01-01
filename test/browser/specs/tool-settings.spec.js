@@ -18,6 +18,7 @@ const connections = (page) => page.locator("#tool-connections");
 const works = (page) => page.locator('[data-tool="works"]');
 const setting = (page, name) => works(page).getByRole("combobox", { name, exact: true });
 const READS = "Read-only tools on works", WRITES = "Write/delete tools on works";
+const AT_ONCE = 6; // as many calls as a page has under way; the rest wait
 const call = async (page, tool) => (await canvasFrame(page)).evaluate((tool) => window.eval("call")(tool), tool);
 
 // manage opens the settings of a browser of this person's own, connected.
@@ -66,6 +67,20 @@ test("a group has one setting, and a single tool can have its own", async ({ hub
     await setting(page, READS).selectOption("Always allow");
     await expect(connections(page).getByRole("status")).toHaveText("Couldn't change that setting: the disk is full.");
     await expect(setting(page, READS)).toHaveValue("block");
+    await page.unroute("**/api/tool-connections/works/tools");
+
+    // Another pick while one is being saved doesn't count, and isn't announced.
+    let save;
+    const saving = new Promise((resolve) => { save = resolve; });
+    await page.route("**/api/tool-connections/works/tools", async (route) => { await saving; await route.continue(); });
+    await setting(page, READS).selectOption("Always ask");
+    await setting(page, READS).evaluate((select) => { // selectOption would wait for the save
+      select.value = "allow";
+      select.dispatchEvent(new Event("change"));
+    });
+    save();
+    await expect(connections(page).getByRole("status")).toHaveText(`${READS}: Always ask.`);
+    await expect(setting(page, READS)).toHaveValue("ask");
   } finally {
     await page.context().close();
     await hub.toolServer();
@@ -80,6 +95,21 @@ test("a page asks before a change, and not before it reads", async ({ hub, brows
   await expect(prompt(page).locator(".tools-cards .tools-names li")).toHaveText(["Search only reads", "Write asks you first"]);
   await allowTools(page, hub, "asked");
   expect(await call(page, "search")).toBe("search");
+
+  // Stopped while it waits for other calls, a change was never sent.
+  let release;
+  const held = new Promise((resolve) => { release = resolve; });
+  let reading = 0;
+  await page.route("**/api/canvases/asked/tools/works/search", async (route) => { reading++; await held; await route.continue(); });
+  const reads = Array.from({ length: AT_ONCE }, () => call(page, "search"));
+  await expect.poll(() => reading).toBe(AT_ONCE);
+  const stopped = call(page, "write");
+  await call(page, "nothing"); // the page's calls arrive in order
+  await page.evaluate(() => dispatchEvent(new Event("scrim-content-change")));
+  release();
+  expect(await stopped).toBe("ended");
+  await Promise.all(reads);
+  await expect(page.getByRole("alertdialog", { name: "Action outcome unknown" })).toBeHidden();
 
   const written = call(page, "write");
   const dialog = page.locator("#action-dialog");
@@ -119,6 +149,11 @@ test("always allowed, a change runs without a question, and the page says so", a
     await warning.getByRole("button", { name: "Dismiss" }).click();
     await page.route("**/api/canvases/free/tools/works/search", (route) => route.abort("connectionreset"), { times: 1 });
     expect(await call(page, "search")).toBe("unavailable");
+    await expect(warning).toBeHidden();
+
+    // Turned away by the hub, as when the sign-in ended, it never ran.
+    await page.route("**/api/canvases/free/tools/works/write", (route) => route.fulfill({ status: 401, body: "unauthorized: login required" }), { times: 1 });
+    expect(await call(page, "write")).toBe("login_required");
     await expect(warning).toBeHidden();
 
     // A stricter setting counts at once, and doesn't ask about the page again.

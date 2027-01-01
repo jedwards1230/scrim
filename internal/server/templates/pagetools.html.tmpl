@@ -683,6 +683,10 @@ canvas of a hub with tool servers. */}}
     }
   }
   function perform(call) {
+    if (call.abort.signal.aborted) { // while it waited, so nothing was sent
+      answer(call, { code: "ended", message: "the call was stopped" });
+      return Promise.resolve();
+    }
     aborts.add(call.abort);
     return sendCall(call, "", call.args).catch(function () {
       answer(call, acting.has(call) ? unknownOutcome : call.abort.signal.aborted ? { code: "ended", message: "the call was stopped" } :
@@ -721,7 +725,9 @@ canvas of a hub with tool servers. */}}
         if (code === "down" || code === "timeout") note(call.server, "down");
         if (code === "no_access") note(call.server, "no_access");
         if (["connect", "approve", "login_required", "not_found", "not_trusted", "ended"].indexOf(code) >= 0) refresh(true);
-        answer(call, acting.has(call) && !body.code ? unknownOutcome : { code: code, message: body.error || "HTTP " + resp.status });
+        // The hub turns these away before it looks at the call.
+        var refused = resp.status === 401 || resp.status === 403;
+        answer(call, acting.has(call) && !body.code && !refused ? unknownOutcome : { code: code, message: body.error || "HTTP " + resp.status });
         // The page on screen isn't what the hub has now. Once in a while only,
         // or one that keeps changing would keep loading.
         if (code === "changed" && mayReload()) window.dispatchEvent(new Event("scrim-reload-frame"));

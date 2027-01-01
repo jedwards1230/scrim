@@ -467,9 +467,10 @@
           return;
         }
         select.setAttribute("aria-disabled", "true");
+        var picked = select.selectedOptions[0].textContent; // another pick meanwhile puts the old one back
         try {
           await request(serverPath(server.name) + "/tools", "PUT", server.settings_token, Object.assign({ mode: select.value }, change));
-          report(done + ": " + select.selectedOptions[0].textContent + ".");
+          report(done + ": " + picked + ".");
           await loadTools();
         } catch (err) {
           select.value = value;
