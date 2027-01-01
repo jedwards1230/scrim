@@ -2381,10 +2381,10 @@ paths:
       operationId: checkToolConnection
       summary: Refresh a server's tool catalog.
       description: >-
-        Has the hub call the server's `tools/list` with this browser's login if needed. For
-        operator servers with a fixed list, the hub accepts only listed tools the server marks
-        read-only. Discovery-enabled servers, including every personal server, may offer actions
-        that require explicit confirmation before each call. Disabled tools remain visible here
+        Has the hub call the server's `tools/list` with this browser's login if needed. The hub
+        accepts the tools an operator listed only if the server marks them read-only.
+        Discovery-enabled servers, including every personal server, also offer their other tools,
+        which require explicit confirmation before each call. Disabled tools remain visible here
         so the account can enable them again.
       security:
         - sessionCookie: []
@@ -4816,7 +4816,7 @@ components:
       properties:
         listed:
           type: integer
-          description: The size of the operator's fixed list or, for a discovery-enabled server, the discovered catalog.
+          description: How many tools the operator listed, plus the others found on a discovery-enabled server.
           example: 3
         usable:
           type: integer

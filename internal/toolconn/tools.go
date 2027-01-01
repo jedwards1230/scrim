@@ -35,6 +35,7 @@ const (
 
 // ToolCheck compares the tools the operator listed with what the server has.
 type ToolCheck struct {
+	// Listed counts the tools the operator listed and the ones discovered.
 	Listed int
 	// Usable are the listed tools that exist and that the server marks as only
 	// reading. The mark is the server's word: it is not what keeps a login from
@@ -63,7 +64,9 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 				return errTooLarge
 			}
 			readOnly := tool.Annotations != nil && tool.Annotations.ReadOnlyHint
-			if validToolName(tool.Name) && (srv.DiscoverTools || readOnly && slices.Contains(srv.Tools, tool.Name)) {
+			// A listed tool without the mark isn't offered as one to confirm: the
+			// operator listed it as something it is not.
+			if validToolName(tool.Name) && (srv.confirms(tool.Name) || readOnly && slices.Contains(srv.Tools, tool.Name)) {
 				names = append(names, tool.Name)
 			}
 		}
@@ -72,8 +75,10 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 		if len(names) > maxCatalogTools {
 			return errTooLarge
 		}
-		if srv.DiscoverTools {
-			found.Listed = len(names)
+		for _, name := range names {
+			if srv.confirms(name) {
+				found.Listed++
+			}
 		}
 		if err := m.publishCatalog(o, srv, names); err != nil {
 			return err
@@ -100,14 +105,16 @@ func (m *Manager) CheckTools(ctx context.Context, c Caller, name string) (_ Tool
 // Call runs one tool as the caller and returns what it answered, as JSON: its
 // structured content, or {"content": [...]} for a tool that has none. The tool
 // has to be one the operator listed and one the server marks as only reading,
-// which is asked again for every call. The caller caps how many run at once.
+// which is asked again for every call. Any other tool needs a confirmation. The
+// caller caps how many run at once.
 func (m *Manager) Call(ctx context.Context, c Caller, name, tool string, arguments json.RawMessage) (json.RawMessage, error) {
 	return m.CallWithConfirmation(ctx, c, name, tool, arguments, false)
 }
 
 // CallWithConfirmation enforces the latest account policy as well as the
-// authorization of the browser's own upstream login. For discovered tools the
-// shell must have confirmed this exact action and bound it to a single grant.
+// authorization of the browser's own upstream login. For a tool the operator
+// didn't list, the shell must have confirmed this exact action and bound it to a
+// single grant.
 func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool string, args json.RawMessage, confirmed bool, permits ...CallPermit) (_ json.RawMessage, err error) {
 	m.mu.Lock()
 	srv, err := m.serverLocked(c.Subject, name)
@@ -127,7 +134,8 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 		permits[0].ConnectionID != "" && permits[0].ConnectionID != login) {
 		return nil, ErrEnded
 	}
-	if srv.DiscoverTools {
+	action := srv.confirms(tool)
+	if action {
 		if login == "" {
 			return nil, ErrNotConnected
 		}
@@ -137,7 +145,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 	}
 	doing := "calling a tool"
 	// A discovered tool's name is remote data, unlike one the operator listed.
-	if !srv.DiscoverTools {
+	if !action {
 		doing = "calling " + tool
 	}
 	defer m.timed(ctx, name, doing, &err)()
@@ -146,7 +154,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 	dispatched := false
 	var dispatchErr error
 	err = m.use(ctx, c, srv, o, m.callLimits, func(o *op, session *mcp.ClientSession) error {
-		if err := listedTool(o.ctx, session, tool, !srv.DiscoverTools); err != nil {
+		if err := listedTool(o.ctx, session, tool, !action); err != nil {
 			return err
 		}
 		if len(permits) == 1 && permits[0].BeforeDispatch != nil {
@@ -164,7 +172,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 		}
 		answer, err = answerOf(result)
 		return err
-	}, func() bool { return dispatchErr != nil || srv.DiscoverTools && dispatched })
+	}, func() bool { return dispatchErr != nil || action && dispatched })
 	if dispatchErr != nil {
 		return nil, dispatchErr
 	}
@@ -175,7 +183,7 @@ func (m *Manager) CallWithConfirmation(ctx context.Context, c Caller, name, tool
 }
 
 // listedTool checks that this upstream login can still see the selected tool.
-// An old enumerated connector additionally relies on the upstream read hint.
+// One that runs without a confirmation must still be marked as only reading.
 func listedTool(ctx context.Context, session *mcp.ClientSession, tool string, requireRead bool) error {
 	seen := 0
 	for t, err := range session.Tools(ctx, nil) {

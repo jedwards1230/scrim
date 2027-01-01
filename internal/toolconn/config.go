@@ -23,6 +23,7 @@ import (
 	"net/url"
 	"os"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -44,10 +45,11 @@ type Server struct {
 	// URL is its MCP endpoint, over streamable HTTP. A login is only ever sent
 	// to exactly this address.
 	URL string `json:"url"`
-	// Tools is the operator's allowlist for a server in read-only mode.
+	// Tools is the operator's allowlist of tools that only read, and that
+	// therefore run without a confirmation.
 	Tools []string `json:"tools,omitempty"`
-	// DiscoverTools permits any tool that the person has discovered and
-	// enabled. Calls in this mode always need a separate confirmation.
+	// DiscoverTools also permits any other tool that the person has discovered
+	// and enabled. Each call to one of those needs a separate confirmation.
 	DiscoverTools bool `json:"discover_tools,omitempty"`
 	// Personal selects the restricted public network transport. It cannot be set
 	// through the operator configuration.
@@ -67,6 +69,12 @@ type Server struct {
 
 // SignIn reports whether a person needs a login of their own to use s.
 func (s *Server) SignIn() bool { return s.Auth != authNone }
+
+// confirms reports whether each call to a tool needs the person's confirmation:
+// any tool but the ones the operator listed.
+func (s *Server) confirms(tool string) bool {
+	return s.DiscoverTools && !slices.Contains(s.Tools, tool)
+}
 
 // Host is the host s runs on, for people to recognize it by.
 func (s *Server) Host() string {
@@ -167,10 +175,7 @@ func (s *Server) complete() error {
 		return fmt.Errorf("url: %w", err)
 	}
 	s.origin = originOf(u)
-	if s.DiscoverTools && len(s.Tools) != 0 {
-		return errors.New("choose discover_tools or a list of tools, not both")
-	}
-	if !s.DiscoverTools && (len(s.Tools) == 0 || len(s.Tools) > maxTools) {
+	if len(s.Tools) > maxTools || len(s.Tools) == 0 && !s.DiscoverTools {
 		return fmt.Errorf("list between 1 and %d tools, or use discover_tools", maxTools)
 	}
 	tools := map[string]bool{}

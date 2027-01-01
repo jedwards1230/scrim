@@ -622,7 +622,9 @@ What it does **not** stop:
   or when the hub restarts.
 - **Small signals.** Viewers' use of storage counts toward a canvas's limits, and an
   owner sees who has the page open, so a page has a few bits to signal with.
-- **A tool that isn't read-only.** `readOnlyHint` is the server's own word.
+- **A tool that isn't read-only.** `readOnlyHint` is the server's own word. Without a
+  confirmation, a page reaches only tools the operator listed that also carry it, even
+  on a server whose other tools are discovered.
 - **A hub over plain HTTP** other than on localhost. Browsers ignore the header that
   cuts off the opening window there; the guard still ignores messages from it.
 - **An edit on the hub's disk that hides itself**, by keeping the file's size and time:

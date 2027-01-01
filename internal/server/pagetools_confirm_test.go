@@ -21,11 +21,13 @@ import (
 	"github.com/jedwards1230/scrim/internal/toolconn/toolconntest"
 )
 
-func (h *pageHub) discoverNotes() {
+// discoverNotes offers every tool of notes. Calls to the ones listed need no
+// confirmation.
+func (h *pageHub) discoverNotes(listed ...string) {
 	h.t.Helper()
 	for i := range h.cfg.Servers {
 		if srv := &h.cfg.Servers[i]; srv.Name == "notes" {
-			srv.DiscoverTools, srv.Tools = true, nil
+			srv.DiscoverTools, srv.Tools = true, listed
 		}
 	}
 	h.restart()
@@ -169,6 +171,32 @@ func TestDiscoveredPageToolsRequireExactConfirmation(t *testing.T) {
 	want(v, "search", args, token, http.StatusForbidden, "approve")
 	if got := calls.Load(); got != 2 {
 		t.Fatalf("stale or replayed confirmations reached the tool; got %d calls", got)
+	}
+}
+
+func TestPageToolListedBesideDiscovered(t *testing.T) {
+	h := newPageHub(t)
+	h.discoverNotes("search")
+	h.put("alice", "board", "scrim.json", `{"tools":{"notes":["search","write"]}}`)
+	h.alice.mustConnect("notes", "alice")
+	if status, body := h.alice.send(http.MethodPost, toolConnsPath+"/notes/check", "", nil); status != http.StatusOK {
+		t.Fatalf("refreshing catalog = %d %s", status, body)
+	}
+	v := h.alice.open("/c/board/")
+	if state := v.state(); len(state.Servers) != 1 || !slices.Equal(state.Servers[0].Tools, []string{"search", "write"}) ||
+		!slices.Equal(state.Servers[0].Confirm, []string{"write"}) {
+		t.Fatalf("state = %+v", state)
+	}
+	if status, body := v.action("search", `{}`, "", nil); status != http.StatusForbidden || codeOr(body) != "approve" {
+		t.Fatalf("before the page is allowed = %d %s", status, body)
+	}
+	v.allow()
+	if status, body := v.action("search", `{}`, "", nil); status != http.StatusOK {
+		t.Fatalf("the listed tool = %d %s", status, body)
+	}
+	token := v.propose("write", `{}`)
+	if status, body := v.action("write", `{}`, token, nil); status != http.StatusOK {
+		t.Fatalf("the confirmed tool = %d %s", status, body)
 	}
 }
 

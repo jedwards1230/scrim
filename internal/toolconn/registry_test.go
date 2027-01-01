@@ -189,6 +189,82 @@ func TestDiscoveredToolRequiresCurrentConfirmationAndEnabledSetting(t *testing.T
 	}
 }
 
+func TestListedToolBesideDiscoveredOnes(t *testing.T) {
+	h, site, alice := oneSite(t)
+	ctx := t.Context()
+	var ran []string
+	site.Set(func(k *toolconntest.Knobs) {
+		k.Answer = func(_ context.Context, _, tool string, _ json.RawMessage) (*mcp.CallToolResult, error) {
+			ran = append(ran, tool)
+			return &mcp.CallToolResult{}, nil
+		}
+	})
+	list := func(tools ...string) {
+		h.cfg.Servers = slices.Clone(h.cfg.Servers)
+		h.cfg.Servers[0].Tools, h.cfg.Servers[0].DiscoverTools = tools, true
+		h.start()
+	}
+	stamp := func() string { return h.m.Available(alice.Subject)[0].Stamp }
+	check := func() ToolCheck {
+		t.Helper()
+		found, err := h.m.CheckTools(ctx, alice, "notes")
+		if err != nil {
+			t.Fatal(err)
+		}
+		return found
+	}
+	run := func(tool string, confirmed bool) error {
+		permit := CallPermit{Stamp: stamp(), ConnectionID: h.m.ConnectionID(alice, "notes")}
+		_, err := h.m.CallWithConfirmation(ctx, alice, "notes", tool, json.RawMessage(`{}`), confirmed, permit)
+		return err
+	}
+
+	list("search")
+	h.connect(alice, "notes")
+	found := check()
+	for _, tool := range found.Tools {
+		if tool.Confirm != (tool.Name != "search") {
+			t.Errorf("%s: confirm = %v", tool.Name, tool.Confirm)
+		}
+	}
+	if !slices.Contains(found.Usable, "search") || !slices.Contains(found.Usable, "write") || found.Listed != len(found.Tools) {
+		t.Fatalf("catalog = %+v", found)
+	}
+	if err := run("search", false); err != nil {
+		t.Fatalf("the listed tool: %v", err)
+	}
+	wantErr(t, run("write", false), ErrConfirmation)
+	if err := run("write", true); err != nil {
+		t.Fatalf("the confirmed tool: %v", err)
+	}
+	if !slices.Equal(ran, []string{"search", "write"}) {
+		t.Fatalf("ran %v", ran)
+	}
+
+	// Listing a tool takes its question away, so it needs new consent, and the
+	// server's read-only mark at the time of the call.
+	before := stamp()
+	list("search", "write")
+	listed := stamp()
+	if listed == before {
+		t.Fatal("a tool that no longer asks kept the old approval")
+	}
+	wantErr(t, run("write", false), ErrNotReadOnly)
+	wantErr(t, run("write", true), ErrNotReadOnly)
+	list("write", "search")
+	if stamp() != listed {
+		t.Fatal("the order of the list changed the approval")
+	}
+	found = check()
+	if slices.Contains(found.Usable, "write") || found.Listed != len(found.Tools)+1 {
+		t.Fatalf("a listed tool that isn't read-only was offered: %+v", found)
+	}
+	wantErr(t, run("write", true), ErrUnknown)
+	if len(ran) != 2 {
+		t.Fatalf("a refused call reached the server: %v", ran)
+	}
+}
+
 func TestToolApprovalCannotSurviveModeChangeOrRegistryReset(t *testing.T) {
 	h, _, alice := oneSite(t)
 	stamp := func() string { return h.m.Available(alice.Subject)[0].Stamp }

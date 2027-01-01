@@ -1318,8 +1318,8 @@ an Open hub refuses to start. Two files turn it on:
 |---|---|
 | `name` | What people see and the log says: lowercase letters, digits and hyphens. A connection is tied to it, so a renamed server has to be connected again |
 | `url` | The server's MCP endpoint, over streamable HTTP. HTTPS, except on loopback |
-| `tools` | An operator allowlist for immediate reads. A name counts as usable only if the server also marks it read-only (`readOnlyHint`) |
-| `discover_tools` | Use `true` instead of `tools` to discover the tools the viewer's login can use. Every call to such a server needs separate confirmation, regardless of its annotations |
+| `tools` | An operator allowlist for immediate reads, which run without a confirmation. A name counts as usable only if the server also marks it read-only (`readOnlyHint`) |
+| `discover_tools` | `true` also offers every other tool the viewer's login can use. Each call to one of those needs separate confirmation, regardless of its annotations. Without `tools` beside it, that is every call |
 | `issuer` | The one authorization server that may issue logins for it, exactly as its metadata spells it. Its sign-in, token and revocation endpoints must be on that same host, or connecting is refused |
 | `client_id`, `client_secret_file` | scrim's registration there. Leave the secret out for a public client |
 | `auth` | `"none"` for a server without sign-in; it then takes no `issuer` or client |
@@ -1371,6 +1371,12 @@ audiences are addresses: with an opaque token, or an audience that is just a nam
 it can't tell, so there it is up to the provider and the servers. Servers on the
 same scheme, host and port count as one, because one gateway serves them all and
 sees every login anyway.
+
+**To let most tools ask and a few not**, set both `tools` and `discover_tools`. List
+only tools whose answers you'd let an allowed page fetch unasked. The hub checks the
+read-only mark again at every call, and a listed tool that loses it can't be used at
+all until you take it off the list. Changing the list on such a server, or switching
+`discover_tools`, makes people allow their pages again. So does a changed catalog.
 
 The hub never asks for `offline_access` and never asks for more access when a
 call is refused. It asks for the scopes the server names in its challenge or
@@ -1432,10 +1438,10 @@ A page lists what it reads in a file `scrim.json` beside its `index.html`:
 
 A viewer must enable the requested tools in their own catalog, have access
 at the server and approve the canvas's exact tool list. Disabling or
-re-enabling a tool invalidates the previous approval. Enumerated operator
-servers admit only tools marked as read-only; discovered tools require a
-one-time confirmation in the hub shell showing the endpoint, tool, and
-arguments. A canvas without a tool list is served exactly as before.
+re-enabling a tool invalidates the previous approval. The tools an operator
+listed run without a question, and only while the server marks them read-only.
+Any other tool requires a one-time confirmation in the hub shell showing the
+endpoint, tool, and arguments. A canvas without a tool list is served exactly as before.
 All of the page's code still has to be from the viewer or from
 [trusted authors](#trusted-authors).
 

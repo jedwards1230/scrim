@@ -422,7 +422,7 @@
             if (!el.isConnected || version !== loadVersion) return;
             var catalog = body.tools || [];
             usable[t.name] = el.textContent = t.personal || catalog.some(function (tool) { return tool.confirm; })
-              ? catalogText(catalog)
+              ? catalogText(catalog, body.listed - catalog.length)
               : toolsText(body.usable, body.listed - catalog.length, catalog.length - body.usable);
             drawChoices(choices, t, catalog);
           });
@@ -432,10 +432,11 @@
         });
     }
 
-    function catalogText(tools) {
+    function catalogText(tools, missing) {
       if (!tools.length) return "No tools found.";
       var off = tools.filter(function (tool) { return !tool.enabled; }).length;
-      return tools.length + (tools.length === 1 ? " tool" : " tools") + (off ? ", " + off + " turned off" : "");
+      return tools.length + (tools.length === 1 ? " tool" : " tools") + (off ? ", " + off + " turned off" : "") +
+        (missing ? ". " + missing + " more can't be used: missing there or not marked read-only." : "");
     }
 
     function toolsText(count, others, disabled) {
@@ -460,8 +461,11 @@
         else if (checked) el.appendChild(line("detail", "No tools to choose from."));
         return;
       }
-      if (tools.some(function (tool) { return tool.confirm; })) {
-        el.appendChild(line("detail", "Scrim asks you before a page runs any of these."));
+      var asks = tools.some(function (tool) { return tool.confirm; });
+      var mixed = asks && tools.some(function (tool) { return !tool.confirm; });
+      if (asks) {
+        el.appendChild(line("detail", mixed ? "Scrim asks you before a page runs any of these, except the ones marked “won't ask”."
+          : "Scrim asks you before a page runs any of these."));
       }
       var rows = document.createElement("div");
       rows.className = "choices";
@@ -488,6 +492,7 @@
         check.checked = tool.enabled;
         row.appendChild(check);
         row.appendChild(line("", tool.name));
+        if (mixed && !tool.confirm) row.appendChild(line("free", "won't ask"));
         rows.appendChild(row);
         check.addEventListener("change", async function () {
           if (check.getAttribute("aria-disabled") === "true") {

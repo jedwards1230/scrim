@@ -482,7 +482,12 @@ canvas of a hub with tool servers. */}}
       if (withState) head.append(el("span", "", words[statusOf(s)]));
       li.append(head, el("span", "small", s.host), names(s.tools.map(readable)));
       ul.append(li);
-      s.tools.forEach(function (tool) { var name = el("li"); name.append(el("bdi", "", tool)); code.append(name); });
+      s.tools.forEach(function (tool) {
+        var name = el("li");
+        name.append(el("bdi", "", tool));
+        if (hasActions() && !asksFirst(s, tool)) name.append(el("span", "small", " (won’t ask)"));
+        code.append(name);
+      });
       exact.append(paragraph("", [bold(s.name), " at " + s.host]), code);
     });
     return [ul, exact];
@@ -491,8 +496,19 @@ canvas of a hub with tool servers. */}}
     connect: "Not connected", approve: "Not allowed yet", declined: "You said not now", ready: "Ready",
     down: "Isn’t answering", no_access: "Doesn’t allow your login to do this"
   };
+  function asksFirst(s, tool) { return !!s.confirm && s.confirm.indexOf(tool) >= 0; }
   function hasActions() {
     return state.servers.some(function (s) { return s.confirm && s.confirm.length; });
+  }
+  // Which tools run without a question is part of what the viewer allows.
+  function askingText() {
+    var free = [];
+    state.servers.forEach(function (s) {
+      s.tools.forEach(function (tool) { if (!asksFirst(s, tool)) free.push(readable(tool)); });
+    });
+    if (!free.length) return "Scrim asks before every call.";
+    return "Scrim asks before every call, except to " + (free.length > 3 ? free.length + " tools that only read" : and(free) +
+      (free.length === 1 ? ", which only reads" : ", which only read")) + ".";
   }
   function drawAllow() {
     var quoted = el("span", "quoted");
@@ -506,7 +522,7 @@ canvas of a hub with tool servers. */}}
     // Before the list, which may be long enough to scroll.
     textEl.append(facts([
       ["person", "As you", "It gets what you can see there."],
-      hasActions() ? ["lock", "Confirm each action", "Scrim asks before sending a call to a discovered tool."] :
+      hasActions() ? ["lock", "Confirm each action", askingText()] :
         ["eye", "Read-only", "It can’t change anything there."]
     ]));
     textEl.append.apply(textEl, toolList(false));

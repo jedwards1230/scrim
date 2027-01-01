@@ -532,6 +532,22 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
   });
 }
 
+test("the prompt names the tools that run without a question", async ({ hub, hubPage: page }) => {
+  let confirm = ["write"];
+  await page.route("**/api/canvases/action/tools", (route) => route.fulfill({
+    json: { ...UNASKED, question: confirm.join(), servers: [{ ...UNASKED.servers[0], tools: ["search", "write"], confirm }] },
+  }));
+  await page.goto(hub.canvasURL("action"));
+  const dialog = page.getByRole("dialog");
+  await expect(dialog).toContainText("Scrim asks before every call, except to Search, which only reads.");
+  await dialog.getByText("Exact tool names").click();
+  await expect(dialog.getByRole("listitem").filter({ hasText: "won’t ask" })).toHaveText("search (won’t ask)");
+  confirm = ["search", "write"];
+  await page.reload();
+  await expect(dialog).toContainText("Scrim asks before every call.");
+  await expect(dialog).not.toContainText("won’t ask");
+});
+
 // The approval covers these names and hosts, so the words and the fold hide none of it,
 // and no list is long enough to push what matters away from Allow.
 for (const [name, viewport] of Object.entries({ ...VIEWPORTS, low: { width: 320, height: 256 } })) {

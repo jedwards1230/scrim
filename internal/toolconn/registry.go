@@ -441,16 +441,20 @@ func (e registryEntry) options(srv *Server) []AvailableTool {
 	out := make([]AvailableTool, 0, len(names))
 	for _, name := range names {
 		_, disabled := slices.BinarySearch(e.Disabled, name)
-		out = append(out, AvailableTool{Name: name, Enabled: !disabled, Confirm: srv.DiscoverTools})
+		out = append(out, AvailableTool{Name: name, Enabled: !disabled, Confirm: srv.confirms(name)})
 	}
 	return out
 }
 
 func (m *Manager) stamp(e registryEntry, srv *Server) string {
 	// A change in how a server handles actions always needs new consent,
-	// including when switching to an allowlist of the same tool names.
-	sum := sha256.Sum256(fields(m.registry.epoch, srv.URL, srv.Issuer, srv.ClientID,
-		strconv.FormatBool(srv.DiscoverTools), e.Revision))
+	// including when switching to an allowlist of the same tool names, or when a
+	// discovered tool no longer has to be confirmed.
+	policy := []string{m.registry.epoch, srv.URL, srv.Issuer, srv.ClientID, strconv.FormatBool(srv.DiscoverTools), e.Revision}
+	if srv.DiscoverTools {
+		policy = append(policy, slices.Sorted(slices.Values(srv.Tools))...)
+	}
+	sum := sha256.Sum256(fields(policy...))
 	return hex.EncodeToString(sum[:])
 }
 

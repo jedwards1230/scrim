@@ -230,6 +230,31 @@ test("an answer about an address that was changed since is dropped", async ({ hu
   await expect(page.getByRole("alert")).toHaveCount(0);
 });
 
+test("a list of tools says which ones run without a question", async ({ hub, browser }) => {
+  const page = await hub.signIn(browser, "mixed-tools-reader");
+  const tools = [
+    { name: "read_note", enabled: true, confirm: false },
+    { name: "write_note", enabled: true, confirm: true },
+  ];
+  try {
+    await page.route("**/api/tool-connections", async (route) => {
+      const response = await route.fetch();
+      const body = await response.json();
+      body.servers.find(({ name }) => name === "notes").tools = tools;
+      await route.fulfill({ response, json: body });
+    });
+    await page.goto(`${hub.url}/tokens`);
+    const card = page.locator('[data-tool="notes"]');
+    await expect(card).toContainText("2 tools");
+    await manage(card);
+    await expect(card).toContainText("except the ones marked “won't ask”");
+    await expect(card.locator("label", { hasText: "read_note" })).toContainText("won't ask");
+    await expect(card.locator("label", { hasText: "write_note" })).not.toContainText("won't ask");
+  } finally {
+    await page.context().close();
+  }
+});
+
 test("a long list of tools can be searched, and keeps its place", async ({ hub, browser }) => {
   const page = await hub.signIn(browser, "many-tools-reader");
   const tools = Array.from({ length: 200 }, (_, i) => ({ name: `tool_${String(i + 1).padStart(3, "0")}`, enabled: true, confirm: true }));

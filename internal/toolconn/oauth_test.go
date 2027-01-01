@@ -826,6 +826,8 @@ func TestLoad(t *testing.T) {
 		"plain":       list(good),
 		"with secret": list(good + `,"client_secret_file":"` + client + `"`),
 		"no sign-in":  list(`"name":"n","url":"https://n.example.com/mcp","tools":["a"],"auth":"none"`),
+		"discovery":   list(strings.Replace(good, `["search"]`, `[],"discover_tools":true`, 1)),
+		"both":        list(good + `,"discover_tools":true`),
 		"loopback":    list(strings.Replace(good, "https://notes.example.com", "http://127.0.0.1:9000", 1)),
 	} {
 		if _, err := Load(write("list", content), secret); err != nil {
