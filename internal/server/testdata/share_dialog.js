@@ -63,7 +63,7 @@ async function main() {
   }
 
   // html/template drops comments, so find the script by its first statement.
-  const marker = input.page.indexOf('document.getElementById("share-dialog")');
+  const marker = input.page.indexOf('var dialog = document.getElementById("share-dialog");');
   if (marker < 0) throw new Error("no share script in the page");
   const start = input.page.lastIndexOf("(function () {", marker);
   const script = input.page.slice(start, input.page.indexOf("</script>", marker));

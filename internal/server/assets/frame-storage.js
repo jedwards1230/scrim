@@ -30,19 +30,10 @@
   var seq = 0;
   var framed = window.parent !== window;
 
-  function error(code, message) {
+  function fail(code, message) {
     var err = new Error(message);
     err.code = code;
-    return err;
-  }
-
-  function fail(code, message) { return Promise.reject(error(code, message)); }
-
-  function json(value) {
-    var body;
-    try { body = JSON.stringify(value); } catch (e) { /* handled below */ }
-    if (body === undefined) throw error("invalid_value", "value is not JSON-serializable");
-    return body;
+    return Promise.reject(err);
   }
 
   if (framed) {
@@ -93,7 +84,12 @@
       read: function (key, opts) { return call("read", scope(opts), key); },
       set: function (key, value, opts) {
         var body;
-        try { body = json(value); } catch (e) { return Promise.reject(e); }
+        try {
+          body = JSON.stringify(value);
+        } catch (e) {
+          return fail("invalid_value", "value is not JSON-serializable");
+        }
+        if (body === undefined) return fail("invalid_value", "value is not JSON-serializable");
         // Separate operations prevent an old shell from treating a guarded
         // request as an unconditional write during a rolling upgrade.
         var op = opts && "expectedVersion" in opts ? "replace" : "set";
@@ -103,165 +99,20 @@
         var op = opts && "expectedVersion" in opts ? "remove" : "delete";
         return call(op, scope(opts), key, undefined, opts && opts.expectedVersion).then(function () {});
       },
-      list: function (opts) { return call("list", scope(opts)); },
-      subscribe: function (handler) {
-        if (bound === "viewer") throw error("unavailable", "subscriptions are for shared storage only");
-        return subscribe("records", handler);
-      }
+      list: function (opts) { return call("list", scope(opts)); }
     });
   }
 
   function capabilities() { return call("capabilities"); }
 
-  var accounts = /*__SCRIM_ACCOUNTS__*/false;
-  var dataPort;
-  var dataPending = new Map();
-  var watchers = { records: new Set(), uploads: new Set() };
-
-  function dataChannel() {
-    if (!accounts || !framed || typeof MessageChannel === "undefined") {
-      throw error("unavailable", "shared canvas data requires a Scrim Accounts hub");
-    }
-    if (dataPort) return dataPort;
-    var channel = new MessageChannel();
-    dataPort = channel.port1;
-    dataPort.onmessage = function (event) {
-      var d = event.data;
-      if (d.change === "records" || d.change === "uploads") {
-        var set = watchers[d.change];
-        set.forEach(function (sub) {
-          if (!d.collection || d.collection === sub.collection) {
-            queueMicrotask(function () { if (set.has(sub)) sub.handler(); });
-          }
-        });
-        return;
-      }
-      var p = dataPending.get(d.id);
-      if (!p) return;
-      if (d.waiting) {
-        clearTimeout(p.timer); // the shell is waiting for the person, not the hub
-      } else if (d.loaded !== undefined) {
-        if (p.progress) p.progress({ loaded: d.loaded, total: d.total });
-      } else if (d.error) {
-        p.finish(error(d.error.code, d.error.message));
-      } else {
-        p.finish(null, d.result);
-      }
-    };
-    window.parent.postMessage({ scrim: "canvas-data-connect", bridge: BRIDGE }, "*", [channel.port2]);
-    ["records", "uploads"].forEach(function (kind) {
-      if (watchers[kind].size) dataPort.postMessage({ op: "watch", kind: kind, enabled: true });
-    });
-    return dataPort;
-  }
-
-  window.addEventListener("pagehide", function () {
-    if (!dataPort) return;
-    dataPort.postMessage({ op: "disconnect" });
-    dataPort.close();
-    dataPort = null;
-    dataPending.forEach(function (p) { p.finish(error("aborted", "canvas page closed")); });
-  });
-  window.addEventListener("pageshow", function (event) {
-    if (event.persisted && (watchers.records.size || watchers.uploads.size)) dataChannel();
-  });
-
-  function subscribe(kind, handler, collection) {
-    if (typeof handler !== "function") throw new TypeError("subscription handler must be a function");
-    var port = dataChannel(), set = watchers[kind], sub = { handler: handler, collection: collection };
-    if (!set.size) port.postMessage({ op: "watch", kind: kind, enabled: true });
-    set.add(sub);
-    return function () {
-      if (set.delete(sub) && !set.size && dataPort) dataPort.postMessage({ op: "watch", kind: kind, enabled: false });
-    };
-  }
-
-  function data(op, args, opts) {
-    var port;
-    try { port = dataChannel(); } catch (err) { return Promise.reject(err); }
-    var signal = opts?.signal, progress = opts?.onProgress;
-    if (signal != null && !(signal instanceof AbortSignal)) return fail("invalid_signal", "signal must be an AbortSignal");
-    if (progress != null && typeof progress !== "function") return fail("invalid_handler", "onProgress must be a function");
-    if (signal?.aborted) return fail("aborted", "file action canceled");
-    var id = ++seq;
-    return new Promise(function (resolve, reject) {
-      function abort() {
-        port.postMessage({ op: "cancel", id: id });
-        finish(error("aborted", "file action canceled"));
-      }
-      function finish(err, result) {
-        dataPending.delete(id);
-        clearTimeout(timer);
-        if (signal) signal.removeEventListener("abort", abort);
-        if (err) reject(err);
-        else resolve(result);
-      }
-      var timer = setTimeout(function () { finish(error("timeout", "canvas data request timed out")); }, TIMEOUT_MS);
-      dataPending.set(id, { finish: finish, timer: timer, progress: progress });
-      if (signal) signal.addEventListener("abort", abort, { once: true });
-      try { port.postMessage(Object.assign({ op: op, id: id }, args)); } catch (err) { finish(err); }
-    });
-  }
-
-  var collections = Object.freeze({
-    available: function () {
-      return accounts && framed ? capabilities().then(function (c) { return !!c["collections.shared"]; }) : Promise.resolve(false);
-    },
-    list: function (collection, opts) {
-      return data("record-list", { collection: collection, after: opts?.after, limit: opts?.limit, prefix: opts?.prefix });
-    },
-    read: function (collection, key) { return data("record-read", { collection: collection, key: key }); },
-    set: function (collection, key, value, opts) {
-      var body;
-      try { body = json(value); } catch (e) { return Promise.reject(e); }
-      return data("record-set", { collection: collection, key: key, value: body,
-        guarded: !!opts && "expectedVersion" in opts, expected: opts && opts.expectedVersion });
-    },
-    delete: function (collection, key, opts) {
-      return data("record-delete", { collection: collection, key: key,
-        guarded: !!opts && "expectedVersion" in opts, expected: opts && opts.expectedVersion });
-    },
-    configure: function (collection, opts) {
-      return data("record-policy", { collection: collection, contributors: opts && opts.contributors });
-    },
-    // The stream carries invalidations, not records. Refresh only the
-    // collection or view the author subscribed to; no document reload.
-    subscribe: function (collection, handler) {
-      if (typeof collection !== "string" || !/^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/.test(collection)) {
-        throw error("invalid_collection", "invalid collection name");
-      }
-      return subscribe("records", handler, collection);
-    }
-  });
-
-  function uploadsList() { return data("upload-list"); }
-  var uploads = Object.freeze({
-    available: function () {
-      return uploadsList().then(function () { return true; }, function (err) {
-        if (["forbidden", "login_required", "not_found", "unavailable", "capability_disabled"].indexOf(err.code) >= 0) return false;
-        throw err;
-      });
-    },
-    list: uploadsList,
-    open: function (file) { return data("upload-open", { file: file }); },
-    remove: function (file) { return data("upload-remove", { file: file }); },
-    configure: function (opts) { return data("upload-policy", { contributors: opts && opts.contributors }); },
-    subscribe: function (handler) { return subscribe("uploads", handler); },
-    // A chooser in the trusted shell, followed by explicit confirmation.
-    // onProgress({loaded,total}) measures transfer, not scanning or publication.
-    upload: function (opts) { return data("upload-pick", undefined, opts); }
-  });
-
   window.scrim = window.scrim || {};
   window.scrim.storage = storageFor();
-  window.scrim.collections = collections;
-  window.scrim.uploads = uploads;
   window.scrim.capabilities = capabilities;
   window.scrim.use = function (name) {
-    if (name !== "storage.viewer" && name !== "storage.shared" && name !== "collections.shared") return fail("unavailable", "unknown canvas capability");
+    if (name !== "storage.viewer" && name !== "storage.shared") return fail("unavailable", "unknown canvas capability");
     return capabilities().then(function (available) {
       if (!available[name]) return fail("unavailable", "this capability is unavailable");
-      return name === "collections.shared" ? collections : storageFor(name.slice("storage.".length));
+      return storageFor(name.slice("storage.".length));
     });
   };
 })();

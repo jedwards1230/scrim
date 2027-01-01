@@ -9,7 +9,6 @@ import (
 	"mime"
 	"net/http"
 	"os"
-	"path/filepath"
 	"strconv"
 
 	"github.com/jedwards1230/scrim/internal/canvasdata"
@@ -54,7 +53,7 @@ func (s *Server) registerCanvasUploads(mux *http.ServeMux) {
 		if s.trash != nil {
 			trashDir = s.trash.dir
 		}
-		s.canvasUploads = canvasuploads.New(filepath.Join(s.metaDir, canvasdata.DirName), trashDir, lockMoves)
+		s.canvasUploads = canvasuploads.New(canvasdata.RootDir(s.metaDir), trashDir, lockMoves)
 	})
 	const base = "/api/canvases/{id}/uploads"
 	mux.HandleFunc("GET "+base, s.handleListCanvasUploads)

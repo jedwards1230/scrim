@@ -222,11 +222,14 @@ type Store struct {
 	entries map[string]*entry
 }
 
+// RootDir is the directory housing private storage, shared data and attachments.
+func RootDir(metaDir string) string { return filepath.Join(metaDir, DirName) }
+
 // New returns a Store keeping its files under <metaDir>/canvas-data. Nothing is
 // read until a canvas's data is first touched.
 func New(metaDir string) *Store {
 	return &Store{
-		dir:     filepath.Join(metaDir, DirName),
+		dir:     RootDir(metaDir),
 		entries: make(map[string]*entry),
 	}
 }

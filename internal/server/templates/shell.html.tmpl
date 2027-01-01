@@ -86,8 +86,8 @@
   .menu-note a { color: inherit; }
   .frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--card-bg); }
 {{if .CanShare}}{{template "share-css" .}}{{end}}
-{{if .AccountsData}}{{template "canvas-data-css" .}}{{end}}
-{{if .Comments}}{{template "comments-css" .}}{{end}}{{if .EditPath}}{{template "edit-css" .}}{{end}}{{if .PageTools}}{{template "tools-css" .}}{{end}}
+{{if .AccountsData}}{{template "canvas-data-css" .}}
+{{end}}{{if .Comments}}{{template "comments-css" .}}{{end}}{{if .EditPath}}{{template "edit-css" .}}{{end}}{{if .PageTools}}{{template "tools-css" .}}{{end}}
 {{if .OIDC}}
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
 {{end}}{{if .Hub}}
@@ -278,7 +278,7 @@
   var share = document.getElementById("bar-share");
   if (more && share) {
     share.addEventListener("click", function () { document.getElementById("bar-more").scrimClose(); });
-    document.querySelector("dialog").addEventListener("close", function () {
+    {{if .AccountsData}}document.getElementById("share-dialog"){{else}}document.querySelector("dialog"){{end}}.addEventListener("close", function () {
       if (more.offsetParent) more.focus();
     });
   }
@@ -411,7 +411,7 @@
       // The server emits a named "reload" event (see handlers_sse.go).
       es.addEventListener("reload", reloadFrame);
       es.addEventListener("updated", function (e) { setUpdated(e.data); });
-      {{if .AccountsData}}es.addEventListener("canvas-data", function (e) {
+{{if .AccountsData}}      es.addEventListener("canvas-data", function (e) {
         var name = /^records:([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(e.data);
         if (name) dataChanged("records", name[1]);
         else if (e.data === "records" || e.data === "uploads") dataChanged(e.data);
@@ -419,8 +419,7 @@
       function dataChanged(kind, collection) {
         window.dispatchEvent(new CustomEvent("scrim-data-" + kind, { detail: collection }));
       }
-      {{end}}
-      {{if .Comments}}es.addEventListener("comments", commentsChanged);
+{{end}}      {{if .Comments}}es.addEventListener("comments", commentsChanged);
       function commentsChanged() { window.dispatchEvent(new Event("scrim-comments-change")); }
       {{end}}es.addEventListener("state", function (e) {
         var changed = e.data !== state, opening = fresh, check = lost;
@@ -432,11 +431,11 @@
         if (changed) reloadFrame();
         else {
           {{if .Comments}}commentsChanged();{{end}}
-          if (check) {
-            {{if .AccountsData}}dataChanged("records");
-            dataChanged("uploads");{{end}}
+          {{if .AccountsData}}if (check) {
+            dataChanged("records");
+            dataChanged("uploads");
             checkFrame(RETRY_MIN_MS);
-          }
+          }{{else}}if (check) checkFrame(RETRY_MIN_MS);{{end}}
         }
       });
       es.addEventListener("error", function () {
@@ -705,7 +704,7 @@
         return resp.json();
       }).then(function (body) {
         var result = {};
-        ["storage.viewer", "storage.shared", "collections.shared"].forEach(function (name) {
+        ["storage.viewer", "storage.shared"{{if .AccountsData}}, "collections.shared"{{end}}].forEach(function (name) {
           if (body.available[name]) result[name] = body.available[name];
         });
         return result;
