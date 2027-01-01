@@ -57,6 +57,34 @@ func TestPersonalServersAreAccountScopedAndNeverReviveApproval(t *testing.T) {
 	}
 }
 
+func TestPausedPersonalServerKeepsItsAlias(t *testing.T) {
+	h, _, alice := oneSite(t)
+	operator := h.cfg.Servers
+	h.cfg.Servers = nil
+	h.cfg.AllowPersonalServers = true
+	h.start()
+	if err := h.m.AddServer(alice, PersonalServer{Name: "notes", URL: "https://notes.example.com/mcp", Auth: "none"}); err != nil {
+		t.Fatal(err)
+	}
+	h.cfg.Servers = operator
+	h.cfg.AllowPersonalServers = false
+	h.start()
+	bob := h.signIn("bob-session", "bob")
+	if len(h.m.Available(alice.Subject)) != 0 || len(h.m.Available(bob.Subject)) != 1 {
+		t.Fatal("paused alias must be unavailable only to the account reserving it")
+	}
+	wantErr(t, h.m.SetToolEnabled(alice, "notes", "search", false), ErrUnknown)
+	wantErr(t, h.m.RemoveServer(alice, "notes"), ErrUnknown)
+	_, err := h.m.CheckTools(t.Context(), alice, "notes")
+	wantErr(t, err, ErrUnknown)
+	h.cfg.AllowPersonalServers = true
+	h.start()
+	all := h.m.Available(alice.Subject)
+	if len(all) != 1 || all[0].Server.Host() != "notes.example.com" || !all[0].Server.Personal {
+		t.Fatalf("personal connector was not restored: %+v", all)
+	}
+}
+
 func TestDismissingDefaultCannotReuseBrowserLogin(t *testing.T) {
 	h, _, alice := oneSite(t)
 	h.connect(alice, "notes")

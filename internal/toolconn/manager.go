@@ -226,10 +226,13 @@ func (m *Manager) serverLocked(subject, name string) (*Server, error) {
 	}
 	e := m.registry.accounts[subject][name]
 	if !e.Dismissed {
-		if e.server != nil && m.allowPersonal {
-			return e.server, nil
-		}
-		if srv := m.operatorServer(name); srv != nil {
+		if e.server != nil {
+			// Keep the alias reserved even while personal endpoints are paused.
+			// A same-name suggestion cannot take over this entry or its grants.
+			if m.allowPersonal {
+				return e.server, nil
+			}
+		} else if srv := m.operatorServer(name); srv != nil {
 			return srv, nil
 		}
 	}

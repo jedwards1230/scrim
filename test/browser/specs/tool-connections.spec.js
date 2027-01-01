@@ -316,6 +316,17 @@ test("disconnecting by keyboard keeps its place and says what happened", async (
   await page.unroute("**/api/tool-connections/notes");
   await connect.click();
   await expect(result(page)).toHaveClass(/shown/);
+  await expect(card).toContainText("2 read-only tools");
+  let releaseCheck;
+  const pendingCheck = new Promise((resolve) => { releaseCheck = resolve; });
+  await page.route("**/api/tool-connections/notes/check", releaseCheck, { times: 1 });
+  await card.getByRole("button", { name: "Refresh tools" }).click();
+  const check = await pendingCheck;
+  await page.route("**/api/tool-connections", async (route) => {
+    const list = await route.fetch();
+    await check.fulfill({ status: 409 });
+    await route.fulfill({ response: list });
+  }, { times: 1 });
   await disconnect.focus();
   await page.keyboard.press("Enter");
   await expect(result(page)).toHaveText("Disconnected from notes.");

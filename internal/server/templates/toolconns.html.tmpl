@@ -249,7 +249,7 @@
         .then(function (resp) {
           // A login that ended, there or here, shows on the card itself.
           if (resp.status === 401 || (resp.status === 409 && t.state === "connected")) {
-            if (el.isConnected) loadTools();
+            if (el.isConnected && version === loadVersion) loadTools();
             return;
           }
           // The hub's gate and a proxy in front of it don't answer in JSON.
@@ -422,9 +422,9 @@
       (same || card || resultEl).focus({ preventScroll: true });
     }
 
-    // loadTools draws the list. ended is {name, status} after a disconnect: which
-    // server, and how the hub answered.
-    function loadTools(ended) {
+    // Keep a completed action until an authoritative list actually uses it.
+    var pendingEnd = null;
+    function loadTools() {
       var requestVersion = ++loadVersion;
       return fetch(api, { credentials: "same-origin" })
         .then(function (resp) {
@@ -432,7 +432,12 @@
           if (!resp.ok) throw new Error("HTTP " + resp.status);
           return resp.json();
         })
-        .then(function (all) { if (requestVersion === loadVersion) draw(all, ended); })
+        .then(function (all) {
+          if (requestVersion !== loadVersion) return;
+          var ended = pendingEnd;
+          pendingEnd = null;
+          draw(all, ended);
+        })
         .catch(function () {
           if (requestVersion !== loadVersion) return;
           addPanel.hidden = dismissedPanel.hidden = true;
@@ -444,11 +449,12 @@
     }
 
     function draw(all, ended) {
+      var nextSettingsToken = all ? all.settings_token : "";
+      if (ended && ended.account !== nextSettingsToken) ended = null;
       var focused = list.contains(document.activeElement) && document.activeElement.closest("[data-tool]");
       var focus = ended ? ended.name : focused && focused.dataset.tool;
       var control = focused && document.activeElement.dataset.focus;
       waiting = [];
-      var nextSettingsToken = all ? all.settings_token : "";
       if (addSettingsToken !== nextSettingsToken) {
         // Never carry settings or cached tool counts into another sign-in.
         closeAddForm();
@@ -504,9 +510,13 @@
     }
 
     function disconnect(t) {
+      var account = addSettingsToken;
       fetch("/api/tool-connections/" + encodeURIComponent(t.name), { method: "DELETE", credentials: "same-origin" })
         .then(function (resp) { return resp.status; }, function () { return 0; })
-        .then(function (status) { return loadTools({ name: t.name, status: status }); });
+        .then(function (status) {
+          pendingEnd = { name: t.name, status: status, account: account };
+          return loadTools();
+        });
     }
 
     // Somebody who comes back to this tab later may have signed out, connected or

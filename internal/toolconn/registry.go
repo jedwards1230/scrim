@@ -469,8 +469,8 @@ func (m *Manager) availableLocked(subject string) []Offer {
 	out := make([]Offer, 0, len(m.servers)+len(entries))
 	for i := range m.servers {
 		srv := &m.servers[i]
-		e := m.entry(subject, srv)
-		if !e.Dismissed && (!m.allowPersonal || entries[srv.Name].server == nil) {
+		e := entries[srv.Name]
+		if !e.Dismissed && e.server == nil {
 			out = append(out, Offer{srv, m.stamp(e, srv), e.options(srv)})
 		}
 	}
