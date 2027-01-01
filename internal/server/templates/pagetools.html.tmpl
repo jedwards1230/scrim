@@ -1039,6 +1039,11 @@ canvas of a hub with tool servers. */}}
   });
 
   // ---- When to look again.
+  // A live reload must not hide the outcome of a confirmed request. Holding
+  // it lets the shell receive the content change and cancel the old call.
+  window.addEventListener("scrim-page-reload", function (e) {
+    if (actionCall && actionCall.confirmed) e.preventDefault();
+  });
   window.addEventListener("scrim-content-change", function () {
     if (actionCall) actionCall.abort.abort();
     refresh(true);

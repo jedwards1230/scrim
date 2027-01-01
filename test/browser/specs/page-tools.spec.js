@@ -436,9 +436,12 @@ const UNASKED = {
   approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
 };
 
-for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen", "reported unknown", "interrupted"]) {
+for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen", "reported unknown", "interrupted", "in flight during a live reload"]) {
   test(`the outer shell handles a tool action that is ${scenario}`, async ({ hub, hubPage: page }) => {
     const run = scenario !== "dismissed", short = scenario.endsWith("short screen");
+    const duringReload = scenario === "in flight during a live reload";
+    let confirmSent;
+    const dispatched = new Promise(resolve => { confirmSent = resolve; });
     if (short) await page.setViewportSize({ width: 380, height: 288 });
     await page.clock.install();
     const endpoint = "https://notes.example/mcp/notes";
@@ -455,6 +458,7 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
         return route.fulfill({ status: 424, json: { code: "action_outcome_unknown", error: "the action may have run" } });
       }
       if (body.confirmation && scenario === "interrupted") return route.abort("connectionreset");
+      if (body.confirmation && duringReload) { confirmSent(); return; }
       return body.confirmation
         ? route.fulfill({ json: { person: "ran once" } })
         : route.fulfill({
@@ -493,7 +497,11 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
     if (run) await main.click();
     else await page.keyboard.press("Escape");
     await expect(dialog).toBeHidden();
-    if (scenario === "reported unknown" || scenario === "interrupted") {
+    if (duringReload) {
+      await dispatched;
+      await page.evaluate(() => dispatchEvent(new Event("scrim-reload-frame")));
+    }
+    if (scenario === "reported unknown" || scenario === "interrupted" || duringReload) {
       const warning = page.getByRole("alertdialog", { name: "Action outcome unknown" });
       await expect(warning).toContainText("Check the service before trying again.");
       await expect(page.locator("#canvas-frame")).toBeHidden();
@@ -504,7 +512,9 @@ for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen",
         await refreshed;
         await expect(page.locator("#tools-toggle")).toHaveAttribute("data-asks", "");
       }
+      const reloaded = duringReload && page.waitForEvent("domcontentloaded");
       await warning.getByRole("button", { name: "Dismiss" }).click();
+      if (reloaded) { await page.clock.runFor(1200); await reloaded; }
       await expect(warning).toBeHidden();
       if (scenario === "reported unknown") await expect(button(page, "Allow")).toBeVisible();
       else await expect(page.locator("#canvas-frame")).toBeVisible();
