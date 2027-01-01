@@ -20,6 +20,9 @@ const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><
 </script>`;
 const files = { "index.html": PAGE, "scrim.json": '{"tools":{"notes":["search"]}}' };
 
+// Each worker has a hub of its own. Tests that share a canvas here must still
+// pass alone and in any order, since they may run in different workers.
+test.describe.configure({ mode: "parallel" });
 test.use({
   canvases: {
     ...Object.fromEntries(["flow", "later", "shared", "edits", "down", "kept", "saves", "denied", "blip", "again", "stays", "doubted", "lost", "mended", "ended", "refused", "hiccup", "files", "names", "sheet", "late", "older"].map((id) => [id, files])),
@@ -80,7 +83,9 @@ const editor = async (hub, browser, page, id, name) => {
   return token;
 };
 
-test("a page reads once its viewer connected and allowed it, until they stop it", async ({ hub, hubPage: page }) => {
+test("a page reads once its viewer connected and allowed it, until they stop it", async ({ hub, browser }) => {
+  // A session of its own has connected nothing, whatever ran here before.
+  const page = await hub.signIn(browser, "person");
   await page.goto(hub.canvasURL("flow"));
   await expect(prompt(page)).toContainText("Connect notes?");
   await expect(prompt(page)).toContainText("“flow”, your page");
@@ -119,11 +124,13 @@ test("a page reads once its viewer connected and allowed it, until they stop it"
   await button(page, "Review").click();
   await button(page, "Allow").click();
   await expect(notes(page)).toHaveText("browser-person");
+  await page.context().close();
 });
 
 test("not now leaves placeholders, and can be taken back", async ({ hub, hubPage: page }) => {
   await page.goto(hub.canvasURL("later"));
-  // Whichever comes first: another test may have connected already.
+  // It asks to connect, or only to allow when another test here has connected.
+  await expect(prompt(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(notes(page)).toHaveText("declined");
   await expect(prompt(page)).toBeHidden();
@@ -359,6 +366,7 @@ test("a tab from before the block is cut off, and loads again with it", async ({
   const token = await editor(hub, browser, page, "plain", "eve");
   await edit(hub, token, "plain", "scrim.json", files["scrim.json"]);
   await expect.poll(() => marked(page).catch(() => true), { timeout: 15_000 }).toBe(false);
+  await expect(prompt(page)).toBeVisible();
   await page.keyboard.press("Escape");
   await expect(notes(page)).toHaveText("declined");
   // The edit's own reload may still replace the frame.
@@ -757,13 +765,24 @@ test("a page can offer a file, and only the viewer saves it", async ({ hub, hubP
   expect(await inFrame(page, "window.early")).toBe("needs_click");
   await offer(`const a = document.createElement("a"); a.href = URL.createObjectURL(new Blob(["x"])); a.download = "x.txt"; a.click()`);
 
+  // Save starts disabled, for less time than can pass between two looks of an
+  // assertion. So the page notes it, as the prompt opens.
+  await page.evaluate(() => {
+    const el = document.getElementById("save-dialog");
+    new MutationObserver((_, observer) => {
+      if (!el.open) return;
+      observer.disconnect();
+      window.saveStartedDisabled = el.querySelector(".btn-main").disabled;
+    }).observe(el, { attributeFilter: ["open"] });
+  });
+
   // Data that takes longer than a click counts for.
   await offer(`note(tools.save("beds.stl", new Promise((done) => setTimeout(() => done(new Uint8Array(2500000).fill(7)), 6000))))`);
   await expect(dialog).toContainText("beds.stl");
   await expect(dialog).toContainText("2.5 MB");
   await expect(dialog).toContainText("“files”, your page, offers it.");
   await expect(page.locator("#canvas-frame")).toBeHidden();
-  await expect(save).toBeDisabled();
+  expect(await page.evaluate(() => window.saveStartedDisabled)).toBe(true);
   await expect(save).toBeEnabled();
   await save.evaluate((b) => b.click());
   await expect(dialog).toBeVisible();

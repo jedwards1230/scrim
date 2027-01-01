@@ -16,14 +16,24 @@ concurrency:
   group: ci-${{ github.event_name }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: read
+
 jobs:
+  # The race detector's run is in three jobs, since the tests in internal/server
+  # run one at a time and take most of it. Its two halves use one pattern, as
+  # -run and as -skip, so that every test is in exactly one of them. Move the
+  # letter if one half comes to take much longer than the other.
   test:
     name: Test (${{ matrix.mode }})
     runs-on: ubuntu-latest
+    timeout-minutes: 15
+    env:
+      SERVER_SPLIT: '^Test[A-Q]'
     strategy:
       fail-fast: false
       matrix:
-        mode: [race, coverage]
+        mode: [race-server-1, race-server-2, race-rest, coverage]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -45,12 +55,19 @@ jobs:
       - name: Run tests
         shell: bash
         run: |
-          flags=(-race)
-          if [[ '${{ matrix.mode }}' == coverage ]]; then
+          case '${{ matrix.mode }}' in
+            race-server-1) args=(-race -run "$SERVER_SPLIT" ./internal/server) ;;
+            race-server-2) args=(-race -skip "$SERVER_SPLIT" ./internal/server) ;;
+            race-rest)
+              packages=$(go list ./...)
+              mapfile -t packages < <(grep -v '/internal/server$' <<<"$packages")
+              args=(-race "${packages[@]}")
+              ;;
             # Count calls into other packages, not just same-package tests.
-            flags=(-coverprofile=coverage.out -coverpkg=./internal/...)
-          fi
-          go test -count=1 -v "${flags[@]}" ./... | tee "$RUNNER_TEMP/tests.log"
+            coverage) args=(-coverprofile=coverage.out -coverpkg=./internal/... ./...) ;;
+            *) echo '::error::unknown mode'; exit 1 ;;
+          esac
+          go test -count=1 -v "${args[@]}" | tee "$RUNNER_TEMP/tests.log"
 
       - name: Slowest top-level tests
         if: always()
@@ -107,12 +124,17 @@ jobs:
         run: ./scripts/e2e.sh
 
   browser:
-    name: Browser (${{ matrix.browser }})
+    name: Browser (${{ matrix.browser }}${{ matrix.shard && format(' {0}/2', matrix.shard) }})
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        browser: [chromium, firefox, webkit]
+        # Chromium runs the whole suite on every PR, so it gets two jobs.
+        include:
+          - { browser: chromium, shard: 1 }
+          - { browser: chromium, shard: 2 }
+          - { browser: firefox }
+          - { browser: webkit }
     env:
       SCRIM_BROWSER: ${{ matrix.browser }}
     # Real browsers against the real binary (test/browser). Only the nightly run
@@ -154,13 +176,14 @@ jobs:
             # by browser: in these two, a script does part of it.
             specs=(specs/page-tools specs/tool-connections)
           fi
-          npx playwright test "${specs[@]}"
+          shard='${{ matrix.shard }}'
+          npx playwright test "${specs[@]}" ${shard:+"--shard=$shard/2"}
 
       - name: Upload report and traces
         if: failure()
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: playwright-report-${{ matrix.browser }}
+          name: playwright-report-${{ matrix.browser }}${{ matrix.shard && format('-{0}', matrix.shard) }}
           path: |
             test/browser/playwright-report/
             test/browser/test-results/
@@ -202,6 +225,7 @@ jobs:
   lint:
     name: Lint
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -224,6 +248,7 @@ jobs:
   spec-lint:
     name: OpenAPI spec lint
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -243,6 +268,7 @@ jobs:
   govulncheck:
     name: Vulnerability scan
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -270,6 +296,7 @@ jobs:
   build:
     name: Build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -311,6 +338,7 @@ jobs:
   chart-lint:
     name: Helm chart
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -559,8 +587,7 @@ jobs:
   skill-evals:
     name: Skill Evals
     runs-on: ubuntu-latest
-    permissions:
-      contents: read
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       # Every skill scrim's MCP server serves needs a prompt that should make Claude
@@ -572,6 +599,9 @@ jobs:
     if: always()
     needs: [test, e2e, browser, views, lint, spec-lint, govulncheck, build, chart-lint, stress, skill-evals]
     runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: read # the job timings
     steps:
       # Fails closed: anything but "success" fails the gate, including a
       # skipped job and any result GitHub adds later (#113). A job that may

@@ -71,6 +71,9 @@ export const test = base.extend({
     const context = await browser.newContext({ storageState: hub.storageState });
     await use(await context.newPage());
     await context.close();
+    // The test may have signed in as somebody else. The next one to use this
+    // worker's hub signs in as the person again.
+    if (hub.control) await hub.toolServer();
   },
 });
 
