@@ -140,13 +140,14 @@ func TestLocalShareCanvasSaysNotEnforced(t *testing.T) {
 	tests := []struct {
 		name       string
 		args       map[string]any
-		wantRefuse bool
+		wantRefuse string
 		wantGrants int
 	}{
 		{name: "user grant is recorded, not enforced", args: map[string]any{"id": "c1", "target_kind": "user", "target": "bob@example.com"}, wantGrants: 1},
 		{name: "group grant is recorded, not enforced", args: map[string]any{"id": "c1", "target_kind": "group", "target": "eng"}, wantGrants: 1},
 		{name: "everyone grant is recorded, not enforced", args: map[string]any{"id": "c1", "target_kind": "everyone"}, wantGrants: 1},
-		{name: "link grant is refused and writes nothing", args: map[string]any{"id": "c1", "target_kind": "link"}, wantRefuse: true, wantGrants: 0},
+		{name: "link grant is refused and writes nothing", args: map[string]any{"id": "c1", "target_kind": "link"}, wantRefuse: "Nothing was recorded"},
+		{name: "contributor grant is refused and writes nothing", args: map[string]any{"id": "c1", "target_kind": "user", "target": "bob@example.com", "role": "contributor"}, wantRefuse: "only available on a hub"},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
@@ -155,16 +156,16 @@ func TestLocalShareCanvasSaysNotEnforced(t *testing.T) {
 				t.Fatal(err)
 			}
 			session := connectInMemory(t, NewServer(cfg, "test", nil))
-			if tt.wantRefuse {
+			if tt.wantRefuse != "" {
 				res, err := session.CallTool(context.Background(), &mcp.CallToolParams{Name: "share_canvas", Arguments: tt.args})
 				if err != nil {
 					t.Fatalf("CallTool: %v", err)
 				}
 				if !res.IsError {
-					t.Fatalf("local link grant succeeded, want a tool error: %s", mustText(t, res))
+					t.Fatalf("local grant succeeded, want a tool error: %s", mustText(t, res))
 				}
 				text := mustText(t, res)
-				if !strings.Contains(text, "not available in local mode") || !strings.Contains(text, "Nothing was recorded") {
+				if !strings.Contains(text, tt.wantRefuse) {
 					t.Errorf("refusal does not explain itself: %q", text)
 				}
 			} else {

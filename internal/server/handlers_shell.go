@@ -34,7 +34,10 @@ var telemetryTemplateSrc string
 //go:embed templates/pagetools.html.tmpl
 var pageToolsTemplateSrc string
 
-var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc+telemetryTemplateSrc+pageToolsTemplateSrc)
+//go:embed templates/canvas-data.html.tmpl
+var canvasDataTemplateSrc string
+
+var shellTemplate = mustPageTemplate("shell", shellTemplateSrc+commentsTemplateSrc+editTemplateSrc+telemetryTemplateSrc+pageToolsTemplateSrc+canvasDataTemplateSrc)
 
 // shellData is the canvas shell's render context. Everything identity-flavored
 // (the ownership line, the account menu, Share, Duplicate, Delete) is populated only
@@ -70,6 +73,7 @@ type shellData struct {
 	// share-link secret forward exactly as EventsURL does ("" or "?k=...").
 	StorageURL   string
 	StorageQuery string
+	AccountsData bool
 	// StorageBridge is the nonce the frame's storage client must present
 	// (storageBridgeNonce); the bridge ignores any message without it.
 	StorageBridge string
@@ -298,6 +302,7 @@ func (s *Server) handleCanvasShell(w http.ResponseWriter, r *http.Request) {
 		StorageURL:    storageURL,
 		StorageQuery:  storageQuery,
 		StorageBridge: storageBridge,
+		AccountsData:  s.HubMode() == HubModeAccounts,
 		Sandbox:       frameSandboxPolicy,
 		FaviconURL:    base + "favicon.ico",
 		LineView:      sv.view && !fileview.IsMarkdown(sv.target),

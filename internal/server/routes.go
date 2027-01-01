@@ -106,6 +106,10 @@ func (s *Server) routes() http.Handler {
 		mux.HandleFunc("GET /c/{id}/"+framePathSegment+"/{frame}/"+frameLocalPath, s.handleFrameLocalStorage)
 		// An operator restriction must not prevent removal of private data.
 		mux.HandleFunc("DELETE /api/canvases/{id}/data/viewers", s.handlePurgeViewerStorage)
+		if s.HubMode() == HubModeAccounts {
+			s.registerCanvasCollections(mux)
+			s.registerCanvasUploads(mux)
+		}
 
 		// Per-canvas sharing grants (#52). GET is a read (visibility-gated like
 		// any other per-canvas read); POST/DELETE are writes authorized in

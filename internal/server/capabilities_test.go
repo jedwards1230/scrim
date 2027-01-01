@@ -24,7 +24,10 @@ func TestCapabilitiesFollowCallerAndPolicy(t *testing.T) {
 		access := reviewGet[canvas.Capabilities](t, f.s, tc.caller, path).Available
 		shared, ok := access[canvas.SharedStorage]
 		_, discussion := access[canvas.Comments]
-		if !ok || shared.Write != tc.writeShared || access[canvas.ViewerStorage].Write != tc.viewer || discussion != tc.comments || access[canvas.Comments].Write != tc.post {
+		collections, hasCollections := access[collectionsCapability]
+		if !ok || shared.Write != tc.writeShared || access[canvas.ViewerStorage].Write != tc.viewer ||
+			discussion != tc.comments || access[canvas.Comments].Write != tc.post ||
+			hasCollections != tc.comments || collections.Write != tc.writeShared {
 			t.Errorf("%s: wrong capabilities: %v", tc.caller.name, access)
 		}
 	}
@@ -40,7 +43,7 @@ func TestCapabilitiesFollowCallerAndPolicy(t *testing.T) {
 		t.Fatalf("disabled capabilities: %v", got)
 	}
 	other := reviewGet[canvas.Capabilities](t, f.s, f.owner, "/api/canvases/other/capabilities").Available
-	if !other[canvas.SharedStorage].Write || !other[canvas.Comments].Write || len(other) != 2 {
+	if !other[canvas.SharedStorage].Write || !other[canvas.Comments].Write || !other[collectionsCapability].Write || len(other) != 3 {
 		t.Fatalf("restrictions leaked: %v", other)
 	}
 	for _, method := range []string{"GET", "PUT", "DELETE"} {

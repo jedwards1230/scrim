@@ -1105,7 +1105,7 @@ func TestStorageStartupNeverSweeps(t *testing.T) {
 	if _, err := NewHub(cfg, opts); err != nil {
 		t.Fatal(err)
 	}
-	if _, err := os.Stat(filepath.Join(dataDir, "keep.json")); err != nil {
+	if _, err := os.Stat(filepath.Join(dataDir, "keep.app", "shared.db")); err != nil {
 		t.Fatalf("a restart over an empty canvases directory moved live data: %v", err)
 	}
 	if _, err := os.Stat(stray); !errors.Is(err, fs.ErrNotExist) {

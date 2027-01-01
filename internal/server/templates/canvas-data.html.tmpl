@@ -1,0 +1,267 @@
+{{define "canvas-data-css"}}
+  #scrim-file-dialog {
+    width: min(30rem, calc(100% - 2rem)); border: 1px solid var(--border);
+    border-radius: .75rem; color: var(--fg); background: var(--card-bg);
+    padding: 1.2rem;
+  }
+  #scrim-file-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+  #scrim-file-dialog h2 { margin: 0; font-size: 1.15rem; }
+  #scrim-file-dialog input, #scrim-file-dialog progress { max-width: 100%; }
+  #scrim-file-dialog [hidden] { display: none; }
+  #scrim-file-dialog .file-actions {
+    margin-top: 1rem; display: flex; gap: .5rem; justify-content: end; flex-wrap: wrap;
+  }
+{{end}}
+
+{{define "canvas-data"}}
+<dialog id="scrim-file-dialog" aria-labelledby="scrim-file-title" aria-describedby="scrim-file-description">
+  <h2 id="scrim-file-title"></h2>
+  <p id="scrim-file-description"></p>
+  <input type="file" aria-label="Choose a file to share" hidden>
+  <progress aria-label="Upload progress" hidden></progress>
+  <div class="file-actions">
+    <button type="button" class="btn" autofocus>Cancel</button>
+    <button type="button" class="btn" hidden>Upload and share</button>
+    <a class="btn" target="_blank" rel="noopener" hidden>Download file</a>
+  </div>
+</dialog>
+<script>
+(function () {
+  var base = document.body.getAttribute("data-storage-url") + "../";
+  var nonce = document.body.getAttribute("data-storage-bridge");
+  var title = document.querySelector("#scrim-file-title");
+  var description = document.querySelector("#scrim-file-description");
+  var dialog = document.querySelector("#scrim-file-dialog");
+  var file = dialog.querySelector("input");
+  var progress = dialog.querySelector("progress");
+  var buttons = dialog.querySelectorAll("button");
+  var cancel = buttons[0], send = buttons[1];
+  var download = dialog.querySelector("a");
+  var active;
+  var KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
+  var VERSION = /^[A-Za-z0-9_-]{1,128}$/;
+  var FILE_ID = /^[a-f0-9]{32}$/;
+  var MAX_FILE = 20000000;
+
+  function valid(pattern, value) { return typeof value === "string" && pattern.test(value); }
+  function problem(code, message) { return { code: code, message: message }; }
+  function httpError(status, body) {
+    var codes = { 401: "login_required", 403: "forbidden", 404: "not_found", 412: "precondition_failed", 429: "rate_limited", 503: "unavailable" };
+    return problem((body && body.code) || codes[status] || "error", (body && body.error) || ("HTTP " + status));
+  }
+
+  // The frame cannot supply URLs, headers, methods, canvas IDs, share links,
+  // or upload bytes. Paths below use only validated segments of this canvas.
+  function request(d) {
+    var url, method = "GET", body, headers = {};
+    switch (d.op) {
+      case "record-list":
+      case "record-policy":
+      case "record-read":
+      case "record-set":
+      case "record-delete":
+        if (!valid(KEY, d.collection)) throw problem("invalid_collection", "invalid collection name");
+        url = base + "collections/" + encodeURIComponent(d.collection);
+        if (d.op === "record-policy") {
+          method = "PUT";
+        } else if (d.op === "record-list") {
+          var query = new URLSearchParams();
+          if (d.prefix !== undefined && d.prefix !== "") {
+            if (!valid(KEY, d.prefix)) throw problem("invalid_key", "invalid key prefix");
+            query.set("prefix", d.prefix);
+          }
+          if (d.after !== undefined && d.after !== "") {
+            if (!valid(KEY, d.after)) throw problem("invalid_cursor", "invalid pagination cursor");
+            query.set("after", d.after);
+          }
+          if (d.limit !== undefined) {
+            if (!Number.isInteger(d.limit) || d.limit < 1 || d.limit > 100) throw problem("invalid_limit", "limit must be an integer from 1 to 100");
+            query.set("limit", d.limit);
+          }
+          var search = query.toString();
+          if (search) url += "?" + search;
+        } else {
+          if (!valid(KEY, d.key)) throw problem("invalid_key", "invalid record key");
+          url += "/" + encodeURIComponent(d.key);
+          if (d.op === "record-set") {
+            if (typeof d.value !== "string") throw problem("invalid_value", "value must be JSON");
+            if (d.value.length > 65536) throw problem("value_too_large", "record payload is too large");
+            method = "PUT";
+            body = d.value;
+          } else if (d.op === "record-delete") {
+            method = "DELETE";
+          }
+          if (method !== "GET") {
+            if (!d.guarded) throw problem("precondition_required", "expectedVersion is required");
+            if (d.expected === null && method === "PUT") headers["If-None-Match"] = "*";
+            else if (valid(VERSION, d.expected)) headers["If-Match"] = '"' + d.expected + '"';
+            else throw problem("invalid_precondition", "expectedVersion must be a version from read(), or null to create a new record");
+          }
+        }
+        break;
+      case "upload-list":
+        url = base + "uploads";
+        break;
+      case "upload-policy":
+        url = base + "uploads/policy";
+        method = "PUT";
+        break;
+      case "upload-remove":
+        if (!valid(FILE_ID, d.file)) throw problem("invalid_id", "invalid upload ID");
+        url = base + "uploads/" + d.file;
+        method = "DELETE";
+        break;
+      default:
+        throw problem("invalid_op", "unknown canvas data operation");
+    }
+    if (d.op === "record-policy" || d.op === "upload-policy") {
+      if (typeof d.contributors !== "boolean") throw problem("invalid_policy", "contributors must be true or false");
+      body = JSON.stringify({ contributors: d.contributors });
+    }
+    if (body !== undefined) headers["Content-Type"] = "application/json";
+    return fetch(url, { method: method, body: body, headers: headers, credentials: "same-origin", cache: "no-store", redirect: "error" }).then(async function (response) {
+      if (response.status === 204) return;
+      var result = await response.json().catch(function () { return null; });
+      if (!response.ok) {
+        var error = httpError(response.status, result);
+        if (d.op === "record-read" && response.status === 404 && error.code === "key_not_found") return null;
+        throw error;
+      }
+      if (!result) throw problem("unavailable", "invalid canvas data response");
+      return result;
+    });
+  }
+
+  // The shell, not canvas code, chooses the file from disk and requires a
+  // separate click to share it. A download also needs a real shell link click.
+  var action;
+  function finish(error, result) {
+    if (!action) return;
+    var done = action;
+    action = null;
+    if (done.xhr) done.xhr.abort();
+    dialog.close();
+    file.value = "";
+    file.disabled = false;
+    download.removeAttribute("href");
+    done.reply(error, result);
+  }
+
+  function choose(d, reply, report) {
+    var upload = d.op === "upload-pick";
+    if (!upload && !valid(FILE_ID, d.file)) throw problem("invalid_id", "invalid upload ID");
+    if (action) throw problem("busy", "another shared file dialog is open");
+    title.textContent = upload ? "Share a file with " + {{.Title}} : "Download a shared file";
+    description.textContent = upload
+      ? "Choose one file (up to 20 MB). Signed-in members of this canvas can download it after you share it."
+      : "Your canvas requested a download. Continue only if you want to save the file.";
+    file.hidden = send.hidden = !upload;
+    download.hidden = upload;
+    progress.hidden = true;
+    send.disabled = true;
+    cancel.textContent = "Cancel";
+    if (!upload) download.href = base + "uploads/" + d.file;
+    dialog.showModal();
+    action = { id: d.id, reply: reply, report: report };
+  }
+
+  function abortAction() { finish(problem("aborted", "file action canceled")); }
+  cancel.addEventListener("click", abortAction);
+  dialog.addEventListener("cancel", function (e) { e.preventDefault(); abortAction(); });
+  download.addEventListener("click", function () {
+    // Keep the href until the browser has performed the anchor's default action.
+    var opened = action;
+    setTimeout(function () { if (action === opened) finish(null, true); }, 0);
+  });
+  file.addEventListener("change", function () { send.disabled = !file.files.length; });
+  send.addEventListener("click", function () {
+    var picked = file.files[0];
+    if (!action || action.xhr || !picked) return;
+    if (picked.size > MAX_FILE) return finish(problem("file_too_large", "file must be at most 20 MB"));
+    var current = action, xhr = new XMLHttpRequest();
+    xhr.open("POST", base + "uploads?" + new URLSearchParams({ name: picked.name }));
+    xhr.responseType = "json";
+    xhr.timeout = 120000;
+    xhr.upload.onprogress = function (event) {
+      if (action !== current) return;
+      progress.value = event.loaded;
+      current.report(event.loaded, picked.size);
+    };
+    xhr.upload.onload = function () {
+      if (action !== current) return;
+      progress.removeAttribute("value");
+      description.textContent = "Upload received. Waiting for the hub to check and share the file…";
+    };
+    xhr.onload = function () {
+      if (action !== current) return;
+      if (xhr.status !== 201 || !xhr.response) finish(httpError(xhr.status, xhr.response));
+      else finish(null, xhr.response);
+    };
+    xhr.onerror = xhr.ontimeout = function () {
+      if (action === current) finish(problem("unavailable", "upload did not complete"));
+    };
+    current.xhr = xhr;
+    file.disabled = true;
+    send.disabled = true;
+    cancel.textContent = "Cancel upload";
+    progress.hidden = false;
+    progress.max = picked.size || 1;
+    progress.value = 0;
+    xhr.send(picked);
+  });
+
+  // A WindowProxy persists across iframe navigations; replying to it after an
+  // asynchronous request could send data to the next document. Check the
+  // window and nonce once and use only this document's private port thereafter.
+  window.addEventListener("message", function (e) {
+    var frame = document.getElementById("canvas-frame"), d = e.data;
+    if (!frame || e.source !== frame.contentWindow || !d || d.scrim !== "canvas-data-connect" || !nonce || d.bridge !== nonce || e.ports.length !== 1) return;
+    if (active) active.close();
+    var port = e.ports[0], inFlight = 0, watched = { records: false, uploads: false };
+    var connection = active = {
+      close: function () {
+        if (active !== connection) return;
+        abortAction();
+        port.close();
+        active = null;
+      },
+      change: function (kind, collection) {
+        if (watched[kind]) port.postMessage({ change: kind, collection: collection });
+      }
+    };
+    port.onmessage = async function (event) {
+      if (active !== connection) return;
+      var d = event.data;
+      if (!d || typeof d.op !== "string") return;
+      if (d.op === "disconnect") return connection.close();
+      if (d.op === "watch" && (d.kind === "records" || d.kind === "uploads")) {
+        watched[d.kind] = d.enabled === true;
+        return;
+      }
+      if (!Number.isSafeInteger(d.id) || d.id <= 0) return;
+      if (d.op === "cancel") {
+        if (action && action.id === d.id) abortAction();
+        return;
+      }
+      function reply(error, result) {
+        if (active !== connection) return;
+        port.postMessage(error ? { id: d.id, error: problem(error.code || "error", error.message || "request failed") } : { id: d.id, result: result });
+      }
+      try {
+        if (d.op === "upload-pick" || d.op === "upload-open") {
+          choose(d, reply, function (loaded, total) { port.postMessage({ id: d.id, loaded: loaded, total: total }); });
+          port.postMessage({ id: d.id, waiting: true });
+          return;
+        }
+        if (inFlight >= 16) throw problem("busy", "too many canvas data calls in flight");
+        inFlight++;
+        try { reply(null, await request(d)); } finally { inFlight--; }
+      } catch (error) { reply(error); }
+    };
+  });
+  ["records", "uploads"].forEach(function (kind) {
+    window.addEventListener("scrim-data-" + kind, function (e) { if (active) active.change(kind, e.detail); });
+  });
+})();
+</script>
+{{end}}

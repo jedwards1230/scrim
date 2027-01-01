@@ -10,6 +10,7 @@ require (
 	github.com/hashicorp/mdns v1.0.7
 	github.com/modelcontextprotocol/go-sdk v1.9.1
 	github.com/yuin/goldmark v1.8.8
+	go.etcd.io/bbolt v1.5.1
 	golang.org/x/oauth2 v0.38.0
 )
 

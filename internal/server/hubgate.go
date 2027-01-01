@@ -901,7 +901,7 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// to it.
 	if tok == nil && !machineActor && (c.Authenticated() || sessionIDFrom(r.Context()) != "") && !s.sameOrigin(r) {
 		const msg = "forbidden: browser writes must come from this hub's own pages"
-		if _, _, _, ok := storagePathOf(r.URL.Path); ok {
+		if _, _, _, ok := storagePathOf(r.URL.Path); ok || isCanvasAppWrite(r.Method, r.URL.Path) {
 			storageError(w, http.StatusForbidden, "cross_origin", msg)
 			return
 		}
@@ -1010,6 +1010,14 @@ func (s *Server) serveWrite(w http.ResponseWriter, r *http.Request, next http.Ha
 	// Feedback also admits Commenters. The handler repeats authorization
 	// without link credentials under the same lock as grant changes.
 	if isCommentPath(r.URL.Path) && c.Authenticated() {
+		next.ServeHTTP(w, r)
+		return
+	}
+
+	// Shared records and attachments are data, not canvas file edits.
+	// Each handler decides the role, collection or upload policy and record
+	// ownership, and rechecks them under the data lock at commit.
+	if s.HubMode() == HubModeAccounts && isCanvasAppWrite(r.Method, r.URL.Path) && c.Account != "" {
 		next.ServeHTTP(w, r)
 		return
 	}

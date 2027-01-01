@@ -319,7 +319,7 @@ The complete intended contract. This is the lookup section.
 | `stop` | Stop the daemon (waits ≤5s for exit); canvases persist | no |
 | `serve` | Run the daemon in the foreground — what self-start re-execs | n/a |
 | `hub` | Run the durable shared store (§7.6) | n/a |
-| `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove role grants (`share --role viewer|commenter|editor`). `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
+| `share <id> (--link \| --everyone \| --user E \| --group G) [--hub URL]`, `grants <id>`, `unshare <id> (--link-id ID \| …)` | Add, list and remove role grants (`viewer`, `commenter`, `contributor`, `editor`). `share --link` prints the one-time share URL on stdout, its link id on stderr | no (never touches the local daemon) |
 | `deleted [--hub URL]`, `restore <deleted-id> [--id NEW-ID] [--hub URL]` | List the canvases deleted from a hub that can still be restored; bring one back and print its URL (§7.8) | no (never touches the local daemon) |
 | `login --hub URL [--name N] [--no-browser] [--token-stdin] [--keep-old]` | Sign this machine in to a hub as a device of yours, revoking the one its earlier browser login made (§7.6) | no |
 | `logout [--hub URL]`, `whoami [--hub URL]` | Revoke this machine's own device; show who its token acts as | no |

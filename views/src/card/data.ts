@@ -3,7 +3,7 @@ import { isFields, text } from "../shared/fields.ts";
 import type { CallToolResult } from "../shared/host.ts";
 
 export type Kind = "user" | "group" | "everyone" | "link";
-export type Role = "viewer" | "commenter" | "editor";
+export type Role = "viewer" | "commenter" | "contributor" | "editor";
 
 export interface Grant {
   kind: Kind;
@@ -36,7 +36,11 @@ export interface Card {
 }
 
 const isKind = (value: unknown): value is Kind => value === "user" || value === "group" || value === "everyone" || value === "link";
-const roleOf = (value: unknown): Role => (value === "commenter" || value === "editor" ? value : "viewer");
+function roleOf(kind: Kind, value: unknown): Role {
+  if (kind === "link") return "viewer";
+  if (value === "contributor" && (kind === "user" || kind === "group")) return value;
+  return value === "commenter" || value === "editor" ? value : "viewer";
+}
 
 export function webAddress(value: unknown): string {
   const address = text(value);
@@ -49,7 +53,7 @@ export function parseCard(result: CallToolResult): Card | null {
   if (!isFields(data) || !text(data.id)) return null;
   const grants = Array.isArray(data.grants)
     ? data.grants.filter(isFields).flatMap((grant): Grant[] =>
-        isKind(grant.kind) ? [{ kind: grant.kind, role: roleOf(grant.role), target: text(grant.target), linkId: text(grant.link_id), pending: grant.pending === true }] : [],
+        isKind(grant.kind) ? [{ kind: grant.kind, role: roleOf(grant.kind, grant.role), target: text(grant.target), linkId: text(grant.link_id), pending: grant.pending === true }] : [],
       )
     : null;
   return {

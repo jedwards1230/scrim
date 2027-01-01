@@ -305,6 +305,13 @@ export class Hub extends Server {
     return page;
   }
 
+  // This scanner is only for approved fixture files, not malware detection.
+  enableFixtureScanner() {
+    const executable = path.join(this.root, "fixture-scanner");
+    writeFileSync(executable, "#!/bin/sh\n[ -f \"$1\" ]\n", { mode: 0o700 });
+    this.env = { ...this.env, SCRIM_HUB_UPLOAD_SCANNER: executable };
+  }
+
   async run() {
     this.scrim = new Process("scrim", this.args, this.root, this.env);
     await this.scrim.waitUntil(() => responds(`${this.url}/readyz`));

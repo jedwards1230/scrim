@@ -134,6 +134,11 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
+	if !canvas.ValidGrantRole(body.Kind, body.Role) {
+		writeJSONError(w, http.StatusBadRequest, canvas.ErrInvalidGrantRole.Error())
+		return
+	}
+
 	if len(body.Target) > maxGrantTargetBytes {
 		writeJSONError(w, http.StatusBadRequest, fmt.Sprintf("target is longer than %d bytes", maxGrantTargetBytes))
 		return
@@ -179,10 +184,7 @@ func (s *Server) handleCreateGrant(w http.ResponseWriter, r *http.Request) {
 	// Unreadable metadata fails SetGrant below, so the error is not lost.
 	_, before, _ := canvas.LoadOwnerGrants(s.metaDir, id)
 	role, created, err := canvas.SetGrant(s.metaDir, id, g, userKey)
-	if errors.Is(err, canvas.ErrInvalidGrantRole) {
-		writeJSONError(w, http.StatusBadRequest, err.Error())
-		return
-	} else if errors.Is(err, canvas.ErrMetaUnreadable) {
+	if errors.Is(err, canvas.ErrMetaUnreadable) {
 		logging.Error(logging.CategoryHTTP, fmt.Errorf("create grant: %w: %w", canvas.ErrMetaUnreadable, fsCause(err)))
 		writeJSONError(w, http.StatusInternalServerError, "failed to read canvas grants")
 		return

@@ -16,7 +16,7 @@ import (
 )
 
 const (
-	shareUsage   = "usage: scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--role viewer|commenter|editor] [--hub URL]"
+	shareUsage   = "usage: scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--role viewer|commenter|contributor|editor] [--hub URL]"
 	grantsUsage  = "usage: scrim grants <id> [--hub URL]"
 	unshareUsage = "usage: scrim unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]"
 )
@@ -27,7 +27,7 @@ const (
 // goes to stderr.
 func cmdShare(args []string, stdout, stderr io.Writer) int {
 	fs := newFlagSet("share", stderr)
-	role := fs.String("role", "", "viewer, commenter or editor (default: viewer for a new grant, unchanged for an existing one; links are viewer only). Editor grants require versioned writes by everyone")
+	role := fs.String("role", "", "viewer, commenter, contributor (user/group only) or editor (default: viewer for a new grant, unchanged for an existing one; links are viewer only). Contributors can write shared records and uploads, not edit the canvas. Editor grants require versioned writes by everyone")
 	hubFlag := hubURLFlag(fs)
 	link := fs.Bool("link", false, "mint a share link: anyone with the URL can view the canvas. The URL is printed once and cannot be shown again. "+
 		"Links only open on a hub with sign-in")

@@ -75,7 +75,7 @@ Verbs:
                           publish hub" chose. Never self-starts or talks to a
                           local daemon.
   share <id> (--link | --everyone | --user EMAIL | --group NAME) [--hub URL]
-                          [--role viewer|commenter|editor] Give access on a hub.
+                          [--role viewer|commenter|contributor|editor] Give access on a hub.
                           --link is always read-only and mints a
                           share URL and prints it once on stdout, with its
                           link id on stderr

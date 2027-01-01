@@ -55,6 +55,8 @@ test("a result is read field by field", () => {
   assert.equal(bare.canShare, false);
   assert.deepEqual(bare.grants, [grant("link", "", { linkId: "b7" })]);
   assert.equal(read({ id: "plan" })!.grants, null);
+  const contributions = read({ id: "plan", grants: [{ kind: "group", target: "staff", role: "contributor" }, { kind: "everyone", role: "contributor" }] })!.grants!;
+  assert.deepEqual(contributions.map(roleNote), ["Can contribute shared data", "Can view"]);
   assert.equal(webAddress("https://scrim.example/c/plan/"), "https://scrim.example/c/plan/");
 });
 

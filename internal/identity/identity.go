@@ -130,6 +130,7 @@ const (
 	NoRole Role = iota
 	Viewer
 	Commenter
+	Contributor
 	Editor
 	// Owner is the canvas's owner, and the admin push token on every canvas.
 	// No grant gives it.
@@ -144,6 +145,8 @@ func (r Role) Label() string {
 		return canvas.RoleViewer
 	case Commenter:
 		return canvas.RoleCommenter
+	case Contributor:
+		return canvas.RoleContributor
 	case Editor, Owner:
 		return canvas.RoleEditor
 	}
@@ -175,8 +178,10 @@ const (
 	Share
 	// Delete deletes the canvas.
 	Delete
-	// WriteShared writes the canvas's shared storage.
+	// WriteShared writes the canvas's shared key/value storage.
 	WriteShared
+	// Contribute writes shared canvas records and uploads, not canvas files.
+	Contribute
 	// Manage is every other write only an owner makes: duplicate the canvas,
 	// copy over it, create its id again, clear its viewers' storage. A transfer
 	// asks it too, behind the hub's own admin-only check.
@@ -210,6 +215,7 @@ var rules = [actionCount]rule{
 	Share:       {Owner, nil},
 	Delete:      {Owner, nil},
 	WriteShared: {Owner, nil},
+	Contribute:  {Contributor, named},
 	Manage:      {Owner, nil},
 }
 
@@ -223,6 +229,9 @@ var rules = [actionCount]rule{
 // caller, a link grant by its secret.
 func (c Claims) Can(a Action, owner canvas.Ref, grants []canvas.Grant) bool {
 	if a < 0 || a >= actionCount {
+		return false
+	}
+	if a == Contribute && !c.Authenticated() {
 		return false
 	}
 	need := rules[a]
@@ -271,6 +280,8 @@ func grantRole(g canvas.Grant) Role {
 	switch g.EffectiveRole() {
 	case canvas.RoleEditor:
 		return Editor
+	case canvas.RoleContributor:
+		return Contributor
 	case canvas.RoleCommenter:
 		return Commenter
 	case canvas.RoleViewer:

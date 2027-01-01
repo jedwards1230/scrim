@@ -86,6 +86,7 @@
   .menu-note a { color: inherit; }
   .frame { flex: 1 1 auto; width: 100%; border: 0; background: var(--card-bg); }
 {{if .CanShare}}{{template "share-css" .}}{{end}}
+{{if .AccountsData}}{{template "canvas-data-css" .}}{{end}}
 {{if .Comments}}{{template "comments-css" .}}{{end}}{{if .EditPath}}{{template "edit-css" .}}{{end}}{{if .PageTools}}{{template "tools-css" .}}{{end}}
 {{if .OIDC}}
   .access-badge { border: 1px solid var(--border); border-radius: 999px; padding: 0.15rem 0.5rem; font-size: 0.75rem; }
@@ -237,7 +238,7 @@
 })();
 </script>
 
-{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="{{if not .Blocked}}fullscreen; clipboard-write{{end}}"{{if .Comments}} data-frame-root="{{.FrameRoot}}"{{end}}></iframe>
+{{end}}{{if .AccountsData}}{{template "canvas-data" .}}{{end}}<iframe id="canvas-frame" class="frame" src="{{.RawURL}}" title="{{.Title}}" sandbox="{{.Sandbox}}" allow="{{if not .Blocked}}fullscreen; clipboard-write{{end}}"{{if .Comments}} data-frame-root="{{.FrameRoot}}"{{end}}></iframe>
 {{if .Comments}}{{template "comments-panel" .}}{{end}}
 {{if .CanShare}}{{template "share-dialog" .}}{{end}}{{if .PageTools}}{{template "tools-dialog" .}}{{end}}
 <script>
@@ -410,6 +411,15 @@
       // The server emits a named "reload" event (see handlers_sse.go).
       es.addEventListener("reload", reloadFrame);
       es.addEventListener("updated", function (e) { setUpdated(e.data); });
+      {{if .AccountsData}}es.addEventListener("canvas-data", function (e) {
+        var name = /^records:([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(e.data);
+        if (name) dataChanged("records", name[1]);
+        else if (e.data === "records" || e.data === "uploads") dataChanged(e.data);
+      });
+      function dataChanged(kind, collection) {
+        window.dispatchEvent(new CustomEvent("scrim-data-" + kind, { detail: collection }));
+      }
+      {{end}}
       {{if .Comments}}es.addEventListener("comments", commentsChanged);
       function commentsChanged() { window.dispatchEvent(new Event("scrim-comments-change")); }
       {{end}}es.addEventListener("state", function (e) {
@@ -422,7 +432,11 @@
         if (changed) reloadFrame();
         else {
           {{if .Comments}}commentsChanged();{{end}}
-          if (check) checkFrame(RETRY_MIN_MS);
+          if (check) {
+            {{if .AccountsData}}dataChanged("records");
+            dataChanged("uploads");{{end}}
+            checkFrame(RETRY_MIN_MS);
+          }
         }
       });
       es.addEventListener("error", function () {
@@ -691,7 +705,7 @@
         return resp.json();
       }).then(function (body) {
         var result = {};
-        ["storage.viewer", "storage.shared"].forEach(function (name) {
+        ["storage.viewer", "storage.shared", "collections.shared"].forEach(function (name) {
           if (body.available[name]) result[name] = body.available[name];
         });
         return result;

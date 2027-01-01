@@ -5,28 +5,47 @@ import (
 	"io/fs"
 	"os"
 	"path/filepath"
+	"strconv"
+	"syscall"
+	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
-// Stash moves canvas id's data under metaDir, in the same layout, as canvas as's:
-// see Provider.
-// A document that can't be read goes along as it is, so it is still there to be
-// repaired once it is back. Data that a purge should have removed and couldn't
-// (FailClosed) must reach nobody again: it is purged now.
+// Stash moves canvas id's data under metaDir, in the same layout, as canvas
+// as's. Corrupt data goes along as it is, but data blocked after a failed
+// purge must never reach another viewer, so it is purged instead.
 func (s *Store) Stash(id, metaDir, as string) error {
+	if err := canvas.ValidateID(as); err != nil {
+		return err
+	}
+	to := New(metaDir)
 	return s.relocate(id, func(e *entry) error {
 		if errors.Is(e.err, ErrPurgeFailed) {
 			return s.discard(id)
 		}
-		return moveData(s, id, New(metaDir), as)
+		return moveSet(
+			pathMove{s.path(id), to.path(as)},
+			pathMove{s.localDir(id), to.localDir(as)},
+			pathMove{s.appDir(id), to.appDir(as)},
+		)
 	})
 }
 
 // Unstash moves the data Stash put under metaDir for canvas id back, as canvas
 // to's.
 func (s *Store) Unstash(metaDir, id, to string) error {
-	return s.relocate(to, func(*entry) error { return moveData(New(metaDir), id, s, to) })
+	if err := canvas.ValidateID(id); err != nil {
+		return err
+	}
+	from := New(metaDir)
+	return s.relocate(to, func(*entry) error {
+		return moveSet(
+			pathMove{from.appDir(id), s.appDir(to)},
+			pathMove{from.localDir(id), s.localDir(to)},
+			pathMove{from.path(id), s.path(to)},
+		)
+	})
 }
 
 // relocate runs move under canvas id's data lock, and has what memory holds of
@@ -39,42 +58,102 @@ func (s *Store) relocate(id string, move func(*entry) error) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	err := move(e)
-	if err != nil && errors.Is(e.err, ErrPurgeFailed) {
+	if err != nil {
+		if errors.Is(err, errMoveRollback) {
+			e.reset(ErrPurgeFailed)
+		}
 		return err
 	}
 	e.reset(nil)
 	e.loaded = false
-	return err
-}
-
-func moveData(from *Store, id string, to *Store, as string) error {
-	return errors.Join(
-		moveInto(from.path(id), to.path(as)),
-		moveInto(from.localDir(id), to.localDir(as)))
-}
-
-// moveInto renames src to dst, making dst's directory. Nothing at src is fine:
-// there was none, or an earlier try moved it. Errors carry no path.
-func moveInto(src, dst string) error {
-	if _, err := os.Lstat(src); errors.Is(err, fs.ErrNotExist) {
-		return nil
-	}
-	err := os.MkdirAll(filepath.Dir(dst), 0o700)
-	if err == nil {
-		err = os.Rename(src, dst)
-	}
-	if err != nil {
-		var pe *fs.PathError
-		var le *os.LinkError
-		switch {
-		case errors.As(err, &pe):
-			err = pe.Err
-		case errors.As(err, &le):
-			err = le.Err
-		}
-		return errors.Join(errors.New("canvas data: moving the data failed"), err)
-	}
-	syncDir(filepath.Dir(dst))
-	syncDir(filepath.Dir(src))
 	return nil
+}
+
+type pathMove struct{ from, to string }
+
+var errMoveRollback = errors.New("canvas data: move rollback failed")
+
+// moveSet rolls back the paths it moved if a later rename fails. After a
+// process interruption, callers may retry: any missing source is already done.
+func moveSet(paths ...pathMove) error {
+	done := paths[:0]
+	for _, move := range paths {
+		if move.from == "" {
+			continue
+		}
+		moved, err := moveInto(move.from, move.to)
+		if err != nil {
+			for j := len(done) - 1; j >= 0; j-- {
+				p := done[j]
+				if moved, rb := moveInto(p.to, p.from); rb != nil || !moved {
+					err = errors.Join(err, errMoveRollback, rb)
+				}
+			}
+			return err
+		}
+		if moved {
+			done = append(done, move)
+		}
+	}
+	return nil
+}
+
+func (s *Store) clearForCreate(id string) error {
+	s.inventory.RLock()
+	defer s.inventory.RUnlock()
+	dir := filepath.Join(s.dir, OrphanedDirName)
+	prefix := filepath.Join(dir, id+"."+strconv.FormatInt(time.Now().UnixNano(), 10))
+	oldDoc := s.path(id)
+	if s.isTombstone(id) {
+		oldDoc = ""
+	}
+	return moveSet(
+		pathMove{oldDoc, prefix + ".json"},
+		pathMove{s.localDir(id), prefix + ".local"},
+		pathMove{s.appDir(id), prefix + ".app"},
+	)
+}
+
+// moveInto renames src to dst, making dst's directory. A missing source is
+// fine: there was none, or an earlier try moved it. Never overwrite a target.
+func moveInto(src, dst string) (bool, error) {
+	if _, err := os.Lstat(src); err != nil {
+		if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
+			return false, nil
+		}
+		return false, moveError(err)
+	}
+	if src == dst {
+		return false, nil
+	}
+	if _, err := os.Lstat(dst); !errors.Is(err, fs.ErrNotExist) {
+		if err == nil {
+			err = fs.ErrExist
+		}
+		return false, moveError(err)
+	}
+	if err := os.MkdirAll(filepath.Dir(dst), 0o700); err != nil {
+		return false, moveError(err)
+	}
+	if err := os.Rename(src, dst); err != nil {
+		return false, moveError(err)
+	}
+	toDir, fromDir := filepath.Dir(dst), filepath.Dir(src)
+	syncDir(toDir)
+	if toDir != fromDir {
+		syncDir(fromDir)
+	}
+	return true, nil
+}
+
+func moveError(err error) error {
+	var pe *fs.PathError
+	var le *os.LinkError
+	switch {
+	case errors.As(err, &pe):
+		err = pe.Err
+	case errors.As(err, &le):
+		err = le.Err
+	}
+	return errors.Join(errors.New("canvas data: moving the data failed"), err)
 }

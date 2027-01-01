@@ -12,33 +12,36 @@ import (
 // (matrixCallers) against every action. Both kinds of hub answer alike; they
 // differ only in how they know who somebody is.
 const accessTable = `
-caller              view read comment moderate edit list share delete store manage
-anonymous           -    -    -       -        -    -    -     -      -     -
-link                yes  -    -       -        -    -    -     -      -     -
-wrong-link          -    -    -       -        -    -    -     -      -     -
-stranger            -    -    -       -        -    -    -     -      -     -
-stranger+link       yes  -    -       -        -    -    -     -      -     -
-unproven-address    -    -    -       -        -    -    -     -      -     -
-former-owner        -    -    -       -        -    -    -     -      -     -
-legacy-viewer       yes  yes  -       -        -    yes  -     -      -     -
-unknown-role        yes  yes  -       -        -    yes  -     -      -     -
-viewer              yes  yes  -       -        -    yes  -     -      -     -
-viewer+link         yes  yes  -       -        -    yes  -     -      -     -
-viewer-group        yes  yes  -       -        -    yes  -     -      -     -
-commenter           yes  yes  yes     -        -    yes  -     -      -     -
-commenter-group     yes  yes  yes     -        -    yes  -     -      -     -
-editor              yes  yes  yes     yes      yes  yes  -     -      -     -
-editor-group        yes  yes  yes     yes      yes  yes  -     -      -     -
-everyone-viewer     yes  yes  -       -        -    -    -     -      -     -
-everyone-commenter  yes  yes  yes     -        -    -    -     -      -     -
-everyone-editor     yes  yes  yes     yes      yes  -    -     -      -     -
-everyone-unproven   yes  yes  yes     yes      yes  -    -     -      -     -
-everyone-anonymous  -    -    -       -        -    -    -     -      -     -
-everyone-link       -    -    -       -        -    -    -     -      -     -
-owner               yes  yes  yes     yes      yes  yes  yes   yes    yes   yes
-owner-unshared      yes  yes  yes     yes      yes  yes  yes   yes    yes   yes
-admin               yes  yes  yes     yes      yes  yes  yes   yes    yes   yes
-admin-unshared      yes  yes  yes     yes      yes  yes  yes   yes    yes   yes
+caller               view read comment moderate edit list share delete store contribute manage
+anonymous            -    -    -       -        -    -    -     -      -     -          -
+link                 yes  -    -       -        -    -    -     -      -     -          -
+wrong-link           -    -    -       -        -    -    -     -      -     -          -
+stranger             -    -    -       -        -    -    -     -      -     -          -
+stranger+link        yes  -    -       -        -    -    -     -      -     -          -
+unproven-address     -    -    -       -        -    -    -     -      -     -          -
+former-owner         -    -    -       -        -    -    -     -      -     -          -
+legacy-viewer        yes  yes  -       -        -    yes  -     -      -     -          -
+unknown-role         yes  yes  -       -        -    yes  -     -      -     -          -
+viewer               yes  yes  -       -        -    yes  -     -      -     -          -
+viewer+link          yes  yes  -       -        -    yes  -     -      -     -          -
+viewer-group         yes  yes  -       -        -    yes  -     -      -     -          -
+commenter            yes  yes  yes     -        -    yes  -     -      -     -          -
+commenter-group      yes  yes  yes     -        -    yes  -     -      -     -          -
+contributor          yes  yes  yes     -        -    yes  -     -      -     yes        -
+contributor-group    yes  yes  yes     -        -    yes  -     -      -     yes        -
+editor               yes  yes  yes     yes      yes  yes  -     -      -     yes        -
+editor-group         yes  yes  yes     yes      yes  yes  -     -      -     yes        -
+everyone-viewer      yes  yes  -       -        -    -    -     -      -     -          -
+everyone-commenter   yes  yes  yes     -        -    -    -     -      -     -          -
+everyone-contributor yes  yes  -       -        -    -    -     -      -     -          -
+everyone-editor      yes  yes  yes     yes      yes  -    -     -      -     -          -
+everyone-unproven    yes  yes  yes     yes      yes  -    -     -      -     -          -
+everyone-anonymous   -    -    -       -        -    -    -     -      -     -          -
+everyone-link        -    -    -       -        -    -    -     -      -     -          -
+owner                yes  yes  yes     yes      yes  yes  yes   yes    yes   yes        yes
+owner-unshared       yes  yes  yes     yes      yes  yes  yes   yes    yes   yes        yes
+admin                yes  yes  yes     yes      yes  yes  yes   yes    yes   yes        yes
+admin-unshared       yes  yes  yes     yes      yes  yes  yes   yes    yes   yes        yes
 `
 
 // actionNames are the table's columns. An action missing here fails
@@ -53,6 +56,7 @@ var actionNames = map[Action]string{
 	Share:          "share",
 	Delete:         "delete",
 	WriteShared:    "store",
+	Contribute:     "contribute",
 	Manage:         "manage",
 }
 
@@ -70,43 +74,48 @@ func matrixCallers(person func(name string, groups ...string) Claims) map[string
 		{Kind: canvas.GrantUser, Target: "odd@example.com", Role: "superuser"},
 		{Kind: canvas.GrantUser, Target: "viewer@example.com", Role: canvas.RoleViewer},
 		{Kind: canvas.GrantUser, Target: "commenter@example.com", Role: canvas.RoleCommenter},
+		{Kind: canvas.GrantUser, Target: "contributor@example.com", Role: canvas.RoleContributor},
 		{Kind: canvas.GrantUser, Target: "editor@example.com", Role: canvas.RoleEditor},
 		{Kind: canvas.GrantGroup, Target: "viewers", Role: canvas.RoleViewer},
 		{Kind: canvas.GrantGroup, Target: "commenters", Role: canvas.RoleCommenter},
+		{Kind: canvas.GrantGroup, Target: "contributors", Role: canvas.RoleContributor},
 		{Kind: canvas.GrantGroup, Target: "editors", Role: canvas.RoleEditor},
-		// The link is stored as an Editor's, which it must never be.
-		{Kind: canvas.GrantLink, LinkID: "abc123", LinkSecretHash: canvas.HashLinkSecret(linkSecret), Role: canvas.RoleEditor},
+		// Stored metadata cannot promote a link.
+		{Kind: canvas.GrantLink, LinkID: "abc123", LinkSecretHash: canvas.HashLinkSecret(linkSecret), Role: canvas.RoleContributor},
 	}
 	everyone := func(role string) []canvas.Grant { return []canvas.Grant{{Kind: canvas.GrantEveryone, Role: role}} }
 	// Signed in with an address the hub never verified.
 	unproven := Claims{Subject: "sub-x", Email: "editor@example.com", Account: "sub-x"}
 	return map[string]matrixCaller{
-		"anonymous":          {Claims{}, named},
-		"link":               {Claims{}.WithLink(linkSecret), named},
-		"wrong-link":         {Claims{}.WithLink(otherLinkSecret), named},
-		"stranger":           {person("stranger"), named},
-		"stranger+link":      {person("stranger").WithLink(linkSecret), named},
-		"unproven-address":   {unproven, named},
-		"former-owner":       {person("frank"), named},
-		"legacy-viewer":      {person("legacy"), named},
-		"unknown-role":       {person("odd"), named},
-		"viewer":             {person("viewer"), named},
-		"viewer+link":        {person("viewer").WithLink(linkSecret), named},
-		"viewer-group":       {person("vic", "viewers"), named},
-		"commenter":          {person("commenter"), named},
-		"commenter-group":    {person("cody", "commenters"), named},
-		"editor":             {person("editor"), named},
-		"editor-group":       {person("ellen", "editors"), named},
-		"everyone-viewer":    {person("stranger"), everyone(canvas.RoleViewer)},
-		"everyone-commenter": {person("stranger"), everyone(canvas.RoleCommenter)},
-		"everyone-editor":    {person("stranger"), everyone(canvas.RoleEditor)},
-		"everyone-unproven":  {unproven, everyone(canvas.RoleEditor)},
-		"everyone-anonymous": {Claims{}, everyone(canvas.RoleEditor)},
-		"everyone-link":      {Claims{}.WithLink(linkSecret), everyone(canvas.RoleEditor)},
-		"owner":              {person("alice"), named},
-		"owner-unshared":     {person("alice"), nil},
-		"admin":              {Claims{Admin: true}, named},
-		"admin-unshared":     {Claims{Admin: true}, nil},
+		"anonymous":            {Claims{}, named},
+		"link":                 {Claims{}.WithLink(linkSecret), named},
+		"wrong-link":           {Claims{}.WithLink(otherLinkSecret), named},
+		"stranger":             {person("stranger"), named},
+		"stranger+link":        {person("stranger").WithLink(linkSecret), named},
+		"unproven-address":     {unproven, named},
+		"former-owner":         {person("frank"), named},
+		"legacy-viewer":        {person("legacy"), named},
+		"unknown-role":         {person("odd"), named},
+		"viewer":               {person("viewer"), named},
+		"viewer+link":          {person("viewer").WithLink(linkSecret), named},
+		"viewer-group":         {person("vic", "viewers"), named},
+		"commenter":            {person("commenter"), named},
+		"commenter-group":      {person("cody", "commenters"), named},
+		"contributor":          {person("contributor"), named},
+		"contributor-group":    {person("chris", "contributors"), named},
+		"editor":               {person("editor"), named},
+		"editor-group":         {person("ellen", "editors"), named},
+		"everyone-viewer":      {person("stranger"), everyone(canvas.RoleViewer)},
+		"everyone-commenter":   {person("stranger"), everyone(canvas.RoleCommenter)},
+		"everyone-contributor": {person("stranger"), everyone(canvas.RoleContributor)},
+		"everyone-editor":      {person("stranger"), everyone(canvas.RoleEditor)},
+		"everyone-unproven":    {unproven, everyone(canvas.RoleEditor)},
+		"everyone-anonymous":   {Claims{}, everyone(canvas.RoleEditor)},
+		"everyone-link":        {Claims{}.WithLink(linkSecret), everyone(canvas.RoleEditor)},
+		"owner":                {person("alice"), named},
+		"owner-unshared":       {person("alice"), nil},
+		"admin":                {Claims{Admin: true}, named},
+		"admin-unshared":       {Claims{Admin: true}, nil},
 	}
 }
 
@@ -167,6 +176,30 @@ func TestAccessTable(t *testing.T) {
 				t.Errorf("caller %q has no row", name)
 			}
 		})
+	}
+}
+
+func TestContributeWithOverlappingGrants(t *testing.T) {
+	owner := canvas.Ref{Address: "alice@example.com"}
+	signedIn := Claims{Email: "bob@example.com", EmailMatch: true, Groups: []string{"team"}}
+	group := canvas.Grant{Kind: canvas.GrantGroup, Target: "team", Role: canvas.RoleContributor}
+	user := canvas.Grant{Kind: canvas.GrantUser, Target: signedIn.Email, Role: canvas.RoleCommenter}
+	everyone := canvas.Grant{Kind: canvas.GrantEveryone, Role: canvas.RoleEditor}
+	if !signedIn.Can(Contribute, owner, []canvas.Grant{everyone, user, group}) {
+		t.Error("everyone Editor masks the matching named Contributor")
+	}
+	if signedIn.Can(Contribute, owner, []canvas.Grant{everyone, user}) {
+		t.Error("a named Commenter combined with everyone Editor allowed contribution")
+	}
+	grants := []canvas.Grant{group, user}
+	if got := signedIn.Role(owner, grants).Label(); got != canvas.RoleContributor {
+		t.Errorf("highest role = %q, want contributor", got)
+	}
+	if signedIn.Can(Edit, owner, grants) {
+		t.Error("retaining only named Contributor and Commenter allowed edits")
+	}
+	if (Claims{Groups: []string{"team"}}).Can(Contribute, owner, grants) {
+		t.Error("group membership without a signed-in principal allowed contribution")
 	}
 }
 

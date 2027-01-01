@@ -323,6 +323,9 @@ func (s *Server) injectScripts(r *http.Request, id string, html []byte, mode can
 	// to answer it: a hub's unframed deep page gets no client.
 	if s.isHub() && mode == serveFramed {
 		client := strings.Replace(frameStorageScript, "__SCRIM_BRIDGE_NONCE__", s.storageBridgeNonce(r.PathValue("frame")), 1)
+		if s.HubMode() == HubModeAccounts {
+			client = strings.Replace(client, "/*__SCRIM_ACCOUNTS__*/false", "true", 1)
+		}
 		injected = injectAtHeadStart(injected, []byte("<script>\n"+client+"</script>\n"+frameLocalTag(id, r.PathValue("frame"))))
 	}
 	return injected

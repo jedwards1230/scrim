@@ -474,6 +474,7 @@ func TestLocalIsRemovedWithTheRest(t *testing.T) {
 	})
 	t.Run("failed purge keeps it", func(t *testing.T) {
 		s, meta := seed(t)
+		mustSet(t, s, "c", Bucket{Scope: Viewer, Viewer: viewerA}, "private", `true`)
 		// A directory with something in it can be neither removed, moved
 		// over nor truncated once the orphan directory is blocked too.
 		doc := dataFile(meta, "c")
@@ -486,6 +487,9 @@ func TestLocalIsRemovedWithTheRest(t *testing.T) {
 		}
 		if _, err := os.Stat(s.localPath("c", viewerA, ".log")); err != nil {
 			t.Fatal("a purge that failed still removed localStorage")
+		}
+		if _, err := os.Stat(s.sharedPath("c")); err != nil {
+			t.Fatal("a purge that failed still removed the shared database")
 		}
 	})
 }
@@ -572,14 +576,16 @@ func TestLocalReconcileGoesPastADamagedRecord(t *testing.T) {
 	}
 }
 
-// A create that could not move the old localStorage away has already moved the
-// old document, so nothing may still answer from memory.
-func TestLocalFailedClearForCreateForgetsTheDocument(t *testing.T) {
+// If creating a canvas cannot move one of the previous canvas's stores aside,
+// the aborted create must leave the old data intact.
+func TestLocalFailedClearForCreateKeepsTheDocument(t *testing.T) {
 	if os.Geteuid() == 0 {
 		t.Skip("root ignores directory permissions")
 	}
-	s := New(t.TempDir())
-	mustSet(t, s, "c", Bucket{Scope: Shared}, "k", "1")
+	meta := t.TempDir()
+	s := New(meta)
+	private := Bucket{Scope: Viewer, Viewer: viewerA}
+	mustSet(t, s, "c", private, "k", "1")
 	applyLocal(t, s, viewerA, `["a","1"]`+"\n")
 	local := filepath.Join(s.dir, LocalDirName)
 	if err := os.Chmod(local, 0o500); err != nil { //nolint:gosec // a directory needs its x bit
@@ -589,8 +595,13 @@ func TestLocalFailedClearForCreateForgetsTheDocument(t *testing.T) {
 	if err := s.ClearForCreate("c"); err == nil {
 		t.Fatal("the create went ahead")
 	}
-	if _, ok, err := s.Bind("c", Bucket{Scope: Shared}).Get("k"); ok || err != nil {
-		t.Fatalf("still answers with the moved document (%v, %v)", ok, err)
+	for _, store := range []*Store{s, New(meta)} {
+		if got, ok, err := store.Bind("c", private).Get("k"); !ok || string(got.RawMessage) != "1" || err != nil {
+			t.Fatalf("aborted create lost private data: %s, %v, %v", got.RawMessage, ok, err)
+		}
+		if got := localItems(t, store, viewerA); got != "map[a:1]" {
+			t.Fatalf("aborted create changed localStorage: %s", got)
+		}
 	}
 }
 

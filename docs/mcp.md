@@ -72,8 +72,9 @@ The server also teaches an agent how to use it: see [the agent skill](#the-agent
   stale: `409`. Reread and reconcile; never automatically substitute the newest
   version. A rollback checks the live version, not the snapshot's. Without
   Editor grants the guard remains optional.
-- `share_canvas` accepts `role` (`viewer` by default on creation, `commenter`
-  or `editor`; links are Viewer only). To change a role, share again with the
+- `share_canvas` accepts `role` (`viewer` by default on creation, `commenter`,
+  `contributor` or `editor`; links are Viewer only and Contributor requires a
+  user or group grant). To change a role, share again with the
   same kind and target. Only the owner or admin can do so.
   `share_canvas`/`list_grants`/`unshare_canvas` manage sharing grants over
   the machine API — see [identity.md](identity.md#ownership-sharing--tokens).

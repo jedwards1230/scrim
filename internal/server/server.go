@@ -22,6 +22,7 @@ import (
 	"github.com/jedwards1230/scrim/internal/account"
 	"github.com/jedwards1230/scrim/internal/agentconn"
 	"github.com/jedwards1230/scrim/internal/canvasdata"
+	"github.com/jedwards1230/scrim/internal/canvasuploads"
 	"github.com/jedwards1230/scrim/internal/config"
 	"github.com/jedwards1230/scrim/internal/device"
 	"github.com/jedwards1230/scrim/internal/logging"
@@ -123,7 +124,9 @@ type Server struct {
 	// scrim.storage bridge and the /api/canvases/{id}/data machine API (#200).
 	// Non-nil only for a hub (set in NewHub): the default daemon has no storage
 	// routes and frames canvases without the storage client.
-	canvasData canvasdata.Provider
+	canvasData        canvasdata.Provider
+	canvasUploadsOnce sync.Once
+	canvasUploads     *canvasuploads.Store
 	// storageLimiter rate-limits storage requests per (caller, canvas), and
 	// storageCanvasLimiter per canvas across all callers. Hub-only, like
 	// canvasData.

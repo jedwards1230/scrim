@@ -43,15 +43,17 @@ type shareOp struct {
 
 // shareState is what the dialog shows after a step.
 type shareState struct {
-	Summary      string   `json:"summary"`
-	Busy         bool     `json:"busy"`
-	Error        string   `json:"error"`
-	Rows         []string `json:"rows"`
-	Roles        []string `json:"roles"`
-	RoleDisabled bool     `json:"role_disabled"`
-	Help         []string `json:"help"`
-	TargetHidden bool     `json:"target_hidden"`
-	Link         string   `json:"link"`
+	Summary          string   `json:"summary"`
+	Busy             bool     `json:"busy"`
+	Error            string   `json:"error"`
+	Rows             []string `json:"rows"`
+	Roles            []string `json:"roles"`
+	RoleDisabled     bool     `json:"role_disabled"`
+	OfferContributor bool     `json:"offer_contributor"`
+	ContributorRows  []string `json:"contributor_rows"`
+	Help             []string `json:"help"`
+	TargetHidden     bool     `json:"target_hidden"`
+	Link             string   `json:"link"`
 }
 
 // requireNode returns the node binary the page-script tests run on, skipping
@@ -235,7 +237,7 @@ func TestShareDialogRoles(t *testing.T) {
 		shareOp{Open: "alices"},
 		shareOp{Kind: "group", Target: "everyone", Role: "editor", Add: true},
 		shareOp{Kind: "everyone", Add: true},
-		shareOp{Change: "Group: everyone", Role: "commenter"},
+		shareOp{Change: "Group: everyone", Role: "contributor"},
 		shareOp{Revoke: "Group: everyone"},
 		shareOp{Kind: "user", Role: "editor"},
 		shareOp{Kind: "link", Add: true},
@@ -244,7 +246,7 @@ func TestShareDialogRoles(t *testing.T) {
 	for i, want := range map[int][]string{
 		1: {"editor"},
 		2: {"editor", "viewer"},
-		3: {"commenter", "viewer"},
+		3: {"contributor", "viewer"},
 		4: {"viewer"},
 		6: {"viewer", "Viewer"},
 		7: {"editor", "Viewer"},
@@ -252,6 +254,9 @@ func TestShareDialogRoles(t *testing.T) {
 		if !slices.Equal(got[i].Roles, want) || got[i].Error != "" {
 			t.Errorf("step %d: %+v, want roles %q", i, got[i], want)
 		}
+	}
+	if !slices.Equal(got[3].ContributorRows, []string{"Group: everyone"}) || len(got[7].ContributorRows) != 0 {
+		t.Errorf("Contributor offered on the wrong rows: before revoke %v, after revoke %v", got[3].ContributorRows, got[7].ContributorRows)
 	}
 	if !slices.Equal(got[4].Rows, []string{"Everyone signed in"}) || !got[6].RoleDisabled || got[6].Link == "" {
 		t.Errorf("after group revocation and link creation: %+v, %+v", got[4], got[6])
@@ -349,12 +354,12 @@ func TestShareDialogHelpText(t *testing.T) {
 	shell, _ := shellGET(t, s, "alices", alice)
 
 	dialogOf := func(page string) string {
-		start := strings.Index(page, `<dialog id="share-dialog"`)
-		end := strings.Index(page, `</dialog>`)
-		if start < 0 || end < start {
+		_, start, found := strings.Cut(page, `<dialog id="share-dialog"`)
+		dialog, _, closed := strings.Cut(start, `</dialog>`)
+		if !found || !closed {
 			t.Fatal("no share dialog on the page")
 		}
-		return page[start:end]
+		return dialog
 	}
 	dialog := dialogOf(shell)
 	if dialogOf(gallery) != dialog {
@@ -394,6 +399,7 @@ func TestShareDialogHelpText(t *testing.T) {
 		`<select id="grant-role" aria-label="Access level" aria-describedby="role-help">`,
 		`<option value="viewer">Viewer</option>`,
 		`<option value="commenter">Commenter</option>`,
+		`<option value="contributor">Contributor</option>`,
 		`<option value="editor">Editor</option>`,
 		`id="grant-help" class="grant-help muted" aria-live="polite"`,
 		`id="share-summary" class="share-summary" role="status"`,
@@ -423,8 +429,12 @@ func TestShareDialogFollowsPickedKind(t *testing.T) {
 		if !slices.Equal(got.Help, []string{kinds[i]}) {
 			t.Errorf("with %s picked the dialog shows the helpers for %q", kinds[i], got.Help)
 		}
-		if named := kinds[i] == canvas.GrantUser || kinds[i] == canvas.GrantGroup; got.TargetHidden == named {
+		named := kinds[i] == canvas.GrantUser || kinds[i] == canvas.GrantGroup
+		if got.TargetHidden == named {
 			t.Errorf("with %s picked the target box hidden = %v", kinds[i], got.TargetHidden)
+		}
+		if got.OfferContributor != named {
+			t.Errorf("with %s picked Contributor available = %v, want %v", kinds[i], got.OfferContributor, named)
 		}
 	}
 }

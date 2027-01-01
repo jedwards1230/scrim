@@ -62,8 +62,8 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 	// window where the client sees "connected" before the server has
 	// actually recorded it -- a real, if narrow, TOCTOU race between the
 	// two goroutines.
-	watchComments := s.HubMode() == HubModeAccounts && sessionIDFrom(r.Context()) != ""
-	events, state, unregister, ok := s.hub.register(id, s.streamViewer(r), watchComments)
+	watchData := s.HubMode() == HubModeAccounts && sessionIDFrom(r.Context()) != ""
+	events, state, unregister, ok := s.hub.register(id, s.streamViewer(r), watchData)
 	if !ok {
 		// A configured SSE cap (hub-only; the local daemon leaves both caps
 		// at 0/unlimited) is at its ceiling. Reject before writing any 200
@@ -113,6 +113,26 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 		flusher.Flush()
 		return true
 	}
+	sendDataChange := func(kind, name string) bool {
+		if ended() {
+			return false
+		}
+		if kind == "records" && !s.enabled(id, canvas.SharedStorage) {
+			return true
+		}
+		// A stream that still has a share link is not necessarily a member.
+		if _, err := s.canvasAppAccess(r, id, identity.ReadComments); err != nil {
+			return true
+		}
+		if name != "" {
+			kind += ":" + name
+		}
+		if _, err := fmt.Fprintf(w, "event: canvas-data\ndata: %s\n\n", kind); err != nil {
+			return false
+		}
+		flusher.Flush()
+		return true
+	}
 
 	for {
 		select {
@@ -151,6 +171,14 @@ func (s *Server) handleSSE(w http.ResponseWriter, r *http.Request) {
 				return
 			}
 			flusher.Flush()
+		case name := <-events.records:
+			if !sendDataChange("records", name) {
+				return
+			}
+		case <-events.uploads:
+			if !sendDataChange("uploads", "") {
+				return
+			}
 		case <-heartbeat.C:
 			if ended() {
 				return
