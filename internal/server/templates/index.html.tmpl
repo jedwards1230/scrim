@@ -115,7 +115,6 @@
     display: flex; flex-wrap: wrap; align-items: end; gap: 0.65rem;
     max-width: 100%; margin: 0 0 1rem;
   }
-  .gallery-filters[hidden] { display: none; }
   .gallery-field { display: grid; gap: 0.3rem; min-width: 0; }
   .gallery-field label { color: var(--muted); font-size: 0.78rem; font-weight: 600; }
   .gallery-search { position: relative; }
@@ -130,7 +129,6 @@
   .gallery-search input { padding-left: 2.1rem; }
   .gallery-search input::placeholder { color: var(--muted); }
   #gallery-clear-filters { min-height: 2.5rem; }
-  #gallery-clear-filters[hidden] { display: none; }
   .gallery .grid { max-width: none; grid-template-columns: repeat(auto-fill, minmax(min(100%, 15.5rem), 1fr)); gap: 0.9rem; }
   .gallery .card-wrap {
     --card-radius: 0.5rem;
@@ -139,7 +137,6 @@
     border-radius: var(--card-radius); background: var(--card-bg);
   }
   .gallery .card-wrap:hover, .gallery .card-wrap:focus-within { border-color: var(--muted); }
-  .gallery .card-wrap[hidden] { display: none; }
   .card-preview {
     position: relative; overflow: hidden; aspect-ratio: 16 / 10;
     border-radius: calc(var(--card-radius) - 1px) calc(var(--card-radius) - 1px) 0 0;
@@ -178,7 +175,6 @@
     font-size: 0.75rem; overflow-wrap: anywhere;
   }
   .gallery .badges { align-items: center; gap: 0.2rem 0.45rem; margin: 0.2rem 0 0.45rem; color: var(--muted); font-size: 0.78rem; }
-  .badges [hidden] { display: none; }
   .badges .by { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .gallery .pill {
     font-size: 0.72rem; padding: 0.12rem 0.4rem; border-radius: 0.25rem;
@@ -217,7 +213,6 @@
   #gallery-label-dialog .btn { min-height: 2.5rem; }
   #gallery-label-dialog .btn[aria-disabled="true"] { cursor: wait; opacity: 0.65; }
   .label-form { display: flex; gap: 0.5rem; align-items: end; margin-top: 0.65rem; }
-  .label-form[hidden] { display: none; }
   .label-dialog-list li { max-width: 100%; }
   .label-dialog-list .gallery-label {
     display: inline-flex; align-items: center; gap: 0.4rem; min-height: 2.5rem;

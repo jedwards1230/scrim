@@ -25,7 +25,6 @@
   .btn.quiet { border-color: transparent; background: none; color: var(--muted); }
   .btn.quiet:hover { background: var(--accent-soft); color: var(--fg); }
   .btn[aria-disabled="true"] { opacity: 0.6; cursor: progress; }
-  .btn[hidden] { display: none; }
 {{template "menu-css" .}}  .layout { display: grid; grid-template-columns: 10rem minmax(0, 1fr); gap: 2.5rem; }
   .page-nav { position: sticky; top: 1.5rem; align-self: start; display: grid; gap: 0.1rem; margin-left: -0.7rem; }
   .page-nav a { padding: 0.4rem 0.7rem; border-radius: 0.4rem; color: var(--muted); font-size: 0.88rem; text-decoration: none; }
@@ -85,7 +84,6 @@
   [data-state="reconnect"] .status::before { border-color: transparent; background: light-dark(#b45309, #f0b45b); }
   .url, .copy code { font: 0.8rem/1.45 ui-monospace, monospace; overflow-wrap: anywhere; }
   .list-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 0.5rem; margin-bottom: 0.6rem; color: var(--muted); font-size: 0.82rem; }
-  .list-bar[hidden] { display: none; }
   .list-bar select { min-height: 2.25rem; margin-left: 0.35rem; padding-block: 0.2rem; background: var(--card-bg); }
   /* A server is two lines: what it is, and how it stands. */
   .tool { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; column-gap: 0.75rem; }
@@ -99,11 +97,9 @@
   [aria-controls^="manage-"]::after { content: " \25be"; }
   [aria-controls^="manage-"][aria-expanded="true"]::after { content: " \25b4"; }
   .manage { margin-top: 0.75rem; padding-top: 0.6rem; border-top: 1px dashed var(--border); }
-  .manage[hidden] { display: none; }
   .manage-actions { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.75rem; }
   .tools input[type="search"] { width: 100%; margin-top: 0.5rem; }
   .group { margin-top: 0.75rem; padding: 0.6rem 0.75rem; border: 1px solid var(--border); border-radius: 0.5rem; }
-  .group[hidden] { display: none; }
   .group-head, .choice { display: flex; align-items: center; justify-content: space-between; gap: 0.75rem; }
   .group-title { font-size: 0.88rem; font-weight: 600; }
   .group details { margin-top: 0.35rem; font-size: 0.82rem; }
@@ -112,7 +108,6 @@
   .tools .group select { flex: none; width: 10.2em; min-height: 2.1rem; padding-block: 0.15rem; font-size: 0.82rem; }
   .choices { max-height: 20rem; margin-top: 0.35rem; overflow-y: auto; }
   .choice { min-height: 2.6rem; }
-  .choice[hidden] { display: none; }
   .choice div { min-width: 0; font-size: 0.85rem; overflow-wrap: anywhere; }
   dialog {
     width: min(32rem, calc(100vw - 1.5rem)); max-height: calc(100dvh - 1.5rem); padding: 1.25rem; overflow-y: auto;
@@ -120,7 +115,6 @@
   }
   dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   .field { display: grid; gap: 0.3rem; margin: 1rem 0 0; }
-  .field[hidden] { display: none; }
   .field label, .field > span { font-size: 0.85rem; font-weight: 600; }
   .field small { color: var(--muted); font-size: 0.78rem; line-height: 1.45; }
   .found { margin: 1rem 0 0; padding: 0.6rem 0.8rem; border-radius: 0.4rem; background: var(--accent-soft); font-size: 0.88rem; overflow-wrap: anywhere; }

@@ -9,6 +9,11 @@ on:
   pull_request:
     branches: [main, 'integration/**']
   workflow_dispatch:
+    inputs:
+      repeat_page_tools:
+        description: Repeat the page-tools spec 10 times in each browser instead of running the full browser suite
+        type: boolean
+        default: false
   schedule:
     - cron: '23 6 * * *'
 
@@ -190,7 +195,13 @@ jobs:
 
       - name: Run browser suite
         working-directory: test/browser
+        env:
+          REPEAT_PAGE_TOOLS: ${{ inputs.repeat_page_tools }}
         run: |
+          if [[ "$REPEAT_PAGE_TOOLS" == true ]]; then
+            npx playwright test '/page-tools\.spec\.js$' --repeat-each=10 --shard=${{ matrix.shard }}/2
+            exit
+          fi
           specs=()
           if [[ "$SCRIM_BROWSER" != chromium && "$GITHUB_EVENT_NAME" != @(schedule|workflow_dispatch) ]]; then
             # What keeps a page with tools from passing on what it read differs
