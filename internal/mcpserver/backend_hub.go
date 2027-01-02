@@ -749,6 +749,10 @@ func dataKeyPath(id, key string) (string, error) {
 	return dataPath(id, key)
 }
 
+// Shared keys need no JSON escaping. Allow 32 bytes per key for its size
+// field and JSON punctuation, plus room for the response envelope.
+const maxSharedListBytes = canvasdata.MaxSharedRecords*(canvasdata.MaxKeyLen+32) + 1024
+
 func (b *hubBackend) ListData(ctx context.Context, id string) ([]canvasdata.KeyInfo, error) {
 	p, err := dataPath(id, "")
 	if err != nil {
@@ -757,7 +761,7 @@ func (b *hubBackend) ListData(ctx context.Context, id string) ([]canvasdata.KeyI
 	var resp struct {
 		Keys []canvasdata.KeyInfo `json:"keys"`
 	}
-	if err := b.doStorage(ctx, http.MethodGet, p, nil, &resp); err != nil {
+	if err := b.doStorage(ctx, http.MethodGet, p, nil, &resp, maxSharedListBytes); err != nil {
 		return nil, err
 	}
 	return resp.Keys, nil
@@ -771,7 +775,7 @@ func (b *hubBackend) GetData(ctx context.Context, id, key string) (json.RawMessa
 	var resp struct {
 		Value json.RawMessage `json:"value"`
 	}
-	if err := b.doStorage(ctx, http.MethodGet, p, nil, &resp); err != nil {
+	if err := b.doStorage(ctx, http.MethodGet, p, nil, &resp, maxFileBytes); err != nil {
 		return nil, err
 	}
 	if len(resp.Value) == 0 {
@@ -797,7 +801,7 @@ func (b *hubBackend) SetData(ctx context.Context, id, key string, value []byte) 
 	if len(value) > canvasdata.MaxValueBytes {
 		return fmt.Errorf("value_too_large: a value may be at most %d bytes", canvasdata.MaxValueBytes)
 	}
-	return b.doStorage(ctx, http.MethodPut, p, value, nil)
+	return b.doStorage(ctx, http.MethodPut, p, value, nil, maxFileBytes)
 }
 
 func (b *hubBackend) DeleteData(ctx context.Context, id, key string) error {
@@ -805,7 +809,7 @@ func (b *hubBackend) DeleteData(ctx context.Context, id, key string) error {
 	if err != nil {
 		return err
 	}
-	return b.doStorage(ctx, http.MethodDelete, p, nil, nil)
+	return b.doStorage(ctx, http.MethodDelete, p, nil, nil, maxFileBytes)
 }
 
 // doStorage is doJSON for the storage routes: body is sent verbatim (a PUT's
@@ -815,7 +819,7 @@ func (b *hubBackend) DeleteData(ctx context.Context, id, key string) error {
 // or any response body other than the hub's own {error, code} JSON: a
 // transport error is reduced to its cause (transportError), and a refusal in
 // any other shape is reported by status alone (newHubStorageError).
-func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []byte, out any) error {
+func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []byte, out any, maxBytes int) error {
 	req, err := b.newRequest(ctx, method, b.baseURL+path, body)
 	if err != nil {
 		return err
@@ -832,11 +836,15 @@ func (b *hubBackend) doStorage(ctx context.Context, method, path string, body []
 	}
 	defer func() { _ = resp.Body.Close() }()
 	captureVersion(ctx, resp)
-	data, err := readHubBody(resp)
+	failed := resp.StatusCode < 200 || resp.StatusCode >= 300
+	if failed {
+		maxBytes = maxFileBytes
+	}
+	data, err := readHubBodyLimit(resp, maxBytes)
 	if err != nil {
 		return err
 	}
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+	if failed {
 		return newHubStorageError(resp, data)
 	}
 	if out == nil || len(data) == 0 {
@@ -920,14 +928,18 @@ func (e *hubStorageError) Error() string {
 // readHubBody reads a hub response body up to maxFileBytes, refusing a larger
 // one outright rather than truncating it into a misleading decode error.
 func readHubBody(resp *http.Response) ([]byte, error) {
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxFileBytes+1))
+	return readHubBodyLimit(resp, maxFileBytes)
+}
+
+func readHubBodyLimit(resp *http.Response, maxBytes int) ([]byte, error) {
+	data, err := io.ReadAll(io.LimitReader(resp.Body, int64(maxBytes)+1))
 	if err != nil {
 		return nil, fmt.Errorf("reading hub response: %w", transportError(err))
 	}
-	if len(data) > maxFileBytes {
+	if len(data) > maxBytes {
 		// Name the status: the caller hasn't checked it yet, and an oversize
 		// body is as likely a proxy's error page as a bad 200.
-		return nil, fmt.Errorf("hub responded %d with a body over the %d-byte limit", resp.StatusCode, maxFileBytes)
+		return nil, fmt.Errorf("hub responded %d with a body over the %d-byte limit", resp.StatusCode, maxBytes)
 	}
 	return data, nil
 }

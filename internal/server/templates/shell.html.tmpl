@@ -417,7 +417,7 @@
       es.addEventListener("reload", reloadFrame);
       es.addEventListener("updated", function (e) { setUpdated(e.data); });
 {{if .AccountsData}}      es.addEventListener("canvas-data", function (e) {
-        var name = /^records:([A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(e.data);
+        var name = /^records:(\*|[A-Za-z0-9][A-Za-z0-9._:-]{0,127})$/.exec(e.data);
         if (name) dataChanged("records", name[1]);
         else if (e.data === "records" || e.data === "uploads") dataChanged(e.data);
       });

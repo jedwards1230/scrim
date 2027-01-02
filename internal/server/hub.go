@@ -197,7 +197,7 @@ func (h *hub) notifyComments(id string) {
 // notifyCanvasData coalesces committed changes independently of file reloads.
 func (h *hub) notifyCanvasData(id string, uploads bool) {
 	if !uploads {
-		h.notifyCollection(id, "")
+		h.notifyCollection(id, "*") // reserved for shared keys, not a collection name
 		return
 	}
 	h.mu.Lock()
@@ -210,9 +210,8 @@ func (h *hub) notifyCanvasData(id string, uploads bool) {
 	}
 }
 
-// One pending name covers repeated writes to that collection. If different
-// collections changed while the listener was busy, an empty name asks it to
-// reread all subscribed collections.
+// One pending name covers repeated writes to the same collection or to shared
+// keys. Distinct names coalesce to an empty name, which refreshes all subscribers.
 func (h *hub) notifyCollection(id, name string) {
 	h.mu.Lock()
 	defer h.mu.Unlock()

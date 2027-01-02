@@ -166,7 +166,7 @@ func TestSSECanvasDataRequiresCurrentMembership(t *testing.T) {
 	state := f.s.hub.state("notes")
 	mustStatus(t, "machine shared write", f.ownerToken.do(t, f.s, "PUT", "/api/canvases/notes/data/shared/note", "true"), 204)
 	for _, b := range []*bufio.Reader{owner, viewer} {
-		if got := readSSEEvent(t, b); got != (sseEvent{name: "canvas-data", data: "records"}) {
+		if got := readSSEEvent(t, b); got != (sseEvent{name: "canvas-data", data: "records:*"}) {
 			t.Fatalf("shared update = %+v", got)
 		}
 	}

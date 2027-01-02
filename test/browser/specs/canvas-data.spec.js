@@ -174,6 +174,15 @@ test("two members share tracker notes and attachments without replacing parked d
     expect(await ownerFrame.evaluate(() => window.unrelatedCollectionRefreshes)).toBe(0);
     await expect(ownerView.getByRole("textbox", { name: "Draft note" })).toHaveValue(parked);
 
+    await ownerFrame.evaluate(async () => {
+      window.sharedRefreshes = 0;
+      const shared = await scrim.use("storage.shared");
+      shared.subscribe(() => window.sharedRefreshes++);
+      await shared.set("status", "in progress");
+    });
+    await expect.poll(() => ownerFrame.evaluate(() => window.sharedRefreshes)).toBe(1);
+    expect(await ownerFrame.evaluate(() => window.unrelatedCollectionRefreshes)).toBe(0);
+
     await member.getByRole("button", { name: "Share a file" }).click();
     const picker = contributor.getByRole("dialog", { name: /^Share a file with / });
     await expect(picker.getByText(/Signed-in members of this canvas can download/)).toBeVisible();

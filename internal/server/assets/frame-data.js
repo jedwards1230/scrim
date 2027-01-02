@@ -162,7 +162,7 @@
 
   function withSharedSubscription(handle) {
     return Object.freeze(Object.assign({}, handle, {
-      subscribe: function (handler) { return subscribe("records", handler); }
+      subscribe: function (handler) { return subscribe("records", handler, "*"); }
     }));
   }
 
