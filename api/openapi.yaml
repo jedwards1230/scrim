@@ -3121,6 +3121,307 @@ paths:
         '500':
           $ref: '#/components/responses/InternalError'
 
+  /api/canvases/{id}/collections/{collection}:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+      - $ref: '#/components/parameters/CanvasCollection'
+    get:
+      tags: [storage]
+      operationId: listCanvasRecords
+      summary: List records in a named collection, ordered by key.
+      description: Accounts hub only. A canvas membership is required; a share link alone is insufficient.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - name: after
+          in: query
+          description: Exclusive key cursor from the previous page's `next`.
+          schema: {type: string}
+        - name: prefix
+          in: query
+          description: Limit results to record keys starting with this prefix.
+          schema: {type: string}
+        - name: limit
+          in: query
+          schema: {type: integer, minimum: 1, maximum: 100, default: 50}
+      responses:
+        '200':
+          description: A page of records and the current collection policy.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  records:
+                    type: array
+                    items: {$ref: '#/components/schemas/CanvasRecord'}
+                  next: {type: string}
+                  contributors: {type: boolean}
+                required: [records, contributors]
+        '400': {$ref: '#/components/responses/StorageError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+    put:
+      tags: [storage]
+      operationId: configureCanvasCollection
+      summary: Create a collection or change its contribution policy.
+      description: Accounts hub only. Only the owner or admin may configure a collection.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      requestBody:
+        $ref: '#/components/requestBodies/CanvasContributionPolicy'
+      responses:
+        '204': {description: Collection policy saved.}
+        '400': {$ref: '#/components/responses/StorageError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '413': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+
+  /api/canvases/{id}/collections/{collection}/{key}:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+      - $ref: '#/components/parameters/CanvasCollection'
+      - $ref: '#/components/parameters/StorageKey'
+    get:
+      tags: [storage]
+      operationId: getCanvasRecord
+      summary: Read a record and its version.
+      description: Accounts hub only. A canvas membership is required; a share link alone is insufficient.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      responses:
+        '200':
+          description: The record. Its version is also returned as a quoted `ETag`.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CanvasRecord'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+    put:
+      tags: [storage]
+      operationId: putCanvasRecord
+      summary: Create or replace a record with a required precondition.
+      description: >-
+        Accounts hub only. Editors can edit any record; contributors can create and change
+        their own records only when this collection allows contributions. Send exactly one of
+        `If-Match` (replace) or `If-None-Match: *` (create). Do not include a version in the body.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - $ref: '#/components/parameters/StorageMatch'
+        - name: If-None-Match
+          in: header
+          schema: {type: string, enum: ['*']}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: {}
+      responses:
+        '200':
+          description: The key and its new version. The quoted version is also returned as `ETag`.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  key: {type: string}
+                  version: {type: string}
+                required: [key, version]
+        '400': {$ref: '#/components/responses/StorageError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '412': {$ref: '#/components/responses/StorageError'}
+        '413': {$ref: '#/components/responses/StorageError'}
+        '428': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+    delete:
+      tags: [storage]
+      operationId: deleteCanvasRecord
+      summary: Remove a record with a required matching version.
+      description: Accounts hub only. The same editing permissions as PUT apply.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - name: If-Match
+          in: header
+          required: true
+          schema: {type: string}
+          description: One quoted record version.
+      responses:
+        '204': {description: Record removed.}
+        '400': {$ref: '#/components/responses/StorageError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '412': {$ref: '#/components/responses/StorageError'}
+        '428': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+
+  /api/canvases/{id}/uploads:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+    get:
+      tags: [storage]
+      operationId: listCanvasUploads
+      summary: List attachments readable by this canvas member.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      responses:
+        '200':
+          description: Attachments and upload availability for the caller.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  files:
+                    type: array
+                    items: {$ref: '#/components/schemas/CanvasUpload'}
+                  can_upload: {type: boolean}
+                  can_manage: {type: boolean}
+                  contributors: {type: boolean}
+                  scanner_ready: {type: boolean}
+                required: [files, can_upload, can_manage, contributors, scanner_ready]
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+    post:
+      tags: [storage]
+      operationId: addCanvasUpload
+      summary: Upload one scanned attachment.
+      description: >-
+        Accounts hub only. The body is the raw file; multipart and base64 are not needed.
+        Editors can upload, and Contributors can upload only if the owner enables it.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - name: name
+          in: query
+          required: true
+          schema: {type: string}
+          description: Filename with its extension.
+      requestBody:
+        required: true
+        content:
+          application/octet-stream:
+            schema: {type: string, format: binary}
+      responses:
+        '201':
+          description: Scanned file stored.
+          content:
+            application/json:
+              schema: {$ref: '#/components/schemas/CanvasUpload'}
+        '400': {$ref: '#/components/responses/StorageError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '408': {$ref: '#/components/responses/StorageError'}
+        '409': {$ref: '#/components/responses/StorageError'}
+        '413': {$ref: '#/components/responses/StorageError'}
+        '415': {$ref: '#/components/responses/StorageError'}
+        '422': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+        '503': {$ref: '#/components/responses/StorageError'}
+        '507': {$ref: '#/components/responses/StorageError'}
+
+  /api/canvases/{id}/uploads/policy:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+    put:
+      tags: [storage]
+      operationId: configureCanvasUploadPolicy
+      summary: Allow or deny uploads from Contributors on this canvas.
+      description: Accounts hub only. Only the owner or admin may configure it.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      requestBody:
+        $ref: '#/components/requestBodies/CanvasContributionPolicy'
+      responses:
+        '200':
+          description: Upload policy saved.
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  contributors: {type: boolean}
+                required: [contributors]
+        '400': {$ref: '#/components/responses/StorageError'}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+
+  /api/canvases/{id}/uploads/{upload}:
+    parameters:
+      - $ref: '#/components/parameters/CanvasId'
+      - name: upload
+        in: path
+        required: true
+        schema: {type: string}
+        description: Opaque attachment id, not a filename.
+    get:
+      tags: [storage]
+      operationId: downloadCanvasUpload
+      summary: Download an attachment or read its file details.
+      description: Accounts hub only. Canvas membership is required; a share link alone is insufficient.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      parameters:
+        - name: details
+          in: query
+          description: Set to `1` to return the attachment's filename and byte count as JSON without downloading the file.
+          schema: {type: string, enum: ['1']}
+      responses:
+        '200':
+          description: File bytes served as an attachment, or metadata when `details=1`.
+          content:
+            application/octet-stream:
+              schema: {type: string, format: binary}
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+                  size: {type: integer}
+                required: [name, size]
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+    delete:
+      tags: [storage]
+      operationId: deleteCanvasUpload
+      summary: Delete a canvas attachment.
+      description: Accounts hub only. Editors can delete any attachment; Contributors can remove their own.
+      security:
+        - pushToken: []
+        - sessionCookie: []
+      responses:
+        '204': {description: Attachment removed.}
+        '401': {$ref: '#/components/responses/Unauthorized'}
+        '403': {$ref: '#/components/responses/StorageError'}
+        '404': {$ref: '#/components/responses/StorageError'}
+        '429': {$ref: '#/components/responses/StorageError'}
+
   /api/canvases/{id}/data/{scope}:
     parameters:
       - $ref: '#/components/parameters/CanvasId'
@@ -3216,8 +3517,9 @@ paths:
         token, or a device token / browser session acting as the owner); `viewer` needs a signed-in
         browser session with VIEW access. A browser-session write must come from the hub's own
         origin (`Sec-Fetch-Site: same-origin`, or a matching `Origin` when no Fetch Metadata is
-        sent) and is otherwise `403` `cross_origin`. Caps: 256 keys per scope; `shared` 512 KiB;
-        one viewer's scope 64 KiB; every `viewer` scope of the canvas together 4 MiB. Exceeding
+        sent) and is otherwise `403` `cross_origin`. Caps: `shared` and named collections together
+        hold 25,000 records or 100 MB; one viewer's scope holds 256 keys or 64 KiB; every `viewer`
+        scope of the canvas together holds 4 MiB. Exceeding
         one is `413` with code `quota_exceeded`. On a canvas that reads tools, or ever has
         (docs/hub.md, "Pages that read tools"), a browser session can't write or delete `shared` values,
         and every `viewer` request has to carry the mark that the canvas's own shell is given for that
@@ -3744,6 +4046,13 @@ components:
       schema:
         type: string
         enum: [shared, viewer]
+    CanvasCollection:
+      name: collection
+      in: path
+      required: true
+      schema:
+        type: string
+        pattern: '^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$'
     StorageKey:
       name: key
       in: path
@@ -3763,6 +4072,18 @@ components:
         escapes the canvas is `400`.
       schema:
         type: string
+
+  requestBodies:
+    CanvasContributionPolicy:
+      required: true
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              contributors: {type: boolean}
+            required: [contributors]
+            additionalProperties: false
 
   headers:
     CanvasVersion:
@@ -4550,10 +4871,26 @@ components:
           description: A one-line, human-readable "visible to" description.
       required: [enforced, owner_only, admin_owned, summary]
 
+    CanvasRecord:
+      type: object
+      properties:
+        key: {type: string}
+        value: {}
+        version: {type: string, description: Opaque record version, not a file version.}
+      required: [key, value, version]
+    CanvasUpload:
+      type: object
+      properties:
+        id: {type: string}
+        name: {type: string}
+        size: {type: integer}
+        type: {type: string}
+        can_delete: {type: boolean, description: Whether this caller may delete the attachment.}
+      required: [id, name, size, type, can_delete]
     CanvasRole:
       type: string
-      enum: [viewer, commenter, editor]
-      description: Legacy or new grants without a role are viewer. Links can only be viewer.
+      enum: [viewer, commenter, contributor, editor]
+      description: Legacy or new grants without a role are Viewer. Links can only be Viewer. Contributor requires a user or group grant.
     Grant:
       type: object
       description: >-

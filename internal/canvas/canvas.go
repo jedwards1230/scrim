@@ -65,9 +65,10 @@ const (
 
 // Grant roles are cumulative. None confers ownership or permission to share.
 const (
-	RoleViewer    = "viewer"
-	RoleCommenter = "commenter"
-	RoleEditor    = "editor"
+	RoleViewer      = "viewer"
+	RoleCommenter   = "commenter"
+	RoleContributor = "contributor"
+	RoleEditor      = "editor"
 )
 
 // Grant is one entry on a canvas's sharing list. Kind names who has access;
@@ -88,13 +89,43 @@ type Grant struct {
 	CreatedAt      time.Time `json:"created_at,omitempty"`
 }
 
-// EffectiveRole interprets legacy grants and never promotes a link, even if
-// the stored record carries a higher role.
+// EffectiveRole interprets legacy grants and falls back to Viewer when a
+// stored role is not permitted for the grant's kind.
 func (g Grant) EffectiveRole() string {
-	if g.Kind != GrantLink && (g.Role == RoleEditor || g.Role == RoleCommenter) {
+	if ValidGrantRole(g.Kind, g.Role) && g.Role != "" {
 		return g.Role
 	}
 	return RoleViewer
+}
+
+// ValidGrantRole reports whether role can be written for kind. An empty role
+// means use the default on creation or leave the existing role unchanged.
+func ValidGrantRole(kind, role string) bool {
+	switch role {
+	case "", RoleViewer:
+		return true
+	case RoleCommenter, RoleEditor:
+		return kind != GrantLink
+	case RoleContributor:
+		return kind == GrantUser || kind == GrantGroup
+	default:
+		return false
+	}
+}
+
+func grantRoleRank(role string) int {
+	switch role {
+	case RoleEditor:
+		return 4
+	case RoleContributor:
+		return 3
+	case RoleCommenter:
+		return 2
+	case RoleViewer:
+		return 1
+	default:
+		return 0
+	}
 }
 
 // Accounts hubs compare user labels as bound addresses, even on grants
@@ -514,8 +545,8 @@ const MaxLinkGrants = 32
 // ErrTooManyLinks is AddGrant's refusal of a link grant past MaxLinkGrants.
 var ErrTooManyLinks = fmt.Errorf("canvas already has %d share links; delete one first", MaxLinkGrants)
 
-// ErrInvalidGrantRole rejects an unknown role or a non-viewer link.
-var ErrInvalidGrantRole = errors.New("role must be viewer, commenter or editor; links are viewer only")
+// ErrInvalidGrantRole rejects a role not permitted for the grant's kind.
+var ErrInvalidGrantRole = errors.New("role must be viewer, commenter, contributor or editor; contributor is for users and groups only, and links are viewer only")
 
 // MaxGrants bounds all of one canvas's grants. Every gate decision reads them. A
 // canvas that has more already keeps them.
@@ -540,7 +571,7 @@ func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role st
 	if err := ValidateID(id); err != nil {
 		return "", false, err
 	}
-	if g.Role != "" && g.Role != g.EffectiveRole() {
+	if !ValidGrantRole(g.Kind, g.Role) {
 		return "", false, ErrInvalidGrantRole
 	}
 	defer metaLocks.Lock(id)()
@@ -572,7 +603,7 @@ func SetGrant(metaDir, id string, g Grant, userKey func(string) string) (role st
 				changed = true
 			}
 			// With no requested role, report the strongest retained role.
-			if r := existing.EffectiveRole(); role == "" || r == RoleEditor || (r == RoleCommenter && role == RoleViewer) {
+			if r := existing.EffectiveRole(); grantRoleRank(r) > grantRoleRank(role) {
 				role = r
 			}
 		}

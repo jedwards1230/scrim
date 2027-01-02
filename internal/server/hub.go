@@ -12,6 +12,8 @@ const maxChanges = 4096
 type canvasEvents struct {
 	reload   chan struct{}
 	comments chan struct{} // nil unless this is an Accounts browser stream
+	records  chan string
+	uploads  chan struct{}
 }
 
 // hub tracks connected SSE clients per canvas ID and broadcasts change
@@ -89,6 +91,8 @@ func (h *hub) register(id, viewer string, watchComments bool) (events canvasEven
 	events.reload = make(chan struct{}, 1)
 	if watchComments {
 		events.comments = make(chan struct{}, 1)
+		events.records = make(chan string, 1)
+		events.uploads = make(chan struct{}, 1)
 	}
 	if h.clients[id] == nil {
 		h.clients[id] = make(map[canvasEvents]string)
@@ -187,6 +191,44 @@ func (h *hub) notifyComments(id string) {
 		case events.comments <- struct{}{}:
 		default:
 		}
+	}
+}
+
+// notifyCanvasData coalesces committed changes independently of file reloads.
+func (h *hub) notifyCanvasData(id string, uploads bool) {
+	if !uploads {
+		h.notifyCollection(id, "*") // reserved for shared keys, not a collection name
+		return
+	}
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for events := range h.clients[id] {
+		select {
+		case events.uploads <- struct{}{}:
+		default:
+		}
+	}
+}
+
+// One pending name covers repeated writes to the same collection or to shared
+// keys. Distinct names coalesce to an empty name, which refreshes all subscribers.
+func (h *hub) notifyCollection(id, name string) {
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	for events := range h.clients[id] {
+		ch := events.records
+		if ch == nil {
+			continue
+		}
+		pending := name
+		select {
+		case previous := <-ch:
+			if previous != name {
+				pending = ""
+			}
+		default:
+		}
+		ch <- pending
 	}
 }
 

@@ -460,10 +460,6 @@ func TestHubDeleteFinishesLeftovers(t *testing.T) {
 		f := newStorageFixture(t)
 		mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
 		dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
-		dataFile := filepath.Join(dataDir, "other.json")
-		if err := os.Chmod(dataFile, 0o400); err != nil {
-			t.Fatal(err)
-		}
 		if err := os.Chmod(dataDir, 0o500); err != nil {
 			t.Fatal(err)
 		}
@@ -574,9 +570,6 @@ func TestHubFailedAdminDeleteStaysTheAdmins(t *testing.T) {
 		t.Fatal(err)
 	}
 	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
-	if err := os.Chmod(filepath.Join(dataDir, "adm.json"), 0o400); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Chmod(dataDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -678,9 +671,6 @@ func TestHubCreateAfterFailedDeleteStartsFresh(t *testing.T) {
 	mustStatus(t, "snapshot", f.ownerToken.do(t, f.s, http.MethodPost, "/api/canvases/other/snapshots", ""), 201)
 	mustStatus(t, "seed", f.owner.do(t, f.s, http.MethodPut, "/api/canvases/other/data/shared/k", `1`), 204)
 	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
-	if err := os.Chmod(filepath.Join(dataDir, "other.json"), 0o400); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Chmod(dataDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -1227,9 +1217,6 @@ func TestStoredDataFailuresLogNoPath(t *testing.T) {
 		t.Fatal(err)
 	}
 	dataDir := filepath.Join(f.s.metaDir, canvasdata.DirName)
-	if err := os.Chmod(filepath.Join(dataDir, "other.json"), 0o400); err != nil {
-		t.Fatal(err)
-	}
 	if err := os.Chmod(dataDir, 0o500); err != nil {
 		t.Fatal(err)
 	}
@@ -1243,7 +1230,7 @@ func TestStoredDataFailuresLogNoPath(t *testing.T) {
 	if !strings.Contains(logged, "purging stored data") || !strings.Contains(logged, "clearing stored data") {
 		t.Fatalf("log = %q, want both failures logged", logged)
 	}
-	for _, leak := range []string{f.s.metaDir, "other.json", "fresh"} {
+	for _, leak := range []string{f.s.metaDir, "other.app", "shared.db", "fresh"} {
 		if strings.Contains(logged, leak) {
 			t.Errorf("log carries %q: %q", leak, logged)
 		}

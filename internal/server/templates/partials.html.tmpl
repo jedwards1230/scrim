@@ -377,6 +377,7 @@ needs per-page data stays in the page template.
       <select id="grant-role" aria-label="Access level" aria-describedby="role-help">
         <option value="viewer">Viewer</option>
         <option value="commenter">Commenter</option>
+        <option value="contributor">Contributor</option>
         <option value="editor">Editor</option>
       </select>
       <button id="grant-add" class="btn" type="button">Add</button>
@@ -386,7 +387,7 @@ needs per-page data stays in the page template.
       <p data-help="group" hidden>Everyone your sign-in provider puts in this group. Enter the group&rsquo;s exact name. Devices use the groups from the last sign-in.</p>
       <p data-help="everyone" hidden>Everyone who can sign in to this hub. This includes future members.</p>
       <p data-help="link" hidden>Anyone who has the link, without signing in. Links are view-only. Treat it like a password: it works until you revoke it, or until the canvas is transferred to a new owner.</p>
-      <p id="role-help">Viewers can read, Commenters can also comment, and Editors can also change the canvas and manage comments. Once someone else can edit, unversioned pushes and watch mode stop working, including yours.</p>
+      <p id="role-help">Viewers can read. Commenters can also comment. Contributors can add records and upload files if you allow it. This role is for people and groups only. Editors can change the canvas itself and manage comments. Once someone else can edit, unversioned pushes and watch mode stop working, including yours.</p>
     </div>
     <div id="link-output" class="link-output" hidden>
       <p id="link-note" class="muted">Copy this link now. It won&rsquo;t be shown again, and anyone who has it can view this canvas.</p>
@@ -498,6 +499,7 @@ needs per-page data stays in the page template.
         role.removeAttribute("id");
         role.setAttribute("aria-label", "Access level for " + label.textContent);
         role.disabled = false;
+        limitRoles(role, g.kind);
         role.value = g.role;
         role.addEventListener("change", function () {
           role.disabled = true;
@@ -554,6 +556,13 @@ needs per-page data stays in the page template.
       });
   }
 
+  function limitRoles(picker, kind) {
+    var contributor = picker.querySelector('option[value="contributor"]');
+    var unavailable = kind !== "user" && kind !== "group";
+    contributor.hidden = unavailable;
+    contributor.disabled = unavailable;
+  }
+
   // Shows the picked kind's helper line, and the target box only for the kinds
   // that name somebody.
   function showKind() {
@@ -561,6 +570,7 @@ needs per-page data stays in the page template.
     helpEls.forEach(function (p) { p.hidden = p.getAttribute("data-help") !== kind; });
     targetEl.hidden = kind !== "user" && kind !== "group";
     roleEl.value = "viewer";
+    limitRoles(roleEl, kind);
     roleEl.disabled = kind === "link";
     var label = kind === "group" ? "Group name" : "Email address";
     targetEl.placeholder = label;

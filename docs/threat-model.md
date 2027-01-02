@@ -313,7 +313,7 @@ done the other way round, the tokens sent out in between stay good.
   separate origin, so the protection is only as strong as every response on
   the hub's origin carrying canvas bytes keeping its sandbox. A new route that
   serves canvas content must do the same; every canvas storage response
-  (`/api/canvases/{id}/data/*`, #200) does. A separate content origin
+  (`/api/canvases/{id}/data/*`, named collections and attachments) does. A separate content origin
   (jedwards1230/scrim#184) would make that structural rather than per-route.
 - **Cost to canvases:** in the frame, `localStorage`/`sessionStorage`/IndexedDB
   and `document.cookie` throw, fetches by absolute path or to other hub URLs
@@ -353,6 +353,17 @@ done the other way round, the tokens sent out in between stay good.
   already in flight when the frame navigated away reaches the new page. Only the
   canvas's own navigation opens that window, and the canvas could have sent the
   same data there itself.
+- **Shared records and uploads require Accounts membership.** The shell's
+  nonce-bound bridge can ask only for the frame's own canvas. A share link
+  does not authorize access to these records or attachments. Contributor
+  permissions apply to declared collections and the user's own data only,
+  without letting the contributor change the script. Accepted uploads are
+  attachments, not canvas source: file bytes are served as downloads, never
+  sniffed or executed on the hub origin. Uploads stage outside served paths
+  and are published only after validation, scanning, quota and permission checks.
+  Tool-enabled pages cannot write shared records or attachments as a browser
+  viewer. Live events carry invalidation rather than records or file content,
+  and delivery checks whether the recipient still has canvas membership.
 - **Old versions get less, and need more.** A saved version's page
   (`/c/{id}/__history/{name}`, hub only) frames it on an opaque origin with
   scripts only: no forms, popups or downloads, no storage bridge and no reload

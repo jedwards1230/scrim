@@ -79,9 +79,10 @@ type Value struct {
 	Version string
 }
 
-// WriteOptions is unconditional at its zero value. Under the canvas's data
-// lock a provider must first run Authorize (even for misses), then check the
-// precondition, then commit. A mismatch returns ErrPrecondition with no changes.
+// WriteOptions is unconditional at its zero value for Keyspace writes; named
+// record writes require a condition. Under the canvas's data lock a provider
+// must first run Authorize (even for misses), then check the precondition, then
+// commit. A mismatch returns ErrPrecondition with no changes.
 type WriteOptions struct {
 	Authorize  Authorize
 	IfMatch    string // require an existing key with this version

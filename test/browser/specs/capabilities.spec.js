@@ -43,7 +43,8 @@ test("policy narrows both discovery and legacy operations without disabling neig
     return { available: await scrim.capabilities(), handle: await code(scrim.use("storage.viewer")),
       legacy: await code(scrim.storage.set("key", true)), shared: await code((await scrim.use("storage.shared")).set("key", true)) };
   });
-  expect(result).toEqual({ available: { "storage.shared": { write: false } }, handle: "unavailable", legacy: "capability_disabled", shared: "forbidden" });
+  expect(result).toEqual({ available: { "storage.shared": { write: false }, "collections.shared": { write: true } },
+    handle: "unavailable", legacy: "capability_disabled", shared: "forbidden" });
   await page.goto(hub.canvasURL("board"));
   await expect(page.locator("#comments-toggle")).toBeVisible();
   expect(await (await canvasFrame(page)).evaluate(async (version) => {
@@ -51,5 +52,7 @@ test("policy narrows both discovery and legacy operations without disabling neig
     const code = await shared.set("draft", "stale", { expectedVersion: version }).then(() => "accepted", (e) => e.code);
     return [code, await shared.get("draft")];
   }, before.version)).toEqual(["precondition_failed", "saved"]);
-  expect(await (await canvasFrame(page)).evaluate(() => scrim.capabilities())).toEqual({ "storage.viewer": { write: true }, "storage.shared": { write: true } });
+  expect(await (await canvasFrame(page)).evaluate(() => scrim.capabilities())).toEqual({
+    "storage.viewer": { write: true }, "storage.shared": { write: true }, "collections.shared": { write: true },
+  });
 });

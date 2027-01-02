@@ -328,6 +328,9 @@ func (b *localBackend) ShareCanvas(_ context.Context, id, kind, target, role str
 	if kind == canvas.GrantLink {
 		return GrantResult{}, errLocalLinkGrant
 	}
+	if role == canvas.RoleContributor {
+		return GrantResult{}, errors.New("contributor grants are only available on a hub")
+	}
 	if fi, err := os.Stat(canvas.Dir(b.cfg.CanvasesDir(), id)); err != nil || !fi.IsDir() {
 		return GrantResult{}, fmt.Errorf("canvas %q not found", id)
 	}

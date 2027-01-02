@@ -572,7 +572,7 @@ it had.
 ### Sharing from the terminal
 
 ```bash
-scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--role viewer|commenter|editor] [--hub URL]
+scrim share <id> (--link | --everyone | --user EMAIL | --group NAME) [--role viewer|commenter|contributor|editor] [--hub URL]
 scrim grants <id> [--hub URL]
 scrim unshare <id> (--link-id ID | --everyone | --user EMAIL | --group NAME) [--hub URL]
 ```
@@ -992,10 +992,11 @@ be reused until leftovers have been cleared. Treat backups as private.
 
 On a hub, `GET /api/canvases/{id}/capabilities` and the `canvas_capabilities`
 MCP tool list the caller’s readable features under `available`. A `write` flag
-means the caller may set and delete keys, or post comments. A device sees
-its own permissions, not a visitor’s. For example, a device acting for an
-Editor may post comments but cannot write shared storage. Browser scripts
-can discover storage only; discussion stays in the trusted shell.
+means the caller has a write role; policies for individual collections still
+apply. A device sees its own permissions, not a visitor’s. An Editor can
+write named records, but not the original `storage.shared` keys. Browser
+scripts see storage and collection capabilities; discussion stays in the
+trusted shell. Disabling `storage.shared` also disables `collections.shared`.
 
 Existing features keep their defaults. To turn individual features off, start
 the hub with a comma-separated list, for example:
@@ -1124,7 +1125,7 @@ budgeted apart, so viewers can never crowd the owner out of `shared`:
 
 | Budget | Keys | Bytes |
 |---|---|---|
-| `shared` | 256 | 512 KiB |
+| `shared` and named collections, combined | 25,000 | 100 MB |
 | one viewer's `viewer` scope | 256 | 64 KiB |
 | every `viewer` scope of a canvas together | | 4 MiB |
 
@@ -1171,31 +1172,21 @@ sibling subdomain write.
 - A **push** to an existing canvas replaces files and leaves data alone.
 - A **new canvas** (create, push or copy to an unused id) never inherits data
   left under its id: before the canvas exists, the hub moves any such data
-  aside into `<dir>/meta/canvas-data/orphaned/<id>.<unix-nanos>.json`
-  (`localStorage` into a `.local` directory beside it). If it
+  aside under `<dir>/meta/canvas-data/orphaned/`, including collections, uploads
+  and private browser storage. If it
   can't, the create fails with `500` rather than hand the data on.
 - Removing a grant, or the canvas changing hands, drops data as described
   above.
 
-**Storage.** Each canvas's data is one JSON document,
-`<dir>/meta/canvas-data/<id>.json` (mode `0600`, format version `"v": 1`),
-written atomically and durably (temp file, `fsync`, rename, `fsync` of the
-directory) and cached in memory. A file read back is held to the same grammar
-and limits as a write. It fails closed per canvas: a file that does not parse
-or validate answers `503 storage_unavailable` for that canvas until it is
-repaired and the hub restarts, or the canvas's data is purged (deleting the
-canvas, or creating one under the id). A file that can't be *read* (an I/O
-error, too many open files) fails only that request and is retried on the
-next. A missing file is empty data, and so is an empty one. When the hub can't
-remove a data file it should purge, it moves the file into `orphaned/`
-instead; failing that, it truncates the file to zero bytes, the tombstone of
-purged data, which outlasts a restart. If even that fails, the data stays
-unreadable until the hub restarts, the next canvas created under the id is
-refused until it can be cleared, and a transfer or overwriting copy fails with
-nothing changed. Nothing reads `orphaned/` back, and an operator may delete it. The hub
-decides nothing about stored data at startup beyond removing temp files a
-crashed write left behind, so a canvases volume that comes up missing or empty
-costs no data.
+**Storage.** Shared keys and named records use a transactional database under
+`meta/canvas-data/<id>.app/`. The first data access migrates legacy
+shared keys without changing their JSON, browser API or machine API. The
+private `viewer` scope still uses `meta/canvas-data/<id>.json`; `localStorage`
+continues to be separate. A store the hub cannot open or validate fails closed
+for that canvas. Back up the hub data directory before upgrading; an older
+hub cannot read shared writes made after migration. See [stability](stability.md).
+If a purge and its rollback fail, the hub keeps the parked `.pending` data
+for operator recovery; restart cleanup does not remove it.
 
 **Machine API.** An agent reads and writes a canvas's `shared` data with the
 credential it already pushes with (`GET`/`PUT`/`DELETE
@@ -1205,7 +1196,88 @@ is browser-only, and clearing it is the bare admin push token's or the owner's
 browser session's. `scrim mcp --hub` exposes the same `shared` routes as
 `list_canvas_data`, `get_canvas_data`, `set_canvas_data` and
 `delete_canvas_data` (see [mcp.md](mcp.md)); it has no tool for the `viewer`
-scope or the purge.
+scope or the purge. Named collections and uploads also have a
+[machine HTTP API](../api/openapi.yaml); they are not exposed by those MCP tools.
+
+### Shared collections
+
+On an Accounts hub, use collections for votes, notes and trackers. An owner
+configures a collection with `scrim.collections.configure("notes", {contributors: true})`.
+The owner must confirm contribution changes in the hub's own dialog; loading a
+canvas can't silently enable them. The same applies to upload policy.
+Editors can change records in existing collections. A named user or group
+with the **Contributor** role can add records, and update or remove their
+own records, only in collections with contributions enabled. This role
+can't edit the page's source. Canvas members with read access can read every
+record; a share link alone cannot. Contributions stay if the author loses
+access. Retain private settings in `localStorage` or `storage.viewer`.
+
+```js
+if (await window.scrim?.collections?.available()) {
+  const notes = scrim.collections;
+  const readPage = async () => {
+    try {
+      renderNotes(await notes.list("notes", { limit: 25 }));
+    } catch (err) {
+      showNotesError(err.message);
+    }
+  };
+  const stop = notes.subscribe("notes", readPage);
+  window.addEventListener("pagehide", stop, { once: true });
+  await readPage();
+  // On a user's action, use expectedVersion: null for a new record.
+  // For updates and deletes, use the version from read() or list().
+}
+```
+
+`list` takes optional `prefix` (record key prefix), `after` (the previous
+page's `next`), and `limit` (1–100, default 50). `read` returns the value and
+its `version`, or `null` for a missing key in an existing collection. A
+collection is not created by a read or by setting a record. Record writes
+require a precondition; after a `412 precondition_failed`, keep the user's
+draft and reread before reconciling. Individual records are limited to 64
+KiB of JSON. A canvas can have up to 256 named collections.
+
+Subscriptions invalidate the relevant data after it commits. The shell uses
+its existing connection, resyncs on reconnect, and never reloads the page
+for a data-only change. Refresh just the changed list or record, not the
+form containing an unsent draft. `scrim.storage.subscribe(handler)` similarly
+notifies signed-in canvas members about changes to the original shared keys.
+
+### Canvas uploads
+
+An Accounts hub can offer uploaded attachments independently of its page
+files. `scrim.uploads.upload({signal, onProgress})` opens the shell's picker,
+shows who may see the file, and returns metadata once it is approved and
+stored. The progress callback receives `{loaded, total}`; an abort signal can
+cancel the transfer. `list()` gives metadata and availability, `open(id)`
+shows the attachment's name and size before asking for download confirmation,
+`remove(id)` deletes an attachment, and `subscribe(handler)` invalidates the
+list after changes. Confirmation leaves canvas fullscreen so the hub's
+dialog is visible. File and contribution dialogs report `busy` when another
+dialog is open or for three seconds after the person dismisses one.
+
+Owners and editors can upload and remove any attachment. Owners can
+additionally enable Contributor uploads with `scrim.uploads.configure({contributors: true})`.
+Contributors can remove their own uploads. Files are readable by current
+signed-in canvas members, never by a share link alone. Scrim accepts PNG,
+JPEG, PDF and CSV, up to 20 MB per file and 5,000 files or 1 GB per canvas.
+The hub allows two minutes to receive the file before scanning. A canvas
+edit waits until an open file dialog closes before reloading the page content.
+Attachments are downloads, not page source, and follow the same canvas
+deletion, restoration, transfer and copy rules as shared data. A page that
+uses viewer-owned tools cannot write shared records or uploads from a
+browser session.
+
+Uploads require an operator-configured scanner. Set `SCRIM_HUB_UPLOAD_SCANNER`
+to an absolute executable path. The scanner receives one absolute path and
+must return 0 for clean, 1 for rejected, or another nonzero status on failure.
+A missing, failed or timed-out scanner does not publish the file. The hub
+defaults to 2 GB of uploads across canvases and keeps 500 MB of disk space
+free; operators can adjust those using `SCRIM_HUB_UPLOAD_MAX_BYTES` and
+`SCRIM_HUB_UPLOAD_MIN_FREE_BYTES` respectively (bytes). Configure a scanner in
+the hub's runtime before enabling uploads; doing so does not change local
+mode or publish any files on its own.
 
 ### localStorage
 
@@ -1718,7 +1790,8 @@ Everything lives under the hub's data directory (`/data/hub` in the chart):
 | `meta/tool-servers-by-account.json` | Account-owned server entries, dismissed suggestions and tool settings; no login credentials | **Store failure** |
 | `meta/page.tools.json` | Who allowed which [page to read tools](#pages-that-read-tools), and which canvases keep the block | **Store failure** |
 | `meta/principals.json` | Share-dialog autocomplete | Tolerated: read as empty |
-| `meta/canvas-data/<id>.json` | Canvas storage | That canvas's storage only |
+| `meta/canvas-data/<id>.json` | Private per-viewer data | That canvas's private storage only |
+| `meta/canvas-data/<id>.app/` | Shared keys, named records and attachments | That canvas's shared data only |
 | `meta/canvas-data/orphaned/` | Storage moved aside, never read back | Nothing; safe to delete |
 | `trash/<item>/` | One [recently deleted](#recently-deleted) canvas, laid out like this directory, and its `item.json` | That canvas can't be restored. The hub leaves it alone and says so in the log |
 | `push-staging/` | Pushes and copies in progress | Nothing; temporary |

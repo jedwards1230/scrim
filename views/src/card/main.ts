@@ -13,6 +13,7 @@ type Step = { name: "home" } | { name: "who" } | { name: "role"; to: Target } | 
 const CHOICES: [Role, string][] = [
   ["viewer", "View the page"],
   ["commenter", "View and comment"],
+  ["contributor", "View, comment and contribute shared data and uploads"],
   ["editor", "View, comment and change it"],
 ];
 
@@ -180,7 +181,7 @@ class View {
       el(
         "div",
         { class: "choices", role: "radiogroup", "aria-label": "Access" },
-        ...CHOICES.map(([role, label]) => el("label", { class: "row" }, el("input", { type: "radio", name: "role", key: role, checked: this.role === role, disabled: Boolean(this.busy), onchange: () => (this.role = role) }), label)),
+        ...CHOICES.filter(([role]) => role !== "contributor" || to.kind === "user" || to.kind === "group").map(([role, label]) => el("label", { class: "row" }, el("input", { type: "radio", name: "role", key: role, checked: this.role === role, disabled: Boolean(this.busy), onchange: () => (this.role = role) }), label)),
       ),
       this.status(),
       el("div", { class: "row actions" }, this.button("do", `Share with ${name}`, () => void this.share(to), "primary")),

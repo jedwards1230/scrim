@@ -121,6 +121,10 @@ func TestGrantRoleUpdates(t *testing.T) {
 		role   string
 	}{
 		{`{"kind":"group","target":"eng","role":"commenter"}`, 201, "commenter"},
+		{`{"kind":"group","target":"eng","role":"contributor"}`, 200, "contributor"},
+		{`{"kind":"group","target":"eng"}`, 200, "contributor"},
+		{`{"kind":"everyone","role":"contributor"}`, 400, "contributor"},
+		{`{"kind":"link","role":"contributor"}`, 400, "contributor"},
 		{`{"kind":"group","target":"eng","role":"editor"}`, 200, "editor"},
 		{`{"kind":"group","target":"eng"}`, 200, "editor"}, // legacy client
 		{`{"kind":"group","target":"eng","role":"owner"}`, 400, "editor"},
@@ -291,8 +295,9 @@ func TestGrantUserRoleAndRemovalFollowEmailBinding(t *testing.T) {
 	bob := f.granteeToken
 	bob.headers = map[string]string{"If-Match": contentETag(t, bob.do(t, f.s, "GET", file, ""))}
 	mustStatus(t, "editor saves", bob.do(t, f.s, "PUT", file, "saved"), 204)
-	post(`{"kind":"user","target":"bOB@example.com","role":"viewer"}`, 200)
-	mustStatus(t, "downgraded", f.granteeToken.do(t, f.s, "PUT", file, "late"), 403)
+	post(`{"kind":"user","target":"bOB@example.com","role":"contributor"}`, 200)
+	mustStatus(t, "contributor can read files", f.granteeToken.do(t, f.s, "GET", file, ""), 200)
+	mustStatus(t, "contributor cannot edit files", f.granteeToken.do(t, f.s, "PUT", file, "late"), 403)
 	// A second legacy row once could keep Editor access after a downgrade.
 	if err := canvas.AddGrant(f.s.metaDir, "other", canvas.Grant{Kind: canvas.GrantUser, Target: "  BOB@example.com", Role: canvas.RoleEditor}); err != nil {
 		t.Fatal(err)

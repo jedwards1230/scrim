@@ -366,6 +366,9 @@ func (s *Server) handlePutStorage(w http.ResponseWriter, r *http.Request) {
 		s.storageFailure(w, err)
 		return
 	}
+	if b.Scope == canvasdata.Shared {
+		s.hub.notifyCanvasData(id, false)
+	}
 	setVersionHeader(w, version)
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -381,9 +384,13 @@ func (s *Server) handleDeleteStorage(w http.ResponseWriter, r *http.Request) {
 	if !ok {
 		return
 	}
-	if _, err := s.canvasData.Bind(id, b).Delete(r.PathValue("key"), opts); err != nil {
+	removed, err := s.canvasData.Bind(id, b).Delete(r.PathValue("key"), opts)
+	if err != nil {
 		s.storageFailure(w, err)
 		return
+	}
+	if removed && b.Scope == canvasdata.Shared {
+		s.hub.notifyCanvasData(id, false)
 	}
 	w.WriteHeader(http.StatusNoContent)
 }
@@ -393,6 +400,14 @@ func (s *Server) handleDeleteStorage(w http.ResponseWriter, r *http.Request) {
 var storageTag = regexp.MustCompile(`^"[A-Za-z0-9_-]{1,128}"$`)
 
 func (s *Server) storageWriteOptions(w http.ResponseWriter, r *http.Request, id string, scope canvasdata.Scope) (canvasdata.WriteOptions, bool) {
+	opts, ok := parseStorageConditions(w, r)
+	if ok {
+		opts.Authorize = s.storageWriteCheck(r, id, scope, claimsFrom(r.Context()))
+	}
+	return opts, ok
+}
+
+func parseStorageConditions(w http.ResponseWriter, r *http.Request) (canvasdata.WriteOptions, bool) {
 	var opts canvasdata.WriteOptions
 	match, none := r.Header.Values("If-Match"), r.Header.Values("If-None-Match")
 	switch {
@@ -406,7 +421,6 @@ func (s *Server) storageWriteOptions(w http.ResponseWriter, r *http.Request, id 
 		storageError(w, http.StatusBadRequest, "invalid_precondition", "use one strong ETag in If-Match, or If-None-Match: * on PUT")
 		return opts, false
 	}
-	opts.Authorize = s.storageWriteCheck(r, id, scope, claimsFrom(r.Context()))
 	return opts, true
 }
 

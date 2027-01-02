@@ -215,6 +215,13 @@ for a forwarded agent) and are built to reach `shared` only: they never
 request a `viewer` scope or the purge, even with a credential the purge would
 accept.
 
+[Named collections and file uploads](hub.md#shared-collections) are independent
+of the original `shared` keys. Canvas members can read them; a share link alone
+does not grant access. Owners configure contribution policies. Editors can
+manage records and uploads, while named Contributors work with their own
+records and uploads where enabled. Removing a Contributor grant doesn't
+remove contributions they already made.
+
 A canvas's [`localStorage`](hub.md#localstorage) follows the "`viewer`" column:
 one copy per signed-in browser session that can view the canvas, and nobody
 else.
@@ -728,10 +735,12 @@ hub's own grant list each time access is added or revoked:
 "Only you" is about people: whoever holds the admin push token can read every
 canvas on the hub.
 
-Choose **Viewer**, **Commenter** or **Editor** per canvas. Viewer can read;
+Choose **Viewer**, **Commenter**, **Contributor** or **Editor** per canvas. Viewer can read;
 Commenter can also post and reply, delete their own messages and resolve or
 reopen their own threads. A link alone never admits anyone to [feedback](hub.md#canvas-feedback).
-Editor also moderates feedback, sends threads to agents, edits [canvas labels](hub.md#canvas-labels),
+Contributor can also [add data](hub.md#shared-collections) where the owner has
+allowed it, but cannot edit the canvas itself. It is offered for user and group
+grants only. Editor also moderates feedback, sends threads to agents, edits [canvas labels](hub.md#canvas-labels),
 writes files, pushes, takes snapshots, and opens and restores [old versions](hub.md#version-history).
 Use a device or agent to publish files from disk; a browser can edit Markdown and restore saved versions.
 **Trust editors as authors**: they can replace the entire page and
@@ -744,7 +753,7 @@ One that already has more keeps them. To share with more people, use a group.
 
 Old grants and new grants without a role are Viewer. Links are always Viewer.
 If several grants match, the strongest applies; removing one immediately
-leaves only the others. Send `role` (`viewer`, `commenter`, `editor`) on
+leaves only the others. Send `role` (`viewer`, `commenter`, `contributor`, `editor`) on
 POST to change the matching kind and target, or omit it to keep their role.
 On an Accounts hub, changing or removing a user grant matches all spellings
 of that address after trimming and lowercasing, including older duplicates.

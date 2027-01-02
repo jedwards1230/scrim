@@ -83,6 +83,14 @@ func (s *Server) handleCapabilities(w http.ResponseWriter, r *http.Request) {
 			Write: c.Can(identity.WriteShared, owner, grants) && (sessionIDFrom(r.Context()) == "" || !s.blocks(id)),
 		}
 	}
+	if s.HubMode() == HubModeAccounts && s.enabled(id, canvas.SharedStorage) && c.Can(identity.ReadComments, owner, grants) {
+		if _, ok := s.canvasData.(canvasCollections); ok {
+			available[collectionsCapability] = canvas.Access{
+				Write: (c.Can(identity.Edit, owner, grants) || c.Can(identity.Contribute, owner, grants)) &&
+					(sessionIDFrom(r.Context()) == "" || !s.blocks(id)),
+			}
+		}
+	}
 	if s.enabled(id, canvas.ViewerStorage) && sessionIDFrom(r.Context()) != "" && c.Subject != "" {
 		available[canvas.ViewerStorage] = canvas.Access{Write: true}
 	}

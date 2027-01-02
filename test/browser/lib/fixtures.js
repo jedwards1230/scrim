@@ -22,6 +22,8 @@ export const test = base.extend({
   hubAuthors: [[], { option: true, scope: "worker" }],
   // Put a FlakyProxy in front of the hub, as hub.proxy.
   hubProxied: [false, { option: true, scope: "worker" }],
+  // Use a test-only executable scanner so a real hub can publish fixture files.
+  hubUploadScanner: [false, { option: true, scope: "worker" }],
   daemon: [
     async ({ canvases }, use) => {
       const daemon = new LocalDaemon(canvases);
@@ -35,9 +37,10 @@ export const test = base.extend({
     { scope: "worker" },
   ],
   hub: [
-    async ({ browser, canvases, hubRoles, hubTools, hubAuthors, hubProxied }, use) => {
+    async ({ browser, canvases, hubRoles, hubTools, hubAuthors, hubProxied, hubUploadScanner }, use) => {
       const hub = new Hub(canvases);
       try {
+        if (hubUploadScanner) hub.enableFixtureScanner();
         await hub.start(browser, hubRoles, hubTools, hubProxied, hubAuthors);
         await use(hub);
       } finally {

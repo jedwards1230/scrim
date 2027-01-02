@@ -58,7 +58,7 @@ func registerDataTools(srv *mcp.Server, s *server) {
 	}, s.handleGetCanvasData)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "set_canvas_data",
-		Description: "Store one shared value (JSON text up to 64 KiB; quote strings). Keys are 1-128 characters of A-Z a-z 0-9 . _ : - starting with a letter or digit. Up to 256 keys and 512 KiB. Use create_only for a new key or expected_version from get_canvas_data to prevent a lost update. Omitting both is unconditional. Owner/admin only on a hub.",
+		Description: "Store one shared value (JSON text up to 64 KiB; quote strings). Keys are 1-128 characters of A-Z a-z 0-9 . _ : - starting with a letter or digit. Shared keys and named records together are capped at 25,000 records and 100 MB per canvas. Use create_only for a new key or expected_version from get_canvas_data to prevent a lost update. Omitting both is unconditional. Owner/admin only on a hub.",
 		Annotations: toolAnnotations("set_canvas_data", "Set canvas data", false, true),
 	}, s.handleSetCanvasData)
 	mcp.AddTool(srv, &mcp.Tool{

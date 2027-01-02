@@ -14,7 +14,7 @@ func (b *hubBackend) capabilities(ctx context.Context, id string) (canvas.Capabi
 	if canvas.ValidateID(id) != nil {
 		return result, errInvalidCanvasID
 	}
-	if err := b.doStorage(ctx, http.MethodGet, "/api/canvases/"+id+"/capabilities", nil, &result); err != nil {
+	if err := b.doStorage(ctx, http.MethodGet, "/api/canvases/"+id+"/capabilities", nil, &result, maxFileBytes); err != nil {
 		return result, err
 	}
 	// The hub knows the actor but not this MCP connection's OAuth scopes.

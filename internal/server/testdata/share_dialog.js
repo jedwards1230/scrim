@@ -22,7 +22,17 @@ class El {
   hasAttribute(n) { return n in this.attrs; }
   setAttribute(n, v) { this.attrs[n] = String(v); }
   removeAttribute(n) { delete this.attrs[n]; }
-  cloneNode() { return new El({ ...this.attrs }); }
+  cloneNode(deep) {
+    const copy = new El({ ...this.attrs });
+    copy.hidden = this.hidden;
+    copy.disabled = this.disabled;
+    if (deep) copy.children = this.children.map((child) => child.cloneNode(true));
+    return copy;
+  }
+  querySelector(sel) {
+    const [, value] = /^option\[value="([^"]+)"\]$/.exec(sel);
+    return this.children.find((child) => child.value === value) || null;
+  }
   appendChild(c) { this.children.push(c); return c; }
   replaceChildren() { this.children = []; }
   addEventListener(t, f) { this.listeners[t] = f; }
@@ -47,9 +57,13 @@ async function main() {
   const input = JSON.parse(raw);
   const els = parse(input.page);
   const byID = (id) => els.find((e) => e.attrs.id === id) || null;
+  const rolePicker = input.page.match(/<select id="grant-role"[^>]*>([\s\S]*?)<\/select>/)[1];
+  for (const [, value] of rolePicker.matchAll(/<option value="([^"]+)"/g)) {
+    byID("grant-role").appendChild(new El({ value }));
+  }
 
   // html/template drops comments, so find the script by its first statement.
-  const marker = input.page.indexOf('document.getElementById("share-dialog")');
+  const marker = input.page.indexOf('var dialog = document.getElementById("share-dialog");');
   if (marker < 0) throw new Error("no share script in the page");
   const start = input.page.lastIndexOf("(function () {", marker);
   const script = input.page.slice(start, input.page.indexOf("</script>", marker));
@@ -95,13 +109,18 @@ async function main() {
     const row = (label) => byID("grant-list").children.find((li) => li.children[0].text === label);
     if (op.role) {
       const role = op.change ? row(op.change).children[1] : byID("grant-role");
-      if (role.disabled) throw new Error("cannot change disabled access level");
+      const option = role.querySelector(`option[value="${op.role}"]`);
+      if (role.disabled || !option || option.hidden || option.disabled) throw new Error("cannot select unavailable access level");
       role.value = op.role;
       role.fire("change");
     }
     if (op.add) { byID("grant-target").value = op.target || ""; byID("grant-add").fire("click"); }
     if (op.revoke) row(op.revoke).children.at(-1).fire("click");
     if (!op.nowait) await settle();
+    const allowsContribution = (picker) => {
+      const option = picker.querySelector('option[value="contributor"]');
+      return !picker.disabled && !!option && !option.hidden && !option.disabled;
+    };
     states.push({
       summary: byID("share-summary").text,
       busy: byID("share-summary").getAttribute("aria-busy") === "true",
@@ -109,6 +128,10 @@ async function main() {
       rows: byID("grant-section").hidden ? [] : byID("grant-list").children.map((li) => li.children[0].text),
       roles: byID("grant-list").children.map((li) => li.children[1].value || li.children[1].text),
       role_disabled: byID("grant-role").disabled,
+      offer_contributor: allowsContribution(byID("grant-role")),
+      contributor_rows: byID("grant-list").children
+        .filter((li) => allowsContribution(li.children[1]))
+        .map((li) => li.children[0].text),
       help: els.filter((e) => "data-help" in e.attrs && !e.hidden).map((e) => e.attrs["data-help"]),
       target_hidden: byID("grant-target").hidden,
       link: byID("link-output").hidden ? "" : byID("link-url").value,

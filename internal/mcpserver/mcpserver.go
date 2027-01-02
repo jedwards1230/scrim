@@ -264,7 +264,7 @@ func newServer(b backend, cfg config.Config, ver string, local bool, login func(
 	}, s.handlePostFile)
 	mcp.AddTool(srv, &mcp.Tool{
 		Name:        "share_canvas",
-		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Viewer reads, commenter can also give feedback, and editor can also edit content, take snapshots and manage feedback. Only owners and admins manage grants. Links are viewer only. In hub mode the hub enforces ownership: you may share a canvas the token's owner owns, to any target they could, and it surfaces an actionable rejection otherwise. In local mode user/group/everyone grants are recorded but NOT enforced (the local daemon never reads them), so nothing is shared; link grants are refused outright and nothing is recorded.",
+		Description: "Share a canvas with another principal. target_kind is user (share to one email in target), group (share to a group name in target), everyone (any authenticated viewer), or link (mint an unguessable share URL — the secret is returned ONCE, append it as ?k=<secret>). Viewer reads, commenter can also give feedback, and editor can also edit content, take snapshots and manage feedback. On a hub, contributor and editor grants to named users or groups let signed-in recipients write shared records and uploads. Contributor does not let them edit the canvas or manage feedback. Only owners and admins manage grants. Links are viewer only. In hub mode the hub enforces ownership: you may share a canvas the token's owner owns, to any target they could, and it surfaces an actionable rejection otherwise. In local mode viewer/commenter/editor grants to users, groups or everyone are recorded but NOT enforced (the local daemon never reads them); link and contributor grants are not available.",
 		Annotations: toolAnnotations("share_canvas", "Share canvas", false, true),
 	}, s.handleShareCanvas)
 	mcp.AddTool(srv, &mcp.Tool{
@@ -1043,7 +1043,7 @@ func (s *server) handleEditFile(ctx context.Context, _ *mcp.CallToolRequest, in 
 // ── tool: share_canvas ──────────────────────────────────────────────────────
 
 type shareCanvasInput struct {
-	Role       string `json:"role,omitempty" jsonschema:"viewer (default and only link role), commenter, or editor; specify to update an existing hub grant"`
+	Role       string `json:"role,omitempty" jsonschema:"viewer (default and only link role), commenter, contributor (hub user/group only), or editor; specify to update an existing grant"`
 	ID         string `json:"id" jsonschema:"canvas id to share (required)"`
 	TargetKind string `json:"target_kind" jsonschema:"who to share with: user, group, everyone, or link (required)"`
 	Target     string `json:"target,omitempty" jsonschema:"the target email (user kind) or group name (group kind); omit for everyone/link"`
@@ -1087,14 +1087,8 @@ func (s *server) handleShareCanvas(ctx context.Context, _ *mcp.CallToolRequest, 
 	default:
 		return errorResult(fmt.Sprintf("invalid target_kind %q (want user, group, everyone, or link)", in.TargetKind)), shareCanvasOutput{}, nil
 	}
-	switch in.Role {
-	case "", "viewer":
-	case "commenter", "editor":
-		if in.TargetKind == canvas.GrantLink {
-			return errorResult("links only support the viewer role"), shareCanvasOutput{}, nil
-		}
-	default:
-		return errorResult("role must be viewer, commenter, or editor"), shareCanvasOutput{}, nil
+	if !canvas.ValidGrantRole(in.TargetKind, in.Role) {
+		return errorResult(canvas.ErrInvalidGrantRole.Error()), shareCanvasOutput{}, nil
 	}
 	grant, err := s.backend.ShareCanvas(ctx, in.ID, in.TargetKind, in.Target, in.Role)
 	if err != nil {

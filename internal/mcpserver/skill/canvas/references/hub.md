@@ -30,7 +30,9 @@ sign-in. If there is no login, ask the user to run it.
 
 - `share_canvas` takes `target_kind`: `user` (email in `target`), `group` (name in
   `target`), `everyone` (anyone signed in) or `link` (no `target`). `role` is
-  `viewer` (the default), `commenter` or `editor`. Links are always view-only.
+  `viewer` (the default), `commenter`, `contributor` (user or group only), or
+  `editor`. Contributors can add data where enabled, not edit the page. Links
+  are always view-only.
 - **A link's secret is returned once.** Append it to the canvas URL as
   `?k=<secret>` and give it to the user in the same reply. It can't be read again.
 - `list_grants` shows the owner and the grants, without link secrets.
@@ -181,9 +183,16 @@ scope: `list_canvas_data`, `get_canvas_data`, `set_canvas_data` and
 `delete_canvas_data`. Use them to seed a page or read what it saved.
 
 - `value` is JSON text, so quote a string: `"\"hello\""`. One value is up to
-  64 KiB; the scope holds 256 keys and 512 KiB. Keys are 1-128 of
+  64 KiB; shared keys and named records together hold up to 25,000 records or
+  100 MB per canvas. Keys are 1-128 of
   `A-Z a-z 0-9 . _ : -`, starting with a letter or digit.
 - For a new key pass `create_only: true`. To replace or delete one, pass the
   `expected_version` that `get_canvas_data` returned for that **key**, never a file
   version. On `412`, keep the draft and reconcile.
 - A bare `403` or `404` means the canvas isn't yours to write or see.
+
+For a collaborative canvas on an Accounts hub, the browser APIs are
+`scrim.collections` for named records and `scrim.uploads` for attachments.
+The `list_canvas_data` and related tools still address only the original
+shared key space, not these APIs. See the hub's shared-collections and upload
+documentation before relying on them.

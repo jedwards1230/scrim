@@ -381,10 +381,35 @@ func TestCanvasDataRoundTripPushToken(t *testing.T) {
 	wantToolError(t, callToolRaw(t, session, "list_canvas_data", map[string]any{"id": "nope"}), "404", "not_found")
 }
 
+func TestCanvasDataListAtQuota(t *testing.T) {
+	keys := make([]canvasdata.KeyInfo, canvasdata.MaxSharedRecords)
+	for i := range keys {
+		key := strings.Repeat("k", canvasdata.MaxKeyLen-5) + strconv.Itoa(10_000+i)
+		keys[i] = canvasdata.KeyInfo{Key: key, Size: len(key) + 1}
+	}
+	hub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method != http.MethodGet || r.URL.Path != "/api/canvases/board/data/shared" {
+			http.NotFound(w, r)
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(listCanvasDataOutput{ID: "board", Keys: keys})
+	}))
+	t.Cleanup(hub.Close)
+	session := connectInMemory(t, NewServer(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: hub.URL, Token: "push"}))
+	_, result := callTool(t, session, "list_canvas_data", map[string]any{"id": "board"})
+	got, _ := result["keys"].([]any)
+	if len(got) != len(keys) {
+		t.Fatalf("listed %d keys, want %d", len(got), len(keys))
+	}
+	if last, _ := got[len(got)-1].(map[string]any); last["key"] != keys[len(keys)-1].Key {
+		t.Fatal("last key differs from the hub's response")
+	}
+}
+
 // TestCanvasDataCaps checks the tools hold to the hub's caps and value rules,
 // surfacing its error codes: a value over 64 KiB and a bad key fail before a
-// request is sent; a value that is not strict JSON and a full shared scope are
-// the hub's refusals.
+// request is sent; the hub rejects a value that is not strict JSON.
 func TestCanvasDataCaps(t *testing.T) {
 	h := startStorageHub(t, false)
 	session := connectInMemory(t, NewServer(config.Config{Dir: t.TempDir()}, "test", &HubTarget{BaseURL: h.url, Token: h.push}))
@@ -417,21 +442,14 @@ func TestCanvasDataCaps(t *testing.T) {
 		}
 	})
 
-	t.Run("shared scope byte quota", func(t *testing.T) {
-		// Eight ~60 KB values fit in 512 KiB; the ninth does not.
+	t.Run("shared data can grow beyond the old quota", func(t *testing.T) {
 		chunk := `"` + strings.Repeat("y", 60000) + `"`
-		var quotaErr string
-		for i := 0; i < 9; i++ {
-			res := callToolRaw(t, session, "set_canvas_data", map[string]any{"id": "caps", "key": "chunk" + string(rune('0'+i)), "value": chunk})
-			if res.IsError {
-				if i < 8 {
-					t.Fatalf("value %d refused below the quota: %s", i, mustText(t, res))
-				}
-				quotaErr = mustText(t, res)
-			}
+		for i := range 9 {
+			callTool(t, session, "set_canvas_data", map[string]any{"id": "caps", "key": "chunk" + strconv.Itoa(i), "value": chunk})
 		}
-		if !strings.Contains(quotaErr, "413") || !strings.Contains(quotaErr, "quota_exceeded") {
-			t.Errorf("ninth value: %q, want a 413 quota_exceeded", quotaErr)
+		got, _ := callTool(t, session, "get_canvas_data", map[string]any{"id": "caps", "key": "chunk8"})
+		if got != chunk {
+			t.Fatalf("ninth value: got %d bytes, want the stored %d-byte value", len(got), len(chunk))
 		}
 	})
 
@@ -632,7 +650,10 @@ func TestCanvasDataErrorsLeakNothing(t *testing.T) {
 			http.Redirect(w, r, "https://elsewhere.example/"+id+"/"+key+"?v=hunter2-value", http.StatusFound)
 		case "oversize":
 			w.Header().Set("Content-Type", "application/json")
-			_, _ = w.Write([]byte(`{"keys":[],"pad":"` + strings.Repeat("p", maxFileBytes) + `"}`))
+			_, _ = w.Write([]byte(`{"value":"` + strings.Repeat("p", maxFileBytes) + `"}`))
+		case "oversize-list":
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(`{"keys":[],"pad":"` + strings.Repeat("p", maxSharedListBytes) + `"}`))
 		case "oversize-error":
 			w.WriteHeader(http.StatusBadGateway)
 			_, _ = w.Write([]byte(strings.Repeat("<html>", maxFileBytes/6+1)))
@@ -683,14 +704,17 @@ func TestCanvasDataErrorsLeakNothing(t *testing.T) {
 	})
 	t.Run("an oversize response is refused, not truncated", func(t *testing.T) {
 		mode.Store("oversize")
-		_, err := b.ListData(ctx, id)
+		_, err := b.GetData(ctx, id, key)
 		check(t, err, "limit")
 		_, err = b.ListFiles(ctx, id)
 		check(t, err, "limit")
-		// An oversize refusal keeps its status.
+		mode.Store("oversize-list")
+		_, err = b.ListData(ctx, id)
+		check(t, err, "limit")
+		// The larger listing allowance applies only to successful responses.
 		mode.Store("oversize-error")
 		_, err = b.ListData(ctx, id)
-		check(t, err, "502")
+		check(t, err, "502 with a body over")
 		_, err = b.ListFiles(ctx, id)
 		check(t, err, "502")
 	})

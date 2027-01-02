@@ -140,7 +140,8 @@ canvas can [open and restore it](docs/hub.md#version-history) from the browser.
 [Check available capabilities](docs/hub.md#canvas-capabilities) before
 using optional features. [Conditional storage writes](docs/hub.md#canvas-storage)
 protect a single saved value without rolling back anyone’s data when you
-restore the page. No new services or local daemon configuration are required.
+restore the page. A sign-in hub can host [live shared records and uploads](docs/hub.md#shared-collections):
+invite Contributors to add data without giving them page-editing access.
 
 ## Docs
 

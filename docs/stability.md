@@ -19,7 +19,8 @@ Two pieces of persistent state matter across an upgrade:
   ownership and grants in each `meta/<id>.json`, plus the hub's own stores under
   `meta/`: `accounts.json`, `tokens.json` (devices), `sessions.json`,
   `agent-connections.json`, `tool-connections.json`, `page.tools.json`, `principals.json`, and per-canvas storage in
-  `canvas-data/<id>.json`, `canvas-data/local/<id>/`, and deleted canvases under `trash/`. The full list, with what each file holds, is in
+  `canvas-data/<id>.json`, `canvas-data/local/<id>/` and `canvas-data/<id>.app/`, and
+  deleted canvases under `trash/`. The full list, with what each file holds, is in
   [hub.md](hub.md#what-a-hub-keeps-on-disk).
 
 A change to either layout is the kind of "breaking" this policy is about — not a
@@ -87,6 +88,12 @@ Because migrations run **forward** on startup, downgrading to an older binary
 after a newer one has migrated the on-disk state is not supported — the older
 binary may not understand the newer layout. Snapshot a hub's `/data` before a
 major upgrade if you need a rollback path.
+
+The shared key-value store migrates each canvas on first access. It commits
+existing shared keys to the transactional store before serving them from there.
+The older file layout can still hold private viewer settings, but an older
+binary won't see new shared writes, named records or uploads. Restoring a
+pre-upgrade backup, not just starting an older binary, is the rollback path.
 
 ## Version-skew auto-restart is a stability feature
 

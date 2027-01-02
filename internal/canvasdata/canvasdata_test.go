@@ -98,8 +98,8 @@ func TestRoundTripPersistsAcrossRestart(t *testing.T) {
 	}
 }
 
-// TestDocumentIsVersioned pins the on-disk shape: a format version, and viewer
-// scopes under their typed key.
+// TestDocumentIsVersioned pins the private on-disk format and ensures shared
+// writes don't carry any shared data in that document.
 func TestDocumentIsVersioned(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
@@ -111,7 +111,7 @@ func TestDocumentIsVersioned(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	want := `{"v":1,"shared":{"k":1},"viewers":{"sub:alice":{"data":{"k":2},"links":["Lnk_1"]}}}`
+	want := `{"v":1,"viewers":{"sub:alice":{"data":{"k":2},"links":["Lnk_1"]}}}`
 	if string(data) != want {
 		t.Fatalf("data file = %s\nwant        %s", data, want)
 	}
@@ -179,7 +179,7 @@ func TestLoadRevalidates(t *testing.T) {
 	big := `"` + strings.Repeat("x", MaxValueBytes-2) + `"`
 	var overShared strings.Builder
 	overShared.WriteString(`{"v":1,"shared":{`)
-	for i := range MaxSharedBytes/MaxValueBytes + 1 {
+	for i := range legacySharedBytes/MaxValueBytes + 1 {
 		if i > 0 {
 			overShared.WriteString(",")
 		}
@@ -319,33 +319,17 @@ func TestValuesAreCanonical(t *testing.T) {
 }
 
 func TestQuotas(t *testing.T) {
-	big := `"` + strings.Repeat("x", MaxValueBytes-2) + `"`
-
-	t.Run("keys per bucket", func(t *testing.T) {
+	t.Run("keys per private viewer", func(t *testing.T) {
 		s := New(t.TempDir())
 		for i := range MaxKeysPerBucket {
-			mustSet(t, s, "demo", shared, "k"+itoa(i), `1`)
+			mustSet(t, s, "demo", alice, "k"+itoa(i), `1`)
 		}
-		if _, err := s.Bind("demo", shared).Set("one-more", []byte(`1`), WriteOptions{}); !errors.Is(err, ErrQuota) {
+		if _, err := s.Bind("demo", alice).Set("one-more", []byte(`1`), WriteOptions{}); !errors.Is(err, ErrQuota) {
 			t.Fatalf("key %d err = %v, want ErrQuota", MaxKeysPerBucket+1, err)
 		}
 		// Overwriting an existing key is not a new key.
-		mustSet(t, s, "demo", shared, "k0", `2`)
-		// The cap is per bucket: a viewer is unaffected.
-		mustSet(t, s, "demo", alice, "one-more", `1`)
-	})
-
-	t.Run("shared bytes", func(t *testing.T) {
-		s := New(t.TempDir())
-		n := MaxSharedBytes / (MaxValueBytes + 2)
-		for i := range n {
-			mustSet(t, s, "demo", shared, "b"+itoa(i), big)
-		}
-		if _, err := s.Bind("demo", shared).Set("overflow", []byte(big), WriteOptions{}); !errors.Is(err, ErrQuota) {
-			t.Fatalf("shared overflow err = %v, want ErrQuota", err)
-		}
-		// Shrinking a value always fits.
-		mustSet(t, s, "demo", shared, "b0", `1`)
+		mustSet(t, s, "demo", alice, "k0", `2`)
+		mustSet(t, s, "demo", bob, "one-more", `1`)
 	})
 
 	t.Run("bytes per viewer", func(t *testing.T) {
@@ -375,9 +359,7 @@ func TestQuotas(t *testing.T) {
 		if viewers > MaxViewersBytes/(MaxViewerBytes-200)+1 {
 			t.Fatalf("%d viewers fit, over the %d-byte viewers cap", viewers, MaxViewersBytes)
 		}
-		for i := range MaxSharedBytes / (MaxValueBytes + 2) {
-			mustSet(t, s, "demo", shared, "s"+itoa(i), big)
-		}
+		mustSet(t, s, "demo", shared, "k", `"`+strings.Repeat("x", MaxValueBytes-2)+`"`)
 	})
 }
 
@@ -537,7 +519,7 @@ func TestWritesAreSynced(t *testing.T) {
 	}
 	t.Cleanup(func() { fsync = orig })
 
-	mustSet(t, New(t.TempDir()), "demo", shared, "k", `1`)
+	mustSet(t, New(t.TempDir()), "demo", alice, "k", `1`)
 	if len(synced) != 2 || !strings.HasSuffix(synced[0], ".tmp") || synced[1] != DirName {
 		t.Fatalf("synced %v, want the temp file then %s", synced, DirName)
 	}
@@ -547,7 +529,7 @@ func TestWritesAreSynced(t *testing.T) {
 // rename is: a crash after it must not bring the old data back (#202 review).
 func TestPurgeIsSynced(t *testing.T) {
 	s := New(t.TempDir())
-	mustSet(t, s, "demo", shared, "k", `1`)
+	mustSet(t, s, "demo", alice, "k", `1`)
 	var synced []string
 	orig := fsync
 	fsync = func(f *os.File) error {
@@ -623,7 +605,7 @@ func TestClearForCreate(t *testing.T) {
 func TestPurgeFallsBackToMovingAside(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
-	mustSet(t, s, "demo", shared, "k", `1`)
+	mustSet(t, s, "demo", alice, "k", `1`)
 	// Swap the file for a non-empty directory: os.Remove fails on it, a rename
 	// does not.
 	p := dataFile(meta, "demo")
@@ -639,7 +621,7 @@ func TestPurgeFallsBackToMovingAside(t *testing.T) {
 	if _, err := os.Lstat(p); !errors.Is(err, os.ErrNotExist) {
 		t.Fatalf("data path still present after Purge: %v", err)
 	}
-	if _, ok := get(t, s, "demo", shared, "k"); ok {
+	if _, ok := get(t, s, "demo", alice, "k"); ok {
 		t.Fatal("data survived Purge")
 	}
 }
@@ -653,7 +635,7 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 	}
 	meta := t.TempDir()
 	s := New(meta)
-	mustSet(t, s, "demo", shared, "k", `1`)
+	mustSet(t, s, "demo", alice, "k", `1`)
 	dir := filepath.Join(meta, DirName)
 	if err := os.Chmod(dataFile(meta, "demo"), 0o400); err != nil {
 		t.Fatal(err)
@@ -684,7 +666,7 @@ func TestPurgeFailureFailsClosed(t *testing.T) {
 	if err := s.ClearForCreate("demo"); err != nil {
 		t.Fatal(err)
 	}
-	if _, ok := get(t, s, "demo", shared, "k"); ok {
+	if _, ok := get(t, s, "demo", alice, "k"); ok {
 		t.Fatal("data survived ClearForCreate")
 	}
 }
@@ -699,7 +681,7 @@ func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
 	}
 	meta := t.TempDir()
 	s := New(meta)
-	mustSet(t, s, "demo", shared, "k", `1`)
+	mustSet(t, s, "demo", alice, "k", `1`)
 	dir := filepath.Join(meta, DirName)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
@@ -709,7 +691,7 @@ func TestPurgeTruncatesWhenItCannotRemove(t *testing.T) {
 		t.Fatalf("Purge = %v, want the truncating fallback to succeed", err)
 	}
 	restarted := New(meta)
-	if v, ok, err := restarted.Bind("demo", shared).Get("k"); err != nil || ok {
+	if v, ok, err := restarted.Bind("demo", alice).Get("k"); err != nil || ok {
 		t.Fatalf("after a restart Get = %s, %v, %v; want no data and no error", v.RawMessage, ok, err)
 	}
 	if err := New(meta).ClearForCreate("demo"); err != nil {
@@ -750,7 +732,7 @@ func TestHold(t *testing.T) {
 	}
 	meta := t.TempDir()
 	s = New(meta)
-	mustSet(t, s, "demo", shared, "k", `3`)
+	mustSet(t, s, "demo", alice, "k", `3`)
 	dir := filepath.Join(meta, DirName)
 	if err := os.Chmod(dataFile(meta, "demo"), 0o400); err != nil {
 		t.Fatal(err)
@@ -762,7 +744,7 @@ func TestHold(t *testing.T) {
 	if err := s.Hold("demo", func(h Held) error { return h.Purge() }); !IsPurgeFailed(err) {
 		t.Fatalf("Hold over unremovable data = %v, want a purge failure", err)
 	}
-	if v, ok := get(t, s, "demo", shared, "k"); !ok || string(v) != "3" {
+	if v, ok := get(t, s, "demo", alice, "k"); !ok || v != "3" {
 		t.Errorf("after a failed purge the data = %s, %v; want it intact", v, ok)
 	}
 	if err := s.Hold("demo", func(h Held) error { h.FailClosed(); return nil }); err != nil {
@@ -789,7 +771,7 @@ func TestPurgeTruncateSurvivesFailedSync(t *testing.T) {
 	}
 	meta := t.TempDir()
 	s := New(meta)
-	mustSet(t, s, "demo", shared, "k", `1`)
+	mustSet(t, s, "demo", alice, "k", `1`)
 	dir := filepath.Join(meta, DirName)
 	if err := os.Chmod(dir, 0o500); err != nil {
 		t.Fatal(err)
@@ -801,7 +783,7 @@ func TestPurgeTruncateSurvivesFailedSync(t *testing.T) {
 	if err := s.Hold("demo", func(h Held) error { return h.Purge() }); err != nil {
 		t.Fatalf("purge whose truncate emptied the file but could not sync = %v, want success", err)
 	}
-	if v, ok, err := New(meta).Bind("demo", shared).Get("k"); err != nil || ok {
+	if v, ok, err := New(meta).Bind("demo", alice).Get("k"); err != nil || ok {
 		t.Fatalf("after the purge Get = %s, %v, %v; want no data", v.RawMessage, ok, err)
 	}
 }

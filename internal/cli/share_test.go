@@ -132,7 +132,7 @@ func TestRotateShareLink(t *testing.T) {
 
 func TestShareChangesRoleWithoutDuplicatingGrant(t *testing.T) {
 	hub := newAccountsHubWithCanvas(t)
-	for _, role := range []string{"editor", "commenter", "viewer"} {
+	for _, role := range []string{"editor", "contributor", "commenter", "viewer"} {
 		mustRun(t, "share", "desk", "--group", "team", "--role", role, "--hub", hub)
 		out, _ := mustRun(t, "grants", "desk", "--hub", hub)
 		if strings.Count(out, "team") != 1 || !strings.Contains(out, "["+role+"]") {
@@ -141,6 +141,11 @@ func TestShareChangesRoleWithoutDuplicatingGrant(t *testing.T) {
 	}
 	if code, _, _ := runCLI("share", "desk", "--link", "--role", "editor", "--hub", hub); code == 0 {
 		t.Fatal("minted an editor link")
+	}
+	for _, target := range []string{"--link", "--everyone"} {
+		if code, _, err := runCLI("share", "desk", target, "--role", "contributor", "--hub", hub); code == 0 || !strings.Contains(err, "for users and groups only") {
+			t.Errorf("%s contributor grant = %d, %q; want contributor refused", target, code, err)
+		}
 	}
 }
 

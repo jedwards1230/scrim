@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -640,6 +641,42 @@ func TestLegacyGrantRoleAndSubjectPin(t *testing.T) {
 	_, grants, err := LoadOwnerGrants(metaDir, "c")
 	if err != nil || len(grants) != 1 || grants[0] != g {
 		t.Errorf("updated grants = %+v, %v, want only %+v", grants, err, g)
+	}
+}
+
+func TestSetGrantRejectsUnnamedContributor(t *testing.T) {
+	metaDir := t.TempDir()
+	for _, kind := range []string{GrantEveryone, GrantLink} {
+		g := Grant{Kind: kind, Role: RoleContributor, LinkID: "new-link"}
+		if err := AddGrant(metaDir, "c", g); !errors.Is(err, ErrInvalidGrantRole) {
+			t.Errorf("adding %s contributor: %v, want ErrInvalidGrantRole", kind, err)
+		}
+	}
+	_, grants, err := LoadOwnerGrants(metaDir, "c")
+	if err != nil || len(grants) != 0 {
+		t.Errorf("rejected roles changed the canvas grants: %+v, %v", grants, err)
+	}
+}
+
+func TestRetainedGrantRoleRanksContributor(t *testing.T) {
+	for _, tc := range []struct{ first, second, want string }{
+		{RoleCommenter, RoleContributor, RoleContributor},
+		{RoleContributor, RoleCommenter, RoleContributor},
+		{RoleContributor, RoleEditor, RoleEditor},
+		{RoleEditor, RoleContributor, RoleEditor},
+	} {
+		metaDir := t.TempDir()
+		grants := []Grant{
+			{Kind: GrantUser, Target: "bob@example.com", Role: tc.first},
+			{Kind: GrantUser, Target: "Bob@Example.com", Role: tc.second},
+		}
+		if err := writeMeta(metaDir, "c", meta{Grants: grants}); err != nil {
+			t.Fatal(err)
+		}
+		got, created, err := SetGrant(metaDir, "c", Grant{Kind: GrantUser, Target: "bob@example.com"}, strings.ToLower)
+		if err != nil || created || got != tc.want {
+			t.Errorf("retaining %s and %s: got (%q, %t, %v), want %q without creating a grant", tc.first, tc.second, got, created, err, tc.want)
+		}
 	}
 }
 

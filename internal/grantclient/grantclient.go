@@ -17,6 +17,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/apiclient"
+	"github.com/jedwards1230/scrim/internal/canvas"
 )
 
 const (
@@ -55,6 +56,9 @@ type List struct {
 
 // Create adds a grant or updates its role when explicitly supplied.
 func Create(ctx context.Context, hubURL, token, id, kind, target, role string) (Created, error) {
+	if !canvas.ValidGrantRole(kind, role) {
+		return Created{}, canvas.ErrInvalidGrantRole
+	}
 	grant := map[string]string{"kind": kind, "target": target}
 	if role != "" {
 		grant["role"] = role

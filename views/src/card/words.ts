@@ -6,7 +6,7 @@ import type { Card, Grant, Role } from "./data.ts";
 const HUB = "admin";
 const MOST_NAMED = 4;
 
-export const ROLE: Record<Role, string> = { viewer: "Can view", commenter: "Can comment", editor: "Can edit" };
+export const ROLE: Record<Role, string> = { viewer: "Can view", commenter: "Can comment", contributor: "Can contribute shared data", editor: "Can edit" };
 
 export function everyoneIn(card: Card): string[] {
   return [card.owner, ...(card.grants ?? []).filter((grant) => grant.kind === "user").map((grant) => grant.target)];

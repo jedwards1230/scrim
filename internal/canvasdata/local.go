@@ -93,7 +93,11 @@ func (s *Store) lowDisk(size int64) bool { return s.diskBelow(size, 1) }
 // diskBelow is lowDisk for the reserve divided by part.
 func (s *Store) diskBelow(size int64, part uint64) bool {
 	free, total, ok := diskSpace(s.dir)
-	return ok && free < uint64(size)+min(total/diskReservePart, diskReserve)/part //nolint:gosec // sizes are never negative
+	return ok && belowDiskReserve(free, total, size, part)
+}
+
+func belowDiskReserve(free, total uint64, size int64, part uint64) bool {
+	return free < uint64(size)+min(total/diskReservePart, diskReserve)/part //nolint:gosec // sizes are never negative
 }
 
 // roomWriter stops a batch that would eat into the disk's reserve. Batches
@@ -535,34 +539,12 @@ func (s *Store) setLocalAside(id string) (string, error) {
 	return aside, nil
 }
 
-// removeAside deletes what setLocalAside set aside. That is already out of
-// everyone's reach, so failing to doesn't fail the purge: CleanTemp tries again
-// at the next start.
+// removeAside deletes data already out of everyone's reach. A failure to
+// delete does not fail the purge: CleanTemp tries again at the next start.
 func removeAside(aside string) {
 	if os.RemoveAll(aside) != nil {
-		logging.Error(logging.CategoryConfig, errors.New("canvas data: deleting purged localStorage failed; the next start tries again"))
+		logging.Error(logging.CategoryConfig, errors.New("canvas data: deleting purged data failed; the next start tries again"))
 	}
-}
-
-// moveLocalAside moves canvas id's localStorage into OrphanedDirName, as
-// moveAside does its document: in one step, so it is either there or still
-// where it was. The caller holds id's data lock.
-func (s *Store) moveLocalAside(id string) error {
-	if _, err := os.Lstat(s.localDir(id)); errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
-		return nil
-	}
-	orphaned := filepath.Join(s.dir, OrphanedDirName)
-	if err := os.MkdirAll(orphaned, 0o700); err != nil {
-		return errors.New("canvas data: creating the orphaned-data directory failed")
-	}
-	dst := filepath.Join(orphaned, id+"."+strconv.FormatInt(time.Now().UnixNano(), 10)+".local")
-	if err := os.Rename(s.localDir(id), dst); err != nil {
-		return errors.New("canvas data: moving data aside failed")
-	}
-	for _, dir := range []string{orphaned, s.dir, filepath.Join(s.dir, LocalDirName)} {
-		syncDir(dir)
-	}
-	return nil
 }
 
 // scanLocal reads localStorage lines from r, checking each strictly: exactly

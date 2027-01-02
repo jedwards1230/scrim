@@ -1,55 +1,9 @@
-// Package canvasdata is the hub's per-canvas key/value store: the data a
-// sandboxed canvas keeps through the shell's scrim.storage bridge (#200), and
-// that the machine API reads and writes for a canvas's shared scope.
-//
-// A canvas framed by the shell runs on an opaque origin (#138), so
-// localStorage, sessionStorage, IndexedDB and cookies all throw inside it. This
-// store is what it gets instead. The canvas never talks to it directly: the
-// shell page relays each call over postMessage to the hub API, which applies
-// the viewer's own credential and then calls in here.
-//
-// Each canvas's data is two kinds of key space ("buckets"):
-//
-//   - Shared: one per canvas. Everyone who may view the canvas reads it;
-//     writing it needs write access to the canvas.
-//   - Viewer: one per (canvas, signed-in viewer). Private to that viewer from
-//     every OTHER viewer -- the replacement for the localStorage the sandbox
-//     took away. Not private from the canvas's author, whose script reads it
-//     in the viewer's browser, nor from the hub's operator.
-//
-// The two are budgeted separately (MaxSharedBytes, and MaxViewerBytes per
-// viewer within MaxViewersBytes for them all), so viewers filling their own
-// scopes can never lock the owner out of the shared one.
-//
-// Who may reach which bucket is the server's decision, not this package's: it
-// stores and caps, it does not authorize. Its one authorization hook is the
-// Authorize callback Set and Delete run under the canvas's lock, so the server
-// can re-decide a write against the canvas's current state at the moment it
-// lands (see the server's storage handlers for why that is the right lock).
-//
-// A viewer's localStorage is a third kind, kept apart from the other two: see
-// local.go. The rest of this comment is about the document that holds them.
-//
-// Storage follows the internal/session pattern, one document per canvas: a
-// whole-file JSON document at <metaDir>/canvas-data/<id>.json, written
-// atomically (temp file, fsync, rename, fsync of the directory), cached in
-// memory once read, and written through on every mutation. The hub is
-// single-replica, so one process owning the files is the whole concurrency
-// model. Every value is stored in one canonical encoding (see normalizeValue),
-// and a document read back from disk is held to the same grammar and caps as a
-// write, so a file edited or damaged out of band cannot smuggle in what the API
-// would refuse.
-//
-// It FAILS CLOSED, per canvas. A file that exists but does not parse or does
-// not validate puts that one canvas's data in an error state: every read and
-// write of it fails until the hub restarts with the file repaired or removed,
-// or the canvas's data is purged (Purge, ClearForCreate). A file that cannot be
-// READ (EIO, EMFILE, a permission error) fails that one request and is retried
-// on the next, so a transient error never sticks. A MISSING file is not a
-// failure -- it is empty data, which is what every canvas starts with. Other
-// canvases are unaffected by one canvas's bad file.
-//
-// Errors are deliberately path-free.
+// Package canvasdata stores the data a sandboxed hub canvas keeps through
+// the shell's storage bridge and that the hub's machine API can access.
+// Shared keys and named collections live in a transactional database; each
+// canvas also has separate private viewer JSON and localStorage (local.go).
+// A single per-canvas lock spans data and attachment access and lifecycle
+// changes, so the server can reauthorize writes against the current canvas.
 package canvasdata
 
 import (
@@ -72,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // DirName is the subdirectory of the meta directory the store keeps its
@@ -83,10 +38,9 @@ const DirName = "canvas-data"
 // reads it back; an operator may delete it.
 const OrphanedDirName = "orphaned"
 
-// Limits. They are deliberately small: this is a place for a canvas's settings,
-// a game's high score, a checklist's ticks -- not a database. Sizes count the
-// key plus the canonical encoding of the value; a viewer's scope also counts
-// its viewer id and the link ids recorded with it.
+// Limits on keys, individual values and private viewer documents. Sizes count
+// the key plus the canonical encoding of the value; a viewer's scope also
+// counts its viewer id and the link ids recorded with it.
 const (
 	// MaxKeyLen is the longest key, in bytes.
 	MaxKeyLen = 128
@@ -95,12 +49,12 @@ const (
 	// MaxValueDepth is the deepest a value's arrays and objects may nest, so
 	// a hostile value cannot make a later decode recurse without bound.
 	MaxValueDepth = 32
-	// MaxKeysPerBucket is how many keys one bucket (the shared scope, or one
-	// viewer's scope) may hold.
+	// MaxKeysPerBucket is how many keys one private viewer scope may hold.
 	MaxKeysPerBucket = 256
-	// MaxSharedBytes is the most a canvas's shared scope may hold. Viewer data
-	// never counts against it.
-	MaxSharedBytes = 512 << 10
+	// legacySharedBytes and legacySharedKeys bound an old shared JSON file
+	// before migrating it. Live shared keys use the shared database quota.
+	legacySharedBytes = 512 << 10
+	legacySharedKeys  = 256
 	// MaxViewerBytes is the most one viewer's scope may hold.
 	MaxViewerBytes = 64 << 10
 	// MaxViewersBytes is the most all of a canvas's viewer scopes may hold
@@ -173,7 +127,8 @@ var (
 // data (an unreadable, corrupt or unremovable file), as opposed to a bad
 // request.
 func IsUnavailable(err error) bool {
-	return errors.Is(err, ErrUnavailable) || errors.Is(err, errUnreadable) || errors.Is(err, errCorrupt) || errors.Is(err, ErrPurgeFailed)
+	return errors.Is(err, ErrUnavailable) || errors.Is(err, errUnreadable) || errors.Is(err, errCorrupt) ||
+		errors.Is(err, ErrPurgeFailed) || errors.Is(err, errMoveIncomplete)
 }
 
 // keyPattern is what a key may look like: URL-path-safe without escaping, and
@@ -217,7 +172,8 @@ type KeyInfo struct {
 	Size int `json:"size"`
 }
 
-// document is one canvas's file.
+// document is the viewer JSON file. Shared is populated only when reading an
+// old file, before it is migrated to the shared database.
 type document struct {
 	V       int                    `json:"v"`
 	Shared  map[string]Value       `json:"shared,omitempty"`
@@ -235,9 +191,10 @@ type viewerData struct {
 // entry is one canvas's in-memory state. Its mutex is the canvas's data lock:
 // every read and write of the canvas's data, and its removal, hold it.
 type entry struct {
-	mu     sync.Mutex
-	loaded bool
-	doc    document
+	mu          sync.Mutex
+	loaded      bool
+	doc         document
+	sharedEpoch string // legacy API versions are invalidated on reload
 	// local indexes the localStorage logs read so far, by viewer key (see
 	// local.go).
 	local map[string]*localIndex
@@ -249,13 +206,14 @@ type entry struct {
 
 // reset makes the canvas's data empty in memory, or err to every access.
 func (e *entry) reset(err error) {
-	e.doc, e.local, e.err, e.loaded = document{}, nil, err, true
+	e.doc, e.local, e.sharedEpoch, e.err, e.loaded = document{}, nil, "", err, true
 }
 
 // Store is the hub's canvas data store. Construct it with New. It is safe for
 // concurrent use.
 type Store struct {
-	dir string
+	dir       string
+	inventory sync.RWMutex // serializes upload recounts with data removal
 
 	mu sync.Mutex
 	// entries is never pruned. An entry outlives its canvas on purpose: a
@@ -266,11 +224,14 @@ type Store struct {
 	entries map[string]*entry
 }
 
+// RootDir is the directory housing private storage, shared data and attachments.
+func RootDir(metaDir string) string { return filepath.Join(metaDir, DirName) }
+
 // New returns a Store keeping its files under <metaDir>/canvas-data. Nothing is
 // read until a canvas's data is first touched.
 func New(metaDir string) *Store {
 	return &Store{
-		dir:     filepath.Join(metaDir, DirName),
+		dir:     RootDir(metaDir),
 		entries: make(map[string]*entry),
 	}
 }
@@ -301,7 +262,7 @@ func (s *Store) locked(id string, fn func(e *entry) error) error {
 		return e.err
 	}
 	if !e.loaded {
-		doc, err := s.read(id)
+		doc, err := s.loadDocument(id)
 		switch {
 		case errors.Is(err, errCorrupt):
 			e.err = err
@@ -331,10 +292,13 @@ func (d diskBucket) Get(key string) (Value, bool, error) {
 	if err := validate(d.b, key); err != nil {
 		return Value{}, false, err
 	}
+	if d.b.Scope == Shared {
+		return d.getShared(key)
+	}
 	var val Value
 	var found bool
 	err := d.store.locked(d.id, func(e *entry) error {
-		m := e.doc.bucket(d.b)
+		m := e.doc.viewerBucket(d.b.Viewer)
 		val, found = m[key]
 		if found {
 			// Versions are process-local: a restart invalidates old matches
@@ -354,9 +318,12 @@ func (d diskBucket) List() ([]KeyInfo, error) {
 	if err := validateBucket(d.b); err != nil {
 		return nil, err
 	}
+	if d.b.Scope == Shared {
+		return d.listShared()
+	}
 	var out []KeyInfo
 	err := d.store.locked(d.id, func(e *entry) error {
-		m := e.doc.bucket(d.b)
+		m := e.doc.viewerBucket(d.b.Viewer)
 		out = make([]KeyInfo, 0, len(m))
 		for k, v := range m {
 			out = append(out, KeyInfo{Key: k, Size: len(k) + len(v.RawMessage)})
@@ -368,8 +335,8 @@ func (d diskBucket) List() ([]KeyInfo, error) {
 }
 
 // check always reauthorizes before testing a version or revealing a miss.
-// An existing but not yet read value has no version and cannot match one.
-func (o WriteOptions) check(current Value, found bool) (string, error) {
+// An existing but not yet read viewer value has no version and cannot match one.
+func (o WriteOptions) check(version string, found bool) (string, error) {
 	var link string
 	if o.Authorize != nil {
 		var err error
@@ -378,32 +345,46 @@ func (o WriteOptions) check(current Value, found bool) (string, error) {
 			return "", err
 		}
 	}
-	if (o.CreateOnly && found) || (o.IfMatch != "" && current.Version != o.IfMatch) {
-		return "", ErrPrecondition
+	return link, o.checkCondition(version, found)
+}
+
+func (o WriteOptions) checkCondition(version string, found bool) error {
+	if (o.CreateOnly && found) || (o.IfMatch != "" && version != o.IfMatch) {
+		return ErrPrecondition
 	}
-	return link, nil
+	return nil
+}
+
+func prepareValue(value []byte) (json.RawMessage, error) {
+	if len(value) > MaxValueBytes*2 {
+		// Far past the cap before normalizing: refuse without parsing it.
+		return nil, ErrValueTooLarge
+	}
+	canon, err := normalizeValue(value)
+	if err != nil {
+		return nil, err
+	}
+	if len(canon) > MaxValueBytes {
+		return nil, ErrValueTooLarge
+	}
+	return canon, nil
 }
 
 func (d diskBucket) Set(key string, value []byte, opts WriteOptions) (string, error) {
 	if err := validate(d.b, key); err != nil {
 		return "", err
 	}
-	if len(value) > MaxValueBytes*2 {
-		// Far past the cap before normalizing: refuse without parsing it.
-		return "", ErrValueTooLarge
-	}
-	canon, err := normalizeValue(value)
+	canon, err := prepareValue(value)
 	if err != nil {
 		return "", err
 	}
-	if len(canon) > MaxValueBytes {
-		return "", ErrValueTooLarge
+	if d.b.Scope == Shared {
+		return d.setShared(key, canon, opts)
 	}
-
 	var version string
 	err = d.store.locked(d.id, func(e *entry) error {
-		current, found := e.doc.bucket(d.b)[key]
-		link, err := opts.check(current, found)
+		current, found := e.doc.viewerBucket(d.b.Viewer)[key]
+		link, err := opts.check(current.Version, found)
 		if err != nil {
 			return err
 		}
@@ -411,11 +392,11 @@ func (d diskBucket) Set(key string, value []byte, opts WriteOptions) (string, er
 		// A fresh token even for identical bytes prevents a stale write
 		// after a delete/recreate or a change that was later undone.
 		v := Value{RawMessage: canon, Version: rand.Text()}
-		next.ensureBucket(d.b)[key] = v
-		if d.b.Scope == Viewer && link != "" {
+		next.ensureViewerBucket(d.b.Viewer)[key] = v
+		if link != "" {
 			next.Viewers[d.b.Viewer].addLink(link)
 		}
-		if err := next.checkCaps(d.b); err != nil {
+		if err := next.checkViewerCaps(d.b.Viewer); err != nil {
 			return err
 		}
 		if err := d.store.commit(d.id, e, next); err != nil {
@@ -431,17 +412,20 @@ func (d diskBucket) Delete(key string, opts WriteOptions) (bool, error) {
 	if err := validate(d.b, key); err != nil {
 		return false, err
 	}
+	if d.b.Scope == Shared {
+		return d.deleteShared(key, opts)
+	}
 	var removed bool
 	err := d.store.locked(d.id, func(e *entry) error {
-		current, found := e.doc.bucket(d.b)[key]
-		if _, err := opts.check(current, found); err != nil {
+		current, found := e.doc.viewerBucket(d.b.Viewer)[key]
+		if _, err := opts.check(current.Version, found); err != nil {
 			return err
 		}
 		if !found {
 			return nil
 		}
 		next := e.doc.clone()
-		next.removeKey(d.b, key)
+		next.removeViewerKey(d.b.Viewer, key)
 		if err := d.store.commit(d.id, e, next); err != nil {
 			return err
 		}
@@ -510,12 +494,8 @@ func (s *Store) ReconcileViewers(id string, keep func(viewer string, links []str
 // purging a canvas whose data file is corrupt is the way to recover it. A
 // canvas with no data is a no-op.
 //
-// The file is removed; failing that, moved aside into OrphanedDirName;
-// failing that, truncated to an empty file, which read honours as "no data"
-// (a tombstone that, unlike an in-memory flag, survives a restart). If even
-// that fails, the canvas's data is left fail-closed (every access errors)
-// until the hub restarts, and the next ClearForCreate of the id refuses a
-// canvas that would reuse it.
+// The app and localStorage trees are moved out of reach before removing the
+// JSON document. If removal fails, they are put back and access fails closed.
 func (s *Store) Purge(id string) error {
 	if err := canvas.ValidateID(id); err != nil {
 		return err
@@ -540,12 +520,11 @@ type held struct {
 
 // Purge removes every byte stored for the held canvas, as Store.Purge does.
 // When it cannot (IsPurgeFailed), the caller must abort or undo its change.
-// The data remains on disk without changing the store's prior fail-closed state.
+// The data remains on disk; a failed rollback also blocks live access to it.
 func (h *held) Purge() error {
 	if err := h.s.discard(h.id); err != nil {
-		// Reload from disk on next use unless access is already blocked.
-		h.e.doc, h.e.local, h.e.loaded = document{}, nil, false
-		return ErrPurgeFailed
+		h.e.blockIncompleteMove(err)
+		return err
 	}
 	h.e.reset(nil)
 	return nil
@@ -579,25 +558,35 @@ func IsPurgeFailed(err error) bool {
 	return errors.Is(err, ErrPurgeFailed)
 }
 
-// discard makes canvas id's data durably gone, or leaves all of it where it
-// was. The caller holds id's data lock.
+// discard removes all of a canvas's data. Before committing that decision it
+// uses pending names that startup must never sweep. The caller holds the data lock.
 func (s *Store) discard(id string) error {
-	aside, err := s.setLocalAside(id)
-	if err != nil {
-		var le *os.LinkError
-		if errors.As(err, &le) {
-			err = le.Err
-		}
+	s.inventory.RLock()
+	defer s.inventory.RUnlock()
+	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
+	app := pathMove{s.appDir(id), filepath.Join(s.dir, ".app-"+id+"-"+stamp+".pending")}
+	local := pathMove{s.localDir(id), filepath.Join(s.dir, ".local-"+id+"-"+stamp+".pending")}
+	if err := moveSet(app, local); err != nil {
 		return fmt.Errorf("%w: %w", ErrPurgeFailed, err)
 	}
 	if err := s.discardDocument(id); err != nil {
-		if aside != "" && os.Rename(aside, s.localDir(id)) != nil {
-			err = fmt.Errorf("%w; localStorage could not be put back and is gone", err)
+		// Attempt both restores even if the first fails. Do not roll back a
+		// successful restore just because the other failed.
+		for _, p := range []pathMove{local, app} {
+			if _, rb := moveInto(p.to, p.from); rb != nil {
+				err = errors.Join(err, errMoveRollback, rb)
+			}
 		}
 		return err
 	}
-	if aside != "" {
-		removeAside(aside)
+	for _, parked := range []string{local.to, app.to} {
+		tmp := strings.TrimSuffix(parked, ".pending") + ".tmp"
+		moved, err := moveInto(parked, tmp)
+		if err != nil {
+			logging.Error(logging.CategoryConfig, errors.New("canvas data: marking purged data for removal failed"))
+		} else if moved {
+			removeAside(tmp)
+		}
 	}
 	return nil
 }
@@ -664,13 +653,8 @@ func (s *Store) ClearForCreate(id string) error {
 	e := s.entryFor(id)
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	// A move that fails halfway leaves disk and memory apart, so read the disk
-	// again on next use. A sticky e.err stays.
-	e.doc, e.local, e.loaded = document{}, nil, false
-	if err := s.moveAside(id); err != nil && !s.isTombstone(id) {
-		return err
-	}
-	if err := s.moveLocalAside(id); err != nil {
+	if err := s.clearForCreate(id); err != nil {
+		e.blockIncompleteMove(err)
 		return err
 	}
 	e.reset(nil)
@@ -684,8 +668,10 @@ func (s *Store) Holds(id string) bool {
 	if canvas.ValidateID(id) != nil {
 		return false
 	}
-	if _, err := os.Lstat(s.localDir(id)); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
-		return true
+	for _, p := range []string{s.localDir(id), s.appDir(id)} {
+		if _, err := os.Lstat(p); !errors.Is(err, fs.ErrNotExist) && !errors.Is(err, syscall.ENOTDIR) {
+			return true
+		}
 	}
 	fi, err := os.Lstat(s.path(id))
 	if errors.Is(err, fs.ErrNotExist) || errors.Is(err, syscall.ENOTDIR) {
@@ -735,7 +721,8 @@ func (s *Store) CleanTemp() error {
 	for _, de := range ents {
 		name := de.Name()
 		if strings.HasPrefix(name, ".") && strings.HasSuffix(name, ".tmp") &&
-			(de.Type().IsRegular() || (de.IsDir() && strings.HasPrefix(name, ".local-"))) {
+			(de.Type().IsRegular() || strings.HasPrefix(name, ".app-") ||
+				(de.IsDir() && strings.HasPrefix(name, ".local-"))) {
 			_ = os.RemoveAll(filepath.Join(s.dir, name))
 		}
 	}
@@ -821,11 +808,11 @@ func parseDocument(data []byte) (document, error) {
 			return document{}, err
 		}
 	}
-	if err := d.checkCaps(Bucket{Scope: Shared}); err != nil {
-		return document{}, err
+	if len(d.Shared) > legacySharedKeys || bucketBytes(d.Shared) > legacySharedBytes {
+		return document{}, ErrQuota
 	}
 	for v := range d.Viewers {
-		if err := d.checkCaps(Bucket{Scope: Viewer, Viewer: v}); err != nil {
+		if err := d.checkViewerCaps(v); err != nil {
 			return document{}, err
 		}
 	}
@@ -850,7 +837,7 @@ func validateValues(m map[string]Value) error {
 // fsync, rename, fsync of the directory), or removes the file when d holds
 // nothing. Owner-only: viewer data is private.
 func (s *Store) write(id string, d document) error {
-	if d.empty() {
+	if len(d.Viewers) == 0 {
 		if err := os.Remove(s.path(id)); err != nil && !errors.Is(err, fs.ErrNotExist) {
 			return errors.New("canvas data: removing data file failed")
 		}
@@ -932,32 +919,23 @@ func validateBucket(b Bucket) error {
 	}
 }
 
-// bucket returns b's map, nil (readable as empty) when it does not exist.
-func (d document) bucket(b Bucket) map[string]Value {
-	if b.Scope == Shared {
-		return d.Shared
-	}
-	if vd := d.Viewers[b.Viewer]; vd != nil {
+// viewerBucket returns the viewer's map, nil when it does not exist.
+func (d document) viewerBucket(viewer string) map[string]Value {
+	if vd := d.Viewers[viewer]; vd != nil {
 		return vd.Data
 	}
 	return nil
 }
 
-// ensureBucket returns b's map, creating it. d must be a private clone.
-func (d *document) ensureBucket(b Bucket) map[string]Value {
-	if b.Scope == Shared {
-		if d.Shared == nil {
-			d.Shared = make(map[string]Value)
-		}
-		return d.Shared
-	}
+// ensureViewerBucket returns the viewer's map, creating it on a private clone.
+func (d *document) ensureViewerBucket(viewer string) map[string]Value {
 	if d.Viewers == nil {
 		d.Viewers = make(map[string]*viewerData)
 	}
-	vd := d.Viewers[b.Viewer]
+	vd := d.Viewers[viewer]
 	if vd == nil {
 		vd = &viewerData{}
-		d.Viewers[b.Viewer] = vd
+		d.Viewers[viewer] = vd
 	}
 	if vd.Data == nil {
 		vd.Data = make(map[string]Value)
@@ -976,20 +954,12 @@ func (vd *viewerData) addLink(link string) {
 	}
 }
 
-// removeKey deletes key from b, dropping a bucket it empties. d must be a
-// private clone.
-func (d *document) removeKey(b Bucket, key string) {
-	if b.Scope == Shared {
-		delete(d.Shared, key)
-		if len(d.Shared) == 0 {
-			d.Shared = nil
-		}
-		return
-	}
-	if vd := d.Viewers[b.Viewer]; vd != nil {
+// removeViewerKey deletes key from the viewer on a private clone, dropping an empty bucket.
+func (d *document) removeViewerKey(viewer, key string) {
+	if vd := d.Viewers[viewer]; vd != nil {
 		delete(vd.Data, key)
 		if len(vd.Data) == 0 {
-			delete(d.Viewers, b.Viewer)
+			delete(d.Viewers, viewer)
 		}
 	}
 	if len(d.Viewers) == 0 {
@@ -997,26 +967,16 @@ func (d *document) removeKey(b Bucket, key string) {
 	}
 }
 
-// checkCaps reports whether the scope b names, and the canvas's viewer scopes
-// together, are within their caps.
-func (d document) checkCaps(b Bucket) error {
-	if b.Scope == Shared {
-		if len(d.Shared) > MaxKeysPerBucket {
-			return fmt.Errorf("%w: a scope holds at most %d keys", ErrQuota, MaxKeysPerBucket)
-		}
-		if bucketBytes(d.Shared) > MaxSharedBytes {
-			return fmt.Errorf("%w: the shared scope holds at most %d bytes", ErrQuota, MaxSharedBytes)
-		}
-		return nil
-	}
-	vd := d.Viewers[b.Viewer]
+// checkViewerCaps checks the selected viewer and their aggregate quota.
+func (d document) checkViewerCaps(viewer string) error {
+	vd := d.Viewers[viewer]
 	if vd == nil {
 		return nil
 	}
 	if len(vd.Data) > MaxKeysPerBucket {
 		return fmt.Errorf("%w: a scope holds at most %d keys", ErrQuota, MaxKeysPerBucket)
 	}
-	if viewerBytes(b.Viewer, vd) > MaxViewerBytes {
+	if viewerBytes(viewer, vd) > MaxViewerBytes {
 		return fmt.Errorf("%w: a viewer's scope holds at most %d bytes", ErrQuota, MaxViewerBytes)
 	}
 	total := 0
@@ -1033,7 +993,7 @@ func (d document) checkCaps(b Bucket) error {
 // mutated in place), so a write that fails to persist leaves the in-memory
 // view untouched.
 func (d document) clone() document {
-	out := document{V: d.V, Shared: maps.Clone(d.Shared)}
+	out := document{V: d.V}
 	if d.Viewers != nil {
 		out.Viewers = make(map[string]*viewerData, len(d.Viewers))
 		for viewer, vd := range d.Viewers {
@@ -1041,10 +1001,6 @@ func (d document) clone() document {
 		}
 	}
 	return out
-}
-
-func (d document) empty() bool {
-	return len(d.Shared) == 0 && len(d.Viewers) == 0
 }
 
 func bucketBytes(m map[string]Value) int {

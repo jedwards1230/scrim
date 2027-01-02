@@ -71,7 +71,7 @@ func TestToolGrantRoles(t *testing.T) {
 	if _, err := b.Add(ctx, "report", "", "", ""); err != nil {
 		t.Fatal(err)
 	}
-	for _, role := range []string{"viewer", "commenter", "editor"} {
+	for _, role := range []string{"viewer", "commenter", "contributor", "editor"} {
 		in := shareCanvasInput{ID: "report", TargetKind: "user", Target: "bob@example.com"}
 		if role != "viewer" {
 			in.Role = role
@@ -85,8 +85,14 @@ func TestToolGrantRoles(t *testing.T) {
 			t.Fatalf("list_grants: %+v, %+v, %v", out, res, err)
 		}
 	}
-	res, _, err := s.handleShareCanvas(ctx, nil, shareCanvasInput{ID: "report", TargetKind: "link", Role: "editor"})
-	if err != nil || !res.IsError {
-		t.Fatalf("editor link should be rejected: %+v, %v", res, err)
+	for _, forbidden := range []shareCanvasInput{
+		{ID: "report", TargetKind: "link", Role: "editor"},
+		{ID: "report", TargetKind: "link", Role: "contributor"},
+		{ID: "report", TargetKind: "everyone", Role: "contributor"},
+	} {
+		res, _, err := s.handleShareCanvas(ctx, nil, forbidden)
+		if err != nil || !res.IsError {
+			t.Errorf("%s %s grant should be rejected: %+v, %v", forbidden.Role, forbidden.TargetKind, res, err)
+		}
 	}
 }

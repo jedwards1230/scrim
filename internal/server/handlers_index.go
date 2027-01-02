@@ -37,7 +37,7 @@ type indexCanvas struct {
 	// {{if $.OIDC}} guards mean they render nothing -- keeping that path's
 	// output free of any identity chrome.
 	Owned      bool   // the viewer owns this canvas
-	Role       string // the one role shown to the viewer: Owner, Admin, Editor, Commenter or Viewer
+	Role       string // the viewer's role: Owner, Admin, Editor, Contributor, Commenter or Viewer
 	Shared     bool   // it has grants (owner/admin only; never leaks who)
 	OwnerLabel string // owner email, shown when the canvas is not the viewer's own
 	CanManage  bool   // the viewer owns it (or is admin) -> show the Share and Delete menu
@@ -167,6 +167,8 @@ func decorateCanvasIdentity(ic *indexCanvas, info canvas.Info, c identity.Claims
 		ic.Role = "Owner"
 	case role == identity.Editor:
 		ic.Role = "Editor"
+	case role == identity.Contributor:
+		ic.Role = "Contributor"
 	case role == identity.Commenter:
 		ic.Role = "Commenter"
 	default:
