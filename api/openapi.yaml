@@ -3331,6 +3331,7 @@ paths:
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/StorageError'}
         '404': {$ref: '#/components/responses/StorageError'}
+        '408': {$ref: '#/components/responses/StorageError'}
         '409': {$ref: '#/components/responses/StorageError'}
         '413': {$ref: '#/components/responses/StorageError'}
         '415': {$ref: '#/components/responses/StorageError'}

@@ -12,6 +12,7 @@ import (
 	"runtime"
 	"strings"
 	"testing"
+	"testing/iotest"
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
@@ -211,6 +212,25 @@ func (u *stalledUpload) Read(p []byte) (int, error) {
 		}
 	}
 	return u.reader.Read(p)
+}
+
+func TestCanvasUploadsInterruptedBodyIsNotPublished(t *testing.T) {
+	configureTestUploadScanner(t, "0")
+	f := newStorageFixture(t)
+	body := io.MultiReader(strings.NewReader("heading,value\n"), iotest.ErrReader(io.ErrUnexpectedEOF))
+	req := httptest.NewRequest(http.MethodPost, notesUploads+"?name=notes.csv", body)
+	req.AddCookie(f.owner.cookie)
+	req.Header.Set("Sec-Fetch-Site", "same-origin")
+	w := httptest.NewRecorder()
+	f.s.routes().ServeHTTP(w, req)
+	mustStatus(t, "interrupted upload", w, http.StatusRequestTimeout)
+	if got := storageCode(w); got != "upload_interrupted" {
+		t.Fatalf("interrupted upload returned code %q", got)
+	}
+	if got := listTestUploads(t, f.s, f.owner); len(got.Files) != 0 {
+		t.Fatal("interrupted upload became visible")
+	}
+	assertEmptyUploadStaging(t, f.s)
 }
 
 func TestCanvasUploadsExtendTheGeneralReadDeadline(t *testing.T) {

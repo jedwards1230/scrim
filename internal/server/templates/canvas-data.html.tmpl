@@ -41,7 +41,7 @@
   var KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   var VERSION = /^[A-Za-z0-9_-]{1,128}$/;
   var FILE_ID = /^[a-f0-9]{32}$/;
-  var MAX_FILE = 20000000;
+  var MAX_FILE = 20000000, CONFIRM_SETTLE_MS = 600;
 
   function valid(pattern, value) { return typeof value === "string" && pattern.test(value); }
   function problem(code, message) { return { code: code, message: message }; }
@@ -177,11 +177,14 @@
     title.textContent = "Change contribution settings";
     description.textContent = (d.contributors ? "Allow" : "Stop allowing") + " people with the Contributor role to " + subject + "?";
     file.hidden = download.hidden = progress.hidden = true;
-    send.hidden = send.disabled = false;
+    send.hidden = false;
+    send.disabled = true;
     send.textContent = d.contributors ? "Allow contributions" : "Stop contributions";
     cancel.textContent = "Cancel";
     dialog.showModal();
-    action = { id: d.id, reply: reply, policy: d };
+    var pending = action = { id: d.id, reply: reply, policy: d };
+    // Don't let an input already on its way confirm a newly opened dialog.
+    setTimeout(function () { if (action === pending) send.disabled = false; }, CONFIRM_SETTLE_MS);
   }
 
   function abortAction() { finish(problem("aborted", "canvas data action canceled")); }

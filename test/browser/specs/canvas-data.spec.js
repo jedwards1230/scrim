@@ -118,9 +118,20 @@ test("two members share tracker notes and attachments without replacing parked d
     const policy = owner.getByRole("dialog", { name: "Change contribution settings" });
     const allow = policy.getByRole("button", { name: "Allow contributions" });
     const cancel = policy.getByRole("button", { name: "Cancel", exact: true });
+    await owner.evaluate(() => {
+      const dialog = document.getElementById("scrim-file-dialog");
+      const observer = new MutationObserver(() => {
+        if (!dialog.open) return;
+        window.confirmationInitiallyDisabled = dialog.querySelectorAll("button")[1].disabled;
+        observer.disconnect();
+      });
+      observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
+    });
     const canceledCollection = ownerFrame.evaluate(() =>
       scrim.collections.configure("notes", { contributors: true }).catch(err => err.code));
     await expect(policy.getByText(/records in “notes”/)).toBeVisible();
+    expect(await owner.evaluate(() => window.confirmationInitiallyDisabled)).toBe(true);
+    await expect(allow).toBeEnabled();
     await owner.screenshot({ path: info.outputPath("tracker-contribution-consent.png") });
     await cancel.click();
     expect(await canceledCollection).toBe("aborted");

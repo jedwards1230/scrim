@@ -238,8 +238,14 @@ func (s *Server) handlePostCanvasUpload(w http.ResponseWriter, r *http.Request) 
 	}
 	defer stage.Close()
 	_ = http.NewResponseController(w).SetReadDeadline(time.Now().Add(canvasUploadTimeout))
-	if err := stage.Scan(r.Context(), http.MaxBytesReader(w, r.Body, limit), name, typ, actor); err != nil {
-		s.canvasUploadFailure(w, err)
+	body := &uploadReader{r: http.MaxBytesReader(w, r.Body, limit)}
+	if err := stage.Scan(r.Context(), body, name, typ, actor); err != nil {
+		var large *http.MaxBytesError
+		if body.failed && !errors.As(err, &large) {
+			storageError(w, http.StatusRequestTimeout, "upload_interrupted", "upload was interrupted; nothing was saved")
+		} else {
+			s.canvasUploadFailure(w, err)
+		}
 		return
 	}
 	var file canvasuploads.File
