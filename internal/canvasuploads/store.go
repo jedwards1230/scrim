@@ -364,7 +364,7 @@ func rootUsage(root string) (int64, error) {
 	var sum int64
 	for _, e := range entries {
 		name := e.Name()
-		appDir := strings.HasSuffix(name, ".app") || strings.HasPrefix(name, ".app-") && strings.HasSuffix(name, ".tmp")
+		appDir := strings.HasSuffix(name, ".app") || strings.HasPrefix(name, ".app-")
 		if !e.IsDir() || !appDir {
 			continue
 		}

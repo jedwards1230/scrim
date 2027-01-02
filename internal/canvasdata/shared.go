@@ -105,10 +105,9 @@ func (s *Store) loadDocument(id string) (document, error) {
 		return document{}, err
 	}
 	if !exists {
+		// The legacy bucket was limited to 512 KiB. Moving existing bytes can
+		// use the reserve; requiring it here would block reads and cleanup.
 		u := sharedUsage{bytes: bucketBytes(d.Shared), records: len(d.Shared)}
-		if s.lowDisk(int64(u.bytes) + sharedWriteMargin) {
-			return document{}, ErrUnavailable
-		}
 		err = s.createShared(id, func(db sharedBuckets) error {
 			for k, v := range d.Shared {
 				if err := db.legacy.Put([]byte(k), encodeStored(v.RawMessage, rand.Text(), "")); err != nil {

@@ -1185,6 +1185,8 @@ private `viewer` scope still uses `meta/canvas-data/<id>.json`; `localStorage`
 continues to be separate. A store the hub cannot open or validate fails closed
 for that canvas. Back up the hub data directory before upgrading; an older
 hub cannot read shared writes made after migration. See [stability](stability.md).
+If a purge and its rollback fail, the hub keeps the parked `.pending` data
+for operator recovery; restart cleanup does not remove it.
 
 **Machine API.** An agent reads and writes a canvas's `shared` data with the
 credential it already pushes with (`GET`/`PUT`/`DELETE
@@ -1201,6 +1203,8 @@ scope or the purge. Named collections and uploads also have a
 
 On an Accounts hub, use collections for votes, notes and trackers. An owner
 configures a collection with `scrim.collections.configure("notes", {contributors: true})`.
+The owner must confirm contribution changes in the hub's own dialog; loading a
+canvas can't silently enable them. The same applies to upload policy.
 Editors can change records in existing collections. A named user or group
 with the **Contributor** role can add records, and update or remove their
 own records, only in collections with contributions enabled. This role

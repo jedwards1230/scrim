@@ -26,6 +26,7 @@ import (
 	"time"
 
 	"github.com/jedwards1230/scrim/internal/canvas"
+	"github.com/jedwards1230/scrim/internal/logging"
 )
 
 // DirName is the subdirectory of the meta directory the store keeps its
@@ -519,12 +520,10 @@ type held struct {
 
 // Purge removes every byte stored for the held canvas, as Store.Purge does.
 // When it cannot (IsPurgeFailed), the caller must abort or undo its change.
-// The data remains on disk without changing the store's prior fail-closed state.
+// The data remains on disk; a failed rollback also blocks live access to it.
 func (h *held) Purge() error {
 	if err := h.s.discard(h.id); err != nil {
-		if errors.Is(err, errMoveRollback) {
-			h.e.reset(ErrPurgeFailed)
-		}
+		h.e.blockIncompleteMove(err)
 		return err
 	}
 	h.e.reset(nil)
@@ -559,14 +558,14 @@ func IsPurgeFailed(err error) bool {
 	return errors.Is(err, ErrPurgeFailed)
 }
 
-// discard makes canvas id's data durably gone, or leaves all of it where it
-// was. The caller holds id's data lock.
+// discard removes all of a canvas's data. Before committing that decision it
+// uses pending names that startup must never sweep. The caller holds the data lock.
 func (s *Store) discard(id string) error {
 	s.inventory.RLock()
 	defer s.inventory.RUnlock()
 	stamp := strconv.FormatInt(time.Now().UnixNano(), 10)
-	app := pathMove{s.appDir(id), filepath.Join(s.dir, ".app-"+id+"-"+stamp+".tmp")}
-	local := pathMove{s.localDir(id), filepath.Join(s.dir, ".local-"+id+"-"+stamp+".tmp")}
+	app := pathMove{s.appDir(id), filepath.Join(s.dir, ".app-"+id+"-"+stamp+".pending")}
+	local := pathMove{s.localDir(id), filepath.Join(s.dir, ".local-"+id+"-"+stamp+".pending")}
 	if err := moveSet(app, local); err != nil {
 		return fmt.Errorf("%w: %w", ErrPurgeFailed, err)
 	}
@@ -580,8 +579,15 @@ func (s *Store) discard(id string) error {
 		}
 		return err
 	}
-	removeAside(local.to)
-	removeAside(app.to)
+	for _, parked := range []string{local.to, app.to} {
+		tmp := strings.TrimSuffix(parked, ".pending") + ".tmp"
+		moved, err := moveInto(parked, tmp)
+		if err != nil {
+			logging.Error(logging.CategoryConfig, errors.New("canvas data: marking purged data for removal failed"))
+		} else if moved {
+			removeAside(tmp)
+		}
+	}
 	return nil
 }
 
@@ -648,9 +654,7 @@ func (s *Store) ClearForCreate(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	if err := s.clearForCreate(id); err != nil {
-		if errors.Is(err, errMoveRollback) {
-			e.reset(ErrPurgeFailed)
-		}
+		e.blockIncompleteMove(err)
 		return err
 	}
 	e.reset(nil)

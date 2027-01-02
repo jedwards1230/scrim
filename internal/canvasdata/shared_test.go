@@ -70,6 +70,31 @@ func TestSharedMigrationLeavesLegacySourceUntilDurable(t *testing.T) {
 	}
 }
 
+func TestSharedMigrationWorksBelowGrowthReserve(t *testing.T) {
+	meta := t.TempDir()
+	writeRaw(t, meta, "demo", `{"v":1,"shared":{"old":1},"viewers":{"sub:alice":{"data":{"mine":2}}}}`)
+	original := diskSpace
+	diskSpace = func(string) (uint64, uint64, bool) { return 1, 1 << 30, true }
+	t.Cleanup(func() { diskSpace = original })
+
+	s := New(meta)
+	if got := value(t, s, "demo", shared, "old"); got != `1` {
+		t.Fatalf("shared read below reserve: %q", got)
+	}
+	if got := value(t, s, "demo", alice, "mine"); got != `2` {
+		t.Fatalf("viewer read below reserve: %q", got)
+	}
+	if err := s.PurgeViewers("demo", nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, found := get(t, New(meta), "demo", alice, "mine"); found {
+		t.Fatal("viewer cleanup did not persist")
+	}
+	if _, err := s.Bind("demo", shared).Set("new", []byte(`3`), WriteOptions{}); !errors.Is(err, ErrQuota) {
+		t.Fatalf("new shared data should still honor reserve: %v", err)
+	}
+}
+
 func TestNamedRecordsAuthorizationAndConditions(t *testing.T) {
 	meta := t.TempDir()
 	s := New(meta)
@@ -373,6 +398,44 @@ func TestStashRetryPreservesRestorableDataAfterFailedRollback(t *testing.T) {
 	}
 	if got := value(t, s, "restored", alice, "mine"); got != `2` {
 		t.Fatalf("viewer record lost after a retried stash: %s", got)
+	}
+}
+
+func TestPurgeRollbackFailureRetainsSharedDataOnRestart(t *testing.T) {
+	meta := t.TempDir()
+	s := New(meta)
+	mustSet(t, s, "demo", shared, "k", `1`)
+	if err := os.MkdirAll(filepath.Join(s.path("demo"), "occupied"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(s.dir, OrphanedDirName), nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	var parked string
+	renameDataPath = func(src, dst string) error {
+		if dst == s.appDir("demo") {
+			parked = src
+			return os.ErrPermission
+		}
+		return os.Rename(src, dst)
+	}
+	t.Cleanup(func() { renameDataPath = os.Rename })
+	err := s.Hold("demo", func(h Held) error { return h.Purge() })
+	if !IsPurgeFailed(err) || !errors.Is(err, errMoveRollback) || parked == "" {
+		t.Fatalf("failed to exercise rollback failure: %v", err)
+	}
+	restarted := New(meta)
+	if err := restarted.CleanTemp(); err != nil {
+		t.Fatal(err)
+	}
+	if err := runShared(filepath.Join(parked, "shared.db"), false, func(b sharedBuckets) error {
+		got, err := decodeStored(b.legacy.Get([]byte("k")))
+		if err == nil && string(got.value) != `1` {
+			t.Fatalf("stranded record = %q", got.value)
+		}
+		return err
+	}); err != nil {
+		t.Fatalf("startup cleanup lost recoverable shared data: %v", err)
 	}
 }
 

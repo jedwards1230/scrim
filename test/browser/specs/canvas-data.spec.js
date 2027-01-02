@@ -115,10 +115,31 @@ test("two members share tracker notes and attachments without replacing parked d
     await owner.screenshot({ path: info.outputPath("tracker-contributor-grant.png") });
     await closeShare();
     const ownerFrame = await canvasFrame(owner);
+    const policy = owner.getByRole("dialog", { name: "Change contribution settings" });
+    const allow = policy.getByRole("button", { name: "Allow contributions" });
+    const cancel = policy.getByRole("button", { name: "Cancel", exact: true });
+    const canceledCollection = ownerFrame.evaluate(() =>
+      scrim.collections.configure("notes", { contributors: true }).catch(err => err.code));
+    await expect(policy.getByText(/records in “notes”/)).toBeVisible();
+    await owner.screenshot({ path: info.outputPath("tracker-contribution-consent.png") });
+    await cancel.click();
+    expect(await canceledCollection).toBe("aborted");
+    expect(await ownerFrame.evaluate(() => scrim.collections.list("notes").catch(err => err.code))).toBe("collection_not_found");
+
+    const configuredCollection = ownerFrame.evaluate(() => scrim.collections.configure("notes", { contributors: true }));
+    await allow.click();
+    await configuredCollection;
+    const canceledUploads = ownerFrame.evaluate(() => scrim.uploads.configure({ contributors: true }).catch(err => err.code));
+    await expect(policy.getByText(/upload files to this canvas/)).toBeVisible();
+    await cancel.click();
+    expect(await canceledUploads).toBe("aborted");
+    expect(await ownerFrame.evaluate(async () => (await scrim.uploads.list()).contributors)).toBe(false);
+
+    const configuredUploads = ownerFrame.evaluate(() => scrim.uploads.configure({ contributors: true }));
+    await allow.click();
+    expect(await configuredUploads).toEqual({ contributors: true });
     expect(await ownerFrame.evaluate(async () => {
       const { collections, uploads } = scrim;
-      await collections.configure("notes", { contributors: true });
-      await uploads.configure({ contributors: true });
       const inventory = await uploads.list();
       return [await collections.available(), await uploads.available(), inventory.scanner_ready];
     })).toEqual([true, true, true]);

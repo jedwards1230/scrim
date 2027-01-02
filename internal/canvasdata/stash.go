@@ -59,17 +59,20 @@ func (s *Store) relocate(id string, move func(*entry) error) error {
 	defer e.mu.Unlock()
 	err := move(e)
 	if err != nil {
-		if errors.Is(err, errMoveRollback) && !errors.Is(e.err, ErrPurgeFailed) {
-			// The restorable files may now be split across two directories.
-			// Block reads but let the next Stash or Unstash carry on moving
-			// them; ErrPurgeFailed would instead discard the remaining files.
-			e.reset(errMoveIncomplete)
-		}
+		e.blockIncompleteMove(err)
 		return err
 	}
 	e.reset(nil)
 	e.loaded = false
 	return nil
+}
+
+func (e *entry) blockIncompleteMove(err error) {
+	if errors.Is(err, errMoveRollback) && !errors.Is(e.err, ErrPurgeFailed) {
+		// Restorable files may be split across directories. Don't turn this
+		// into a purge: Stash must not discard files it can still rescue.
+		e.reset(errMoveIncomplete)
+	}
 }
 
 type pathMove struct{ from, to string }

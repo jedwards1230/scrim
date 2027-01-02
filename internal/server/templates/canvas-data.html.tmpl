@@ -52,7 +52,7 @@
 
   // The frame cannot supply URLs, headers, methods, canvas IDs, share links,
   // or upload bytes. Paths below use only validated segments of this canvas.
-  function request(d) {
+  function request(d, signal) {
     var url, method = "GET", body, headers = {};
     switch (d.op) {
       case "record-list":
@@ -119,7 +119,7 @@
       body = JSON.stringify({ contributors: d.contributors });
     }
     if (body !== undefined) headers["Content-Type"] = "application/json";
-    return fetch(url, { method: method, body: body, headers: headers, credentials: "same-origin", cache: "no-store", redirect: "error" }).then(async function (response) {
+    return fetch(url, { method: method, body: body, headers: headers, credentials: "same-origin", cache: "no-store", redirect: "error", signal: signal }).then(async function (response) {
       if (response.status === 204) return;
       var result = await response.json().catch(function () { return null; });
       if (!response.ok) {
@@ -143,6 +143,7 @@
     dialog.close();
     file.value = "";
     file.disabled = false;
+    cancel.disabled = false;
     download.removeAttribute("href");
     done.reply(error, result);
   }
@@ -159,18 +160,36 @@
     download.hidden = upload;
     progress.hidden = true;
     send.disabled = true;
+    send.textContent = "Upload and share";
     cancel.textContent = "Cancel";
     if (!upload) download.href = base + "uploads/" + d.file;
     dialog.showModal();
     action = { id: d.id, reply: reply, report: report };
   }
 
-  function abortAction() { finish(problem("aborted", "file action canceled")); }
+  function confirmPolicy(d, reply) {
+    if (!{{.CanShare}}) throw problem("forbidden", "only the owner can change contribution settings");
+    if (action) throw problem("busy", "another canvas data dialog is open");
+    if (typeof d.contributors !== "boolean") throw problem("invalid_policy", "contributors must be true or false");
+    var collection = d.op === "record-policy";
+    if (collection && !valid(KEY, d.collection)) throw problem("invalid_collection", "invalid collection name");
+    var subject = collection ? "add and edit their own records in “" + d.collection + "”" : "upload files to this canvas";
+    title.textContent = "Change contribution settings";
+    description.textContent = (d.contributors ? "Allow" : "Stop allowing") + " people with the Contributor role to " + subject + "?";
+    file.hidden = download.hidden = progress.hidden = true;
+    send.hidden = send.disabled = false;
+    send.textContent = d.contributors ? "Allow contributions" : "Stop contributions";
+    cancel.textContent = "Cancel";
+    dialog.showModal();
+    action = { id: d.id, reply: reply, policy: d };
+  }
+
+  function abortAction() { finish(problem("aborted", "canvas data action canceled")); }
   cancel.addEventListener("click", abortAction);
   dialog.addEventListener("cancel", function (e) {
     if (e.target !== dialog) return; // The nested file picker has its own cancel event.
     e.preventDefault();
-    abortAction();
+    if (!cancel.disabled) abortAction();
   });
   download.addEventListener("click", function () {
     // Keep the href until the browser has performed the anchor's default action.
@@ -179,6 +198,16 @@
   });
   file.addEventListener("change", function () { send.disabled = !file.files.length; });
   send.addEventListener("click", function () {
+    if (action && action.policy) {
+      var pending = action;
+      send.disabled = cancel.disabled = true;
+      request(pending.policy, AbortSignal.timeout(15000)).then(function (result) {
+        if (action === pending) finish(null, result);
+      }, function (err) {
+        if (action === pending) finish(err);
+      });
+      return;
+    }
     var picked = file.files[0];
     if (!action || action.xhr || !picked) return;
     if (picked.size > MAX_FILE) return finish(problem("file_too_large", "file must be at most 20 MB"));
@@ -252,8 +281,10 @@
         port.postMessage(error ? { id: d.id, error: problem(error.code || "error", error.message || "request failed") } : { id: d.id, result: result });
       }
       try {
-        if (d.op === "upload-pick" || d.op === "upload-open") {
-          choose(d, reply, function (loaded, total) { port.postMessage({ id: d.id, loaded: loaded, total: total }); });
+        var policy = d.op === "record-policy" || d.op === "upload-policy";
+        if (policy || d.op === "upload-pick" || d.op === "upload-open") {
+          if (policy) confirmPolicy(d, reply);
+          else choose(d, reply, function (loaded, total) { port.postMessage({ id: d.id, loaded: loaded, total: total }); });
           port.postMessage({ id: d.id, waiting: true });
           return;
         }
