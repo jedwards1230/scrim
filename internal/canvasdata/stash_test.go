@@ -56,6 +56,41 @@ func TestStash(t *testing.T) {
 	}
 }
 
+func TestUnstashRestoresViewerDataOverPurgeTombstone(t *testing.T) {
+	for _, clearFirst := range []bool{true, false} {
+		name := "resume"
+		if clearFirst {
+			name = "fresh"
+		}
+		t.Run(name, func(t *testing.T) {
+			s := New(t.TempDir())
+			away := t.TempDir()
+			viewer := Bucket{Scope: Viewer, Viewer: viewerA}
+			mustSet(t, s, "c", viewer, "mine", "2")
+			if err := s.Stash("c", away, "c"); err != nil {
+				t.Fatal(err)
+			}
+			if err := os.WriteFile(s.path("c"), nil, 0o600); err != nil {
+				t.Fatal(err)
+			}
+			if clearFirst {
+				if err := s.ClearForCreate("c"); err != nil {
+					t.Fatal(err)
+				}
+				if _, err := os.Stat(s.path("c")); !os.IsNotExist(err) {
+					t.Fatalf("cleared ID still has a tombstone: %v", err)
+				}
+			}
+			if err := s.Unstash(away, "c", "c"); err != nil {
+				t.Fatal(err)
+			}
+			if got := value(t, s, "c", viewer, "mine"); got != "2" {
+				t.Errorf("restored viewer value = %q", got)
+			}
+		})
+	}
+}
+
 // TestStashNeverKeepsWhatWasPurged: data somebody lost the right to, that the
 // disk wouldn't let go of, doesn't come back with the canvas.
 func TestStashNeverKeepsWhatWasPurged(t *testing.T) {

@@ -1254,7 +1254,8 @@ cancel the transfer. `list()` gives metadata and availability, `open(id)`
 shows the attachment's name and size before asking for download confirmation,
 `remove(id)` deletes an attachment, and `subscribe(handler)` invalidates the
 list after changes. Confirmation leaves canvas fullscreen so the hub's
-dialog is visible.
+dialog is visible. File and contribution dialogs report `busy` when another
+dialog is open or for three seconds after the person dismisses one.
 
 Owners and editors can upload and remove any attachment. Owners can
 additionally enable Contributor uploads with `scrim.uploads.configure({contributors: true})`.

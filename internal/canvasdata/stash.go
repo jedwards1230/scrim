@@ -40,6 +40,7 @@ func (s *Store) Unstash(metaDir, id, to string) error {
 	}
 	from := New(metaDir)
 	return s.relocate(to, func(*entry) error {
+		s.removeTombstone(to) // A restore interrupted after clearing the ID may still have one.
 		return moveSet(
 			pathMove{from.appDir(id), s.appDir(to)},
 			pathMove{from.localDir(id), s.localDir(to)},
@@ -116,7 +117,7 @@ func (s *Store) clearForCreate(id string) error {
 	dir := filepath.Join(s.dir, OrphanedDirName)
 	prefix := filepath.Join(dir, id+"."+strconv.FormatInt(time.Now().UnixNano(), 10))
 	oldDoc := s.path(id)
-	if s.isTombstone(id) {
+	if s.removeTombstone(id) {
 		oldDoc = ""
 	}
 	return moveSet(
@@ -124,6 +125,18 @@ func (s *Store) clearForCreate(id string) error {
 		pathMove{s.localDir(id), prefix + ".local"},
 		pathMove{s.appDir(id), prefix + ".app"},
 	)
+}
+
+// removeTombstone attempts to free the destination without moving an empty
+// file to the orphan directory. The caller holds the canvas data lock.
+func (s *Store) removeTombstone(id string) bool {
+	if !s.isTombstone(id) {
+		return false
+	}
+	if os.Remove(s.path(id)) == nil {
+		syncDir(s.dir)
+	}
+	return true
 }
 
 // moveInto renames src to dst, making dst's directory. A missing source is

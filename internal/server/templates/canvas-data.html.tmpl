@@ -41,7 +41,7 @@
   var KEY = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,127}$/;
   var VERSION = /^[A-Za-z0-9_-]{1,128}$/;
   var FILE_ID = /^[a-f0-9]{32}$/;
-  var MAX_FILE = 20000000, CONFIRM_SETTLE_MS = 600;
+  var MAX_FILE = 20000000, CONFIRM_SETTLE_MS = 600, DISMISS_MS = 3000;
 
   function valid(pattern, value) { return typeof value === "string" && pattern.test(value); }
   function problem(code, message) { return { code: code, message: message }; }
@@ -136,7 +136,12 @@
 
   // The shell, not canvas code, chooses the file from disk and requires a
   // separate click to share it. A download also needs a real shell link click.
-  var action;
+  var action, dismissedUntil = 0;
+  function requireDialogSlot() {
+    if (action || document.querySelector("dialog[open]")) throw problem("busy", "another dialog is open");
+    if (performance.now() < dismissedUntil) throw problem("busy", "wait before opening another canvas data dialog");
+  }
+
   function finish(error, result) {
     if (!action) return;
     var done = action;
@@ -174,7 +179,10 @@
     }
     if (action !== current) return;
     if (document.fullscreenElement) return finish(problem("unavailable", "exit fullscreen before continuing"));
-    if (!dialog.open) dialog.showModal();
+    if (!dialog.open) {
+      if (document.querySelector("dialog[open]")) return finish(problem("busy", "another dialog is open"));
+      dialog.showModal();
+    }
     clearTimeout(current.timer);
     current.timer = setTimeout(function () {
       if (action !== current || document.fullscreenElement) return;
@@ -188,7 +196,7 @@
   function choose(d, reply, report) {
     var upload = d.op === "upload-pick";
     if (!upload && !valid(FILE_ID, d.file)) throw problem("invalid_id", "invalid upload ID");
-    if (action) throw problem("busy", "another canvas data dialog is open");
+    requireDialogSlot();
     title.textContent = upload ? "Share a file with " + {{.Title}} : "Download a shared file";
     file.hidden = send.hidden = !upload;
     download.hidden = upload;
@@ -214,7 +222,7 @@
 
   function confirmPolicy(d, reply) {
     if (!{{.CanShare}}) throw problem("forbidden", "only the owner can change contribution settings");
-    if (action) throw problem("busy", "another canvas data dialog is open");
+    requireDialogSlot();
     if (typeof d.contributors !== "boolean") throw problem("invalid_policy", "contributors must be true or false");
     var collection = d.op === "record-policy";
     if (collection && !valid(KEY, d.collection)) throw problem("invalid_collection", "invalid collection name");
@@ -230,11 +238,15 @@
   }
 
   function abortAction() { finish(problem("aborted", "canvas data action canceled")); }
-  cancel.addEventListener("click", abortAction);
+  function dismissAction() {
+    dismissedUntil = performance.now() + DISMISS_MS;
+    abortAction();
+  }
+  cancel.addEventListener("click", dismissAction);
   dialog.addEventListener("cancel", function (e) {
     if (e.target !== dialog) return; // The nested file picker has its own cancel event.
     e.preventDefault();
-    if (!cancel.disabled) abortAction();
+    if (!cancel.disabled) dismissAction();
   });
   download.addEventListener("click", function (e) {
     var opened = action;

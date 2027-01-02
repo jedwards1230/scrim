@@ -116,11 +116,12 @@ test("two members share tracker notes and attachments without replacing parked d
     await share.getByRole("button", { name: "Add", exact: true }).click();
     await expect(grantedRole).toHaveValue("contributor");
     await owner.screenshot({ path: info.outputPath("tracker-contributor-grant.png") });
-    await closeShare();
     const ownerFrame = await canvasFrame(owner);
+    expect(await ownerFrame.evaluate(() => scrim.collections.configure("notes", { contributors: true }).catch(err => err.code))).toBe("busy");
+    await expect(share).toBeVisible();
+    await closeShare();
     const policy = owner.getByRole("dialog", { name: "Change contribution settings" });
     const allow = policy.getByRole("button", { name: "Allow contributions" });
-    const cancel = policy.getByRole("button", { name: "Cancel", exact: true });
     await owner.evaluate(() => {
       const dialog = document.getElementById("scrim-file-dialog");
       const observer = new MutationObserver(() => {
@@ -130,24 +131,13 @@ test("two members share tracker notes and attachments without replacing parked d
       });
       observer.observe(dialog, { attributes: true, attributeFilter: ["open"] });
     });
-    const canceledCollection = ownerFrame.evaluate(() =>
-      scrim.collections.configure("notes", { contributors: true }).catch(err => err.code));
+    const configuredCollection = ownerFrame.evaluate(() => scrim.collections.configure("notes", { contributors: true }));
     await expect(policy.getByText(/records in “notes”/)).toBeVisible();
     expect(await owner.evaluate(() => window.confirmationInitiallyDisabled)).toBe(true);
     await expect(allow).toBeEnabled();
     await owner.screenshot({ path: info.outputPath("tracker-contribution-consent.png") });
-    await cancel.click();
-    expect(await canceledCollection).toBe("aborted");
-    expect(await ownerFrame.evaluate(() => scrim.collections.list("notes").catch(err => err.code))).toBe("collection_not_found");
-
-    const configuredCollection = ownerFrame.evaluate(() => scrim.collections.configure("notes", { contributors: true }));
     await allow.click();
     await configuredCollection;
-    const canceledUploads = ownerFrame.evaluate(() => scrim.uploads.configure({ contributors: true }).catch(err => err.code));
-    await expect(policy.getByText(/upload files to this canvas/)).toBeVisible();
-    await cancel.click();
-    expect(await canceledUploads).toBe("aborted");
-    expect(await ownerFrame.evaluate(async () => (await scrim.uploads.list()).contributors)).toBe(false);
 
     const configuredUploads = ownerFrame.evaluate(() => scrim.uploads.configure({ contributors: true }));
     await allow.click();
@@ -178,9 +168,6 @@ test("two members share tracker notes and attachments without replacing parked d
     await member.getByRole("button", { name: "Share a file" }).click();
     const picker = contributor.getByRole("dialog", { name: /^Share a file with / });
     await expect(picker.getByText(/Signed-in members of this canvas can download/)).toBeVisible();
-    await picker.getByRole("button", { name: "Cancel", exact: true }).click();
-    await expect(member.getByLabel("Upload status")).toHaveText("aborted");
-    await member.getByRole("button", { name: "Share a file" }).click();
     await picker.getByLabel("Choose a file to share").setInputFiles({ name: filename, mimeType: "text/csv", buffer: survey });
     const send = picker.getByRole("button", { name: "Upload and share" });
     await expect(send).toBeEnabled();
@@ -191,15 +178,15 @@ test("two members share tracker notes and attachments without replacing parked d
     await expect(ownerView.getByRole("textbox", { name: "Draft note" })).toHaveValue(parked);
     await owner.screenshot({ path: info.outputPath("tracker-live-with-draft.png") });
 
-    await ownerView.getByRole("button", { name: filename }).click();
     const download = owner.getByRole("dialog", { name: "Download a shared file" });
+    expect(await ownerFrame.evaluate(() => scrim.uploads.open("0".repeat(32)).catch(err => err.code))).toBe("upload_not_found");
+    await expect(download).toBeHidden();
+    await ownerView.getByRole("button", { name: filename }).click();
     await expect(download.getByText(`${filename} (${survey.byteLength} bytes).`, { exact: true })).toBeVisible();
     const downloadLink = download.getByRole("link", { name: "Download file" });
     await expect(downloadLink).toHaveAttribute("href", /\/uploads\/[a-f0-9]{32}$/);
     await owner.screenshot({ path: info.outputPath("tracker-download-consent.png") });
     await download.getByRole("button", { name: "Cancel" }).click();
-    await expect(download).toBeHidden();
-    expect(await ownerFrame.evaluate(() => scrim.uploads.open("0".repeat(32)).catch(err => err.code))).toBe("upload_not_found");
     await expect(download).toBeHidden();
 
     // Withdraw write access without withdrawing the shared view.
@@ -236,9 +223,11 @@ test("permission confirmation exits canvas fullscreen before accepting input", a
   const dialog = page.getByRole("dialog", { name: "Change contribution settings" });
   await expect(dialog).toBeVisible();
   expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
-  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  await page.keyboard.press("Escape");
   expect(await request).toBe("aborted");
   expect(await frame.evaluate(async () => (await scrim.uploads.list()).contributors)).toBe(false);
+  expect(await frame.evaluate(() => scrim.uploads.upload().catch(err => err.code))).toBe("busy");
+  await expect(page.getByRole("dialog")).toBeHidden();
 });
 
 test("an open upload survives a live edit and closing the system picker", async ({ hub, hubPage: page }) => {
@@ -265,4 +254,13 @@ test("an open upload survives a live edit and closing the system picker", async 
   await expect(picker).toBeHidden();
   await expect(frame.getByRole("heading", { name: "Updated trail tracker" })).toBeVisible();
   await expect(frame.getByRole("button", { name: filename })).toBeVisible();
+
+  const reloaded = await canvasFrame(page);
+  const pending = reloaded.evaluate(() => scrim.collections.configure("notes", { contributors: true }).catch(err => err.code));
+  const policy = page.getByRole("dialog", { name: "Change contribution settings" });
+  await policy.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await pending).toBe("aborted");
+  expect(await reloaded.evaluate(() => scrim.collections.list("notes").catch(err => err.code))).toBe("collection_not_found");
+  expect(await reloaded.evaluate(() => scrim.collections.configure("notes", { contributors: true }).catch(err => err.code))).toBe("busy");
+  await expect(policy).toBeHidden();
 });
