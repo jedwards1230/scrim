@@ -3,6 +3,7 @@ package server
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -120,14 +121,28 @@ func TestCanvasUploadsAuthorization(t *testing.T) {
 	if got.Body.String() != uploadCSV {
 		t.Errorf("download changed file: %q", got.Body)
 	}
+	detailsURL := notesUploads + "/" + own.ID + "?details=1"
+	details := f.groupMember.do(t, f.s, http.MethodGet, detailsURL, "")
+	mustStatus(t, "viewer reads attachment details", details, http.StatusOK)
+	if details.Body.String() != fmt.Sprintf("{\"name\":\"mine.csv\",\"size\":%d}\n", len(uploadCSV)) {
+		t.Errorf("attachment details = %q", details.Body.String())
+	}
 	for _, caller := range []storageCaller{f.link, f.strangerWithLink, f.stranger} {
 		mustStatus(t, "no link-based or nonmember download", caller.do(t, f.s, http.MethodGet, notesUploads+"/"+own.ID, ""), http.StatusNotFound)
+		query := url.Values{"details": {"1"}}
+		if caller.linkKey != "" {
+			query.Set("k", caller.linkKey)
+			caller.linkKey = ""
+		}
+		metadataPath := notesUploads + "/" + own.ID + "?" + query.Encode()
+		mustStatus(t, "no link-based or nonmember details", caller.do(t, f.s, http.MethodGet, metadataPath, ""), http.StatusNotFound)
 	}
 	mustStatus(t, "anonymous cannot download", f.anon.do(t, f.s, http.MethodGet, notesUploads+"/"+own.ID, ""), http.StatusUnauthorized)
 	mustStatus(t, "contributor cannot remove owner's file", f.grantee.do(t, f.s, http.MethodDelete, notesUploads+"/"+first.ID, ""), http.StatusForbidden)
 	mustStatus(t, "contributor removes their own file", f.grantee.do(t, f.s, http.MethodDelete, notesUploads+"/"+own.ID, ""), http.StatusNoContent)
 	mustStatus(t, "editor removes another member's file", editor.do(t, f.s, http.MethodDelete, notesUploads+"/"+first.ID, ""), http.StatusNoContent)
 	mustStatus(t, "removed upload is gone", f.owner.do(t, f.s, http.MethodGet, notesUploads+"/"+own.ID, ""), http.StatusNotFound)
+	mustStatus(t, "removed upload has no details", f.owner.do(t, f.s, http.MethodGet, detailsURL, ""), http.StatusNotFound)
 }
 
 func TestCanvasUploadsValidateAndScan(t *testing.T) {

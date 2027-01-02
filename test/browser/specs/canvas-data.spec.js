@@ -81,15 +81,18 @@ updateFiles();
 
 const id = "trail-tracker";
 const liveID = "trail-tracker-live-edit";
+const fullscreenID = "trail-tracker-fullscreen";
 const author = "alex@browser.example";
 const savedNote = "North footbridge needs two replacement boards.";
 const parked = "Unsent: check the culvert after the next rain.";
 const filename = "north-loop-survey.csv";
+const survey = Buffer.from("marker,condition\nfootbridge,needs repair\n");
 
 test.use({
   canvases: {
     [id]: { "index.html": tracker },
     [liveID]: { "index.html": tracker },
+    [fullscreenID]: { "index.html": tracker },
   },
   // The fake provider's sign-in switch comes with its fixture tool server.
   // The tracker declares no tools and never calls that server.
@@ -178,9 +181,11 @@ test("two members share tracker notes and attachments without replacing parked d
     await picker.getByRole("button", { name: "Cancel", exact: true }).click();
     await expect(member.getByLabel("Upload status")).toHaveText("aborted");
     await member.getByRole("button", { name: "Share a file" }).click();
-    await picker.getByLabel("Choose a file to share").setInputFiles({ name: filename, mimeType: "text/csv", buffer: Buffer.from("marker,condition\nfootbridge,needs repair\n") });
+    await picker.getByLabel("Choose a file to share").setInputFiles({ name: filename, mimeType: "text/csv", buffer: survey });
+    const send = picker.getByRole("button", { name: "Upload and share" });
+    await expect(send).toBeEnabled();
     await contributor.screenshot({ path: info.outputPath("tracker-upload-consent.png") });
-    await picker.getByRole("button", { name: "Upload and share" }).click();
+    await send.click();
     await expect(member.getByLabel("Upload status")).toHaveText(`${filename} shared`);
     await expect(ownerView.getByRole("button", { name: filename })).toBeVisible();
     await expect(ownerView.getByRole("textbox", { name: "Draft note" })).toHaveValue(parked);
@@ -188,8 +193,13 @@ test("two members share tracker notes and attachments without replacing parked d
 
     await ownerView.getByRole("button", { name: filename }).click();
     const download = owner.getByRole("dialog", { name: "Download a shared file" });
-    await expect(download.getByRole("link", { name: "Download file" })).toBeVisible();
+    await expect(download.getByText(`${filename} (${survey.byteLength} bytes).`, { exact: true })).toBeVisible();
+    const downloadLink = download.getByRole("link", { name: "Download file" });
+    await expect(downloadLink).toHaveAttribute("href", /\/uploads\/[a-f0-9]{32}$/);
+    await owner.screenshot({ path: info.outputPath("tracker-download-consent.png") });
     await download.getByRole("button", { name: "Cancel" }).click();
+    await expect(download).toBeHidden();
+    expect(await ownerFrame.evaluate(() => scrim.uploads.open("0".repeat(32)).catch(err => err.code))).toBe("upload_not_found");
     await expect(download).toBeHidden();
 
     // Withdraw write access without withdrawing the shared view.
@@ -209,6 +219,26 @@ test("two members share tracker notes and attachments without replacing parked d
   } finally {
     await contributor.context().close();
   }
+});
+
+test("permission confirmation exits canvas fullscreen before accepting input", async ({ hub, hubPage: page }) => {
+  await page.goto(hub.canvasURL(fullscreenID));
+  const frame = await canvasFrame(page);
+  await frame.evaluate(() => {
+    const fullscreen = document.createElement("button");
+    fullscreen.textContent = "Enter fullscreen";
+    fullscreen.onclick = () => document.documentElement.requestFullscreen();
+    document.body.append(fullscreen);
+  });
+  await frame.getByRole("button", { name: "Enter fullscreen" }).click();
+  await expect.poll(() => page.evaluate(() => document.fullscreenElement?.id)).toBe("canvas-frame");
+  const request = frame.evaluate(() => scrim.uploads.configure({ contributors: true }).catch(err => err.code));
+  const dialog = page.getByRole("dialog", { name: "Change contribution settings" });
+  await expect(dialog).toBeVisible();
+  expect(await page.evaluate(() => document.fullscreenElement === null)).toBe(true);
+  await dialog.getByRole("button", { name: "Cancel", exact: true }).click();
+  expect(await request).toBe("aborted");
+  expect(await frame.evaluate(async () => (await scrim.uploads.list()).contributors)).toBe(false);
 });
 
 test("an open upload survives a live edit and closing the system picker", async ({ hub, hubPage: page }) => {

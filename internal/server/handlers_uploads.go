@@ -331,10 +331,11 @@ func (s *Server) handleDownloadCanvasUpload(w http.ResponseWriter, r *http.Reque
 	}
 	var file canvasuploads.File
 	var body *os.File
+	details := r.URL.Query().Get("details") == "1"
 	err := s.withCanvasUploads(r, id, identity.ReadComments, func(dir string, _ identity.Claims) error {
 		var err error
 		file, err = canvasuploads.Lookup(dir, r.PathValue("upload"))
-		if err != nil {
+		if err != nil || details {
 			return err
 		}
 		body, err = canvasuploads.Open(dir, file)
@@ -342,6 +343,13 @@ func (s *Server) handleDownloadCanvasUpload(w http.ResponseWriter, r *http.Reque
 	})
 	if err != nil {
 		s.canvasUploadFailure(w, err)
+		return
+	}
+	if details {
+		writeJSON(w, http.StatusOK, struct {
+			Name string `json:"name"`
+			Size int64  `json:"size"`
+		}{file.Name, file.Size})
 		return
 	}
 	defer func() { _ = body.Close() }()

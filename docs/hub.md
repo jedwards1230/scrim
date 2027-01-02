@@ -1251,8 +1251,10 @@ files. `scrim.uploads.upload({signal, onProgress})` opens the shell's picker,
 shows who may see the file, and returns metadata once it is approved and
 stored. The progress callback receives `{loaded, total}`; an abort signal can
 cancel the transfer. `list()` gives metadata and availability, `open(id)`
-offers a confirmed download, `remove(id)` deletes an attachment, and
-`subscribe(handler)` invalidates the list after changes.
+shows the attachment's name and size before asking for download confirmation,
+`remove(id)` deletes an attachment, and `subscribe(handler)` invalidates the
+list after changes. Confirmation leaves canvas fullscreen so the hub's
+dialog is visible.
 
 Owners and editors can upload and remove any attachment. Owners can
 additionally enable Contributor uploads with `scrim.uploads.configure({contributors: true})`.

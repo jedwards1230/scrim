@@ -3380,17 +3380,29 @@ paths:
     get:
       tags: [storage]
       operationId: downloadCanvasUpload
-      summary: Download an attachment.
+      summary: Download an attachment or read its file details.
       description: Accounts hub only. Canvas membership is required; a share link alone is insufficient.
       security:
         - pushToken: []
         - sessionCookie: []
+      parameters:
+        - name: details
+          in: query
+          description: Set to `1` to return the attachment's filename and byte count as JSON without downloading the file.
+          schema: {type: string, enum: ['1']}
       responses:
         '200':
-          description: File bytes, served as an attachment rather than canvas content.
+          description: File bytes served as an attachment, or metadata when `details=1`.
           content:
             application/octet-stream:
               schema: {type: string, format: binary}
+            application/json:
+              schema:
+                type: object
+                properties:
+                  name: {type: string}
+                  size: {type: integer}
+                required: [name, size]
         '401': {$ref: '#/components/responses/Unauthorized'}
         '403': {$ref: '#/components/responses/StorageError'}
         '404': {$ref: '#/components/responses/StorageError'}

@@ -22,7 +22,7 @@
   <div class="file-actions">
     <button type="button" class="btn" autofocus>Cancel</button>
     <button type="button" class="btn" hidden>Upload and share</button>
-    <a class="btn" target="_blank" rel="noopener" hidden>Download file</a>
+    <a class="btn" target="_blank" rel="noopener" role="link" aria-disabled="true" hidden>Download file</a>
   </div>
 </dialog>
 <script>
@@ -106,10 +106,12 @@
         url = base + "uploads/policy";
         method = "PUT";
         break;
+      case "upload-details":
       case "upload-remove":
         if (!valid(FILE_ID, d.file)) throw problem("invalid_id", "invalid upload ID");
         url = base + "uploads/" + d.file;
-        method = "DELETE";
+        if (d.op === "upload-remove") method = "DELETE";
+        else url += "?details=1";
         break;
       default:
         throw problem("invalid_op", "unknown canvas data operation");
@@ -139,6 +141,7 @@
     if (!action) return;
     var done = action;
     action = null;
+    clearTimeout(done.timer);
     if (done.xhr) done.xhr.abort();
     dialog.close();
     file.value = "";
@@ -148,23 +151,65 @@
     done.reply(error, result);
   }
 
+  function canConfirm(current) { return current.ready && !document.fullscreenElement; }
+
+  function updateControls(current) {
+    var ready = canConfirm(current);
+    send.disabled = !ready || current.saving || (!current.policy && (!file.files.length || !!current.xhr));
+    if (!current.link) return;
+    download.setAttribute("aria-disabled", String(!ready));
+    if (ready) download.href = current.link;
+    else download.removeAttribute("href");
+  }
+
+  // Keep the permission and file dialogs above the canvas. Every exit from
+  // fullscreen restarts the settle interval before an action can be accepted.
+  async function showWhenWindowed(current) {
+    if (action !== current || current.loading) return;
+    current.ready = false;
+    clearTimeout(current.timer);
+    updateControls(current);
+    if (document.fullscreenElement) {
+      try { await document.exitFullscreen(); } catch (_) { /* check the result below */ }
+    }
+    if (action !== current) return;
+    if (document.fullscreenElement) return finish(problem("unavailable", "exit fullscreen before continuing"));
+    if (!dialog.open) dialog.showModal();
+    clearTimeout(current.timer);
+    current.timer = setTimeout(function () {
+      if (action !== current || document.fullscreenElement) return;
+      current.ready = true;
+      updateControls(current);
+    }, CONFIRM_SETTLE_MS);
+  }
+
+  document.addEventListener("fullscreenchange", function () { if (action) showWhenWindowed(action); });
+
   function choose(d, reply, report) {
     var upload = d.op === "upload-pick";
     if (!upload && !valid(FILE_ID, d.file)) throw problem("invalid_id", "invalid upload ID");
-    if (action) throw problem("busy", "another shared file dialog is open");
+    if (action) throw problem("busy", "another canvas data dialog is open");
     title.textContent = upload ? "Share a file with " + {{.Title}} : "Download a shared file";
-    description.textContent = upload
-      ? "Choose one file (up to 20 MB). Signed-in members of this canvas can download it after you share it."
-      : "Your canvas requested a download. Continue only if you want to save the file.";
     file.hidden = send.hidden = !upload;
     download.hidden = upload;
     progress.hidden = true;
-    send.disabled = true;
     send.textContent = "Upload and share";
     cancel.textContent = "Cancel";
-    if (!upload) download.href = base + "uploads/" + d.file;
-    dialog.showModal();
-    action = { id: d.id, reply: reply, report: report };
+    var current = action = { id: d.id, reply: reply, report: report, loading: !upload };
+    if (upload) {
+      description.textContent = "Choose one file (up to 20 MB). Signed-in members of this canvas can download it after you share it.";
+      showWhenWindowed(current);
+    } else {
+      request({ op: "upload-details", file: d.file }, AbortSignal.timeout(15000)).then(function (details) {
+        if (action !== current) return;
+        description.textContent = details.name + " (" + new Intl.NumberFormat().format(details.size) + " bytes).";
+        current.link = base + "uploads/" + d.file;
+        current.loading = false;
+        showWhenWindowed(current);
+      }, function (err) {
+        if (action === current) finish(err);
+      });
+    }
   }
 
   function confirmPolicy(d, reply) {
@@ -178,13 +223,10 @@
     description.textContent = (d.contributors ? "Allow" : "Stop allowing") + " people with the Contributor role to " + subject + "?";
     file.hidden = download.hidden = progress.hidden = true;
     send.hidden = false;
-    send.disabled = true;
     send.textContent = d.contributors ? "Allow contributions" : "Stop contributions";
     cancel.textContent = "Cancel";
-    dialog.showModal();
-    var pending = action = { id: d.id, reply: reply, policy: d };
-    // Don't let an input already on its way confirm a newly opened dialog.
-    setTimeout(function () { if (action === pending) send.disabled = false; }, CONFIRM_SETTLE_MS);
+    action = { id: d.id, reply: reply, policy: d };
+    showWhenWindowed(action);
   }
 
   function abortAction() { finish(problem("aborted", "canvas data action canceled")); }
@@ -194,16 +236,21 @@
     e.preventDefault();
     if (!cancel.disabled) abortAction();
   });
-  download.addEventListener("click", function () {
-    // Keep the href until the browser has performed the anchor's default action.
+  download.addEventListener("click", function (e) {
     var opened = action;
+    if (!opened || !canConfirm(opened) || !download.hasAttribute("href")) {
+      e.preventDefault();
+      return;
+    }
+    // Keep the href until the browser has performed the anchor's default action.
     setTimeout(function () { if (action === opened) finish(null, true); }, 0);
   });
-  file.addEventListener("change", function () { send.disabled = !file.files.length; });
+  file.addEventListener("change", function () { if (action) updateControls(action); });
   send.addEventListener("click", function () {
-    if (action && action.policy) {
+    if (!action || !canConfirm(action)) return;
+    if (action.policy) {
       var pending = action;
-      send.disabled = cancel.disabled = true;
+      pending.saving = send.disabled = cancel.disabled = true;
       request(pending.policy, AbortSignal.timeout(15000)).then(function (result) {
         if (action === pending) finish(null, result);
       }, function (err) {
@@ -212,7 +259,7 @@
       return;
     }
     var picked = file.files[0];
-    if (!action || action.xhr || !picked) return;
+    if (action.xhr || !picked) return;
     if (picked.size > MAX_FILE) return finish(problem("file_too_large", "file must be at most 20 MB"));
     var current = action, xhr = new XMLHttpRequest();
     xhr.open("POST", base + "uploads?" + new URLSearchParams({ name: picked.name }));
