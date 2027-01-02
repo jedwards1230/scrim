@@ -10,17 +10,16 @@ export const prompt = (page) => page.locator("#tools-dialog");
 // allowTools opens a canvas with tools and says yes to what it asks.
 export async function allowTools(page, hub, id) {
   await page.goto(hub.canvasURL(id));
-  for (const name of [/^Connect /, "Allow"]) {
-    // The button is marked while there is something to ask. Firefox can show it a
-    // moment before the prompt.
-    await page.locator("#tools-toggle").waitFor();
-    if (await page.locator("#tools-toggle[data-asks]").isVisible()) await expect(prompt(page)).toBeVisible();
-    const answer = prompt(page).getByRole("button", { name });
-    if (!(await answer.isVisible())) continue;
-    await answer.click();
-    // Connecting leaves the page, but maybe only after the click is over.
-    await expect(answer).toBeHidden();
+  const connect = prompt(page).getByRole("button", { name: /^Connect / });
+  const allow = prompt(page).getByRole("button", { name: "Allow", exact: true });
+  const settled = page.locator("#tools-toggle:not([hidden]):not([data-asks])");
+  // Wait for the prompt or for loaded tools that ask nothing of this viewer.
+  await expect(connect.or(allow).or(settled)).toBeVisible();
+  if (await connect.isVisible()) {
+    await connect.click();
+    await expect(allow.or(settled)).toBeVisible();
   }
+  if (await allow.isVisible()) await allow.click();
   await expect(prompt(page)).toBeHidden();
 }
 

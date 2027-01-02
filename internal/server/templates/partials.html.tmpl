@@ -1,10 +1,8 @@
 {{- /*
 Shared page partials for the server-rendered HTML pages (index, tokens,
-canvas shell). Every define here is ACTION-FREE -- plain CSS, markup, or JS
-with no {{...}} in it -- so html/template's contextual escaper splices the same
-text into a <style>, a <script>, or the page body without anything to escape.
-The exceptions are "hub-header" and "account-menu", invoked only from page-body
-context and passed the viewer's accountData.
+canvas shell). CSS and JS partials emit static text, so html/template's
+contextual escaper can splice them into <style> or <script>. The "hub-header"
+and "account-menu" partials are invoked from the page body with accountData.
 
 Wiring: each page template is parsed on top of a CLONE of this one (see
 templates.go), so a page picks a partial up simply by invoking it, and the
@@ -12,7 +10,11 @@ escape analysis one page triggers never leaks into another. Anything that
 needs per-page data stays in the page template.
 */ -}}
 
-{{define "theme-css"}}  :root {
+{{define "hidden-css"}}  /* Component display rules must not show hidden controls. */
+  [hidden]:not([hidden="until-found"]) { display: none !important; }
+{{end}}
+
+{{define "theme-css"}}{{template "hidden-css"}}  :root {
     color-scheme: light dark;
     --bg: #f7f7f8;
     --fg: #1a1a1a;
@@ -38,7 +40,7 @@ needs per-page data stays in the page template.
   }
 {{end}}
 
-{{define "hub-theme-css"}}  :root {
+{{define "hub-theme-css"}}{{template "hidden-css"}}  :root {
     color-scheme: light dark;
     --bg: light-dark(#f5f3ef, #191919);
     --fg: light-dark(#26231f, #efeeeb);
@@ -151,7 +153,6 @@ needs per-page data stays in the page template.
     background: var(--card-bg);
     box-shadow: 0 8px 24px rgba(0, 0, 0, 0.18);
   }
-  .menu[hidden] { display: none; }
   /* Menus hang from the right edge of their trigger by default, which is
      right for a trigger in the right-hand action group. A menu whose trigger
      sits at the LEFT edge of the bar (the canvas shell's title) must hang the

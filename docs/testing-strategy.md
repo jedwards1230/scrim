@@ -426,6 +426,10 @@ skips and fails when `CI` is set and anything was skipped.
 | Main push, manual and scheduled run | `make test-stress` repeats the frame-store tests at production limits with the race detector |
 | Nightly (06:23 UTC) | Also repeated watcher races, 30 seconds of JSON normalization fuzzing, and `make bench` |
 
+For a focused investigation, dispatch CI with `repeat_page_tools` enabled to
+run `page-tools.spec.js` ten times in each browser in place of the usual browser
+suites. Repeats are not retries: a single failure still fails the job.
+
 The CI gate requires success from every job except the deliberately omitted
 extended checks on PRs. Build starts alongside tests. The race run is split into
 two halves of `internal/server` and everything else, and each browser's suite into

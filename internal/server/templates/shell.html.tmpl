@@ -118,7 +118,10 @@
   .bar-actions #theme-toggle, #more-btn { display: grid; place-items: center; width: 2.25rem; padding: 0; }
   /* Wide, the wrapper is not there: its controls sit in the bar. Narrow, the
      same controls are the More popover, so each still has one trigger. */
-  .more-wrap, .bar-more, .bar-more[hidden] { display: contents; }
+  .more-wrap, .bar-more { display: contents; }
+  @media (width > 52rem) {
+    .bar-more[hidden] { display: contents !important; }
+  }
   #more-btn, #theme-toggle .label { display: none; }
   .bar-actions .btn:hover, .bar-actions .chip:hover { background: var(--bg); }
   .bar-actions #comments-toggle[aria-expanded="true"], .bar-actions .btn-share {
@@ -138,8 +141,7 @@
     .gallery-link .label, .bar-title .access-badge, .bar-title .updated { display: none; }
     .more-wrap { display: block; }
     #more-btn { display: grid; }
-    .bar-more:not([hidden]) { display: block; }
-    .bar-more[hidden] { display: none; }
+    .bar-more { display: block; }
     .bar-more .btn, .bar-actions .bar-more #theme-toggle {
       display: flex; align-items: center; justify-content: space-between; width: 100%;
       min-height: 2.5rem; padding: 0.4rem 0.55rem; border: 0; background: none;
@@ -150,7 +152,7 @@
     /* The account menu's items are listed in the popover, not nested in a second one. */
     .bar-more #account-btn { display: none; }
     .bar-more #account-menu {
-      display: block; position: static; min-width: 0; margin-top: 0.3rem; padding: 0.3rem 0 0;
+      display: block !important; position: static; min-width: 0; margin-top: 0.3rem; padding: 0.3rem 0 0;
       border: 0; border-top: 1px solid var(--border); border-radius: 0; box-shadow: none;
     }
     .bar-more #account-menu .menu-head { border: 0; margin: 0; }

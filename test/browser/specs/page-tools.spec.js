@@ -2,7 +2,7 @@
 // Every check behind a call is in internal/server/pagetools_test.go.
 import { readFile } from "node:fs/promises";
 
-import { expect, test, canvasFrame, mark, marked, VIEWPORTS } from "../lib/fixtures.js";
+import { expect, test, canvasFrame, mark, marked, waitForLiveStream, VIEWPORTS } from "../lib/fixtures.js";
 import { allowTools, prompt } from "../lib/page-tools.js";
 
 const PAGE = `<!doctype html><title>Beds</title><h1>Beds</h1><p id="notes"></p><script>
@@ -174,6 +174,7 @@ test("each person sees their own data on a shared page, and a link shows none", 
 
 test("an edit doesn't ask again, until the page wants another tool", async ({ hub, hubPage: page, browser }) => {
   await allowTools(page, hub, "edits");
+  await waitForLiveStream(page);
   const cleo = await editor(hub, browser, page, "edits", "cleo");
   const own = await page.context().newPage();
   const token = await hub.mintToken(own, "CLI");
@@ -203,6 +204,7 @@ test("an edit doesn't ask again, until the page wants another tool", async ({ hu
 test("an edit replaces a page that ignores it", async ({ hub, hubPage: page }) => {
   await allowTools(page, hub, "stays");
   await expect(notes(page)).toHaveText("browser-person");
+  await waitForLiveStream(page);
   await mark(page);
   await inFrame(page, `addEventListener("message", (e) => {
     if (e.data.scrim !== "reload") return;
@@ -369,12 +371,12 @@ test("a browser without Trusted Types doesn't run the page", async ({ hub, hubPa
 test("a tab from before the block is cut off, and loads again with it", async ({ hub, hubPage: page, browser }) => {
   await page.goto(hub.canvasURL("plain"));
   expect(await inFrame(page, "typeof RTCPeerConnection")).toBe("function");
+  await waitForLiveStream(page);
   await mark(page);
   const token = await editor(hub, browser, page, "plain", "eve");
   await edit(hub, token, "plain", "scrim.json", files["scrim.json"]);
   await expect.poll(() => marked(page).catch(() => true), { timeout: 15_000 }).toBe(false);
-  await expect(prompt(page)).toBeVisible();
-  await page.keyboard.press("Escape");
+  await button(page, "Not now").click();
   await expect(notes(page)).toHaveText("declined");
   // The edit's own reload may still replace the frame.
   await expect.poll(() => inFrame(page, "typeof RTCPeerConnection").catch(() => "")).toBe("undefined");
@@ -450,6 +452,22 @@ const UNASKED = {
   servers: [{ name: "notes", host: "notes.example", state: "connected", tools: ["search"] }],
   approved: false, asked_before: false, question: "q", owner: "person@browser.example", owned: true, needs_sign_in: false,
 };
+
+test("the Tools button stays hidden until the hub reports tools", async ({ hub, hubPage: page }) => {
+  const next = await questions(page, "hiccup");
+  await page.goto(hub.canvasURL("hiccup"));
+  const status = await next();
+  for (const viewport of Object.values(VIEWPORTS)) {
+    await page.setViewportSize(viewport);
+    // Use the DOM selector: an element with hidden is absent from role queries
+    // even when an author display rule still makes it visible.
+    await expect(page.locator("#tools-toggle")).toBeHidden();
+  }
+  await status.fulfill({ json: { ...UNASKED, approved: true } });
+  await expect(tools(page)).toBeVisible();
+  await page.setViewportSize(VIEWPORTS.desktop);
+  await expect(tools(page)).toBeVisible();
+});
 
 for (const scenario of ["dismissed", "confirmed", "confirmed on a short screen", "reported unknown", "interrupted", "in flight during a live reload"]) {
   test(`the outer shell handles a tool action that is ${scenario}`, async ({ hub, hubPage: page }) => {
@@ -672,24 +690,26 @@ test("allowing a page that just stopped being trusted says why it can't be", asy
 });
 
 test("a refusal that comes after its prompt was closed shows nowhere", async ({ hub, hubPage: page }) => {
+  const next = await questions(page, "refused");
   await page.goto(hub.canvasURL("refused"));
-  await expect(prompt(page)).toBeVisible();
-  if (await button(page, "Connect notes").isVisible()) await button(page, "Connect notes").click();
-  await expect(prompt(page)).toContainText("read from notes?");
-  let answer;
-  const asked = new Promise((resolve) =>
-    page.route("**/api/canvases/refused/tools/approval", (route) => resolve((answer = (status) => route.fulfill({ status }))), { times: 1 }),
-  );
+  await (await next()).fulfill({ json: UNASKED });
+  let approval;
+  await page.route("**/api/canvases/refused/tools/approval", (route) => { approval = route; }, { times: 1 });
   await button(page, "Allow").click();
-  await asked;
+  await expect.poll(() => !!approval).toBe(true);
   await page.keyboard.press("Escape");
   await expect(prompt(page)).toBeHidden();
+  await expect(page.locator("#canvas-frame")).toHaveJSProperty("inert", false);
   await tools(page).click();
+  await (await next()).fulfill({ json: UNASKED });
   await expect(prompt(page)).toContainText("This page wants to read, as you:");
-  const again = page.waitForResponse("**/api/canvases/refused/tools");
-  await answer(403);
-  await again;
-  await page.waitForTimeout(200); // nothing to wait for: it must do nothing
+
+  // Only the refresh after the refusal gets this new tool. Its appearance
+  // proves the shell handled the late response before we look for an alert.
+  await approval.fulfill({ status: 403 });
+  const servers = [{ ...UNASKED.servers[0], tools: ["search", "list"] }];
+  await (await next()).fulfill({ json: { ...UNASKED, servers } });
+  await expect(prompt(page).getByText("List", { exact: true })).toBeVisible();
   await expect(prompt(page)).toContainText("This page wants to read, as you:");
   await expect(prompt(page).getByRole("alert")).toBeHidden();
 });
