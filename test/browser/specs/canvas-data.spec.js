@@ -139,6 +139,15 @@ test("two members share tracker notes and attachments without replacing parked d
     await allow.click();
     await configuredCollection;
 
+    const editorsOnly = ownerFrame.evaluate(() => scrim.collections.configure("maintenance-log", { contributors: false }));
+    await expect(policy.getByText(/Scrim will create the collection if it doesn't exist/)).toBeVisible();
+    const save = policy.getByRole("button", { name: "Save collection" });
+    await expect(save).toBeEnabled();
+    await owner.screenshot({ path: info.outputPath("tracker-editors-only-consent.png") });
+    await save.click();
+    await editorsOnly;
+    await ownerFrame.evaluate(() => scrim.collections.set("maintenance-log", "created", { text: "Editors can write" }, { expectedVersion: null }));
+
     const configuredUploads = ownerFrame.evaluate(() => scrim.uploads.configure({ contributors: true }));
     await allow.click();
     expect(await configuredUploads).toEqual({ contributors: true });
@@ -228,6 +237,22 @@ test("permission confirmation exits canvas fullscreen before accepting input", a
   expect(await frame.evaluate(async () => (await scrim.uploads.list()).contributors)).toBe(false);
   expect(await frame.evaluate(() => scrim.uploads.upload().catch(err => err.code))).toBe("busy");
   await expect(page.getByRole("dialog")).toBeHidden();
+});
+
+test("the canvas receives readable error codes when attachment details cannot load", async ({ hub, hubPage: page }) => {
+  await page.goto(hub.canvasURL(fullscreenID));
+  const frame = await canvasFrame(page);
+  const url = /\/uploads\/0{32}\?details=1$/;
+  const link = page.getByRole("dialog", { name: "Download a shared file" });
+  const open = () => frame.evaluate(() => scrim.uploads.open("0".repeat(32)).catch(err => err.code));
+
+  await page.route(url, route => route.abort(), { times: 1 });
+  expect(await open()).toBe("unavailable");
+
+  // Leave the request paused so the browser's real deadline aborts the fetch.
+  await page.route(url, () => {}, { times: 1 });
+  expect(await open()).toBe("timeout");
+  await expect(link).toBeHidden();
 });
 
 test("an open upload survives a live edit and closing the system picker", async ({ hub, hubPage: page }) => {

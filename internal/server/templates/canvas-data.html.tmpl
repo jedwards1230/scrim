@@ -45,6 +45,12 @@
 
   function valid(pattern, value) { return typeof value === "string" && pattern.test(value); }
   function problem(code, message) { return { code: code, message: message }; }
+  function requestProblem(error) {
+    if (typeof error.code === "string") return error;
+    if (error.name === "TimeoutError") return problem("timeout", "canvas data request timed out");
+    return problem("unavailable", "canvas data request did not complete");
+  }
+
   function httpError(status, body) {
     var codes = { 401: "login_required", 403: "forbidden", 404: "not_found", 412: "precondition_failed", 429: "rate_limited", 503: "unavailable" };
     return problem((body && body.code) || codes[status] || "error", (body && body.error) || ("HTTP " + status));
@@ -227,11 +233,14 @@
     var collection = d.op === "record-policy";
     if (collection && !valid(KEY, d.collection)) throw problem("invalid_collection", "invalid collection name");
     var subject = collection ? "add and edit their own records in “" + d.collection + "”" : "upload files to this canvas";
+    var editorsOnly = collection && !d.contributors;
     title.textContent = "Change contribution settings";
-    description.textContent = (d.contributors ? "Allow" : "Stop allowing") + " people with the Contributor role to " + subject + "?";
+    description.textContent = editorsOnly
+      ? "Save “" + d.collection + "” with Contributor writes off? Scrim will create the collection if it doesn't exist. Owners and editors can still write."
+      : (d.contributors ? "Allow" : "Stop allowing") + " people with the Contributor role to " + subject + "?";
     file.hidden = download.hidden = progress.hidden = true;
     send.hidden = false;
-    send.textContent = d.contributors ? "Allow contributions" : "Stop contributions";
+    send.textContent = editorsOnly ? "Save collection" : d.contributors ? "Allow contributions" : "Stop contributions";
     cancel.textContent = "Cancel";
     action = { id: d.id, reply: reply, policy: d };
     showWhenWindowed(action);
@@ -340,7 +349,7 @@
       }
       function reply(error, result) {
         if (active !== connection) return;
-        port.postMessage(error ? { id: d.id, error: problem(error.code || "error", error.message || "request failed") } : { id: d.id, result: result });
+        port.postMessage(error ? { id: d.id, error: requestProblem(error) } : { id: d.id, result: result });
       }
       try {
         var policy = d.op === "record-policy" || d.op === "upload-policy";
